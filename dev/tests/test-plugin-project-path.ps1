@@ -1,3 +1,7 @@
+param(
+    [string]$Python = (Get-Command python.exe -ErrorAction Stop).Source
+)
+
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\plugin_project_path.ps1')
 
@@ -28,9 +32,36 @@ function Assert-Rejected([string]$Name, [scriptblock]$Action) {
 try {
     New-Item -ItemType Directory -Path $checkout, $sourceRepo -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $checkout 'domain_watcher') -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $checkout 'pyproject.toml') -Value '[build-system]' -NoNewline
-    Set-Content -LiteralPath (Join-Path $checkout 'domain_watcher\pyproject.toml') `
-        -Value '[build-system]' -NoNewline
+    New-Item -ItemType Directory -Path (Join-Path $checkout 'root_plugin') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $checkout 'domain_watcher\nested_plugin') `
+        -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $checkout 'pyproject.toml') -Value @'
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "root-plugin-path-test"
+version = "0.1.0"
+
+[tool.setuptools]
+packages = ["root_plugin"]
+'@
+    Set-Content -LiteralPath (Join-Path $checkout 'root_plugin\__init__.py') -Value '__version__ = "0.1.0"'
+    Set-Content -LiteralPath (Join-Path $checkout 'domain_watcher\pyproject.toml') -Value @'
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nested-plugin-path-test"
+version = "0.1.0"
+
+[tool.setuptools]
+packages = ["nested_plugin"]
+'@
+    Set-Content -LiteralPath (Join-Path $checkout 'domain_watcher\nested_plugin\__init__.py') `
+        -Value '__version__ = "0.1.0"'
 
     Assert-Equal 'project-root-default' $checkout `
         (Resolve-PluginProjectRoot -CheckoutRoot $checkout)
@@ -47,6 +78,7 @@ try {
     Assert-Rejected 'embedded-traversal' {
         Resolve-PluginProjectRoot -CheckoutRoot $checkout -ProjectSubdirectory 'domain_watcher/../outside'
     }
+    $outside = Join-Path $testRoot 'outside'
     Assert-Rejected 'absolute-path' {
         Resolve-PluginProjectRoot -CheckoutRoot $checkout -ProjectSubdirectory $outside
     }
@@ -56,6 +88,29 @@ try {
     Assert-Rejected 'missing-project' {
         Resolve-PluginProjectRoot -CheckoutRoot $checkout -ProjectSubdirectory 'missing'
     }
+
+    $rootBuild = Join-Path $testRoot 'root-wheel'
+    New-Item -ItemType Directory -Path $rootBuild -Force | Out-Null
+    $rootProject = Resolve-PluginProjectRoot -CheckoutRoot $checkout
+    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $rootBuild $rootProject `
+        | Out-Null
+    if ($LASTEXITCODE -ne 0 -or
+        @(Get-ChildItem -LiteralPath $rootBuild -Filter 'root_plugin_path_test-*.whl').Count -ne 1) {
+        throw 'test_failed:root-project-build'
+    }
+    $script:passed++
+
+    $nestedBuild = Join-Path $testRoot 'nested-wheel'
+    New-Item -ItemType Directory -Path $nestedBuild -Force | Out-Null
+    $nestedProject = Resolve-PluginProjectRoot -CheckoutRoot $checkout `
+        -ProjectSubdirectory 'domain_watcher'
+    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $nestedBuild $nestedProject `
+        | Out-Null
+    if ($LASTEXITCODE -ne 0 -or
+        @(Get-ChildItem -LiteralPath $nestedBuild -Filter 'nested_plugin_path_test-*.whl').Count -ne 1) {
+        throw 'test_failed:nested-project-build'
+    }
+    $script:passed++
 
     & git -C $sourceRepo init --quiet
     & git -C $sourceRepo config user.name 'Plugin Path Test'
