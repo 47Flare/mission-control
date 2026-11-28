@@ -1,9 +1,10 @@
 # Hosting Storage Measurement v1
 
-Status: implementation candidate in `feature/mc-hosting-storage-meter-01`; not
-operational in the standalone DEV until a Filer agent endpoint, private binding,
-and the Servers Manager host allowlist are present. This document does not
-claim that the current DEV measures customer files.
+Status: Core integration and a synthetic measure-only Filer runner are
+candidate work on `feature/mc-hosting-storage-unblock-01`. Nothing is live in
+the standalone DEV until the Core overlay, Servers Manager host approval,
+private A/B bindings, and two supervised endpoints are validated. This
+document does not claim that DEV currently measures customer files.
 
 ## Public provider contract
 
@@ -100,6 +101,19 @@ CA path must name a regular file; the HMAC key path must be a regular file
 private to the Core service user. One Filer root may bind to only one canonical
 Registry hosting resource. Missing or invalid configuration disables
 measurement. No public configuration route is provided.
+
+The synthetic deployment candidate provides two fixed profiles only:
+`a` on `10.50.0.101:9450` and `b` on `10.50.0.101:9451`. Each has a separate
+UID, HMAC key, TLS key, nonce database, audit file, and fixed root. The roots
+are root-owned, group-readable and non-writable (`0550`); service state is
+private to its dedicated UID (`0700`). The runner rejects paths, profiles,
+operations, and arguments outside this fixed configuration. It does not
+provide a generic Filer installer or customer-configurable endpoint.
+
+The Core audit validator accepts canonical account IDs (`acc_` plus 32 lower
+case hexadecimal characters) as well as the legacy bare 32-character form.
+Hosting IDs remain strict 32-character hexadecimal identifiers. This is
+required because the Registry's real account IDs use the `acc_` prefix.
 
 ## Canonical accounting unit
 

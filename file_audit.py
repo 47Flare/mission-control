@@ -9,7 +9,8 @@ _FIELDS = {
     'permission', 'authorization_source', 'actor', 'actor_source', 'service_uid',
     'service_gid', 'operation', 'path_sha256', 'result', 'correlation_id',
 }
-_IDENTIFIER = re.compile(r'^[0-9a-f]{32}$')
+_HOSTING_IDENTIFIER = re.compile(r'^[0-9a-f]{32}$')
+_ACCOUNT_IDENTIFIER = re.compile(r'^(?:[0-9a-f]{32}|acc_[0-9a-f]{32})$')
 _SHA256 = re.compile(r'^[0-9a-f]{64}$')
 _MAX_RECORD_BYTES = 16 * 1024
 
@@ -28,9 +29,14 @@ class FileAuditLog:
             raise FileAuditError('invalid audit record shape')
         if not isinstance(record['timestamp'], str) or len(record['timestamp']) > 64:
             raise FileAuditError('invalid audit timestamp')
-        for field in ('hosting_id', 'account_id', 'access_account_id'):
+        hosting_id = record['hosting_id']
+        if (hosting_id is not None and
+                (not isinstance(hosting_id, str) or not _HOSTING_IDENTIFIER.fullmatch(hosting_id))):
+            raise FileAuditError('invalid audit identity')
+        for field in ('account_id', 'access_account_id'):
             value = record[field]
-            if value is not None and (not isinstance(value, str) or not _IDENTIFIER.fullmatch(value)):
+            if value is not None and (
+                    not isinstance(value, str) or not _ACCOUNT_IDENTIFIER.fullmatch(value)):
                 raise FileAuditError('invalid audit identity')
         if not isinstance(record['delegated'], bool):
             raise FileAuditError('invalid audit delegation state')

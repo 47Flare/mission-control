@@ -99,6 +99,29 @@ class FileAuditTests(unittest.TestCase):
                 FileAuditLog(os.path.join(temp, 'audit.jsonl')).write(event)
             self.assertFalse(os.path.exists(os.path.join(temp, 'audit.jsonl')))
 
+    def test_audit_accepts_canonical_core_account_ids_for_storage_measurement(self):
+        with tempfile.TemporaryDirectory(prefix='filer-audit-') as temp:
+            event = self.record()
+            event.update({
+                'account_id': 'acc_' + 'a' * 32,
+                'access_account_id': 'acc_' + 'a' * 32,
+                'delegated': False,
+                'permission': 'hosting:storage:measure',
+                'actor': 'plugin:servers-manager',
+                'actor_source': 'core_service_hmac_assertion',
+            })
+            path = os.path.join(temp, 'audit.jsonl')
+            FileAuditLog(path).write(event)
+            with open(path, encoding='utf-8') as stream:
+                self.assertEqual(json.loads(stream.readline()), event)
+
+    def test_audit_still_rejects_noncanonical_account_ids(self):
+        with tempfile.TemporaryDirectory(prefix='filer-audit-') as temp:
+            event = self.record()
+            event['account_id'] = 'account-unknown'
+            with self.assertRaises(FileAuditError):
+                FileAuditLog(os.path.join(temp, 'audit.jsonl')).write(event)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
