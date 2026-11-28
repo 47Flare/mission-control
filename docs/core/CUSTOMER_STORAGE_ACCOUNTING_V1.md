@@ -147,6 +147,48 @@ port is granted to Servers Manager. These grants expose only the provider's
 Registry-owner-scoped measurement operation; they do not grant resource
 discovery, SQL privileges, storage paths, or quota enforcement.
 
+Publication record: active Core release is
+`atlas-storage-maily-port-fd096ef-r3`. The host catalog was updated atomically
+under the deployment and plugin-operation locks. SQL Manager retains its
+existing `database` Registry read scope; Backup Manager received only the
+additional `backup_archive` Registry type. Servers Manager's entry is
+unchanged. The previous catalog is backed up at
+`/opt/47flare-core-standalone/private-backups/mc-storage-host-approvals-01/plugins.json.before-20261128T122157Z`
+(mode 0600); its SHA-256 is
+`e65df854bc320a8671a9f37cace6d74cb9a91fce72f49d76c27838f2bb388c08`.
+
+Core promotion backups are under
+`/opt/47flare-core-standalone/private-backups/`, and each promoted release has
+a `current-rollback-*` reference. The immediate code rollback target is
+`atlas-storage-approval-resolver-8a7b1d9`; restore the catalog backup only
+under the deployment/operation locks, then restart Core and worker together.
+No plugin wheel, plugin state, Registry record, MariaDB, or Stalwart data was
+changed by this publication.
+
+Validation used MC-DEVOPS-CORE-01 and 70 focused Core tests covering storage
+accounting, source catalog, standalone composition, Registry ownership and
+service entitlements. The post-change check returned Core and Gateway health
+200, worker active/heartbeat, and all eight installed plugins
+Desired=Applied. No real provider measurement was submitted as part of this
+host-approval change.
+
+Provider readiness remains distinct from permission:
+
+- **SQL Manager 0.7.21:** the port is approved for its existing canonical
+  `database` resources. Its agent may now validate an actual synthetic
+  measurement; no MariaDB data or measurement was written here.
+- **Maily 1.7.5:** Core accepts `maily.mailbox` and allowlists the port. The
+  installed plugin has no reporting path yet, so real mailbox measurement
+  remains pending with the Maily agent.
+- **Backup Manager 1.3.2:** the port and `backup_archive` Registry scope are
+  approved. That installed version does not declare/report `backup_archive`.
+  Candidate 1.3.3 must still pass the official deployment preflight, which
+  currently rejects this manifest contract delta as
+  `wheel_contract_change_requires_host_approval`. No wheel was installed and
+  that preflight was not bypassed.
+- **Servers Manager 1.5.11:** no storage port is granted. Its real-byte source
+  is still absent; it must not be reported as an operational meter.
+
 The authorization boundary is the provider ID injected by the host plus the
 canonical Registry resource. Core rejects a provider mismatch, inactive
 account/plugin/service/resource, stale provider epoch, unsupported resource
