@@ -18,7 +18,7 @@ Nenhum endpoint altera ou apaga eventos. As consultas aceitam um período máxim
 
 O payload de eventos, tokens, cookies, passwords, credenciais e endpoints não é lido. Só são projetados campos allowlisted e metadados sanitizados. IDs de recurso são apresentados como o hash curto que o sink já guarda; IDs de conta são substituídos pelo nome administrativo quando a associação hash corresponde a uma conta atual.
 
-Plugins não precisam de alterações para esta versão. Não existe um sink universal de auditoria dos oito plugins: eventos privados de plugins não são inferidos nem lidos diretamente. Só aparecem eventos já persistidos em fontes Core suportadas. A outbox de notificações não é tratada como auditoria.
+Na versão original desta central não existia um sink universal de auditoria dos plugins. Isso foi acrescentado pela MC-LOGS-02 e está publicado no DEV desde `atlas-mc-logs-02-a4c7ea7`: consulte o contrato atual [`PLUGIN_AUDIT_LOG_CONTRACT_V1.md`](PLUGIN_AUDIT_LOG_CONTRACT_V1.md). Plugins podem emitir explicitamente pelo port Core `context.services.audit`; o Core não lê stores privadas nem infere eventos. A outbox de notificações não é tratada como auditoria.
 
 ## Retenção
 

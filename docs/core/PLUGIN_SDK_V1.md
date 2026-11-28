@@ -2,6 +2,8 @@
 
 Para o fluxo ponta a ponta e os estados de implementação, consulta [`PLUGIN_INTEGRATION_FLOW.md`](PLUGIN_INTEGRATION_FLOW.md).
 
+O contrato de emissão de auditoria e eventos técnicos através de `context.services.audit`, incluindo os campos e reason-codes aceites, está em [`PLUGIN_AUDIT_LOG_CONTRACT_V1.md`](PLUGIN_AUDIT_LOG_CONTRACT_V1.md). Está implementado e publicado no DEV desde `atlas-mc-logs-02-a4c7ea7`; não requer capability adicional no manifesto. A emissão é opcional para cada plugin.
+
 Extensões genéricas para armazenamento isolado, contexto Superadmin, diretório de contas, resolução de serviços declarativos e navegação por papel estão documentadas em [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). A extensão base está em `feature/atlas-generic-plugin-host-capabilities` (59f77b6); as adições administrativas estão nesta branch Atlas e só ficam disponíveis no DEV após a sua publicação e allowlist do host.
 
 Estado desta referência: **Plugin Contract v1.0 / Core API `1.1.0` disponível no standalone DEV**, incluindo manifesto, rotas, políticas, CSRF, loader verificado, lifecycle, configurações declarativas e Resource Registry v1. A prova de ciclo de vida do plugin de referência está em `releases/atlas-reference-plugin-standalone.md`; a publicação do Registry está em `releases/atlas-resource-registry-798cde5.md`. Wheels e catálogo são geridos pelo host. Não há descoberta automática, hot-unload, sandbox de processo ou instalação pelo processo Web. O Registry é uma API Python in-process, não uma API REST.

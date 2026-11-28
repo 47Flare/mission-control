@@ -73,6 +73,83 @@ class PluginAuditTests(unittest.TestCase):
         self.assertEqual(row[8:10], ("a" * 32, "allowed"))
         self.assertEqual(json.loads(row[10]), {"operation": "view", "resource_type": "database"})
 
+    def test_plugin_sdk_event_reaches_admin_audit_center_end_to_end(self):
+        services = CoreServices(
+            identity=self.identity_service,
+            authorization=SimpleNamespace(
+                authorize=lambda _request: AuthorizationDecision(True)),
+            audit=self.store, client_context=self.client_context)
+        app = Flask("plugin-audit-e2e", template_folder=str(
+            Path(__file__).parents[1] / "templates"))
+        manager = PluginManager(app, services, trusted_plugins=("sql-manager",),
+                                csrf_protector=SimpleNamespace(
+                                    validate_current_request=lambda: True))
+
+        class SyntheticPlugin:
+            def register(self, context):
+                from flask import Blueprint
+                blueprint = Blueprint("synthetic_audit_plugin", __name__)
+
+                @blueprint.get("/synthetic-audit")
+                def emit_event():
+                    context.services.audit.emit("sdk_probe", {
+                        "category": "operations", "result": "recorded",
+                        "severity": "info",
+                        "metadata": {"resource_type": "database", "operation": "view"},
+                    }, context=self.context)
+                    return "recorded"
+
+                self.context = ClientContext("account-a", "account-a")
+                context.add_blueprint(blueprint, permission="sql-manager:view")
+
+            def initialize(self, _context):
+                pass
+
+            def shutdown(self, _context):
+                pass
+
+        manifest = PluginManifest(
+            name="sql-manager", version="1.0.0", entrypoint="synthetic:create_plugin",
+            permissions=("sql-manager:view",))
+        manager.discover([PluginSource(manifest=manifest, loader=SyntheticPlugin)])
+        manager.activate(enabled={"sql-manager"})
+        install_request_correlation(app)
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TABLE core_accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL)")
+            db.execute("INSERT INTO core_accounts VALUES('account-a','Synthetic A')")
+            db.commit()
+
+        def connect():
+            db = sqlite3.connect(self.database)
+            db.row_factory = sqlite3.Row
+            return db
+
+        center = CoreAuditCenter(
+            instance_root=self.root, administration_store=SimpleNamespace(_connect=connect),
+            plugin_ids_provider=lambda: ("sql-manager",), retention_days=365,
+            log_retention_days=30, ensure_indexes=False)
+        app.extensions["47flare.standalone.root"] = True
+        app.extensions["47flare.plugin_manager"] = SimpleNamespace(services=services)
+        register_audit_center_routes(
+            app, center, SimpleNamespace(_connect=connect),
+            csrf=SimpleNamespace(token=lambda: "synthetic-csrf-token"))
+
+        response = app.test_client().get("/synthetic-audit")
+        self.assertEqual(response.status_code, 200)
+        correlation_id = response.headers["X-Correlation-ID"]
+        result = center.query({"plugin": "sql-manager", "correlation": correlation_id})
+        self.assertEqual(len(result["events"]), 1)
+        event = result["events"][0]
+        self.assertEqual(event["event"], "sql-manager.sdk_probe")
+        self.assertEqual(event["account_label"], "Synthetic A")
+
+        self.identity = Identity("synthetic-admin", None, "superadmin", True)
+        self.client_context = lambda: None
+        page = app.test_client().get(
+            "/dashboard/admin/logs-audit?plugin=sql-manager&correlation=" + correlation_id)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"sql-manager.sdk_probe", page.data)
+
     def test_rejects_forged_source_account_actor_and_unknown_metadata(self):
         sink = self._sink()
         with self.assertRaises(ValueError):
