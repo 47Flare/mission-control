@@ -173,6 +173,10 @@ As escritas exigem um evento durável `pending` antes do efeito no SQL. Falha de
 
 O plugin não altera a decisão de `resource_authorization.revalidate`. O motivo `authorization_state_unavailable` e a exceção interna continuam sob diagnóstico do Core; estes eventos do plugin não substituem nem duplicam essa auditoria host-owned.
 
+### Execução da suite de integração Core
+
+`tests/test_sql_manager_plugin.py` exercita o Resource Registry e o Plugin Manager através do pacote `core` presente na checkout importada. A cópia histórica de `core/resource_registry.py` incluída nesta branch antecede o parâmetro opcional `account_context_resolver`; não se deve alterar o contrato para acomodar esse snapshot. Executar a suite com a checkout MC-LOGS-02 compatível antes do diretório do plugin em `sys.path`. O Core prefixa eventos duráveis com o ID do plugin, pelo que as asserções devem aceitar `sql-manager.<event>`.
+
 O resultado permite identificar a próxima verificação sem enfraquecer a autorização: `authorize/admin_authorization_denied` exige rever a decisão Core `admin:resources:authorize`; `authorize/account_context_invalid`, `service_association_unavailable`, `service_unavailable` ou `resource_unavailable` identifica o vínculo correspondente; `authorize/operation_not_approved` aponta para a política de operação; `revalidate/authorization_revalidation_denied` indica que a condição deixou de ser válida após emissão. Não se deve transformar nenhum destes resultados numa concessão global. A emissão permanece limitada às contas e recursos sintéticos A/B explicitamente autorizados.
 
 Testes de regressão incluem recusa estável, revalidação negativa e redaction de mensagens arbitrárias. A suite `test_sql_manager_plugin` requer a checkout Core compatível com Administrative Resource Authorization; carregá-la com o Core legado embutido na worktree falha na preparação do fixture (`account_context_resolver` não suportado), antes de executar testes do plugin. Com a checkout Core compatível selecionada primeiro em `sys.path`, 26/26 testes passaram.

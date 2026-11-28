@@ -52,6 +52,17 @@ class FakeAudit:
             raise RuntimeError("synthetic audit backend unavailable")
         self.events.append((event, dict(fields), context))
 
+    def emit_plugin_event(self, *, event, result, category, severity,
+                          reason_code=None, metadata_json="{}", **_fields):
+        """Exercise the durable Core sink contract, not its reduced legacy shim."""
+        if self.fail:
+            raise RuntimeError("synthetic audit backend unavailable")
+        fields = {"category": category, "result": result, "severity": severity,
+                  "metadata": json.loads(metadata_json)}
+        if reason_code is not None:
+            fields["reason_code"] = reason_code
+        self.events.append((event, fields, None))
+
 
 class FakeEntitlements:
     def __init__(self, limits):
@@ -772,7 +783,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertNotIn(secretish, denied.get_data(as_text=True))
         self.assertNotIn(secretish, repr(self.audit.events))
         event = next(fields for name, fields, _context in reversed(self.audit.events)
-                     if name == "sql_manager.admin_resource_operation")
+                     if name.endswith(".sql_manager.admin_resource_operation"))
         self.assertEqual(event["reason_code"], "authorization_unavailable")
         self.assertEqual(event["metadata"]["state"], "authorize")
         self.assertEqual(event["metadata"]["resource_type"], "database")
