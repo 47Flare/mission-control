@@ -150,9 +150,13 @@ class SQLiteCustomerStorage:
     def _port_for(self, plugin_id):
         """Build a provider-bound API after the host checks its allowlist."""
         if (not isinstance(plugin_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id)
-                or self._plugin_is_active(plugin_id) is not True
                 or self._plugin_port_is_approved(plugin_id, "core.customer_storage") is not True):
             raise CustomerStorageError("storage_port_not_approved")
+        # PluginManager binds scoped services while constructing a candidate
+        # composition, before its runtime active-state callback can report the
+        # new plugin as applied. Binding is safe here because the host allowlist
+        # is checked; record_measurement revalidates active state and approval
+        # on every write.
         return CustomerStorageProviderPort(self, plugin_id)
 
     def for_plugin(self, plugin_id):

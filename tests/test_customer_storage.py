@@ -225,6 +225,27 @@ class CustomerStorageTests(unittest.TestCase):
         self.assertEqual(result["usage"]["unknown_resources"], 10)
         self.assertIsNone(result["assigned_quota_bytes"])
 
+    def test_port_binds_during_composition_but_writes_require_active_plugin(self):
+        active = {"sql-manager"}
+        ledger = SQLiteCustomerStorage(
+            self.path,
+            service_is_active=lambda account, service, provider: True,
+            plugin_is_active=lambda plugin: plugin in active,
+            plugin_port_is_approved=lambda plugin, key: (
+                plugin == "sql-manager" and key == "core.customer_storage"),
+            account_is_active=lambda account: account in {"acct_a", "acct_b"},
+            audit=lambda *args: None)
+        active.clear()
+        # Composition binds the scoped port before the candidate's runtime
+        # active-state callback reports it as applied.
+        port = ledger.for_plugin("sql-manager")
+        with self.assertRaises(CustomerStorageError) as denied:
+            port.record(resource_id="db-a1", usage_bytes=1)
+        self.assertEqual(denied.exception.code, "storage_resource_unavailable")
+        active.add("sql-manager")
+        port.record(resource_id="db-a1", usage_bytes=1)
+        self.assertEqual(self.ledger.account_summary("acct_a")["usage"]["known_bytes"], 1)
+
     def test_provider_port_is_host_allowlisted_and_does_not_accept_account_claim(self):
         with self.assertRaises(CustomerStorageError):
             self._not_approved_ledger().for_plugin("maily")
