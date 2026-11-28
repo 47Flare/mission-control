@@ -121,6 +121,18 @@ class AuditCenterTests(unittest.TestCase):
             after = db.execute("SELECT COUNT(*) FROM resource_authorization_audit").fetchone()[0]
         self.assertEqual(before, after)
 
+    def test_non_serving_composition_does_not_create_indexes(self):
+        with closing(sqlite3.connect(self.core)) as db:
+            db.execute("DROP INDEX IF EXISTS audit_center_core_admin_audit_time")
+            db.commit()
+        CoreAuditCenter(instance_root=self.root, administration_store=_Store(self.core),
+                        plugin_ids_provider=lambda: (), clock=lambda: self.now,
+                        ensure_indexes=False)
+        with closing(sqlite3.connect(self.core)) as db:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                                ("audit_center_core_admin_audit_time",)).fetchone()
+        self.assertIsNone(exists)
+
     def test_historical_plugin_event_is_visible_when_plugin_is_disabled(self):
         self.center.plugin_ids_provider = lambda: ()
         result = self.center.query({})

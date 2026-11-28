@@ -804,7 +804,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     audit_center = CoreAuditCenter(
         instance_root=root, administration_store=administration,
         plugin_ids_provider=lambda: tuple(manager.sources),
-        retention_days=retention_days)
+        retention_days=retention_days,
+        ensure_indexes=acknowledge_plugin_state)
     app.extensions["47flare.audit_center"] = audit_center
     register_audit_center_routes(app, audit_center, administration)
     if dev_test_automation_enabled:

@@ -147,7 +147,8 @@ class CoreAuditCenter:
     """Aggregates fixed projections from the current standalone instance."""
 
     def __init__(self, *, instance_root, administration_store,
-                 plugin_ids_provider, retention_days=365, clock=None):
+                 plugin_ids_provider, retention_days=365, clock=None,
+                 ensure_indexes=True):
         self.root = Path(instance_root).resolve(strict=True)
         self.store = administration_store
         self.plugin_ids_provider = plugin_ids_provider
@@ -162,7 +163,8 @@ class CoreAuditCenter:
             "gateway": self.root / "application-gateway.sqlite3",
             "plugin_state": self.root / "plugin-state.sqlite",
         }
-        self.ensure_indexes()
+        if ensure_indexes is True:
+            self.ensure_indexes()
 
     def ensure_indexes(self):
         """Add small, source-local time indexes; never rewrite event rows."""
