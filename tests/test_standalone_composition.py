@@ -150,18 +150,17 @@ class StandaloneCompositionTests(unittest.TestCase):
             "api_min": "1.1.0", "api_max": "1.1.0",
             "dependencies": [], "permissions": [],
         })
-        manager = types.SimpleNamespace(
-            sources={"sql-manager": PluginSource(
+        approved_port_keys = {
+            "sql-manager": frozenset(PluginSource(
                 manifest=manifest, loader=lambda: None,
-                port_keys=("core.customer_storage",))},
-            states={"sql-manager": "starting"},
-        )
+                port_keys=("core.customer_storage",)).port_keys),
+        }
         self.assertTrue(_customer_storage_port_is_approved(
-            manager, "sql-manager", "core.customer_storage"))
+            approved_port_keys, "sql-manager", "core.customer_storage"))
         self.assertFalse(_customer_storage_port_is_approved(
-            manager, "sql-manager", "core.resource_authorization"))
+            approved_port_keys, "sql-manager", "core.resource_authorization"))
         self.assertFalse(_customer_storage_port_is_approved(
-            manager, "servers-manager", "core.customer_storage"))
+            approved_port_keys, "servers-manager", "core.customer_storage"))
 
     def test_sql_gateway_readiness_recognizes_both_host_approved_targets(self):
         gateway = types.SimpleNamespace(

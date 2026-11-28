@@ -47,15 +47,15 @@ _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
 
 
-def _customer_storage_port_is_approved(manager, plugin_id, port_key):
+def _customer_storage_port_is_approved(approved_port_keys, plugin_id, port_key):
     """Check host capability declaration without requiring Applied state.
 
     Scoped ports are bound while PluginManager composes a candidate runtime;
-    active state is not authoritative until that composition is applied. The
-    storage provider separately rechecks active state on every measurement.
+    its manager reference is not installed until composition completes. The
+    host-owned source catalog is available before binding, and the storage
+    provider separately rechecks active state on every measurement.
     """
-    source = manager.sources.get(plugin_id) if manager is not None else None
-    return bool(source and port_key in source.port_keys)
+    return port_key in approved_port_keys.get(plugin_id, ())
 
 
 def _standalone_resource_admin_authorization_live(*, auth, account_context,
@@ -509,6 +509,18 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         services_for_account=administration.resource_services_for_account,
         core_servers_for_account=administration.resource_registry_servers_for_account)
     resource_registry.initialize_schema()
+    plugin_specs = _load_plugin_catalog(root)
+    from .plugin_sources import core_plugin_sources
+    from .plugin_permissions import SQLitePluginPermissionLifecycle
+    approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
+    approved_source_ids = {source.manifest.name for source in approved_sources}
+    catalog_ids = {spec.name for spec in plugin_specs}
+    if not catalog_ids.issubset(approved_source_ids):
+        raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
+    approved_customer_storage_ports = {
+        source.manifest.name: frozenset(source.port_keys)
+        for source in approved_sources
+    }
     from .customer_storage import SQLiteCustomerStorage
     plugin_manager_ref = {}
 
@@ -517,8 +529,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         return bool(manager is not None and manager.states.get(plugin_id) == "enabled")
 
     def customer_storage_port_approved(plugin_id, port_key):
-        manager = plugin_manager_ref.get("manager")
-        return _customer_storage_port_is_approved(manager, plugin_id, port_key)
+        return _customer_storage_port_is_approved(
+            approved_customer_storage_ports, plugin_id, port_key)
 
     def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
         administration.audit_customer_storage(actor_id, account_id, event)
@@ -635,14 +647,6 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         client_context=client_context,
         account_is_active=administration.account_is_active,
         audit=auth.services.audit)
-    plugin_specs = _load_plugin_catalog(root)
-    from .plugin_sources import core_plugin_sources
-    from .plugin_permissions import SQLitePluginPermissionLifecycle
-    approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
-    approved_source_ids = {source.manifest.name for source in approved_sources}
-    catalog_ids = {spec.name for spec in plugin_specs}
-    if not catalog_ids.issubset(approved_source_ids):
-        raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
     sftp_manager_host_port = None
     try:
         from .sftp_manager_host import compose_verified_sftp_manager_port
