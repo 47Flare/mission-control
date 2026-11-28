@@ -500,6 +500,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     resource_registry.initialize_schema()
     from .customer_storage import SQLiteCustomerStorage
     plugin_manager_ref = {}
+    customer_storage_sources = {}
 
     def customer_storage_plugin_active(plugin_id):
         manager = plugin_manager_ref.get("manager")
@@ -507,9 +508,16 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
     def customer_storage_port_approved(plugin_id, port_key):
         manager = plugin_manager_ref.get("manager")
-        source = manager.sources.get(plugin_id) if manager is not None else None
-        return bool(source and manager.states.get(plugin_id) == "enabled"
-                    and port_key in source.port_keys)
+        source = (manager.sources.get(plugin_id) if manager is not None
+                  else customer_storage_sources.get(plugin_id))
+        if source is None or port_key not in source.port_keys:
+            return False
+        # During initial composition the manager reference is not published
+        # until create_modular_dashboard_app returns. The manager itself only
+        # binds ports for enabled sources; once published, require its live
+        # state as well. record_measurement rechecks this approval on every
+        # write, and _resource independently requires the provider enabled.
+        return bool(manager is None or manager.states.get(plugin_id) == "enabled")
 
     def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
         administration.audit_customer_storage(actor_id, account_id, event)
@@ -630,6 +638,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
     approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
+    customer_storage_sources.update(
+        {source.manifest.name: source for source in approved_sources})
     approved_source_ids = {source.manifest.name for source in approved_sources}
     catalog_ids = {spec.name for spec in plugin_specs}
     if not catalog_ids.issubset(approved_source_ids):

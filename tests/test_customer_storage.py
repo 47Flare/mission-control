@@ -192,6 +192,29 @@ class CustomerStorageTests(unittest.TestCase):
             ledger.for_plugin("sql-manager")
         self.assertEqual(denied.exception.code, "storage_port_not_approved")
 
+    def test_composition_time_port_binding_precedes_live_manager_publication(self):
+        active = {"maily": False}
+        ledger = SQLiteCustomerStorage(
+            self.path,
+            service_is_active=lambda account, service, provider: True,
+            plugin_is_active=lambda plugin: active.get(plugin, False),
+            plugin_port_is_approved=lambda plugin, key: (
+                plugin == "maily" and key == "core.customer_storage"),
+            account_is_active=lambda account: account in {"acct_a", "acct_b"},
+            audit=lambda *args: None)
+
+        # The host composes a scoped port before it publishes PluginManager;
+        # the manager still performs the live-state gate during every write.
+        port = ledger.for_plugin("maily")
+        self.assertIsNotNone(port)
+        self._seed("acct_a", "mail-compose-a", "maily.mailbox", "maily")
+        active["maily"] = True
+        port.record(resource_id="mail-compose-a", usage_bytes=0)
+        active["maily"] = False
+        with self.assertRaises(CustomerStorageError) as revoked:
+            port.record(resource_id="mail-compose-a", usage_bytes=1)
+        self.assertEqual(revoked.exception.code, "storage_resource_unavailable")
+
     def test_unrecognized_existing_measurement_is_preserved(self):
         self._record("maily", "mail-a1", 19)
         # Simulate an older persisted measurement whose resource type is not

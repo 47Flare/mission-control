@@ -148,9 +148,14 @@ class SQLiteCustomerStorage:
         return row
 
     def _port_for(self, plugin_id):
-        """Build a provider-bound API after the host checks its allowlist."""
+        """Build a provider-bound API for a source in the host allowlist.
+
+        The Plugin Manager requests scoped ports while constructing a fresh
+        composition, before the standalone host publishes its manager
+        reference. Runtime activity is therefore checked on every write in
+        ``_resource`` rather than during this composition-time binding.
+        """
         if (not isinstance(plugin_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id)
-                or self._plugin_is_active(plugin_id) is not True
                 or self._plugin_port_is_approved(plugin_id, "core.customer_storage") is not True):
             raise CustomerStorageError("storage_port_not_approved")
         return CustomerStorageProviderPort(self, plugin_id)

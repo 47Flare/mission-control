@@ -129,6 +129,13 @@ separate from the contracted quota. Until a provider submits a valid fresh
 measurement, the resource remains unknown and the account's aggregate is
 incomplete.
 
+The standalone composition may request a provider-bound port before the
+Plugin Manager publishes its newly constructed runtime reference. Port binding
+therefore checks the immutable host source allowlist; every write rechecks the
+live plugin state, port approval, active account/service, provider epoch, and
+Registry ownership. A previously issued port loses write authority as soon as
+any of those live checks fails.
+
 ## Security and audit
 
 All customer reads and quota changes remain behind the existing authenticated

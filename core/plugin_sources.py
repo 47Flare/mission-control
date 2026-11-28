@@ -35,6 +35,7 @@ _CATALOG = (
      "maily.plugin", "maily.plugin",
      ("core.plugin_storage", "core.account_context", "core.account_directory",
       "core.service_entitlements", "core.dns_resolver",
+      # Explicit host approval for Maily's canonical maily.mailbox measurements.
       "core.customer_storage"), True),
     ("sql-eler", "47flare-database-manager", "sql_eler/manifest.json",
      "plugins/sql_eler/manifest.json", "sql-eler", "sql_eler:create_plugin",
