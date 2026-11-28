@@ -47,7 +47,7 @@ class PluginSourceCatalogTests(unittest.TestCase):
         self.assertLessEqual(set(by_name), set(TRUSTED_CORE_PLUGINS))
         self.assertIn("hosting", TRUSTED_CORE_PLUGINS)
         self.assertEqual(by_name["ticker"].version, "1.0.1")
-        self.assertEqual(by_name["maily"].version, "1.7.3")
+        self.assertEqual(by_name["maily"].version, "1.7.4")
 
     def test_hosting_source_is_allowlisted_scoped_and_lazy(self):
         with tempfile.TemporaryDirectory(prefix="hosting-plugin-source-") as root:

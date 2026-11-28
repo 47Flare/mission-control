@@ -152,6 +152,10 @@ def test_mail_server():
         current_app.logger.warning(
             "maily_stalwart_diagnostic stage=%s http_status=%s code=%s",
             stage, http_status, error_code)
+        technical = getattr(core.audit, "technical", None)
+        if callable(technical):
+            technical("stalwart.communication_failed", reason_code="upstream_unavailable",
+                      status_code=http_status)
     with _settings_transaction() as db:
         db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities) VALUES(?,?,?,?)',
             (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result,

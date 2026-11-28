@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import logging
 from importlib.resources import files
 from typing import Any
 from flask import abort, current_app
@@ -72,14 +74,114 @@ class _CoreConfigurationAdapter:
 
 
 class _CoreAuditAdapter:
-    """Adapt the Maily audit port to Core's structured AuditSink."""
+    """Translate legacy Maily audit calls to the Core MC-LOGS-02 contract."""
+    _EVENTS = {
+        "stalwart_diagnostic": ("stalwart.connection_diagnostic", "operations"),
+        "domain.associated": ("domain.associated", "administration"),
+        "domain.removed": ("domain.association_revoked", "administration"),
+        "domain.created": ("domain.created", "administration"),
+        "domain.deleted": ("domain.deleted", "administration"),
+        "mailbox.associated": ("mailbox.associated", "administration"),
+        "mailbox.removed": ("mailbox.association_revoked", "administration"),
+        "account_create.failed": ("mailbox.creation_refused", "authorization"),
+        "operation_refused": ("mailbox.operation_refused", "authorization"),
+        "account_create.confirmed": ("mailbox.created", "administration"),
+        "remote_email_operation_requested": ("mailbox.operation_requested", "administration"),
+        "remote_email_quota": ("mailbox.quota_changed", "administration"),
+        "remote_email_suspend": ("mailbox.deactivated", "administration"),
+        "remote_email_reactivate": ("mailbox.reactivated", "administration"),
+    }
+
     def __init__(self, sink):
         self._sink = sink
 
     def record(self, actor, action, resource, detail=""):
-        self._sink.emit("maily." + str(action), {
-            "actor": str(actor), "resource": str(resource), "detail": str(detail),
-        })
+        action = str(action)
+        event, category = self._EVENTS.get(action, (None, None))
+        if event is None and action.startswith("remote_email_"):
+            operation = action.removeprefix("remote_email_")
+            if operation in {"quota", "suspend", "reactivate", "alias_add", "alias_remove", "delete", "password_reset"}:
+                event, category = "mailbox." + operation + ".completed", "administration"
+        if event is None:
+            # Unknown legacy actions are deliberately not copied as free text.
+            return False
+        detail = detail if isinstance(detail, str) else ""
+        result = "success"
+        severity = "info"
+        reason = None
+        if action == "stalwart_diagnostic":
+            success = detail.startswith("ready;")
+            result = "success" if success else "unavailable"
+            severity = "info" if success else "warning"
+            reason = None if success else "provider_unavailable"
+            metadata = {"service": "maily.email", "feature": "stalwart"}
+        elif action in {"account_create.failed", "operation_refused"}:
+            result, severity, reason = "denied", "warning", "operation_not_approved"
+            metadata = {"resource_type": "mailbox", "operation": "create" if action == "account_create.failed" else "manage"}
+        elif action == "remote_email_operation_requested":
+            operation = detail if detail in {
+                "quota", "suspend", "reactivate", "alias_add", "alias_remove", "delete",
+                "password_reset",
+            } else "manage"
+            result = "accepted"
+            metadata = {"resource_type": "mailbox", "operation": operation,
+                        "service": "maily.email"}
+        else:
+            operation = {
+                "account_create.confirmed": "create",
+                "remote_email_quota": "quota",
+                "remote_email_suspend": "suspend",
+                "remote_email_reactivate": "reactivate",
+                "domain.associated": "associate",
+                "domain.removed": "revoke",
+                "mailbox.associated": "associate",
+                "mailbox.removed": "revoke",
+                "domain.created": "create", "domain.deleted": "delete",
+            }.get(action, "manage")
+            if "uncertain" in detail:
+                result, severity = "uncertain", "warning"
+            elif "accepted_unverified" in detail:
+                result = "accepted"
+            elif action in {"domain.deleted", "mailbox.removed"}:
+                result = "deleted"
+            elif action in {"domain.associated", "mailbox.associated", "account_create.confirmed", "domain.created"}:
+                result = "created"
+            elif action in {"domain.removed"}:
+                result = "revoked"
+            elif action in {"remote_email_suspend"}:
+                result = "disabled"
+            elif action in {"remote_email_reactivate"}:
+                result = "enabled"
+            elif action == "remote_email_quota":
+                result = "updated"
+            metadata = {"resource_type": "domain" if action.startswith("domain.") else "mailbox",
+                        "operation": operation, "service": "maily.email"}
+        resource_text = str(resource or "")
+        if resource_text:
+            metadata["resource_hash"] = "sha256/" + hashlib.sha256(
+                resource_text.encode("utf-8", "replace")).hexdigest()
+        try:
+            self._sink.emit(event, {"category": category, "result": result,
+                                    "severity": severity, "reason_code": reason,
+                                    "metadata": metadata})
+            return True
+        except Exception:
+            # A logging failure must not replace the operation result. Never log
+            # exception text, resource IDs, addresses, or caller-supplied detail.
+            logging.getLogger("maily.audit").warning(
+                "core_audit_event_unavailable event=%s", event)
+            return False
+
+    def technical(self, event, *, reason_code="upstream_unavailable", status_code=None):
+        fields = {"category": "operations", "result": "unavailable",
+                  "severity": "warning", "reason_code": reason_code,
+                  "metadata": {"service": "maily.email", "feature": "stalwart"}}
+        if type(status_code) is int and 100 <= status_code <= 599:
+            fields["metadata"]["status_code"] = status_code
+        try:
+            return bool(self._sink.emit_log(event, fields))
+        except Exception:
+            return False
 
 
 class _CoreIdentityAdapter:

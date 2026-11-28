@@ -96,16 +96,28 @@ def adapter():
 
 def inventory(adapter_instance=None):
     provider = adapter_instance or adapter()
-    read_inventory = getattr(provider, 'read_only_inventory', None)
-    if callable(read_inventory):
-        snapshot = read_inventory()
-        domains = snapshot.get('domains') if isinstance(snapshot, dict) else None
-        principals = snapshot.get('accounts') if isinstance(snapshot, dict) else None
-        if not isinstance(domains, list) or not isinstance(principals, list):
-            raise EmailProviderError('Inventário Stalwart inválido')
-    else:
-        domains = provider.list_principals('domain')
-        principals = provider.list_principals('individual')
+    try:
+        read_inventory = getattr(provider, 'read_only_inventory', None)
+        if callable(read_inventory):
+            snapshot = read_inventory()
+            domains = snapshot.get('domains') if isinstance(snapshot, dict) else None
+            principals = snapshot.get('accounts') if isinstance(snapshot, dict) else None
+            if not isinstance(domains, list) or not isinstance(principals, list):
+                raise EmailProviderError('Inventário Stalwart inválido')
+        else:
+            domains = provider.list_principals('domain')
+            principals = provider.list_principals('individual')
+    except EmailProviderError as exc:
+        technical = getattr(getattr(core, "audit", None), "technical", None)
+        if callable(technical):
+            code = safe_provider_error_code(exc)
+            reason = "integration_not_configured" if code in {
+                "not_configured", "provider_not_configured", "endpoint_invalid",
+                "endpoint_not_allowlisted",
+            } else "upstream_unavailable"
+            technical("stalwart.communication_failed", reason_code=reason,
+                      status_code=getattr(exc, "http_status", None))
+        raise
     observed = {}
     accounts = []
     for principal in principals:
@@ -691,10 +703,15 @@ def remote_account_operation(domain):
             'alias':value if action in ('alias_add','alias_remove') else None,
             'confirm_address':address if action=='delete' else None} if action!='password_reset' else None),202
     except remote_mail_operations.OperationConflict:
+        core.audit.record('superadmin', 'operation_refused', 'mailbox', 'conflict')
         return render_template('maily/email_error.html',message='A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.',csrf=core.identity.csrf_token()),409
     except MailyServiceUnavailable:
+        core.audit.record('superadmin', 'operation_refused', 'mailbox', 'service_unavailable')
         return render_template('maily/email_error.html',message='Não foi possível validar a associação e os limites do serviço de email.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
+        technical = getattr(core.audit, "technical", None)
+        if callable(technical):
+            technical("stalwart.communication_failed", reason_code="upstream_unavailable")
         return render_template('maily/email_error.html',message='A operação JMAP não foi confirmada pelo servidor.',csrf=core.identity.csrf_token()),409
     destination='/dashboard/email/'+domain+('?operation=credential_reset_accepted' if action=='password_reset' else '')
     return redirect(destination,code=303)
@@ -1225,6 +1242,7 @@ def associate_remote_domain():
                 VALUES(?,?,?,?,?,?,?,?)""",
                 (stamp(), str(core.identity.admin_subject()), "associate", "domain",
                  association_id, account_id, service_id, domain))
+        core.audit.record("superadmin", "domain.associated", domain, "service=maily.email")
         return redirect('/dashboard/email?operation=association_saved', code=303)
     except HTTPException:
         raise
@@ -1292,6 +1310,7 @@ def revoke_remote_domain():
     except Exception:
         current_app.logger.warning("maily_domain_resource_invalidation_failed")
         return redirect('/dashboard/email?operation=association_revoked_registry_pending', code=303)
+    core.audit.record("superadmin", "domain.removed", domain, "service=maily.email")
     return redirect('/dashboard/email?operation=association_revoked', code=303)
 
 
@@ -1402,6 +1421,7 @@ def associate_remote_mailbox():
         raise
     except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
         abort(503)
+    core.audit.record("superadmin", "mailbox.associated", address, "service=maily.email")
     return redirect('/dashboard/email/' + domain + '?operation=mailbox_association_saved', code=303)
 
 
@@ -1434,6 +1454,7 @@ def revoke_remote_mailbox():
         current_app.logger.warning("maily_mailbox_resource_invalidation_failed")
         return redirect('/dashboard/email/' + link["domain"] +
                         '?operation=association_revoked_registry_pending', code=303)
+    core.audit.record("superadmin", "mailbox.removed", link["address"], "service=maily.email")
     return redirect('/dashboard/email/' + link["domain"] + '?operation=association_revoked', code=303)
 
 
@@ -1526,6 +1547,7 @@ def create_domain():
         return render_template('maily/email_error.html',message='O domínio já existe, a chave conflita ou existe uma operação por reconciliar.',csrf=core.identity.csrf_token()),409
     with _maily_transaction() as db:
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',(stamp(),core.identity.admin_subject(),'create_domain',domain,'confirmed; unassigned'))
+    core.audit.record('superadmin', 'domain.created', domain, 'confirmed')
     return redirect('/dashboard/email?operation=domain_created',code=303)
 
 @bp.get('/dashboard/email/<domain>')
@@ -1880,6 +1902,7 @@ def domain_operation(domain):
                    (stamp(),core.identity.admin_subject(),'delete_domain' if action=='delete' else 'update_domain',domain,
                     'confirmed' if action=='delete' else 'enabled='+str(action=='enable')+'; confirmed'))
     if action=='delete':
+        core.audit.record('superadmin', 'domain.deleted', domain, 'confirmed')
         return redirect('/dashboard/email?operation=domain_deleted',code=303)
     return redirect('/dashboard/email/'+domain+'?operation=domain_updated',code=303)
 

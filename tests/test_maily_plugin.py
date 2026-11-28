@@ -131,8 +131,27 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual(config.get_secret('STALWART_API_KEY'),'host-secret')
         _CoreAuditAdapter(SimpleNamespace(emit=lambda event,fields:events.append((event,fields)))).record(
             'operator','inventory_read','domain:example.test','ok')
-        self.assertEqual(events,[('maily.inventory_read',{
-            'actor':'operator','resource':'domain:example.test','detail':'ok'})])
+        self.assertEqual(events, [])
+
+    def test_core_audit_adapter_emits_contract_fields_without_raw_resource_or_detail(self):
+        from maily.plugin import _CoreAuditAdapter
+        events=[]
+        adapter=_CoreAuditAdapter(SimpleNamespace(
+            emit=lambda event,fields:events.append((event,fields)),
+            emit_log=lambda event,fields:events.append((event,fields)) or True))
+        self.assertTrue(adapter.record("operator", "remote_email_quota",
+                                       "person@example.test", "confirmed"))
+        event, fields=events[0]
+        self.assertEqual(event, "mailbox.quota_changed")
+        self.assertEqual(fields["category"], "administration")
+        self.assertEqual(fields["result"], "updated")
+        self.assertEqual(fields["metadata"]["resource_type"], "mailbox")
+        self.assertRegex(fields["metadata"]["resource_hash"], r"^sha256/[a-f0-9]{64}$")
+        self.assertNotIn("person@example.test", repr(fields))
+        self.assertNotIn("confirmed", repr(fields))
+        self.assertTrue(adapter.technical("stalwart.communication_failed"))
+        self.assertEqual(events[1][0], "stalwart.communication_failed")
+        self.assertNotIn("token", repr(events[1]).lower())
 
     def test_core_scoped_plugin_settings_are_preferred_and_secrets_do_not_fall_back(self):
         from maily.plugin import _CoreConfigurationAdapter
