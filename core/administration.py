@@ -653,6 +653,14 @@ class AdministrationStore:
                 "package_entitlements": "SELECT e.*,p.name AS package_name FROM core_package_entitlements e JOIN core_packages p ON p.id=e.package_id ORDER BY p.name,e.package_version,e.capability",
                 "permission_overrides": "SELECT o.*,a.name AS account_name FROM core_account_permission_overrides o JOIN core_accounts a ON a.id=o.account_id ORDER BY a.name,o.capability",
             }.items()}
+            account_languages = {
+                row["setting_key"][len("account_email_language:"):]: row["setting_value"]
+                for row in db.execute("SELECT setting_key,setting_value FROM core_admin_settings "
+                                      "WHERE setting_key LIKE 'account_email_language:%'")
+                if row["setting_value"] in {"pt", "en"}
+            }
+            for account in result["accounts"]:
+                account["email_language"] = account_languages.get(account["id"], "pt")
             import json
             for package in result["packages"]:
                 version_row = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? AND version=?",
@@ -684,6 +692,39 @@ class AdministrationStore:
                     row["can_revoke"] = False
             result["activation_delivery_by_user"] = {row["user_id"]: row for row in deliveries}
             return result
+        finally:
+            db.close()
+
+    @staticmethod
+    def _account_email_language_key(account_id):
+        return "account_email_language:" + _text(account_id, 64)
+
+    def account_email_language(self, account_id):
+        account_id = _text(account_id, 64)
+        db = self._connect()
+        try:
+            if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+                              (account_id,)).fetchone():
+                return "pt"
+            row = db.execute("SELECT setting_value FROM core_admin_settings WHERE setting_key=?",
+                             (self._account_email_language_key(account_id),)).fetchone()
+            return row[0] if row and row[0] in {"pt", "en"} else "pt"
+        finally:
+            db.close()
+
+    def account_email_language_for_user(self, user_id):
+        user_id = _text(user_id, 64)
+        db = self._connect()
+        try:
+            account_ids = [row[0] for row in db.execute(
+                "SELECT a.id FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id "
+                "WHERE m.user_id=? AND a.status='active' ORDER BY a.id", (user_id,))]
+            languages = set()
+            for account_id in account_ids:
+                row = db.execute("SELECT setting_value FROM core_admin_settings WHERE setting_key=?",
+                                 (self._account_email_language_key(account_id),)).fetchone()
+                languages.add(row[0] if row and row[0] in {"pt", "en"} else "pt")
+            return next(iter(languages)) if len(languages) == 1 else None
         finally:
             db.close()
 
@@ -2402,6 +2443,15 @@ class AdministrationStore:
                 if action == "account_update":
                     name = _text(values.get("name"))
                     cur = db.execute("UPDATE core_accounts SET name=?,updated_at=? WHERE id=?", (name,now,entity_id))
+                    if "email_language" in values:
+                        email_language = values.get("email_language")
+                        if not isinstance(email_language, str) or email_language not in {"pt", "en"}:
+                            raise ValueError("email_language_invalid")
+                        db.execute("""INSERT INTO core_admin_settings
+                            (setting_key,setting_value,updated_by,updated_at) VALUES(?,?,?,?)
+                            ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,
+                            updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+                            (self._account_email_language_key(entity_id), email_language, actor, now))
                     event = "account.updated"
                 else:
                     cur = db.execute("UPDATE core_accounts SET status='disabled',updated_at=? WHERE id=?", (now,entity_id))

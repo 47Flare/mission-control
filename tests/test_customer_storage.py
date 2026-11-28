@@ -166,6 +166,21 @@ class CustomerStorageTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             port.record(account_id="acct_b", resource_id="mail-a1", usage_bytes=1)
 
+    def test_existing_provider_port_loses_authority_when_host_allowlist_is_revoked(self):
+        approved = {"maily": True}
+        ledger = SQLiteCustomerStorage(
+            self.path,
+            service_is_active=lambda account, service, provider: True,
+            plugin_is_active=lambda plugin: plugin in self.plugins,
+            plugin_port_is_approved=lambda plugin, key: approved.get(plugin) is True,
+            account_is_active=lambda account: account in {"acct_a", "acct_b"},
+            audit=lambda *args: None)
+        port = ledger.port_for("maily")
+        approved["maily"] = False
+        with self.assertRaises(CustomerStorageError) as denied:
+            port.record(resource_id="mail-a1", usage_bytes=5)
+        self.assertEqual(denied.exception.code, "storage_port_not_approved")
+
     def _not_approved_ledger(self):
         return SQLiteCustomerStorage(
             self.path,
