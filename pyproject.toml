@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-servers-manager-plugin"
-version = "1.5.14"
+version = "1.5.15"
 description = "Independent Atlas inventory plugin for servers, instances, hosting, sites, directories and database inventory"
 requires-python = ">=3.11"
 dependencies = ["Flask>=2.2,<4"]
@@ -17,4 +17,4 @@ packages = ["servers_manager"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-servers_manager = ["manifest.json"]
+servers_manager = ["manifest.json", "static/*.js"]

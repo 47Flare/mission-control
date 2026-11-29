@@ -7,7 +7,7 @@ import sys
 from urllib.parse import quote
 
 from flask import (Blueprint, abort, current_app, redirect, render_template_string,
-                   jsonify, request, url_for)
+                   jsonify, request, send_from_directory, url_for)
 from markupsafe import Markup
 
 from .audit import (emit_operation_refused, emit_registry_sync_failure,
@@ -158,53 +158,7 @@ def _render_shell(source, **values):
     return render_template_string(_shell_template(source), **values)
 
 
-_LANGUAGE_PREFERENCE_BRIDGE = r"""<script>
-(function(){
-  const rendered = "{{ lang|default('pt') }}";
-  const valid = value => value === 'pt' || value === 'en';
-  const preferred = () => {
-    try {
-      const saved = localStorage.getItem('47flare_lang');
-      if (valid(saved)) return saved;
-    } catch (_) {}
-    return (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'pt';
-  };
-  const persist = value => {
-    try { localStorage.setItem('47flare_lang', value); } catch (_) {}
-    document.cookie = 'servers_manager_lang=' + value + '; Path=/; Max-Age=31536000; SameSite=Lax' +
-      (location.protocol === 'https:' ? '; Secure' : '');
-  };
-  const apply = value => {
-    if (!valid(value)) return;
-    persist(value);
-    const url = new URL(location.href);
-    if (rendered !== value) {
-      url.searchParams.set('_sm_lang', value);
-      location.replace(url.href);
-      return;
-    }
-    if (url.searchParams.get('_sm_lang') === value) {
-      url.searchParams.delete('_sm_lang');
-      history.replaceState(null, '', url.href);
-    }
-  };
-  const initialUrl = new URL(location.href);
-  const requested = initialUrl.searchParams.get('_sm_lang');
-  if (valid(requested) && requested === rendered) {
-    initialUrl.searchParams.delete('_sm_lang');
-    history.replaceState(null, '', initialUrl.href);
-  }
-  const currentPreference = preferred();
-  if (currentPreference !== rendered) apply(currentPreference);
-  document.addEventListener('click', function(event){
-    const choice = event.target instanceof Element ? event.target.closest('[data-lang-choice]') : null;
-    if (choice && valid(choice.dataset.langChoice)) apply(choice.dataset.langChoice);
-  }, true);
-  window.addEventListener('storage', function(event){
-    if (event.key === '47flare_lang' && valid(event.newValue)) apply(event.newValue);
-  });
-})();
-</script>"""
+_LANGUAGE_PREFERENCE_BRIDGE = r'''<script src="{{ url_for('servers_manager.language_bridge_asset') }}" data-rendered-language="{{ lang|default('pt') }}" defer></script>'''
 
 
 _PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8">
@@ -332,6 +286,11 @@ class ServersManagerPlugin:
         if self._resources is None:
             raise RuntimeError("servers_manager_resource_registry_unavailable")
         bp = Blueprint("servers_manager", __name__, root_path=_package_root())
+
+        @bp.get("/servers-manager/static/language-bridge.js")
+        def language_bridge_asset():
+            return send_from_directory(Path(_package_root()) / "static", "language_bridge.js",
+                                      mimetype="application/javascript", max_age=3600)
 
         @bp.errorhandler(400)
         def invalid_request(_error):
@@ -1743,6 +1702,7 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
 
         context.add_blueprint(bp, policies={
+            "language_bridge_asset": {"GET": "core:authenticated", "HEAD": "core:authenticated"},
             "index": {"GET": "core:authenticated"},
             "new_server": {"GET": "core:authenticated"},
             "add_port_preset": {"POST": "core:authenticated"},

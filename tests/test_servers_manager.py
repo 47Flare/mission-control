@@ -1631,8 +1631,14 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertIn("Connectivity", body)
             self.assertIn("Save port", body)
             self.assertNotIn("<legend>Conectividade</legend>", body)
-            self.assertIn("47flare_lang", body)
-            self.assertIn("[data-lang-choice]", body)
+            self.assertIn("data-rendered-language=\"en\"", body)
+
+            bridge = client.get("/servers-manager/static/language-bridge.js")
+            bridge_source = bridge.get_data(as_text=True)
+            self.assertEqual(bridge.status_code, 200)
+            self.assertIn("localStorage.getItem('47flare_lang')", bridge_source)
+            self.assertIn("closest('[data-lang-choice]')", bridge_source)
+            self.assertIn("location.replace(url.href)", bridge_source)
 
             # A valid menu bridge override must work even while a previous
             # preference cookie still carries the other language.
