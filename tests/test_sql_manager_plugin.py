@@ -211,6 +211,16 @@ class AdapterProvider:
     def for_account(self, account_id):
         return self.adapters[account_id]
 
+    def server_ids_for_account(self, account_id):
+        adapter = self.adapters.get(account_id)
+        return [adapter.server_id] if adapter is not None else []
+
+    def for_server(self, account_id, server_id):
+        adapter = self.adapters.get(account_id)
+        if adapter is None or adapter.server_id != server_id:
+            raise ValueError("server_not_authorized")
+        return adapter
+
     def application_gateway_target_ready(self, *, target_id, account_id, server_id,
                                          resource_id, permission="sql-manager:view"):
         self.gateway_checks.append((target_id, account_id, server_id, resource_id, permission))
@@ -322,8 +332,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             readable_types=("database",), identity=self.identity,
             client_context=self.services.client_context,
             authorization=self.authorization,
-            active_plugin=lambda _plugin: True,
-            account_context_resolver=self.services.plugin_ports["core.account_context"])
+            active_plugin=lambda _plugin: True)
         self.csrf = SessionCSRF()
 
     def tearDown(self):
