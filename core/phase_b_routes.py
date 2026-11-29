@@ -5,6 +5,7 @@ Superadmin identity. These routes only record desired service associations;
 they never provision remote resources.
 """
 from __future__ import annotations
+from .user_preferences import current_request_language, resolve_email_language
 
 import json
 import secrets
@@ -170,10 +171,18 @@ def _send_invite(store, identity, user_id):
         return state
     from .transactional_mail import MailSubmission
     try:
+        preferences = current_app.extensions.get("47flare.user_preferences")
+        try:
+            account_language = store.account_email_language_for_user(user_id)
+        except Exception:
+            account_language = None
+        language = resolve_email_language(
+            preferences, user_id, account_language=account_language,
+            accept_language=request.headers.get("Accept-Language", ""))
         result = mailer.send_activation_invite(
             recipient=reservation["recipient"],
             display_name=reservation["display_name"], token=reservation["token"],
-            expires_at=reservation["expires_at"])
+            expires_at=reservation["expires_at"], language=language)
     except Exception:
         result = MailSubmission("uncertain", "smtp_result_uncertain")
     if result.state not in {"sent", "failed", "uncertain"}:
@@ -342,7 +351,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
     def render_page(template, section):
         identity, manager, snapshot, capabilities, features, plugins = snapshot_context()
         language = request.args.get("lang") if request.args.get("lang") in {"pt", "en"} else (
-            request.accept_languages.best_match(["pt", "en"]) or "pt")
+            current_request_language())
         feature_rows = [{"id": key, "owner": _FEATURE_OWNERS.get(key),
                          "owner_label": _module_label(_FEATURE_OWNERS.get(key) or "", language),
                          "fundamental": key in CORE_FEATURES}
@@ -495,7 +504,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         services = {row["id"]: row for row in service_rows}
         requested_language = request.args.get("lang")
         language = requested_language if requested_language in {"pt", "en"} else (
-            request.accept_languages.best_match(["pt", "en"]) or "pt")
+            current_request_language())
         resources = []
         by_id = {}
         for row in projection["resources"]:
@@ -1008,7 +1017,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                 row["availability"] = row["status"]
         response = current_app.make_response(render_template(
             "standalone_client_services.html", account=context["name"], rows=rows,
-            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+            language=current_request_language()))
         response.headers["Cache-Control"] = "no-store"
         return response
 

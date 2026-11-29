@@ -53,6 +53,35 @@ class PluginFatalError(PluginError):
     """The app must not start with a partially trusted plugin surface."""
 
 
+class _DeclaredNotificationPublisher:
+    """Notification API constrained to this source's declared event policies."""
+
+    def __init__(self, event_publisher, declarations):
+        self._publisher = event_publisher
+        self._policies = {item.get("event"): item for item in declarations
+                          if isinstance(item, Mapping) and isinstance(item.get("event"), str)}
+
+    def publish(self, event_type, *, idempotency_key, payload):
+        policy = self._policies.get(event_type)
+        if self._publisher is None or policy is None:
+            raise PermissionError("notification_event_not_declared")
+        return self._publisher.publish(
+            event_type, idempotency_key=idempotency_key,
+            permission=policy["permission"], payload=payload)
+
+    def publish_from_worker(self, event_type, *, account_id, service_id,
+                            idempotency_key, payload):
+        policy = self._policies.get(event_type)
+        if self._publisher is None or policy is None:
+            raise PermissionError("notification_event_not_declared")
+        method = getattr(self._publisher, "publish_from_worker", None)
+        if not callable(method):
+            raise PermissionError("notification_worker_publisher_unavailable")
+        return method(event_type, account_id=account_id, service_id=service_id,
+                      idempotency_key=idempotency_key,
+                      permission=policy["permission"], payload=payload)
+
+
 def _freeze_value(value):
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze_value(item) for key, item in value.items()})
@@ -153,6 +182,11 @@ class PluginContext:
         self.settings = getattr(services, "plugin_configuration", None)
         self.resources = getattr(services, "resources", None)
         self.events = getattr(services, "plugin_ports", {}).get("core.events")
+        self.notifications = _DeclaredNotificationPublisher(
+            self.events, getattr(manifest, "notification_events", ()))
+        # Request-bound identity-wide language/theme preferences. The Core
+        # provider derives the principal from the live authenticated session.
+        self.preferences = getattr(services, "user_preferences", None)
         self._assistant_action_ids = frozenset(
             item.get("id") for item in getattr(manifest, "assistant_actions", ()))
         self._approved_assistant_actions = frozenset(approved_assistant_actions)

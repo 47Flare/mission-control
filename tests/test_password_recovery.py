@@ -30,8 +30,8 @@ class FakeMailer:
         self.state = state
         self.submissions = []
 
-    def send_password_reset(self, *, recipient, reset_url):
-        self.submissions.append((recipient, reset_url))
+    def send_password_reset(self, *, recipient, reset_url, language="pt"):
+        self.submissions.append((recipient, reset_url, language))
         return type("Submission", (), {"state": self.state})()
 
 
@@ -198,7 +198,9 @@ class PasswordRecoveryTests(unittest.TestCase):
         app = Flask(__name__)
         app.secret_key = "test-only-secret-key"
         register_password_recovery(app, store=self.store, csrf=csrf, mailer=mailer,
-                                   public_origin="https://mc.47flare.com")
+                                   public_origin="https://mc.47flare.com",
+                                   email_language_resolver=lambda kind, _subject, _accept:
+                                       "en" if kind == "client" else "pt")
         client = app.test_client()
         denied = client.post("/auth/password-recovery", json={"email": "client@example.invalid"})
         self.assertEqual(denied.status_code, 400)
@@ -215,6 +217,7 @@ class PasswordRecoveryTests(unittest.TestCase):
         self.assertEqual(known.headers["Cache-Control"], "no-store")
         self.assertEqual(len(mailer.submissions), 1)
         self.assertIn("#token=", mailer.submissions[0][1])
+        self.assertEqual(mailer.submissions[0][2], "en")
         reset_token = mailer.submissions[0][1].split("#token=", 1)[1]
         reset = client.post("/auth/password-reset", json={
             "token": reset_token, "new_password": "route-reset-password-0001"}, headers=headers)

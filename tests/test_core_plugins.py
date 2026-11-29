@@ -6,7 +6,7 @@ from core import CORE_API_VERSION, PluginManager, create_core_app
 from core.contracts import (AuthorizationDecision, CoreConfig, Identity,
                             PluginManifest)
 from core.csrf import SessionCSRF
-from core.plugins import PluginError, PluginSource
+from core.plugins import PluginError, PluginSource, _DeclaredNotificationPublisher
 
 
 class Services:
@@ -70,6 +70,24 @@ def manifest(name, version="1.0.0", **kwargs):
 
 
 class PluginManagerTests(unittest.TestCase):
+    def test_plugin_notification_api_binds_permission_and_refuses_undeclared_events(self):
+        class Publisher:
+            def __init__(self): self.calls = []
+            def publish(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                return "synthetic-event-id"
+
+        publisher = Publisher()
+        view = _DeclaredNotificationPublisher(publisher, ({
+            "event": "demo.alert", "permission": "demo:view"},))
+        result = view.publish("demo.alert", idempotency_key="event-1",
+                              payload={"resource_id": "synthetic-resource"})
+        self.assertEqual(result, "synthetic-event-id")
+        self.assertEqual(publisher.calls[0][1]["permission"], "demo:view")
+        self.assertNotIn("recipient", publisher.calls[0][1]["payload"])
+        with self.assertRaisesRegex(PermissionError, "notification_event_not_declared"):
+            view.publish("other.event", idempotency_key="event-2", payload={})
+
     def test_manifest_declared_periodic_callback_is_registered_for_worker_only(self):
         handler = lambda: None
         class Periodic(FakePlugin):

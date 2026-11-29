@@ -1,4 +1,5 @@
 """Superadmin-only Dashboard for Core accounts, users and inventory."""
+from .user_preferences import current_request_language, resolve_email_language
 from flask import abort, current_app, redirect, render_template, request
 from urllib.parse import quote
 
@@ -53,6 +54,19 @@ _ADMIN_SUCCESSES = {
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
     "activation_in_progress": ("O convite está a ser processado. Evita repetir a submissão.", "The invitation is being processed. Do not submit it again."),
 }
+
+
+def _email_language(store, user_id, account_id=None):
+    preferences = current_app.extensions.get("47flare.user_preferences")
+    account_language = None
+    try:
+        account_language = (store.account_email_language(account_id) if account_id else
+                            store.account_email_language_for_user(user_id))
+    except Exception:
+        pass
+    return resolve_email_language(
+        preferences, user_id, account_language=account_language,
+        accept_language=request.headers.get("Accept-Language", ""))
 
 
 def _feedback(messages, code, language):
@@ -149,7 +163,7 @@ def register_administration_routes(app, store, client_access):
             eligible_accounts=eligible_accounts, pending_users=pending,
             disabled_test_users=disabled_test_users,
             resettable_test_user_ids=resettable_test_user_ids,
-            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+            language=current_request_language()))
 
     @app.post("/dashboard/admin/core/test-users")
     def dev_test_users_mutate():
@@ -235,7 +249,7 @@ def register_administration_routes(app, store, client_access):
                                 if not permission.startswith(("admin:", "core:")))
         requested_language = request.args.get("lang")
         language = requested_language if requested_language in {"pt", "en"} else (
-            request.accept_languages.best_match(["pt", "en"]) or "pt")
+            current_request_language())
         return no_store(render_template("core_administration.html", data=snapshot,
                                         csrf=csrf,
                                         error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language),
@@ -255,7 +269,7 @@ def register_administration_routes(app, store, client_access):
         except Exception:
             current_app.logger.error("Core superadmin read failed")
             return "Core administration is unavailable.", 503
-        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        language = current_request_language()
         return no_store(render_template("core_superadmins.html", data=snapshot, language=language,
             csrf=current_app.extensions["47flare.csrf"].token(), error=request.args.get("error"),
             google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True,
@@ -265,7 +279,7 @@ def register_administration_routes(app, store, client_access):
     def superadmin_activate_page():
         return no_store(render_template("core_superadmin_activate.html",
             csrf=current_app.extensions["47flare.csrf"].token(),
-            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+            language=current_request_language()))
 
     @app.post("/dashboard/admin/activate")
     def superadmin_activate_submit():
@@ -274,7 +288,7 @@ def register_administration_routes(app, store, client_access):
             abort(400)
         if request.form.get("password") != request.form.get("password_confirm"):
             return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
-                language=request.accept_languages.best_match(["pt", "en"]) or "pt",
+                language=current_request_language(),
                 error="password_mismatch"), 400))
         try:
             ok = store.activate_superadmin_invite(request.form.get("token", ""),
@@ -284,7 +298,7 @@ def register_administration_routes(app, store, client_access):
             return "A ativação não está disponível.", 503
         if not ok:
             return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
-                language=request.accept_languages.best_match(["pt", "en"]) or "pt",
+                language=current_request_language(),
                 error="invite_invalid"), 400))
         return no_store(redirect("/dashboard/login?as=superadmin&activated=1", code=303))
 
@@ -339,7 +353,7 @@ def register_administration_routes(app, store, client_access):
                         request.form.get("email", ""), request.form.get("display_name", ""))
                     link = request.url_root.rstrip("/") + "/dashboard/admin/activate#" + token
                     return no_store(render_template("core_superadmin_invite_issued.html", link=link,
-                        language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+                        language=current_request_language()))
                 elif action == "superadmin_revoke":
                     store.revoke_superadmin(identity.subject_id, request.form.get("user_id", ""))
                 else:
@@ -449,9 +463,7 @@ def register_administration_routes(app, store, client_access):
                 result = mailer.send_activation_invite(
                     recipient=reservation["recipient"], display_name=reservation["display_name"],
                     token=reservation["token"], expires_at=reservation["expires_at"],
-                    language=(store.account_email_language(account_id) if account_id else
-                              store.account_email_language_for_user(user_id) or
-                              (request.accept_languages.best_match(["pt", "en"]) or "pt")),
+                    language=_email_language(store, user_id, account_id or None),
                     resend=(action == "user_activation_retry"))
             except Exception:
                 result = MailSubmission("uncertain", "smtp_result_uncertain")
@@ -486,7 +498,7 @@ def register_administration_routes(app, store, client_access):
                         reset_url = public_origin + "/dashboard/reset-password#token=" + quote(issued.token, safe="")
                         submission = mailer.send_password_reset(recipient=issued.recipient,
                                                                 reset_url=reset_url,
-                                                                language=store.account_email_language(account_id))
+                                                                language=_email_language(store, user_id, account_id))
                         if getattr(submission, "state", None) == "sent":
                             result_code = "password_recovery_sent"
                         else:

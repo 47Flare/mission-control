@@ -12,6 +12,46 @@ Consulte `PLUGIN_DOCUMENTATION_INDEX.md` para a matriz completa do que está imp
 
 ## Capacidades host-approved adicionais
 
+### Preferências globais do utilizador
+
+Quando o host compõe `CoreServices.user_preferences`, cada `PluginContext` recebe
+`context.preferences`, uma vista request-bound. `context.preferences.current()`
+devolve `{language_preference, language, theme}` para a identidade autenticada
+actual. A vista não aceita subject nem account ID, pelo que um plugin não pode
+consultar preferências de terceiros. Para interfaces Web, o script Core
+`/dashboard/preferences.js` publica `window.AtlasPreferences.current()`,
+`subscribe(handler)` e `set({language?, theme?})`; a gravação usa a API Core
+autenticada e o token CSRF da sessão. O armazenamento é por identidade, não por
+conta ou dispositivo. Antes da resposta Core, o browser usa a língua e o tema
+do dispositivo e não reutiliza cache local entre identidades. Consulte
+[`USER_PREFERENCES_V1.md`](USER_PREFERENCES_V1.md).
+
+Os valores são `language_preference=auto|pt-PT|en`, idioma efectivo `pt-PT|en`
+e `theme=system|light|dark`. `auto` resolve o `Accept-Language` da sessão actual
+e usa PT-PT quando nenhuma língua suportada é indicada. `system` segue a
+preferência de cor do dispositivo.
+
+### Notificações centrais
+
+Quando o Core fornece `core.events`, o `PluginContext` expõe também
+`context.notifications.publish(event_type, *, idempotency_key, payload)`.
+O plugin só pode publicar um `notification_events` declarado no manifesto; o
+SDK vincula a permissão à declaração e não aceita destinatário, utilizador,
+conta, URL ou template arbitrário no payload. O Core obtém a conta da sessão e
+revalida a autorização. Em tarefa periódica, use
+`publish_from_worker(event_type, account_id=..., service_id=...,
+idempotency_key=..., payload=...)`; o worker valida a associação ativa do
+serviço e a composição aplicada.
+
+O retorno é o ID do evento aceite na outbox, não uma confirmação de envio ou
+entrega. O Core resolve destinatários, idioma, consentimento, template e
+transporte; o plugin não envia SMTP. `notification_events` declara assunto
+PT/EN, campos e tipos allowlisted, canais, serviço e permissão. Campos em
+`required_body_fields` têm de estar presentes; HTML fornecido pelo plugin
+nunca é interpretado. Consulte
+[`NOTIFICATION_DISPATCHER_V1.md`](NOTIFICATION_DISPATCHER_V1.md) para estados,
+preferências, retries e auditoria.
+
 O `PluginSource.port_keys` é a autorização do host para capacidades fora do manifesto. O host injeta `core.plugin_storage`, `core.account_context` e `core.account_directory` apenas às fontes que os declarem na respetiva allowlist. O PluginManager vincula automaticamente o provider de storage ao ID da fonte; o plugin recebe a sua store isolada, nunca o provider global.
 
 O Resource Registry fornece `context.resources.own_services(...)` e `resolve_service_id(service_key, ...)`, que lista/resolvê a associação ativa declarada do próprio provider, na conta autorizada. Para uma operação Superadmin, primeiro obtenha `ClientContext` através de `core.account_context`; nunca construa o contexto a partir de dados do browser. Exemplos completos, limitações e testes sintéticos: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
@@ -132,7 +172,7 @@ O contrato de configuração tipada está disponível no Core API 1.1 e mantém 
 
 O plugin recebe uma vista imutável, limitada ao próprio ID e ao schema ativo: `context.settings.get(key)` lê valores normais e `context.settings.get_secret(key)` lê campos `secret: true`. A página Core administra os valores; o plugin não recebe método de escrita. Os segredos não admitem defaults, não são renderizados de volta, e ficam cifrados por AES-GCM em `plugin-config.sqlite3`, com chave separada `plugin-config.key` na raiz privada da instância. O plugin valida regras próprias e testa ligações através das suas operações protegidas.
 
-O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. `email_templates` continua metadata e não existe renderer comum. O dispatcher de notificações é uma extensão aditiva documentada em [NOTIFICATION_DISPATCHER_V1.md](NOTIFICATION_DISPATCHER_V1.md), publicada como `atlas-notification-dispatcher-00eeb25`; as declarações `events` sem uma política `notification_events` continuam sem renderização de notificações. Email mantém-se desligado por omissão.
+O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. `email_templates` continua metadata e não é um mecanismo de renderização. O dispatcher de notificações é uma extensão aditiva documentada em [NOTIFICATION_DISPATCHER_V1.md](NOTIFICATION_DISPATCHER_V1.md), publicada como `atlas-notification-dispatcher-00eeb25`; apenas eventos com política `notification_events` usam o renderer Core genérico e seguro. Eventos apenas declarados em `events` não criam notificações. Email mantém-se desligado por omissão.
 
 ## Resource Registry v1 — extensão aditiva
 

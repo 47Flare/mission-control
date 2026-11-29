@@ -275,7 +275,8 @@ def configured_public_origin(environment=None) -> str | None:
         return None
 
 
-def register_password_recovery(app, *, store, csrf, mailer, public_origin):
+def register_password_recovery(app, *, store, csrf, mailer, public_origin,
+                               email_language_resolver=None):
     bp = Blueprint("standalone_password_recovery", __name__)
     app.extensions["47flare.password_recovery.store"] = store
     app.extensions["47flare.password_recovery.public_origin"] = public_origin
@@ -316,8 +317,13 @@ def register_password_recovery(app, *, store, csrf, mailer, public_origin):
             issued = store.begin(email, request.remote_addr)
             if issued is not None:
                 reset_url = public_origin + "/dashboard/reset-password#token=" + quote(issued.token, safe="")
+                language = (email_language_resolver(
+                    issued.principal_kind, issued.principal_id,
+                    request.headers.get("Accept-Language", ""))
+                    if email_language_resolver is not None else "pt")
                 submission = mailer.send_password_reset(recipient=issued.recipient,
-                                                        reset_url=reset_url)
+                                                        reset_url=reset_url,
+                                                        language=language)
                 if getattr(submission, "state", None) != "sent":
                     store.cancel(issued.token)
                     current_app.logger.warning("password recovery email submission unavailable")

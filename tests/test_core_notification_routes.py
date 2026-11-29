@@ -47,6 +47,10 @@ class Admin:
         return (account, plugin, service) in {("acct-a", "demo", "demo.inventory"),
                                               ("acct-b", "demo", "demo.inventory")}
     def account_is_active(self, account): return account in {"acct-a", "acct-b"}
+    def notification_recipients(self, account, permission):
+        if account not in {"acct-a", "acct-b"} or permission != "demo:view": return ()
+        return ({"id": "synthetic-recipient", "email": "synthetic@example.test",
+                 "status": "active", "role": "client"},)
 
 
 class RouteSecurityTests(unittest.TestCase):
@@ -58,7 +62,7 @@ class RouteSecurityTests(unittest.TestCase):
         policy = {"event": "demo.incident.opened", "permission": "demo:view",
                   "service_key": "demo.inventory", "severity": "warning",
                   "title": {"pt": "Incidente", "en": "Incident"},
-                  "body_fields": (), "channels": ("in_app",),
+                  "body_fields": (), "channels": ("in_app", "email"),
                   "suppression_field": "suppressed", "resource_field": "resource_id"}
         manifest = SimpleNamespace(notification_events=(policy,))
         source = SimpleNamespace(manifest=manifest)
@@ -69,6 +73,7 @@ class RouteSecurityTests(unittest.TestCase):
         dispatcher = NotificationDispatcher(self.events, self.store, self.admin,
             SimpleNamespace(send_notification=lambda **_: SimpleNamespace(state="accepted")),
             policies={"demo": (policy,)}, active_plugins={"demo"})
+        dispatcher.mailer.configured = True
         register_notification_routes(self.app, self.store, dispatcher, self.admin,
             ClientAccess(), IdentityService(), Authorization(), CSRF(), manager)
 
@@ -125,6 +130,33 @@ class RouteSecurityTests(unittest.TestCase):
                   "channel": "in_app", "enabled": False},
             headers={"X-CSRF-Token": "csrf-token"})
         self.assertEqual(preference.status_code, 200)
+
+    def test_template_catalog_preview_and_synthetic_only_test_send(self):
+        self.login("client-a")
+        self.assertEqual(self.client.get("/api/v1/core/admin/notifications/templates").status_code, 403)
+        self.login("admin")
+        catalog = self.client.get("/api/v1/core/admin/notifications/templates")
+        self.assertEqual(catalog.status_code, 200)
+        self.assertEqual(catalog.json["templates"][0]["variables"], [])
+        preview = self.client.post("/api/v1/core/admin/notifications/templates/preview",
+            json={"plugin_id": "demo", "event_type": "demo.incident.opened",
+                  "language": "pt", "variables": {"not_declared": "x"}},
+            headers={"X-CSRF-Token": "csrf-token"})
+        self.assertEqual(preview.status_code, 400)
+        self.store.set_email_enabled("admin", True)
+        sent = self.client.post("/api/v1/core/admin/notifications/test-send",
+            json={"account_id": "acct-a", "plugin_id": "demo",
+                  "event_type": "demo.incident.opened", "language": "pt",
+                  "variables": {}, "recipient_id": "synthetic-recipient"},
+            headers={"X-CSRF-Token": "csrf-token"})
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(sent.json["state"], "accepted")
+        unsafe = self.client.post("/api/v1/core/admin/notifications/test-send",
+            json={"account_id": "acct-a", "plugin_id": "demo",
+                  "event_type": "demo.incident.opened", "language": "pt",
+                  "variables": {}, "recipient_id": "client-a"},
+            headers={"X-CSRF-Token": "csrf-token"})
+        self.assertEqual(unsafe.status_code, 403)
 
 
 if __name__ == "__main__": unittest.main()

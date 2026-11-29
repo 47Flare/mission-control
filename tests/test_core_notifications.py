@@ -54,6 +54,9 @@ class AdminStub:
     def notification_service_active(self, account, plugin, service):
         return self.service_active and (account, plugin, service) == (
             "acct-a", "demo", "demo.inventory")
+    def account_email_language_for_user(self, _user_id, account_id=None):
+        scoped = getattr(self, "email_languages", {})
+        return scoped.get(account_id, getattr(self, "email_language", None))
 
 
 class FakeMailer:
@@ -109,6 +112,16 @@ class NotificationTests(unittest.TestCase):
             manifest(notification_events=[{**POLICY, "permission": "admin:users"}])
         with self.assertRaises(PluginManifestError):
             manifest(notification_events=[{**POLICY, "channels": ["push"]}])
+        typed = {**POLICY, "body_field_types": {"resource_id": "string", "status_code": "integer"}}
+        self.assertEqual(manifest(notification_events=[typed]).notification_events[0]["body_field_types"],
+                         typed["body_field_types"])
+        required = {**typed, "required_body_fields": ["resource_id"]}
+        self.assertEqual(manifest(notification_events=[required]).notification_events[0]["required_body_fields"],
+                         ("resource_id",))
+        with self.assertRaises(PluginManifestError):
+            manifest(notification_events=[{**required, "required_body_fields": ["email"]}])
+        with self.assertRaises(PluginManifestError):
+            manifest(notification_events=[{**typed, "body_field_types": {"status_code": "string"}}])
 
     def test_authorized_event_generates_account_scoped_in_app_notification(self):
         self.publish()
@@ -117,8 +130,50 @@ class NotificationTests(unittest.TestCase):
         rows = self.notifications.list_for_user("client-a", "acct-a")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["severity"], "warning")
-        self.assertEqual(rows[0]["summary"], "resource_id: synthetic-resource\nstatus_code: 503")
+        self.assertEqual(rows[0]["summary"], "Recurso: synthetic-resource\nC\u00f3digo de estado: 503")
         self.assertEqual(self.notifications.list_for_user("client-a", "acct-b"), ())
+
+    def test_typed_notification_fields_reject_wrong_runtime_types(self):
+        typed_policy = {**POLICY, "body_field_types": {
+            "resource_id": "string", "status_code": "integer"}}
+        self.dispatcher.policies[EVENT] = ("demo", typed_policy)
+        self.publish(payload={"resource_id": "synthetic-resource", "status_code": "503"})
+        self.dispatcher.run_once()
+        self.assertEqual(self.notifications.list_for_user("client-a", "acct-a")[0]["summary"],
+                         "Recurso: synthetic-resource")
+
+    def test_required_template_variables_are_validated_at_event_publication(self):
+        policy = {**POLICY, "required_body_fields": ["resource_id"]}
+        view = self.events.for_plugin("demo", (EVENT,), ("demo:view",), (policy,))
+        with self.assertRaisesRegex(ValueError, "event_notification_payload_invalid"):
+            view.publish(EVENT, idempotency_key="required-field-missing", permission="demo:view",
+                         payload={"status_code": 503})
+        event_id = view.publish(EVENT, idempotency_key="required-field-present", permission="demo:view",
+                                payload={"resource_id": "synthetic-resource", "status_code": 503})
+        self.assertTrue(event_id)
+
+    def test_account_email_locale_is_used_when_global_preference_is_absent(self):
+        self.admin.email_language = "en"
+        self.notifications.set_preference("client-a", "acct-a", "demo", EVENT, "email", True)
+        self.notifications.set_email_enabled("admin-1", True)
+        self.publish()
+        self.dispatcher.run_once(now=time.time() + 5)
+        self.assertEqual(self.mailer.calls[0]["title"], "Incident")
+        with self.events._db() as db:
+            self.assertEqual(db.execute("SELECT email_language FROM core_notifications").fetchone()[0], "en")
+
+    def test_auto_global_language_does_not_override_account_email_locale(self):
+        self.admin.email_language = "en"
+        self.notifications.set_preference("client-a", "acct-a", "demo", EVENT, "email", True)
+        self.notifications.set_email_enabled("admin-1", True)
+        with self.events._db() as db:
+            db.execute("CREATE TABLE core_user_preferences(subject_id TEXT PRIMARY KEY, language TEXT NOT NULL, theme TEXT NOT NULL, resolved_language TEXT NOT NULL, updated_at REAL NOT NULL)")
+            db.execute("INSERT INTO core_user_preferences VALUES('client-a','auto','system','pt-PT',?)", (time.time(),))
+        self.publish()
+        self.dispatcher.run_once(now=time.time() + 5)
+        self.assertEqual(self.mailer.calls[0]["title"], "Incident")
+        with self.events._db() as db:
+            self.assertEqual(db.execute("SELECT email_language FROM core_notifications").fetchone()[0], "en")
 
     def test_publisher_rejects_session_permission_and_sensitive_payload(self):
         self.authorization.allowed = False
@@ -223,6 +278,37 @@ class NotificationTests(unittest.TestCase):
         with self.events._db() as db:
             state = db.execute("SELECT state FROM core_notification_deliveries").fetchone()[0]
         self.assertEqual(state, "accepted")
+
+    def test_email_uses_recipient_global_locale_and_core_escaped_html_template(self):
+        self.notifications.set_preference("client-a", "acct-a", "demo", EVENT, "email", True)
+        self.notifications.set_email_enabled("admin-1", True)
+        with self.events._db() as db:
+            db.execute("CREATE TABLE core_user_preferences(subject_id TEXT PRIMARY KEY, language TEXT NOT NULL, theme TEXT NOT NULL, resolved_language TEXT NOT NULL, updated_at REAL NOT NULL)")
+            db.execute("INSERT INTO core_user_preferences VALUES('client-a','en','system','en',?)", (time.time(),))
+        self.publish(payload={"resource_id": "<img src=x>", "status_code": 503})
+        self.dispatcher.run_once(now=time.time() + 5)
+        self.assertEqual(self.mailer.calls[0]["title"], "Incident")
+        self.assertIn("&lt;img src=x&gt;", self.mailer.calls[0]["html_body"])
+        self.assertNotIn("<img src=x>", self.mailer.calls[0]["html_body"])
+        with self.events._db() as db:
+            row = db.execute("SELECT email_title,email_summary,email_language,template_version FROM core_notifications").fetchone()
+        self.assertEqual(row["email_title"], "Incident")
+        self.assertEqual(row["email_language"], "en")
+        self.assertEqual(row["template_version"], "core.notification.generic.v1")
+
+    def test_email_uses_event_account_language_when_global_preference_is_auto(self):
+        self.notifications.set_preference("client-a", "acct-a", "demo", EVENT, "email", True)
+        self.notifications.set_email_enabled("admin-1", True)
+        self.admin.email_languages = {"acct-a": "en", "acct-b": "pt"}
+        with self.events._db() as db:
+            db.execute("CREATE TABLE core_user_preferences(subject_id TEXT PRIMARY KEY, language TEXT NOT NULL, theme TEXT NOT NULL, resolved_language TEXT NOT NULL, updated_at REAL NOT NULL)")
+            db.execute("INSERT INTO core_user_preferences VALUES('client-a','auto','system','en',?)", (time.time(),))
+        self.publish()
+        self.dispatcher.run_once(now=time.time() + 5)
+        self.assertEqual(self.mailer.calls[0]["title"], "Incident")
+        with self.events._db() as db:
+            row = db.execute("SELECT email_language FROM core_notifications").fetchone()
+        self.assertEqual(row["email_language"], "en")
 
     def test_email_permission_revocation_and_mute_cancel_queued_delivery(self):
         self.notifications.set_preference("client-a", "acct-a", "demo", EVENT, "email", True)

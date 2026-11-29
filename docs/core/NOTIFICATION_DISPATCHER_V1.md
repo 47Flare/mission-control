@@ -6,7 +6,7 @@
 
 O plugin publica eventos através de `context.events`. O Core valida o evento, guarda-o na outbox privada e o worker supervisionado reconhece apenas declarações de notificação aprovadas pelo host. O Core resolve destinatários e revalida associação, estado da conta, serviço e capacidade antes de criar a notificação e novamente antes de cada entrega de email. Os plugins nunca consultam utilizadores, emails, sessões ou a SQLite do Core.
 
-Não se aceitam destinatários, utilizadores, contas ou URLs de callback escolhidos pelo payload. O plugin não envia SMTP. O modelo de notificação renderizado é texto simples: os campos são explicitamente enumerados no manifesto; não existe HTML arbitrário. O email usa o mailer privado do Core, remetente `support@47flare.com` e TLS com validação do certificado.
+Não se aceitam destinatários, utilizadores, contas ou URLs de callback escolhidos pelo payload. O plugin não envia SMTP. O template `core.notification.generic.v1` é propriedade do Core e produz texto simples e HTML escapado. Campos, tipos e variáveis obrigatórias são declarados no manifesto; HTML do plugin nunca é interpretado. O email usa o mailer privado do Core, remetente `support@47flare.com` e TLS com validação do certificado.
 
 ## Política declarativa
 
@@ -22,6 +22,8 @@ IDs em `events` continuam compatíveis com o contrato anterior. Uma notificaçã
     "severity": "warning",
     "title": {"pt": "Incidente confirmado", "en": "Incident confirmed"},
     "body_fields": ["resource_id", "status_code"],
+    "body_field_types": {"resource_id": "string", "status_code": "integer"},
+    "required_body_fields": ["resource_id"],
     "channels": ["in_app", "email"],
     "suppression_field": "notifications_suppressed",
     "resource_field": "resource_id"
@@ -29,9 +31,9 @@ IDs em `events` continuam compatíveis com o contrato anterior. Uma notificaçã
 }
 ```
 
-Cada campo é obrigatório. `event` tem de constar em `events`; `permission` em `permissions`; `service_key` em `services`. Os canais suportados nesta versão são `in_app` e `email`. Os níveis são `info`, `success`, `warning` e `critical`. Os títulos têm traduções PT/EN. `body_fields` aceita apenas nomes de campos escalares do payload e não executa templates. `suppression_field` permite ao plugin sinalizar uma supressão funcional; o Core aplica também silenciamentos administrativos. `resource_field` identifica o alvo para silenciamento. Um plugin não pode anunciar eventos de outro plugin.
+`event` tem de constar em `events`; `permission` em `permissions`; `service_key` em `services`. Os canais suportados nesta versão são `in_app` e `email`. Os níveis são `info`, `success`, `warning` e `critical`. Os títulos têm traduções PT/EN. `body_fields` aceita apenas nomes de campos escalares do payload e não executa templates. `body_field_types` declara o tipo dos campos; `required_body_fields` exige um subconjunto deles na publicação. O Core valida esses valores no evento e no preview. `suppression_field` permite ao plugin sinalizar uma supressão funcional; o Core aplica também silenciamentos administrativos. `resource_field` identifica o alvo para silenciamento. Um plugin não pode anunciar eventos de outro plugin.
 
-Em eventos de pedido, use `context.events.emit(event_type, payload, idempotency_key)` ou `context.events.publish(..., permission=...)`. A permissão gravada tem de corresponder à política declarada. O publisher deriva a conta da sessão ativa e revalida a autorização.
+Em eventos notificáveis de pedido, use `context.notifications.publish(event_type, idempotency_key=..., payload=...)`. A API restringe o evento e vincula a permissão ao manifesto; a conta vem da sessão e é revalidada. `context.events` mantém-se para eventos técnicos/genéricos e compatibilidade. Para tarefas periódicas, use `context.notifications.publish_from_worker(...)`; o Core valida conta, serviço ativo, permissão e composição aplicada. O retorno só confirma entrada idempotente na outbox.
 
 Em tarefa periódica, o SDK fornece o mesmo `emit`, mas só no processo worker do host. O payload inclui `account_id`; o Core resolve a associação através do `service_key` da política de notificação aprovada no manifesto e valida que existe exatamente uma associação ativa para essa conta e plugin. Um `service_id` concreto continua aceite para compatibilidade e é validado pelo host. A resolução falha fechada se não existir uma associação ativa única. O worker só executa a composição Desired/Applied confirmada. O plugin continua responsável por obter e validar a propriedade do recurso dentro do seu próprio armazenamento antes de emitir o evento.
 
@@ -86,4 +88,6 @@ Eventos históricos sem `account_id` não podem ser associados retroativamente c
 
 Os testes sintéticos usam contas, serviços, grants e SMTP falsos. Devem cobrir publicação de evento, manifesto inválido, sessão/CSRF, duas contas, revogação, serviço inativo, preferências, silenciamento, concorrência, deduplicação, restart, retries, falhas SMTP, configuração e o estado `uncertain`. Não provocar probes, não usar destinatários reais e não enviar convites durante testes.
 
-Limitações da v1: sem confirmação de entrega final SMTP, sem reconstrução automática de submissões `uncertain`, sem retenção/limpeza configurável da inbox, sem push e sem UI para reprocessar manualmente falhas/estados incertos. `email_templates` permanece metadata sem renderer comum; as políticas desta extensão usam títulos bilingues e campos escalares allowlisted num template Core de texto simples. Não existe HTML fornecido por plugins.
+Limitações da v1: sem confirmação de entrega final SMTP, sem reconstrução automática de submissões `uncertain`, sem retenção/limpeza configurável da inbox, sem push e sem UI para reprocessar manualmente falhas/estados incertos. `email_templates` permanece metadata declarativa; as políticas usam títulos bilingues, campos allowlisted e o renderer Core versionado `core.notification.generic.v1`, em texto simples e HTML escapado. Não existe HTML fornecido por plugins. Eventos de notificação estão limitados a 120 eventos por janela de 5 minutos, por plugin e conta; repetições idempotentes não consomem quota. O limite é atómico na outbox e as rejeições produzem auditoria sanitizada. A área administrativa oferece catálogo, preview PT/EN e test-send apenas para destinatário sintético `.example.test`; este domínio não é uma caixa de entrega real, portanto o test-send sintético valida o percurso e não entrega numa inbox.
+
+O mailer transacional do Core usa o mesmo transporte SMTP TLS privado para convites e recuperação de password. Esses templates de segurança são atualmente strings versionadas no código, com idioma de destinatário isolado (preferência global explícita, idioma da conta quando aplicável e fallback PT-PT/browser), mas ainda não integram o catálogo administrativo genérico de notificações. O Core aceita convites/reset apenas através das rotas host-owned, nunca como pedido livre do plugin.

@@ -93,13 +93,16 @@
       element.textContent = element.dataset[selected];
     });
     button.textContent = selected === "en" ? "PT" : "English";
-    localStorage.setItem("47flare_lang", selected);
     updatePackageFields();
   }
 
   choice.addEventListener("change", updatePackageFields);
-  button.addEventListener("click", () => applyLanguage(root.lang === "en" ? "pt" : "en"));
+  button.addEventListener("click", () => {
+    if (window.AtlasPreferences) window.AtlasPreferences.set({language:root.lang === "en" ? "pt-PT" : "en"}).catch(() => {});
+  });
   updatePackageFields();
-  const savedLanguage = localStorage.getItem("47flare_lang");
-  if (savedLanguage) applyLanguage(savedLanguage);
+  if (window.AtlasPreferences) {
+    applyLanguage(window.AtlasPreferences.current().language);
+    window.AtlasPreferences.subscribe((snapshot) => applyLanguage(snapshot.language));
+  }
 })();

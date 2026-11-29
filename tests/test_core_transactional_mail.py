@@ -63,6 +63,46 @@ class CoreTransactionalMailTests(unittest.TestCase):
         self.assertIn(PUBLIC_BASE_URL + "/dashboard/activate#TOKEN", body)
         self.assertTrue(smtp.closed)
 
+    def test_transactional_templates_are_single_locale(self):
+        for language, subject, phrase, other in (
+                ("pt-PT", "Convite da 47Flare", "Recebeste um convite", "You have received"),
+                ("en", "invitation", "You have received an invitation", "Recebeste um convite")):
+            smtp = FakeSMTP()
+            mailer = CoreTransactionalMailer(
+                "synthetic-only", smtp_factory=lambda *a, _smtp=smtp, **k: _smtp)
+            result = mailer.send_activation_invite(
+                recipient="synthetic@example.invalid", display_name="Synthetic",
+                token="TOKEN", expires_at="2030-01-02T00:00:00+00:00",
+                language=language)
+            self.assertEqual(result.state, "sent")
+            message = smtp.sent[0]
+            self.assertIn(subject, str(message["Subject"]))
+            self.assertIn(phrase, message.get_content())
+            self.assertNotIn(other, message.get_content())
+
+    def test_password_reset_template_uses_requested_locale(self):
+        url = "https://core.47flare.com/dashboard/reset-password#token=synthetic"
+        for language, phrase, other in (("pt-PT", "Foi pedido", "A link was requested"),
+                                        ("en", "A link was requested", "Foi pedido")):
+            smtp = FakeSMTP()
+            mailer = CoreTransactionalMailer("synthetic-only", smtp_factory=lambda *a, **k: smtp)
+            result = mailer.send_password_reset(recipient="synthetic@example.invalid",
+                                                reset_url=url, language=language)
+            self.assertEqual(result.state, "sent")
+            self.assertIn(phrase, smtp.sent[0].get_content())
+            self.assertNotIn(other, smtp.sent[0].get_content())
+
+    def test_invalid_transactional_mail_language_fails_closed(self):
+        smtp = FakeSMTP()
+        mailer = CoreTransactionalMailer("synthetic-only", smtp_factory=lambda *a, **k: smtp)
+        for language in ("fr", []):
+            result = mailer.send_password_reset(
+                recipient="synthetic@example.invalid",
+                reset_url="https://core.47flare.com/dashboard/reset-password#token=synthetic",
+                language=language)
+            self.assertEqual((result.state, result.error_code), ("failed", "message_invalid"))
+        self.assertIsNone(smtp.sent)
+
     def test_refusal_and_uncertain_result_are_not_retried(self):
         refused = FakeSMTP(refused={"synthetic@example.invalid": (550, "refused")})
         mailer = CoreTransactionalMailer("synthetic-only", smtp_factory=lambda *a, **k: refused)

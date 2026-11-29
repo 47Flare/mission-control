@@ -13,6 +13,37 @@
 (function () {
   const translations = {
     'Pesquisar ferramentas · Ctrl+K':'Search tools · Ctrl+K','Menu e Pesquisa':'Menu and Search',
+    'Gestor SQL':'SQL Manager','Administração SQL':'SQL Administration','Visão geral':'Overview',
+    'Servidor autorizado':'Authorized server','Selecionar servidor':'Select server','Servidor':'Server',
+    'Bases de dados':'Databases','Utilizadores SQL':'SQL users','Armazenamento medido':'Measured storage',
+    'Indisponível':'Unavailable','Informativo; sem limite imposto':'Informational; no limit enforced',
+    'Utilização medida e associação ao servidor SQL.':'Measured usage and SQL server assignment.',
+    'Criar base':'Create database','Ainda não existem bases de dados neste serviço.':'No databases exist in this service yet.',
+    'Utilizador SQL':'SQL user','Operações':'Operations','As passwords geradas são mostradas apenas nesta sessão.':'Generated passwords are shown only in this session.',
+    'Nome do utilizador':'Username','Password (opcional)':'Password (optional)','Gerar automaticamente':'Generate automatically',
+    'Criar utilizador':'Create user','Nova password':'New password','Eliminar':'Delete','Privilégios por base':'Privileges per database',
+    'Permissões permitidas: SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, SHOW VIEW e TRIGGER.':'Allowed privileges: SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, SHOW VIEW and TRIGGER.',
+    'Utilizador':'User','Base de dados':'Database','Privilégios':'Privileges','Consultar':'View','Aplicar seleção':'Apply selection',
+    'Revogar tudo':'Revoke all','Ainda não existem utilizadores SQL.':'No SQL users exist yet.',
+    'O acesso é validado pelo Atlas em cada pedido. O armazenamento é uma medição, não uma quota imposta.':'Atlas validates access on every request. Storage is measured; no quota is enforced.',
+    'Visão geral':'Overview','phpMyAdmin · Leitura':'phpMyAdmin · Read-only','phpMyAdmin · Escrita autorizada':'phpMyAdmin · Authorized write',
+    'Abrir phpMyAdmin':'Open phpMyAdmin','Administração':'Administration','Voltar ao SQL Manager':'Back to SQL Manager',
+    'Configuração fornecida pelo host':'Host-provided configuration','Configuração de ligações':'Connection configuration',
+    'Diagnóstico de ligação':'Connection diagnostics','Executa uma consulta de saúde usando a porta aprovada pelo host. Os segredos não são apresentados.':'Runs a health query using the host-approved port. Secrets are not shown.',
+    'Testar ligação TLS e SQL':'Test TLS and SQL connection','Endpoints, credenciais, fingerprint SSH e CA TLS são fornecidos pela configuração privada do host através de':'Endpoints, credentials, SSH fingerprint and TLS CA are provided by the host private configuration through',
+    'Abrir configuração do plugin':'Open plugin configuration','O Servers Manager publica referências account-scoped sem endpoint nem credenciais; não é consultado diretamente. O host pode resolver vários':'Servers Manager publishes account-scoped references without endpoints or credentials; it is not queried directly. The host can resolve multiple',
+    'Servidor configurado':'Configured server','Quota de bases por conta':'Database quota per account','Quota de utilizadores por conta':'SQL user quota per account',
+    'Não configurada':'Not configured','Servidor SQL':'SQL server','Escolha um cliente para consultar as bases associadas ao serviço SQL Manager.':'Choose a client to view databases associated with SQL Manager.',
+    'Selecionar cliente':'Select client','Cliente ativo':'Active client','Não foi possível concluir a seleção do cliente.':'Could not complete client selection.',
+    'Privilégios atualizados.':'Privileges updated.','Base de dados eliminada e removida do registo.':'Database deleted and removed from the registry.',
+    'Escreva exatamente':'Type exactly','para confirmar:':'to confirm:','Confirmar eliminação':'Confirm deletion','Cancelar':'Cancel',
+    'A verificar…':'Checking…','Ligação OK':'Connection OK','Falha de ligação:':'Connection failed:',
+    'A base de dados':'The database','será eliminada permanentemente.':'will be permanently deleted.',
+    'O utilizador SQL':'The SQL user','será eliminado permanentemente.':'will be permanently deleted.',
+    'Gerar nova password para':'Generate a new password for','Privilégios atuais:':'Current privileges:',
+    'Acessos revogados.':'Access revoked.',
+    'Utilizador criado.':'User created.','Utilizador criado. Password apresentada agora, guarde-a:':'User created. Password shown now; save it:',
+    'Nova password de':'New password for','; guarde-a agora:':'; save it now:',
     'Ligação SSH ao sharedhost:':'SSH connection to shared host:','Porta MariaDB:':'MariaDB port:','Ligação SSH ao servidor de email:':'SSH connection to mail server:','Estado operacional':'Operational status','Monitorização indisponível':'Monitoring unavailable','Sem dados recentes dos domínios.':'No recent domain data.','Falhas confirmadas nos domínios':'Confirmed domain failures','Domínios a verificar':'Domains needing attention','Domínios verificados sem falhas':'Monitored domains have no failures','Resultado da monitorização existente.':'Result of existing monitoring.','Estado do serviço desconhecido':'Service status unknown','Estado desconhecido':'Status unknown','Sem monitorização de backups integrada.':'No integrated backup monitoring.','Sem verificação de saúde DNS integrada.':'No integrated DNS health check.',
 
     'Ver perfil →':'View profile →','Dados inválidos':'Invalid details','Não foi possível guardar a configuração. Verifica o subdomínio, os aliases e o endereço de redirecionamento.':'The settings could not be saved. Check the subdomain, aliases and redirect address.','Voltar aos domínios':'Back to domains',
@@ -194,13 +225,34 @@
   }
   const attrNodes = Array.from(document.querySelectorAll('[aria-label]')).map(el => ({el, original:el.getAttribute('aria-label')}));
   const placeholderNodes = Array.from(document.querySelectorAll('[placeholder]')).map(el => ({el, original:el.getAttribute('placeholder')}));
-  let savedTheme, savedLang;
-  try { savedTheme=localStorage.getItem('47flare_theme'); savedLang=localStorage.getItem('47flare_lang'); } catch (_) {}
+  // Avoid presenting another signed-in identity's cached preferences before
+  // the Core response arrives. Anonymous first paint follows this browser.
+  let serverPreferences = null, csrfToken = null;
   const media=window.matchMedia('(prefers-color-scheme: dark)');
+  function effectiveLanguage() {
+    if (serverPreferences) return serverPreferences.language;
+    const languages = Array.isArray(navigator.languages) && navigator.languages.length
+      ? navigator.languages : [navigator.language || ''];
+    for (const locale of languages) {
+      const primary = String(locale).toLowerCase().replace('_','-').split('-',1)[0];
+      if (primary === 'en') return 'en';
+      if (primary === 'pt') return 'pt-PT';
+    }
+    return 'pt-PT';
+  }
+  function languagePreference() {
+    if (serverPreferences) return serverPreferences.language_preference;
+    return 'auto';
+  }
+  function selectedTheme() {
+    if (serverPreferences) return serverPreferences.theme;
+    return 'system';
+  }
   function theme() {
-    const value = savedTheme === 'dark' || savedTheme === 'light' ? savedTheme : (media.matches ? 'dark' : 'light');
+    const choice = selectedTheme();
+    const value = choice === 'dark' || choice === 'light' ? choice : (media.matches ? 'dark' : 'light');
     document.documentElement.dataset.theme=value;
-    document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.themeChoice === value)));
+    document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.themeChoice === choice)));
     document.querySelectorAll('[data-theme-toggle]').forEach(el => {
       const en=document.documentElement.lang==='en';
       el.setAttribute('aria-label',en?(value==='dark'?'Switch to light theme':'Switch to dark theme'):(value==='dark'?'Mudar para tema claro':'Mudar para tema escuro'));
@@ -208,8 +260,9 @@
     });
   }
   function language() {
-    const value = savedLang === 'en' || savedLang === 'pt' ? savedLang : (navigator.language.toLowerCase().startsWith('en') ? 'en' : 'pt');
-    document.documentElement.lang=value === 'pt' ? 'pt-PT' : 'en';
+    const locale = effectiveLanguage();
+    const value = locale === 'en' ? 'en' : 'pt';
+    document.documentElement.lang=locale;
     nodes.forEach(({node,original,prefix,suffix}) => { node.nodeValue=prefix+(value === 'en' ? translations[original] : original)+suffix; });
     document.querySelectorAll('[data-pt][data-en]').forEach(el => {
       el.textContent = value === 'en' ? el.dataset.en : el.dataset.pt;
@@ -226,7 +279,7 @@
     placeholderNodes.forEach(({el,original}) => {
       if (Object.prototype.hasOwnProperty.call(translations, original)) el.setAttribute('placeholder', value === 'en' ? translations[original] : original);
     });
-    document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === value)));
+    document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === languagePreference())));
     document.querySelectorAll('[data-label-pt][data-label-en]').forEach(el => {
       const label=value==='en'?el.dataset.labelEn:el.dataset.labelPt;
       el.setAttribute('data-label',label);
@@ -235,6 +288,66 @@
     });
     theme();
   }
+  const preferenceChannel = typeof BroadcastChannel === 'function'
+    ? new BroadcastChannel('47flare-core-preferences-v1') : null;
+  function applyServerPreferences(snapshot, broadcast) {
+    if (!snapshot || !['auto','pt-PT','en'].includes(snapshot.language_preference)
+        || !['pt-PT','en'].includes(snapshot.language)
+        || !['system','light','dark'].includes(snapshot.theme)
+        || (typeof snapshot.csrf_token !== 'string' && !csrfToken)) return false;
+    serverPreferences = {language_preference:snapshot.language_preference,
+      language:snapshot.language,theme:snapshot.theme};
+    if (typeof snapshot.csrf_token === 'string') csrfToken = snapshot.csrf_token;
+    const renderedLanguage = document.documentElement.dataset.corePreferencesRenderedLanguage;
+    if (renderedLanguage && renderedLanguage !== (snapshot.language === 'en' ? 'en' : 'pt')) {
+      window.location.reload();
+      return true;
+    }
+    language();
+    window.dispatchEvent(new CustomEvent('atlas:preferences-changed', {detail:window.AtlasPreferences.current()}));
+    if (broadcast && preferenceChannel) preferenceChannel.postMessage(serverPreferences);
+    return true;
+  }
+  if (preferenceChannel) preferenceChannel.addEventListener('message', event => applyServerPreferences(event.data, false));
+  window.AtlasPreferences = {
+    current: function() { return {language:effectiveLanguage(), language_preference:languagePreference(), theme:selectedTheme()}; },
+    translate: function(value) {
+      const source = String(value);
+      if (effectiveLanguage() !== 'en') return source;
+      if (Object.prototype.hasOwnProperty.call(translations, source)) return translations[source];
+      const keys = Object.keys(translations).sort((a,b) => b.length - a.length);
+      const prefix = keys.find(key => source.startsWith(key));
+      return prefix ? translations[prefix] + source.slice(prefix.length) : source;
+    },
+    subscribe: function(handler) {
+      if (typeof handler !== 'function') throw new TypeError('handler_required');
+      const listener = event => handler(event.detail);
+      window.addEventListener('atlas:preferences-changed', listener);
+      return function() { window.removeEventListener('atlas:preferences-changed', listener); };
+    },
+    set: async function(patch) {
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)
+          || Object.keys(patch).length < 1 || Object.keys(patch).some(key => !['language','theme'].includes(key)))
+        throw new TypeError('preferences_update_invalid');
+      if (Object.prototype.hasOwnProperty.call(patch,'language') && !['auto','pt-PT','en'].includes(patch.language))
+        throw new TypeError('language_invalid');
+      if (Object.prototype.hasOwnProperty.call(patch,'theme') && !['system','light','dark'].includes(patch.theme))
+        throw new TypeError('theme_invalid');
+      if (!csrfToken) {
+        const initial = await fetch('/api/v1/core/preferences', {credentials:'same-origin',cache:'no-store'});
+        if (!initial.ok || !applyServerPreferences(await initial.json())) throw new Error('preferences_unavailable');
+      }
+      const response = await fetch('/api/v1/core/preferences', {
+        method:'PUT', credentials:'same-origin', cache:'no-store',
+        headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken}, body:JSON.stringify(patch)
+      });
+      if (!response.ok || !applyServerPreferences(await response.json(), true)) throw new Error('preferences_update_failed');
+      return window.AtlasPreferences.current();
+    }
+  };
+  fetch('/api/v1/core/preferences', {credentials:'same-origin',cache:'no-store'})
+    .then(response => { if (response.ok) return response.json(); throw new Error(response.status === 404 ? 'preferences_api_unavailable' : 'preferences_read_failed'); })
+    .then(applyServerPreferences).catch(function() {});
   const menus = Array.from(document.querySelectorAll('.dock details'));
   document.addEventListener('click', function(event) {
     menus.forEach(menu => {
@@ -246,10 +359,10 @@
     const toggle=event.target.closest('[data-theme-toggle]');
     const l=event.target.closest('[data-lang-choice]');
     const languageToggle=event.target.closest('[data-language-toggle]');
-    if(t) { savedTheme=t.dataset.themeChoice === 'auto' ? null : t.dataset.themeChoice; try { if(savedTheme) localStorage.setItem('47flare_theme',savedTheme); else localStorage.removeItem('47flare_theme'); } catch (_) {} theme(); }
-    if(toggle) { const current=document.documentElement.dataset.theme; savedTheme=current==='dark'?'light':'dark'; try { localStorage.setItem('47flare_theme',savedTheme); } catch (_) {} theme(); }
-    if(l) { savedLang=l.dataset.langChoice; try { localStorage.setItem('47flare_lang',savedLang); } catch (_) {} language(); }
-    if(languageToggle) { savedLang=document.documentElement.lang==='en'?'pt':'en'; try { localStorage.setItem('47flare_lang',savedLang); } catch (_) {} language(); }
+    if(t) window.AtlasPreferences.set({theme:t.dataset.themeChoice}).catch(() => {});
+    if(toggle) window.AtlasPreferences.set({theme:document.documentElement.dataset.theme==='dark'?'light':'dark'}).catch(() => {});
+    if(l) window.AtlasPreferences.set({language:l.dataset.langChoice}).catch(() => {});
+    if(languageToggle) window.AtlasPreferences.set({language:document.documentElement.lang==='en'?'pt-PT':'en'}).catch(() => {});
     const openAccount=event.target.closest('[data-open-account]');
     if(openAccount) {
       const dock=openAccount.closest('.dock');
@@ -266,7 +379,7 @@
       if (menu.open) { menu.open = false; menu.querySelector('summary').focus(); }
     });
   });
-  media.addEventListener('change',function(){ if(!savedTheme) theme(); });
+  media.addEventListener('change',function(){ if(selectedTheme()==='system') theme(); });
   theme();
   language();
 })();

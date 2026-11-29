@@ -216,6 +216,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             else modular_default_legacy_modules(enabled))
         app = create_core_host_app(
             secret_key=secret_key, config=host_values, template_folder=template_folder)
+        _register_user_preferences_api(app, services, csrf_guard)
         prepare_core_plugin_lifecycle_admin(
             app, store=plugin_lifecycle_store,
             approved_artifacts=approved_plugin_artifacts,
@@ -287,6 +288,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         _defer_plugin_state_apply=True,
         _standalone_root=standalone_root,
     )
+    _register_user_preferences_api(app, services, csrf_guard)
     if standalone:
         app.extensions["47flare.standalone.plugin_catalog"] = tuple(
             source.manifest.name for source in sources)
@@ -321,6 +323,38 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         from .app import discard_pending_core_plugin_state
         discard_pending_core_plugin_state(app)
     return app
+
+
+def _register_user_preferences_api(app, services, csrf_guard):
+    provider = getattr(services, "user_preferences", None)
+    if provider is None:
+        return
+    from .user_preferences_routes import register_user_preferences_routes
+    register_user_preferences_routes(
+        app, provider=provider, identity_service=services.identity, csrf=csrf_guard)
+    from flask import g
+
+    @app.before_request
+    def _resolve_core_user_preferences_for_request():
+        try:
+            snapshot = provider.current()
+            g.core_preferences_language = "en" if snapshot.language == "en" else "pt"
+            g.core_preferences_theme = snapshot.theme
+        except Exception:
+            # Anonymous routes and older host compositions retain browser locale.
+            g.core_preferences_language = None
+
+    @app.context_processor
+    def _core_user_preferences_template_context():
+        try:
+            snapshot = provider.current()
+            return {"core_user_preferences": {
+                "language": snapshot.language,
+                "language_preference": snapshot.language_preference,
+                "theme": snapshot.theme,
+            }}
+        except Exception:
+            return {"core_user_preferences": None}
 
 
 def _install_dashboard_shell(app, *, dashboard_read_model=None,

@@ -125,7 +125,9 @@ def test_global_settings_menu_is_role_contextual_and_preserves_search():
 
     assert 'placeholder="Menu e Pesquisa"' in admin
     assert "data-search" in admin
-    assert 'data-lang-choice="pt"' in admin and 'data-lang-choice="en"' in admin
+    assert 'data-lang-choice="auto"' in admin and 'data-lang-choice="pt-PT"' in admin
+    assert 'data-lang-choice="en"' in admin
+    assert 'data-theme-choice="system"' in admin
     assert 'data-theme-choice="dark"' in admin and 'data-theme-choice="light"' in admin
     assert 'href="/dashboard/admin/core/permissions"' in admin
     assert 'href="/dashboard/admin/core/permissions"' not in client
@@ -163,12 +165,13 @@ def test_account_membership_controls_keep_routes_csrf_and_responsive_sizing():
     assert "@media(max-width:600px)" in source
 
 
-def test_preferences_script_persists_language_and_supports_new_search_label():
+def test_preferences_script_uses_core_api_and_supports_new_search_label():
     source = (ROOT / "static/preferences.js").read_text(encoding="utf-8")
     assert "'Menu e Pesquisa':'Menu and Search'" in source
     assert "'Ações de segurança':'Security actions'" in source
-    assert "localStorage.setItem('47flare_lang',savedLang)" in source
-    assert "localStorage.setItem('47flare_theme',savedTheme)" in source
+    assert "window.AtlasPreferences" in source
+    assert "fetch('/api/v1/core/preferences'" in source
+    assert "'X-CSRF-Token':csrfToken" in source
     assert 'el.dataset.themeChoice === value' in source
     assert "if(el.hasAttribute('title')) el.setAttribute('title',label)" in source
     assert "if(el.hasAttribute('aria-label')) el.setAttribute('aria-label',label)" in source
