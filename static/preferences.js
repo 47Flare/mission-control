@@ -180,7 +180,7 @@
     'dias':'days','está associado a':'is associated with',
     'Não há relações registadas nesta conta.':'No relationships are recorded for this account.'
   };
-  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account','Configurações':'Settings','Ações de segurança':'Security actions'};
+  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account','Configurações':'Settings','Ações de segurança':'Security actions','Preferências':'Preferences','Tema':'Theme','Idioma':'Language'};
   const nodes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
@@ -227,7 +227,12 @@
       if (Object.prototype.hasOwnProperty.call(translations, original)) el.setAttribute('placeholder', value === 'en' ? translations[original] : original);
     });
     document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === value)));
-    document.querySelectorAll('[data-label-pt][data-label-en]').forEach(el => el.setAttribute('data-label',value==='en'?el.dataset.labelEn:el.dataset.labelPt));
+    document.querySelectorAll('[data-label-pt][data-label-en]').forEach(el => {
+      const label=value==='en'?el.dataset.labelEn:el.dataset.labelPt;
+      el.setAttribute('data-label',label);
+      if(el.hasAttribute('aria-label')) el.setAttribute('aria-label',label);
+      if(el.hasAttribute('title')) el.setAttribute('title',label);
+    });
     theme();
   }
   const menus = Array.from(document.querySelectorAll('.dock details'));
