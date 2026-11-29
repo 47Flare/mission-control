@@ -6,6 +6,7 @@ from jinja2 import Environment, FileSystemLoader
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = (
     "templates/dashboard_modular.html",
+    "templates/_nav.html",
     "templates/core_administration.html",
     "templates/core_customers.html",
     "templates/core_packages.html",
@@ -104,3 +105,51 @@ def test_dashboard_admin_shortcuts_render_for_superadmin_only(role, expected):
     assert ("Começar uma tarefa de administração" in rendered) is expected
     assert "class=\"dock\"" in rendered
     assert "id=\"command-input\"" in rendered
+
+
+def test_global_settings_menu_is_role_contextual_and_preserves_search():
+    environment = Environment(loader=FileSystemLoader(ROOT / "templates"))
+    template = environment.get_template("_nav.html")
+    synthetic_tool = {"name": ("Tickets", "Tickets"),
+                      "description": ("Pedidos", "Requests"),
+                      "category": ("Suporte", "Support"),
+                      "path": "/dashboard/tickets"}
+    admin = template.render(core_identity_role="superadmin",
+                            session={"admin_sub": "synthetic-admin"},
+                            core_path_available=lambda _path: True,
+                            dashboard_shell_tools=[synthetic_tool], dashboard_logout_enabled=False)
+    client = template.render(core_identity_role="client",
+                             session={"user_id": "synthetic-client"},
+                             core_path_available=lambda _path: True,
+                             dashboard_shell_tools=[synthetic_tool], dashboard_logout_enabled=False)
+
+    assert 'placeholder="Menu e Pesquisa"' in admin
+    assert "data-search" in admin
+    assert 'data-lang-choice="pt"' in admin and 'data-lang-choice="en"' in admin
+    assert 'data-theme-choice="dark"' in admin and 'data-theme-choice="light"' in admin
+    assert 'href="/dashboard/admin/core/permissions"' in admin
+    assert 'href="/dashboard/admin/core/permissions"' not in client
+    assert 'href="/dashboard/notifications"' in client
+    assert 'data-open-account' in admin and 'class="mark"' in admin
+
+
+def test_account_membership_controls_keep_routes_csrf_and_responsive_sizing():
+    source = (ROOT / "templates/core_account_infrastructure.html").read_text(encoding="utf-8-sig")
+    assert 'class="form-grid member-control-form"' in source
+    assert 'name="action" value="membership_role_update"' in source
+    assert 'name="action" value="permission_grant"' in source
+    assert 'name="csrf" value="{{ csrf }}"' in source
+    assert 'data-confirm-pt="Isto termina todas as sessões deste utilizador. Continuar?"' in source
+    assert 'class="security-action-form destructive-action"' in source
+    assert 'aria-label="Ações de segurança"' in source
+    assert "grid-template-columns:minmax(0,1fr) auto" in source
+    assert "@media(max-width:600px)" in source
+
+
+def test_preferences_script_persists_language_and_supports_new_search_label():
+    source = (ROOT / "static/preferences.js").read_text(encoding="utf-8")
+    assert "'Menu e Pesquisa':'Menu and Search'" in source
+    assert "'Ações de segurança':'Security actions'" in source
+    assert "localStorage.setItem('47flare_lang',savedLang)" in source
+    assert "localStorage.setItem('47flare_theme',savedTheme)" in source
+    assert 'el.dataset.themeChoice === value' in source

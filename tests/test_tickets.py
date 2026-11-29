@@ -107,7 +107,7 @@ class SupportCenterTests(unittest.TestCase):
         page = self.a.get('/dashboard/client/',headers=f.H)
         self.assertEqual(page.status_code,200)
         self.assertIn(b'href="/dashboard/tickets"',page.data)
-        self.assertIn(b'data-theme-toggle',page.data)
+        self.assertIn(b'data-theme-choice="dark"',page.data)
         self.assertIn(b'data-open-account',page.data)
         self.assertIn(b'data-lang-choice="en"',page.data)
         self.assertIn(b'name="viewport"',page.data)
