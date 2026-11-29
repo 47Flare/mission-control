@@ -32,6 +32,8 @@ _ADMIN_MESSAGES = {
     "auth_recovery_method_required": ("Não é possível remover Google: esta identidade precisa de manter outro método de acesso ou recuperação.", "Google cannot be removed: this identity must keep another sign-in or recovery method."),
     "google_identity_not_linked": ("Esta identidade não tem uma associação Google ativa.", "This identity has no active Google link."),
     "last_account_manager": ("A conta tem de manter pelo menos um administrador ativo.", "The account must retain at least one active administrator."),
+    "membership_status_invalid": ("O estado da associação não é válido.", "The membership status is invalid."),
+    "client_session_not_available": ("Esta sessão já não está disponível.", "This session is no longer available."),
     "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
     "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
     "permission_reason_required": ("Indica o motivo da exceção de permissão.", "Provide a reason for the permission exception."),
@@ -479,7 +481,6 @@ def register_administration_routes(app, store, client_access):
                     issued = recovery.begin(contact["email"], request.remote_addr,
                                             actor=identity.subject_id)
                     if issued is not None:
-                        from urllib.parse import quote
                         reset_url = public_origin + "/dashboard/reset-password#token=" + quote(issued.token, safe="")
                         submission = mailer.send_password_reset(recipient=issued.recipient,
                                                                 reset_url=reset_url,
@@ -518,6 +519,27 @@ def register_administration_routes(app, store, client_access):
                     row["id"] == user_id for row in contacts):
                 return no_store(redirect(f"{account_path}?{suffix}", code=303))
             return no_store(redirect("/dashboard/admin/core/accounts?error=record_not_available", code=303))
+        if action in {"client_session_revoke", "membership_status_update"}:
+            account_id, user_id = request.form.get("account_id", ""), request.form.get("user_id", "")
+            account_path = f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure"
+            if not any(row["id"] == user_id for row in store.account_access_contacts(account_id)):
+                abort(404)
+            try:
+                if action == "client_session_revoke":
+                    store.revoke_client_session(identity.subject_id, account_id, user_id,
+                                                request.form.get("session_hash", ""))
+                    result = "session_revoked"
+                else:
+                    store.set_membership_status(identity.subject_id, account_id, user_id,
+                                                 request.form.get("status", ""))
+                    result = "membership_updated"
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "record_not_available"
+                return no_store(redirect(f"{account_path}?error={code}#client-access", code=303))
+            except Exception:
+                current_app.logger.error("Core customer access operation failed")
+                return "Core customer access operation failed.", 503
+            return no_store(redirect(f"{account_path}?success={result}#client-access", code=303))
         try:
             store.mutate(identity.subject_id, action, request.form)
         except ValueError as exc:
