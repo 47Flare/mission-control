@@ -258,6 +258,15 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(self.admin.get(
             "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
 
+    def test_customer_google_link_form_has_bounded_responsive_layout(self):
+        source = (Path(__file__).resolve().parents[1]
+                  / "templates/core_account_infrastructure.html").read_text(encoding="utf-8-sig")
+        self.assertIn('class="access-action access-google-link"', source)
+        self.assertIn(".access-google-link{display:grid;grid-template-columns:minmax(0,1fr) auto", source)
+        self.assertIn(".access-google-link input{width:100%;min-width:0;box-sizing:border-box}", source)
+        self.assertIn(".access-google-link{grid-template-columns:minmax(0,1fr);width:100%;flex-basis:100%}", source)
+        self.assertIn(".access-google-link button{width:100%}", source)
+
     def test_customer_storage_quota_is_csrf_protected_audited_and_uses_bytes(self):
         account_id = self.store.mutate(self.actor, "account_create",
                                        {"name": "Synthetic Storage Account"})
