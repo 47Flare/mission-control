@@ -327,8 +327,22 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             with client.session_transaction() as sess:
                 csrf = sess['_core_csrf_token']
             flow = app.extensions['47flare.identity.google_oidc']
+            password_error = client.post('/dashboard/activate', data={
+                'csrf': csrf, 'token': token, 'password': 'short',
+                'password_confirm': 'short'})
+            self.assertEqual(password_error.status_code, 400)
+            self.assertIn(b'action="/dashboard/activate/google"', password_error.data)
             state = 's' * 43
             identity = VerifiedOAuthIdentity('https://accounts.google.com', 'synthetic-subject', 'n' * 43, True, ('synthetic-client-id.apps.googleusercontent.com',), 'client@example.test')
+            activation_page = client.get('/dashboard/activate?token=' + token)
+            self.assertEqual(activation_page.status_code, 200)
+            self.assertIn(b'action="/dashboard/activate/google"', activation_page.data)
+            self.assertIn(b"Continua com a conta Google", activation_page.data)
+            self.assertIn(b"Prefiro definir uma password", activation_page.data)
+            google_form = activation_page.data.split(b'<form class="google-form"', 1)[1].split(b'</form>', 1)[0]
+            self.assertNotIn(b'type="password"', google_form)
+            self.assertNotIn(b'required', google_form)
+            self.assertIn(b'<details class="password-option">', activation_page.data)
             with patch.object(flow, 'start', return_value='https://accounts.google.com/auth?' + urlencode({'state':state})), patch.object(flow, 'verify_callback', return_value=identity):
                 start = client.post('/dashboard/activate/google', data={'csrf':csrf,'token':token})
                 self.assertEqual(start.status_code, 302)
@@ -336,6 +350,90 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 303)
             self.assertEqual(store.resolve_google_subject('synthetic-subject')['user_id'], user)
             self.assertEqual(client.get('/dashboard/client/').status_code, 200)
+
+    def test_existing_google_identity_can_choose_an_additional_authorized_account(self):
+        from core.administration import AdministrationStore
+        from core.oauth import VerifiedOAuthIdentity
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-multi-account-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            LocalAuthStore(root / "standalone.sqlite3").bootstrap_admin(
+                "owner@example.test", "Synthetic-Google-Passphrase-2031!")
+            (root / "google-oauth.json").write_text(json.dumps({
+                "client_id": "synthetic-client-id.apps.googleusercontent.com",
+                "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+            }), encoding="utf-8")
+            app = create_standalone_app(root)
+            store = AdministrationStore(root / "standalone.sqlite3")
+            account_a = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic chooser A"})
+            account_b = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic chooser B"})
+            user = store.mutate("owner@example.test", "user_create", {
+                "display_name": "Synthetic multi-account user",
+                "email": "multi@example.test"})
+            store.mutate("owner@example.test", "membership_add", {
+                "user_id": user, "account_id": account_a, "role": "member"})
+            token = store.issue_activation(user, "owner@example.test")
+            self.assertTrue(store.activate_client(
+                token, "Synthetic-Activation-Passphrase-2031!"))
+            flow = app.extensions["47flare.identity.google_oidc"]
+            verified = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "multi-account-google-subject",
+                "x" * 43, True,
+                ("synthetic-client-id.apps.googleusercontent.com",),
+                "multi@example.test")
+            browser = app.test_client()
+            with patch.object(flow, "verify_callback", return_value=verified):
+                login = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "x" * 43, "code": "synthetic-multi-account"}))
+            self.assertEqual(login.status_code, 303)
+            self.assertEqual(login.headers["Location"], "/dashboard/client/")
+            self.assertEqual(browser.get("/dashboard/client/").status_code, 200)
+
+            # Add a second authorized membership after this Google identity is
+            # already active. It must not create another user or credential flow.
+            store.mutate("owner@example.test", "membership_add", {
+                "user_id": user, "account_id": account_b, "role": "member"})
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            self.assertEqual(browser.post("/dashboard/logout", data={
+                "csrf": csrf}).status_code, 303)
+            with patch.object(flow, "verify_callback", return_value=verified):
+                second_login = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "y" * 43, "code": "synthetic-second-account"}))
+            self.assertEqual(second_login.status_code, 303)
+            self.assertEqual(second_login.headers["Location"], "/dashboard/select-account")
+
+            chooser = browser.get("/dashboard/select-account")
+            self.assertEqual(chooser.status_code, 200)
+            self.assertIn("As minhas contas".encode(), chooser.data)
+            self.assertIn("Escolhe a conta que pretendes gerir.".encode(), chooser.data)
+            self.assertIn("Aceder".encode(), chooser.data)
+            self.assertNotIn("Conta associada diretamente".encode(), chooser.data)
+            self.assertNotIn("Abrir conta".encode(), chooser.data)
+            self.assertIn(b"multi@example.test", chooser.data)
+            self.assertIn(b"/dashboard/logout", chooser.data)
+            self.assertIn(b'<nav class="global-nav" aria-label="Navega\xc3\xa7\xc3\xa3o global">', chooser.data)
+            self.assertNotIn(b'class="dock"', chooser.data)
+            self.assertNotIn(b"Pesquisar ferramentas", chooser.data)
+            self.assertEqual(chooser.data.count(b'class="account-card"'), 2)
+
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            selected = browser.post("/dashboard/select-account", data={
+                "csrf": csrf, "context_client_id": account_b,
+                "access_client_id": account_b})
+            self.assertEqual(selected.status_code, 303)
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_client_account_id"], account_b)
+            self.assertEqual(browser.post("/dashboard/logout", data={
+                "csrf": csrf}).status_code, 303)
+            self.assertEqual(store.resolve_google_subject(
+                "multi-account-google-subject")["user_id"], user)
 
     def test_new_google_flow_clears_stale_authlib_transactions(self):
         app = Flask("standalone-google-state-cleanup")

@@ -107,10 +107,15 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
     render_login = login_renderer or (
         lambda role, target, language: render_template(
             "modular_login.html", role=role, target=target, language=language))
-    render_selection = account_selection_renderer or (
-        lambda contexts, selected, token: render_template(
-            "client_select_account.html", contexts=contexts,
-            selected=selected, csrf=token))
+    if account_selection_renderer is None:
+        def render_selection(contexts, selected, token):
+            label_reader = getattr(account_selection, "identity_label", None)
+            user_label = label_reader() if callable(label_reader) else None
+            return render_template(
+                "client_select_account.html", contexts=contexts,
+                selected=selected, csrf=token, user_label=user_label)
+    else:
+        render_selection = account_selection_renderer
 
     @bp.get("/dashboard/login")
     def admin_login_page():
