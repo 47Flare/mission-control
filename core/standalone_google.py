@@ -214,6 +214,11 @@ def register_standalone_google(app, *, root, database_path, store, services,
 
     @bp.get("/auth/google/callback")
     def google_callback():
+        external_oauth_return = session.pop("external_oauth_return", None)
+        if (not isinstance(external_oauth_return, str)
+                or not external_oauth_return.startswith("/oauth/authorize?")
+                or external_oauth_return.startswith("//")):
+            external_oauth_return = None
         session_binding_present = isinstance(
             session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
         link_context_present = bool(
@@ -311,6 +316,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
                         session_binding=session.get("standalone_gateway_binding"),
                         subject_id=identity.subject_id, role=identity.role,
                         session_version=session.get("standalone_session_version"))
+                if external_oauth_return:
+                    session["external_oauth_return"] = external_oauth_return
+                    return redirect(external_oauth_return, code=303)
             elif not client_access.establish_google_identity(identity.subject_id):
                 return "Conta Google não autorizada.", 403
             auth_store.emit("auth.google_login", {"actor_hash": identity.subject_id,
@@ -321,6 +329,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
             if not contexts:
                 services.sessions.invalidate()
                 abort(403)
+            if external_oauth_return:
+                session["external_oauth_return"] = external_oauth_return
+                return redirect(external_oauth_return, code=303)
             if len(contexts) == 1:
                 client_access.select(contexts[0]["account_id"])
                 return redirect("/dashboard/client/", code=303)

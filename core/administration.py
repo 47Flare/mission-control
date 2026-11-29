@@ -2007,6 +2007,58 @@ class AdministrationStore:
                 AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1) ORDER BY a.name""",(user_id,test_enabled,test_enabled))]
         finally: db.close()
 
+    def validate_client_session_hash(self, user_id, session_version, session_hash,
+                                     *, max_age_seconds=None):
+        """Revalidate a bearer grant's hashed browser-session binding.
+
+        External OAuth consumers persist only the digest already used by the
+        client-session ledger; this method never requires or returns its raw ID.
+        """
+        if (not isinstance(session_hash, str)
+                or re.fullmatch(r"[0-9a-f]{64}", session_hash) is None
+                or type(session_version) is not int or session_version < 1):
+            return False
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT cs.created_at,cs.last_seen_at
+                FROM core_client_sessions cs
+                JOIN core_client_credentials c ON c.user_id=cs.user_id
+                JOIN core_users u ON u.id=c.user_id
+                WHERE cs.session_hash=? AND cs.user_id=? AND cs.session_version=?
+                  AND c.session_version=? AND cs.revoked_at IS NULL
+                  AND u.role='client' AND u.status='active'""",
+                (session_hash, user_id, session_version, session_version)).fetchone()
+            if row is None:
+                return False
+            try:
+                created = datetime.fromisoformat(row["created_at"])
+                last_seen = datetime.fromisoformat(row["last_seen_at"])
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if last_seen.tzinfo is None:
+                    last_seen = last_seen.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                return False
+            now_dt = datetime.now(timezone.utc)
+            if (max_age_seconds is not None and
+                    (type(max_age_seconds) not in {int, float} or max_age_seconds <= 0
+                     or (now_dt - created).total_seconds() > max_age_seconds)):
+                now = _now()
+                db.execute("UPDATE core_client_sessions SET revoked_at=? "
+                           "WHERE session_hash=? AND revoked_at IS NULL",
+                           (now, session_hash))
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                           "VALUES(?,?, 'auth.client_session_expired','session',?)",
+                           (now, user_id, user_id))
+                return False
+            if (now_dt - last_seen).total_seconds() >= 60:
+                db.execute("UPDATE core_client_sessions SET last_seen_at=? "
+                           "WHERE session_hash=? AND revoked_at IS NULL",
+                           (_now(), session_hash))
+            return True
+        finally:
+            db.close()
+
     def select_client_account(self,user_id,account_id):
         db=self._connect()
         try:
