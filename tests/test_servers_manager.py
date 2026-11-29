@@ -1620,6 +1620,27 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(stored["management_port"], 22)
             self.assertEqual(stored["ip_address"], "2001:db8::10")
 
+    def test_dashboard_language_preference_controls_server_rendered_plugin_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _ = self._app(tmp)
+            client = app.test_client()
+            client.set_cookie("servers_manager_lang", "en")
+            response = client.get("/servers-manager/new", headers={"Accept-Language": "pt-PT,pt;q=0.9"})
+            body = response.get_data(as_text=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Connectivity", body)
+            self.assertIn("Save port", body)
+            self.assertNotIn("<legend>Conectividade</legend>", body)
+            self.assertIn("47flare_lang", body)
+            self.assertIn("[data-lang-choice]", body)
+
+            # A valid menu bridge override must work even while a previous
+            # preference cookie still carries the other language.
+            portuguese = client.get("/servers-manager/new?_sm_lang=pt",
+                                    headers={"Accept-Language": "en"})
+            self.assertEqual(portuguese.status_code, 200)
+            self.assertIn("<legend>Conectividade</legend>", portuguese.get_data(as_text=True))
+
     def test_server_form_rejects_url_hostnames_and_unimplemented_protocols(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = InventoryStore(Path(tmp) / "inventory.sqlite3")

@@ -148,7 +148,7 @@ def _shell_template(source):
     return (
         "{% extends 'client_base.html' %}"
         "{% block title %}{{ title }}{% endblock %}"
-        "{% block content %}<style>" + css + "</style>" + body + "{% endblock %}"
+        "{% block content %}<style>" + css + "</style>" + body + _LANGUAGE_PREFERENCE_BRIDGE + "{% endblock %}"
     )
 
 
@@ -156,6 +156,55 @@ def _render_shell(source, **values):
     """Render plugin content inside the official host shell and its navigation."""
     values.setdefault("csrf", current_app.extensions["47flare.csrf"].token())
     return render_template_string(_shell_template(source), **values)
+
+
+_LANGUAGE_PREFERENCE_BRIDGE = r"""<script>
+(function(){
+  const rendered = "{{ lang|default('pt') }}";
+  const valid = value => value === 'pt' || value === 'en';
+  const preferred = () => {
+    try {
+      const saved = localStorage.getItem('47flare_lang');
+      if (valid(saved)) return saved;
+    } catch (_) {}
+    return (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'pt';
+  };
+  const persist = value => {
+    try { localStorage.setItem('47flare_lang', value); } catch (_) {}
+    document.cookie = 'servers_manager_lang=' + value + '; Path=/; Max-Age=31536000; SameSite=Lax' +
+      (location.protocol === 'https:' ? '; Secure' : '');
+  };
+  const apply = value => {
+    if (!valid(value)) return;
+    persist(value);
+    const url = new URL(location.href);
+    if (rendered !== value) {
+      url.searchParams.set('_sm_lang', value);
+      location.replace(url.href);
+      return;
+    }
+    if (url.searchParams.get('_sm_lang') === value) {
+      url.searchParams.delete('_sm_lang');
+      history.replaceState(null, '', url.href);
+    }
+  };
+  const initialUrl = new URL(location.href);
+  const requested = initialUrl.searchParams.get('_sm_lang');
+  if (valid(requested) && requested === rendered) {
+    initialUrl.searchParams.delete('_sm_lang');
+    history.replaceState(null, '', initialUrl.href);
+  }
+  const currentPreference = preferred();
+  if (currentPreference !== rendered) apply(currentPreference);
+  document.addEventListener('click', function(event){
+    const choice = event.target instanceof Element ? event.target.closest('[data-lang-choice]') : null;
+    if (choice && valid(choice.dataset.langChoice)) apply(choice.dataset.langChoice);
+  }, true);
+  window.addEventListener('storage', function(event){
+    if (event.key === '47flare_lang' && valid(event.newValue)) apply(event.newValue);
+  });
+})();
+</script>"""
 
 
 _PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8">
@@ -323,6 +372,12 @@ class ServersManagerPlugin:
                     error_class, error_code)
 
         def localized():
+            requested = request.args.get("_sm_lang", "").lower()
+            saved = request.cookies.get("servers_manager_lang", "").lower()
+            if requested in {"pt", "en"}:
+                return requested
+            if saved in {"pt", "en"}:
+                return saved
             return "en" if request.accept_languages.best_match(["pt", "en"]) == "en" else "pt"
 
         def page(mode, **values):
