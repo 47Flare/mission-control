@@ -400,6 +400,10 @@ def _register_standalone_auth_blueprint(app, blueprint):
         ("/dashboard/logout", "POST"),
         ("/dashboard/account/password", "GET"),
         ("/dashboard/account/password", "POST"),
+        # Account-user administration is session-authenticated but separately
+        # enforces the selected account manager role on every request.
+        ("/dashboard/client/account/users", "GET"),
+        ("/dashboard/client/account/users", "POST"),
     }
     before = {(rule.rule, method) for rule in app.url_map.iter_rules()
               for method in rule.methods if method not in {"HEAD", "OPTIONS"}}

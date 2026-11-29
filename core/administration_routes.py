@@ -1,5 +1,6 @@
 """Superadmin-only Dashboard for Core accounts, users and inventory."""
 from flask import abort, current_app, redirect, render_template, request
+from urllib.parse import quote
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
 
@@ -28,6 +29,8 @@ _ADMIN_MESSAGES = {
     "role_invalid": ("O papel selecionado não é válido.", "The selected role is invalid."),
     "capability_invalid": ("A permissão selecionada não é válida.", "The selected capability is invalid."),
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
+    "auth_recovery_method_required": ("Não é possível remover Google: esta identidade precisa de manter outro método de acesso ou recuperação.", "Google cannot be removed: this identity must keep another sign-in or recovery method."),
+    "google_identity_not_linked": ("Esta identidade não tem uma associação Google ativa.", "This identity has no active Google link."),
     "last_account_manager": ("A conta tem de manter pelo menos um administrador ativo.", "The account must retain at least one active administrator."),
     "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
     "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
@@ -288,6 +291,25 @@ def register_administration_routes(app, store, client_access):
         if csrf is None or csrf.validate_current_request() is not True:
             abort(400)
         action = request.form.get("action", "")
+        if action == "user_google_unlink":
+            account_id, user_id = request.form.get("account_id", ""), request.form.get("user_id", "")
+            account_path = f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure"
+            auth_store = current_app.extensions.get("47flare.local_auth_store")
+            if auth_store is None or not auth_store.verify_reauthentication(
+                    identity.subject_id, request.form.get("current_password", "")):
+                return no_store(redirect(f"{account_path}?error=reauth_failed#client-access", code=303))
+            contacts = store.account_access_contacts(account_id) if account_id else ()
+            if not any(row["id"] == user_id for row in contacts):
+                abort(404)
+            try:
+                store.unlink_google_identity(identity.subject_id, account_id, user_id)
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "record_not_available"
+                return no_store(redirect(f"{account_path}?error={code}#client-access", code=303))
+            except Exception:
+                current_app.logger.error("Core Google association revocation failed")
+                return "Core Google association revocation failed.", 503
+            return no_store(redirect(f"{account_path}?success=google_unlinked#client-access", code=303))
         if action in {"superadmin_email_change", "superadmin_promote", "superadmin_invite",
                       "superadmin_revoke", "superadmin_invite_revoke"}:
             auth_store = current_app.extensions.get("47flare.local_auth_store")
@@ -357,9 +379,22 @@ def register_administration_routes(app, store, client_access):
         if len(action) > 40:
             abort(400)
         if action == "user_activation_revoke":
+            account_id, user_id = request.form.get("account_id", ""), request.form.get("user_id", "")
+            account_path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+            if request.form.get("return_to") == account_path and any(
+                    row["id"] == user_id and row["user_status"] == "pending"
+                    for row in store.account_access_contacts(account_id)):
+                try:
+                    store.revoke_activation_invite(user_id, identity.subject_id)
+                except ValueError as exc:
+                    code = str(exc) if str(exc) in _ADMIN_MESSAGES else "activation_unavailable"
+                    return no_store(redirect(f"{account_path}?error={code}#client-access", code=303))
+                except Exception:
+                    current_app.logger.error("Core invitation revocation failed")
+                    return "Core invitation revocation failed.", 503
+                return no_store(redirect(f"{account_path}?success=activation_revoked#client-access", code=303))
             try:
-                store.revoke_activation_invite(request.form.get("user_id", ""),
-                                               identity.subject_id)
+                store.revoke_activation_invite(user_id, identity.subject_id)
             except ValueError as exc:
                 code = str(exc) if str(exc) in _ADMIN_MESSAGES else "activation_unavailable"
                 return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
