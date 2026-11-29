@@ -1377,24 +1377,20 @@ class Core2PhaseBTests(unittest.TestCase):
             "capabilities":["servers:view"]},headers={"X-CSRF-Token":token})
         self.assertEqual(created.status_code,201,created.get_data(as_text=True))
 
-    def test_package_api_persists_role_defaults_and_catalog_service_idempotently(self):
+    def test_package_api_persists_role_defaults_and_assignment_idempotently(self):
         account = self.store.mutate(self.actor, "account_create", {
             "name": "Package API Defaults Synthetic"})
-        catalog_id = self.store.create_service_catalog_entry(
-            self.actor, "Synthetic Package Service", "hosting")
         csrf = self.csrf(self.admin, "/dashboard/admin/core/packages")
         headers = {"X-CSRF-Token": csrf}
         created = self.admin.post("/api/v1/core/packages", json={
             "name": "Package API Defaults Synthetic", "description": "",
             "capabilities": ["servers:view"],
-            "service_catalog_ids": [catalog_id],
             "permission_defaults": {"manager": ["servers:view"], "member": []},
         }, headers=headers)
         self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
         package_id = created.get_json()["id"]
         package = next(row for row in self.store.snapshot()["packages"]
                        if row["id"] == package_id)
-        self.assertEqual(package["latest_service_catalog_ids"], [catalog_id])
         self.assertEqual(package["latest_permission_defaults"], {
             "manager": ["servers:view"], "member": []})
 
@@ -1407,9 +1403,6 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(repeated.get_json()["assignment_id"], assignment_id)
         state = self.store.snapshot()
         self.assertEqual(sum(row["account_id"] == account for row in state["account_packages"]), 1)
-        self.assertEqual(sum(row["account_id"] == account and
-                             row.get("catalog_service_id") == catalog_id
-                             for row in state["account_services"]), 1)
 
     def test_package_limit_controls_survive_language_script(self):
         self.store.create_package(

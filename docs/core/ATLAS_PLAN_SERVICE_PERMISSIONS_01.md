@@ -43,7 +43,9 @@ conta permanece idempotente pela chave de operação.
 A capacidade do package define o teto. As predefinições são avaliadas com o
 papel da membership ativa de cada utilizador e todas as packages ativas da
 conta. O Core verifica sempre a autorização efetiva; para capacidades de
-plugins também exige uma associação ativa ao serviço desse plugin. A simples
+plugins também exige um serviço de catálogo ativo associado à conta, em estado
+`active` ou `unprovisioned`. O segundo estado significa que o serviço está
+contratado e autorizado, mas ainda não tem provisionamento confirmado. A simples
 associação do serviço não concede permissões e a permissão não cria recursos.
 
 Na ficha de permissões, o Superadmin pode manter a herança, negar uma
