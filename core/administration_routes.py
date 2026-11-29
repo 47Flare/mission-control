@@ -33,6 +33,8 @@ _ADMIN_MESSAGES = {
     "google_identity_not_linked": ("Esta identidade não tem uma associação Google ativa.", "This identity has no active Google link."),
     "last_account_manager": ("A conta tem de manter pelo menos um administrador ativo.", "The account must retain at least one active administrator."),
     "membership_status_invalid": ("O estado da associação não é válido.", "The membership status is invalid."),
+    "identity_activation_not_ready": ("A identidade só pode ser ativada quando já tem uma autenticação verificada e uma associação ativa nesta conta.", "The identity can only be activated with an already verified sign-in method and an active membership in this account."),
+    "local_password_unavailable": ("Esta identidade não tem uma password local ativa para exigir alteração.", "This identity has no active local password that can be required to change."),
     "client_session_not_available": ("Esta sessão já não está disponível.", "This session is no longer available."),
     "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
     "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
@@ -556,11 +558,13 @@ def register_administration_routes(app, store, client_access):
                 request.form.get("id", "") if action == "account_update" else "")
             target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
                       if account_id and action in {"account_update", "membership_add_by_email",
+                                                   "user_activate", "user_password_change_require",
                                                    "membership_role_update", "membership_remove",
                                                    "permission_grant", "permission_revoke"} else
                       "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                       else "/dashboard/admin/core?error=" + code)
             if account_id and action in {"account_update", "membership_add_by_email",
+                                         "user_activate", "user_password_change_require",
                                          "membership_role_update", "membership_remove",
                                          "permission_grant", "permission_revoke"}:
                 return no_store(redirect(target + "?error=" + code, code=303))
@@ -571,6 +575,8 @@ def register_administration_routes(app, store, client_access):
         success = {"user_create": "user_created",
                    "user_recover_pending": "user_recovered_pending",
                    "membership_add_by_email": "membership_added",
+                   "user_activate": "identity_activated",
+                   "user_password_change_require": "password_change_required",
                    "membership_role_update": "membership_role_updated",
                    "permission_grant": "permission_granted",
                    "permission_revoke": "permission_revoked",
@@ -582,7 +588,8 @@ def register_administration_routes(app, store, client_access):
                   if action == "membership_add_by_email" and account_id
                   else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                   else f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
-                  if account_id and action in {"account_update", "membership_role_update",
+                  if account_id and action in {"account_update", "user_activate",
+                                               "user_password_change_require", "membership_role_update",
                                                "membership_remove", "permission_grant",
                                                "permission_revoke"}
                   else "/dashboard/admin/core")

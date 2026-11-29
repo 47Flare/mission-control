@@ -64,6 +64,109 @@ class Core2PhaseBTests(unittest.TestCase):
         })
         self.assertEqual(result.status_code, 303)
 
+    def _active_synthetic_client(self, account, email, name):
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": name, "email": email})
+        self.store.mutate(self.actor, "membership_add_by_email", {
+            "account_id": account, "email": email, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(
+            token, "Synthetic-Identity-Access-Test-Passphrase-2032!"))
+        return user
+
+    def test_admin_manual_activation_requires_verified_existing_identity_and_scope(self):
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access Activation Synthetic"})
+        user = self._active_synthetic_client(account, "identity.access@example.test",
+                                             "Identity Access Contact")
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("UPDATE core_users SET status='pending' WHERE id=?", (user,))
+            before = db.execute("SELECT session_version FROM core_client_credentials WHERE user_id=?",
+                                (user,)).fetchone()[0]
+            db.commit()
+        finally:
+            db.close()
+        account_path = f"/dashboard/admin/core/accounts/{account}/infrastructure"
+        access_page = self.admin.get(account_path)
+        self.assertEqual(access_page.status_code, 200)
+        self.assertIn(b"user_activate", access_page.data)
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, account_path), "action": "user_activate",
+            "user_id": user, "account_id": account})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("identity_activated", response.headers["Location"])
+        db = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(db.execute("SELECT status FROM core_users WHERE id=?",
+                                        (user,)).fetchone()[0], "active")
+            self.assertEqual(db.execute("SELECT session_version FROM core_client_credentials WHERE user_id=?",
+                                        (user,)).fetchone()[0], before + 1)
+        finally:
+            db.close()
+        events = {row["event"] for row in self.store.authentication_history(user, account)}
+        self.assertIn("user.activated_by_admin", events)
+
+        unverified = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Unverified Synthetic Contact", "email": "unverified@example.test"})
+        self.store.mutate(self.actor, "membership_add_by_email", {
+            "account_id": account, "email": "unverified@example.test", "role": "member"})
+        with self.assertRaisesRegex(ValueError, "identity_activation_not_ready"):
+            self.store.mutate(self.actor, "user_activate", {
+                "user_id": unverified, "account_id": account})
+
+    def test_admin_password_change_requirement_revokes_sessions_and_is_audited(self):
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access Password Synthetic"})
+        user = self._active_synthetic_client(account, "password.change@example.test",
+                                             "Password Change Contact")
+        db = sqlite3.connect(self.db)
+        try:
+            before = db.execute("SELECT session_version FROM core_client_credentials WHERE user_id=?",
+                                (user,)).fetchone()[0]
+            db.commit()
+        finally:
+            db.close()
+        self.store.mutate(self.actor, "user_password_change_require", {
+            "user_id": user, "account_id": account})
+        db = sqlite3.connect(self.db)
+        try:
+            version, required = db.execute("SELECT session_version,must_change_password "
+                "FROM core_client_credentials WHERE user_id=?", (user,)).fetchone()
+            self.assertEqual(version, before + 1)
+            self.assertEqual(required, 1)
+        finally:
+            db.close()
+        self.assertTrue(self.store.client_password_change_required(user))
+        self.assertIn("auth.password_change_required", {
+            row["event"] for row in self.store.authentication_history(user, account)})
+
+    def test_account_access_history_and_permission_effectiveness_are_scoped(self):
+        account_a = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access History A"})
+        account_b = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access History B"})
+        user = self._active_synthetic_client(account_a, "history.scoped@example.test",
+                                             "History Scoped Contact")
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account_b, "user_id": user, "role": "member"})
+        self.store.mutate(self.actor, "permission_grant", {
+            "account_id": account_a, "user_id": user,
+            "capability": "servers:view", "resource_id": "server-a"})
+        self.store.mutate(self.actor, "permission_grant", {
+            "account_id": account_b, "user_id": user,
+            "capability": "servers:view", "resource_id": "server-b"})
+        self.store.mutate(self.actor, "permission_revoke", {
+            "account_id": account_a, "user_id": user,
+            "capability": "servers:view", "resource_id": "server-a"})
+        events_a = self.store.authentication_history(user, account_a)
+        self.assertIn("permission.revoked", {row["event"] for row in events_a})
+        self.assertEqual(sum(row["event"] == "permission.granted" for row in events_a), 1)
+        details = self.store.permission_details_for_user(
+            account_b, user, ["servers:view"])[0]
+        self.assertEqual(details["scope_results"], [
+            {"resource_id": "server-b", "effective": True}])
+
     def make_operation(self, *, email="new.customer@example.test", package_id="",
                        service_ids=(), features=("core.client_services",),
                        capabilities=("servers:view",), new_service=None):

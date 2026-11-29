@@ -599,7 +599,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         memberships = [row for row in snapshot["memberships"]
                        if row["account_id"] == account_id]
         account_access_contacts = store.account_access_contacts(account_id)
-        auth_history = {row["id"]: store.authentication_history(row["id"])
+        auth_history = {row["id"]: store.authentication_history(row["id"], account_id)
                         for row in account_access_contacts}
         sessions_by_user = {}
         permission_details_by_user = {}

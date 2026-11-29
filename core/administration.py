@@ -784,6 +784,9 @@ class AdministrationStore:
                 u.status AS user_status,m.role AS membership_role,
                 COALESCE(ma.status,'active') AS membership_status,
                 u.last_login_at,u.last_login_method,
+                EXISTS(SELECT 1 FROM core_authentication_methods verified_am
+                       WHERE verified_am.user_id=u.id
+                         AND verified_am.provider IN ('local_password','google')) AS email_verified,
                 (SELECT COUNT(*) FROM core_client_sessions cs
                    JOIN core_client_credentials cc ON cc.user_id=cs.user_id
                   WHERE cs.user_id=u.id AND cs.session_version=cc.session_version
@@ -900,6 +903,12 @@ class AdministrationStore:
             result.append({
                 "capability": capability,
                 "explicit_scopes": explicit_scopes,
+                "scope_results": [
+                    {"resource_id": scope,
+                     "effective": self.has_permission(user_id, account_id, capability,
+                                                      None if scope == "*" else scope)}
+                    for scope in explicit_scopes
+                ],
                 "package_available": bool(package_available),
                 "override": override,
                 "effective": self.has_permission(user_id, account_id, capability),
@@ -1180,16 +1189,44 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def authentication_history(self, user_id):
-        """Sanitized history of Google association changes for one identity."""
+    def authentication_history(self, user_id, account_id=None):
+        """Return allowlisted identity and selected-account access events only."""
         user_id = _text(user_id, 64)
+        account_id = _text(account_id, 64) if account_id else None
+        identity_events = (
+            "auth.google_linked", "auth.google_unlinked",
+            "auth.google_verified_email_linked", "auth.client_sessions_revoked",
+            "auth.password_change_required", "user.activation_email_started",
+            "user.activation_email_sent", "user.activation_email_failed",
+            "user.activation_email_uncertain", "user.activation_email_revoked",
+            "user.activation_issued", "user.activated", "user.activated_by_admin",
+            "user.disabled", "user.recovered_pending",
+        )
         db = self._connect()
         try:
-            return [dict(row) for row in db.execute("""SELECT occurred_at,event
-                FROM core_admin_audit WHERE entity_type='user' AND entity_id=?
-                AND event IN ('auth.google_linked','auth.google_unlinked',
-                              'auth.google_verified_email_linked')
-                ORDER BY id DESC LIMIT 20""", (user_id,))]
+            if account_id is None:
+                placeholders = ",".join("?" for _ in identity_events)
+                query = f"""SELECT occurred_at,event FROM core_admin_audit
+                    WHERE entity_type='user' AND entity_id=? AND event IN ({placeholders})
+                    ORDER BY id DESC LIMIT 50"""
+                params = (user_id, *identity_events)
+            else:
+                account_events = ("membership.created", "membership.revoked",
+                    "membership.suspended", "membership.reactivated",
+                    "membership.role_updated", "permission.granted", "permission.revoked",
+                    "auth.password_change_required")
+                identity_marks = ",".join("?" for _ in identity_events)
+                account_marks = ",".join("?" for _ in account_events)
+                member_ref = user_id + ":" + account_id
+                query = f"""SELECT occurred_at,event FROM core_admin_audit
+                    WHERE (entity_type='user' AND entity_id=? AND event IN ({identity_marks}))
+                       OR (entity_type='membership' AND entity_id=? AND event IN ({account_marks}))
+                       OR (entity_type='permission' AND entity_id LIKE ? AND event IN
+                           ('permission.granted','permission.revoked'))
+                    ORDER BY id DESC LIMIT 50"""
+                params = (user_id, *identity_events, member_ref, *account_events,
+                          member_ref + ":%")
+            return [dict(row) for row in db.execute(query, params)]
         finally:
             db.close()
 
@@ -3024,6 +3061,56 @@ class AdministrationStore:
                 if cur.rowcount != 1:
                     raise ValueError("user_recovery_not_allowed")
                 entity, event = "user", "user.recovered_pending"
+            elif action == "user_activate":
+                entity_id = _text(values.get("user_id"), 64)
+                account_id = _text(values.get("account_id"), 64)
+                user = db.execute("""SELECT u.role,u.status,u.local_admin_id,
+                    EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_credentials,
+                    EXISTS(SELECT 1 FROM core_authentication_methods am
+                      WHERE am.user_id=u.id AND am.provider='google') AS verified_google,
+                    EXISTS(SELECT 1 FROM core_activation_tokens t
+                      WHERE t.user_id=u.id AND t.consumed_at IS NOT NULL) AS consumed_verified_invite,
+                    EXISTS(SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
+                      LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                      WHERE m.user_id=u.id AND m.account_id=? AND a.status='active'
+                        AND COALESCE(ma.status,'active')='active') AS active_membership
+                    FROM core_users u WHERE u.id=?""", (account_id, entity_id)).fetchone()
+                if (user is None or user["role"] != "client" or user["status"] != "pending"
+                        or user["local_admin_id"] is not None or not user["has_credentials"]
+                        or not user["active_membership"]
+                        or not (user["verified_google"] or user["consumed_verified_invite"])):
+                    raise ValueError("identity_activation_not_ready")
+                require_test_scope(entity_id, account_id)
+                cur = db.execute("UPDATE core_users SET status='active',updated_at=? "
+                                 "WHERE id=? AND role='client' AND status='pending'",
+                                 (now, entity_id))
+                if cur.rowcount != 1:
+                    raise ValueError("conflict_or_reference_invalid")
+                db.execute("UPDATE core_client_credentials SET session_version=session_version+1,updated_at=? "
+                           "WHERE user_id=?", (now, entity_id))
+                entity, event = "user", "user.activated_by_admin"
+            elif action == "user_password_change_require":
+                entity_id = _text(values.get("user_id"), 64)
+                account_id = _text(values.get("account_id"), 64)
+                target = db.execute("""SELECT 1 FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                    LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                    WHERE m.user_id=? AND m.account_id=? AND u.role='client' AND u.status='active'
+                      AND a.status='active' AND COALESCE(ma.status,'active')='active'
+                      AND EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id)
+                      AND EXISTS(SELECT 1 FROM core_authentication_methods am
+                        WHERE am.user_id=u.id AND am.provider='local_password')""",
+                    (entity_id, account_id)).fetchone()
+                if target is None:
+                    raise ValueError("local_password_unavailable")
+                require_test_scope(entity_id, account_id)
+                changed = db.execute("""UPDATE core_client_credentials SET must_change_password=1,
+                    session_version=session_version+1,updated_at=? WHERE user_id=?""",
+                    (now, entity_id)).rowcount
+                if changed != 1:
+                    raise ValueError("local_password_unavailable")
+                entity_id += ":" + account_id
+                entity, event = "membership", "auth.password_change_required"
             elif action == "membership_add_by_email":
                 account_id = _text(values.get("account_id"), 64)
                 require_active("core_accounts", account_id)
