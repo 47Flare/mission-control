@@ -85,7 +85,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 8:
+            if row is None or row[0] != 9:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -110,9 +110,9 @@ class AdministrationStore:
             version = row[0]
         finally:
             db.close()
-        if version == 8:
+        if version == 9:
             return False
-        if version != 7:
+        if version not in {7, 8}:
             raise RuntimeError("core_admin_schema_migration_unsupported")
         self.initialize_schema()
         self.require_schema()
@@ -489,7 +489,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 8:
+            if version and version[0] > 9:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -665,9 +665,9 @@ class AdministrationStore:
             if "last_login_method" not in user_columns:
                 db.execute("ALTER TABLE core_users ADD COLUMN last_login_method TEXT")
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(8)")
-            elif version[0] < 8:
-                db.execute("UPDATE core_admin_schema SET version=8")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(9)")
+            elif version[0] < 9:
+                db.execute("UPDATE core_admin_schema SET version=9")
             db.commit()
             try:
                 self.path.chmod(0o600)

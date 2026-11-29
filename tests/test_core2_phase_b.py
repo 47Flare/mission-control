@@ -385,9 +385,33 @@ class Core2PhaseBTests(unittest.TestCase):
             columns = {row[1] for row in db.execute("PRAGMA table_info(core_users)")}
         finally:
             db.close()
-        self.assertEqual(version, 8)
-        self.assertTrue({"core_client_sessions", "core_membership_access"}.issubset(tables))
+        self.assertEqual(version, 9)
+        self.assertTrue({"core_client_sessions", "core_membership_access",
+                         "core_account_classifications"}.issubset(tables))
         self.assertTrue({"last_login_at", "last_login_method"}.issubset(columns))
+
+    def test_standalone_startup_migrates_existing_v8_classification_table(self):
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("DROP TABLE core_account_classifications")
+            db.execute("UPDATE core_admin_schema SET version=8")
+            db.commit()
+        finally:
+            db.close()
+        upgraded_app = create_standalone_app(self.root)
+        upgraded_store = upgraded_app.extensions["47flare.administration.store"]
+        upgraded_store.require_schema()
+        snapshot = upgraded_store.snapshot()
+        self.assertIn("accounts", snapshot)
+        db = sqlite3.connect(self.db)
+        try:
+            version = db.execute("SELECT version FROM core_admin_schema").fetchone()[0]
+            tables = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            db.close()
+        self.assertEqual(version, 9)
+        self.assertIn("core_account_classifications", tables)
 
     def test_storage_resource_types_render_under_the_centralized_category(self):
         self.assertEqual(_storage_resource_presentation("maily.mailbox"),
