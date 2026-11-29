@@ -234,6 +234,13 @@ class FakeCustomerStoragePort:
         return {"status": "recorded", "state": state}
 
 
+class SqlManagerPreferenceStaticTests(unittest.TestCase):
+    def test_sql_manager_uses_core_preference_translator_for_dynamic_messages(self):
+        source = (ROOT / "flare_sql_manager/static/sql_manager.js").read_text(encoding="utf-8")
+        self.assertIn("window.AtlasPreferences.translate", source)
+        self.assertNotIn("localStorage", source)
+
+
 class SqlManagerCoreIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = Path(tempfile.mkdtemp(prefix="sql-manager-registry-", dir=ROOT))

@@ -34,6 +34,22 @@ class SqlManagerPlugin:
                        template_folder="templates", static_folder="static",
                        static_url_path="/sql-manager/static")
 
+        @bp.app_context_processor
+        def sql_manager_core_preferences():
+            provider = getattr(context, "preferences", None)
+            if provider is None:
+                return {"sql_core_preferences": None, "sql_global_language": "pt"}
+            try:
+                snapshot = provider.current()
+                locale = "en" if getattr(snapshot, "language", None) == "en" else "pt"
+                return {"sql_core_preferences": {
+                    "language": snapshot.language,
+                    "language_preference": snapshot.language_preference,
+                    "theme": snapshot.theme,
+                }, "sql_global_language": locale}
+            except Exception:
+                return {"sql_core_preferences": None, "sql_global_language": "pt"}
+
         def cleanup_expired_signon_leases():
             port = getattr(context.services, "plugin_ports", {}).get("sql-manager.signon")
             cleanup = getattr(port, "cleanup_expired", None)

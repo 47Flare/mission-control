@@ -5,6 +5,8 @@
   const serverId = root.dataset.serverId || "";
   const accountId = root.dataset.accountId || "";
   const notice = document.getElementById("notice");
+  const translate = value => window.AtlasPreferences && typeof window.AtlasPreferences.translate === "function"
+    ? window.AtlasPreferences.translate(value) : value;
   const deleteDialog = document.getElementById("delete-confirmation");
   const deleteMessage = document.getElementById("delete-confirm-message");
   const deleteLabel = document.getElementById("delete-confirm-label");
@@ -12,7 +14,7 @@
   const deleteAccept = document.getElementById("delete-confirm-accept");
   const show = (text, error = false) => {
     if (!notice) return;
-    notice.textContent = text;
+    notice.textContent = translate(text);
     notice.className = `notice visible${error ? " error" : ""}`;
   };
   async function call(url, method, payload) {
@@ -41,8 +43,8 @@
       return Promise.resolve(false);
     }
     return new Promise(resolve => {
-      deleteMessage.textContent = message;
-      deleteLabel.textContent = `Escreva exatamente ${label} para confirmar:`;
+      deleteMessage.textContent = translate(message);
+      deleteLabel.textContent = translate(`Escreva exatamente ${label} para confirmar:`);
       deleteInput.value = "";
       deleteAccept.disabled = true;
       deleteDialog.returnValue = "";
