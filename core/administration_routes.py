@@ -41,6 +41,8 @@ _ADMIN_MESSAGES = {
     "service_unavailable": ("Este serviço não está ativo para a conta. Nenhuma alteração foi guardada.", "This service is not active for this account. No changes were saved."),
     "permission_denied_by_account": ("A conta tem uma restrição que impede esta permissão. Nenhuma alteração foi guardada.", "An account restriction prevents this permission. No changes were saved."),
     "permission_state_changed": ("As permissões mudaram desde que abriste esta página. Atualiza e revê novamente antes de guardar.", "Permissions changed since you opened this page. Reload and review them before saving."),
+    "package_assignment_state_changed": ("O plano mudou noutra sessão. Atualiza a página e tenta novamente.", "The package changed in another session. Refresh and try again."),
+    "permission_default_exceeds_package": ("A predefinição do papel excede o plano.", "The role default exceeds the package."),
     "permission_set_invalid": ("Não foi possível validar o conjunto de permissões. Atualiza a página e tenta novamente.", "The permission set could not be validated. Reload and try again."),
     "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
     "permission_reason_required": ("Indica o motivo da exceção de permissão.", "Provide a reason for the permission exception."),
@@ -57,6 +59,7 @@ _ADMIN_SUCCESSES = {
     "permission_granted": ("Permissão concedida e registada. O acesso efetivo continua sujeito às verificações do Core.", "Permission granted and recorded. Effective access remains subject to Core checks."),
     "permission_revoked": ("Permissão revogada e registada.", "Permission revoked and recorded."),
     "permissions_saved": ("Alterações guardadas e registadas na auditoria.", "Changes saved and recorded in the audit log."),
+    "permission_adjustment_saved": ("Ajuste individual guardado. O plano mantém-se inalterado.", "Individual adjustment saved. The package is unchanged."),
     "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
@@ -123,6 +126,9 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
             "membership.role_updated": ("Papel na conta atualizado", "Account role updated"),
             "permission.granted": ("Permissão concedida", "Permission granted"),
             "permission.revoked": ("Permissão revogada", "Permission revoked"),
+            "permission.adjustment_denied": ("Acesso individual reduzido", "Individual access reduced"),
+            "permission.adjustment_allowed": ("Acesso individual concedido", "Individual access allowed"),
+            "permission.adjustment_reset": ("Acesso reposto às predefinições do papel", "Access reset to role defaults"),
         }
         try:
             rows = store.authentication_history(user_id, account_id)
@@ -237,6 +243,8 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
                                       if row.get("plugin_id")
                                       and row.get("catalog_service_id") in catalog_by_id
                                       and catalog_by_id[row.get("catalog_service_id")].get("plugin_id") == row.get("plugin_id")}
+        permission_details = store.permission_details_for_user(account_id, user_id, all_capabilities)
+        permission_details_by_capability = {row["capability"]: row for row in permission_details}
         for capability in all_capabilities:
             view = capability_view(capability)
             scopes = sorted(set(grants.get(capability, [])))
@@ -244,10 +252,13 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
             entitled = package_entitled(account_id, capability)
             effective = store.has_permission(user_id, account_id, capability)
             denied = (capability, "deny") in overrides
+            permission_detail = permission_details_by_capability.get(capability, {})
             plugin = capability.partition(":")[0]
             plugin = {"email": "maily"}.get(plugin, plugin)
             view.update({"explicit": assigned, "entitled": entitled,
                          "effective": effective, "denied": denied,
+                         "inherited": permission_detail.get("inherited", False),
+                         "user_adjustment": permission_detail.get("user_adjustment", "inherit"),
                          "grant_scopes": scopes,
                          "can_grant": can_grant,
                          "service_active": plugin in service_plugins or capability == "servers:view",
@@ -315,6 +326,10 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
             denied = any(row["denied"] for row in rows)
             if denied:
                 user_permission_state = "denied"
+            elif any(row.get("user_adjustment") == "deny" for row in rows):
+                user_permission_state = "user_denied"
+            elif any(row.get("inherited") and row.get("effective") for row in rows):
+                user_permission_state = "inherited"
             elif effective:
                 user_permission_state = "effective"
             elif scoped_only:
@@ -328,8 +343,8 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
                 "manage_available": manage_available,
                 "extras": extras, "available_extras": available_extras,
                 "managed_rows": managed_rows,
-                "view_selected": bool(view_row and "*" in view_row["grant_scopes"]),
-                "manage_selected": bool(manage_row and "*" in manage_row["grant_scopes"]),
+                "view_selected": bool(view_row and view_row["effective"]),
+                "manage_selected": bool(manage_row and manage_row["effective"]),
                 "contract_state": contract_state,
                 "user_permission_state": user_permission_state})
 
@@ -740,6 +755,28 @@ def register_administration_routes(app, store, client_access):
                 current_app.logger.error("Core permission set update failed")
                 return "Core permission update failed.", 503
             return no_store(redirect(back + "&success=permissions_saved", code=303))
+        if action == "permission_adjustment":
+            account_id = request.form.get("account_id", "")
+            user_id = request.form.get("user_id", "")
+            back = ("/dashboard/admin/core/permissions?account_id=" + quote(account_id, safe="")
+                    + "&user_id=" + quote(user_id, safe=""))
+            manager = current_app.extensions.get("47flare.plugin_manager")
+            available = {"servers:view"} | ({value for value in manager.permissions
+                if not value.startswith(("admin:", "core:"))} if manager else set())
+            capability = request.form.get("capability", "")
+            if capability not in available:
+                return no_store(redirect(back + "&error=capability_unavailable", code=303))
+            try:
+                store.set_user_permission_adjustment(identity.subject_id, user_id, account_id,
+                    capability, request.form.get("effect", ""),
+                    request.form.get("expected_revision", ""))
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "permission_set_invalid"
+                return no_store(redirect(back + "&error=" + quote(code, safe=""), code=303))
+            except Exception:
+                current_app.logger.error("Core individual permission adjustment failed")
+                return "Core permission adjustment failed.", 503
+            return no_store(redirect(back + "&success=permission_adjustment_saved", code=303))
         if action == "permission_override":
             try:
                 store.set_account_permission_override(identity.subject_id,

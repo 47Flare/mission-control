@@ -232,6 +232,12 @@ def _catalog(manager):
     return capabilities, features, plugins
 
 
+def _available_service_catalog_ids(store, active_plugins):
+    return tuple(row["id"] for row in store.snapshot().get("service_catalog", ())
+                 if row.get("status") == "active"
+                 and (not row.get("plugin_id") or row.get("plugin_id") in active_plugins))
+
+
 def _approved_service_key(manager, plugin_id, service_key, available_plugins):
     """Bind a declared service key to its active, host-approved owner."""
     if service_key is None:
@@ -494,12 +500,17 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                                     _service_owner(manager, row.get("service_key"), plugins) or "",
                                     language))
                            for row in snapshot["service_catalog"]]
+        active_plugin_ids = {item["id"] for item in plugins}
+        package_service_catalog = [row for row in service_catalog
+            if row.get("status") == "active"
+            and (not row.get("plugin_id") or row.get("plugin_id") in active_plugin_ids)]
         response = current_app.make_response(render_template(
             template, data=snapshot, csrf=current_app.extensions["47flare.csrf"].token(),
             capabilities=capabilities, features=features, plugins=plugins,
             permission_rows=permission_rows, feature_rows=feature_rows,
             service_is_laboratory=_service_is_laboratory,
             service_catalog=service_catalog,
+            package_service_catalog=package_service_catalog,
             section=section, language=language,
             error=request.args.get("error"),
             success=request.args.get("success"),
@@ -983,7 +994,8 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
             result = store.create_customer_operation(
                 identity.subject_id, request.form.get("operation_key", ""), values,
                 available_capabilities=tuple(capabilities),
-                available_features=tuple(features))
+                available_features=tuple(features),
+                available_service_catalog_ids=_available_service_catalog_ids(store, active_plugins))
         except ValueError as exc:
             return redirect("/dashboard/admin/core/customers?error=" + str(exc), code=303)
         except Exception:
@@ -1022,19 +1034,31 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         action=request.form.get("action","")
         try:
             if action=="create":
+                active_plugins = {item["id"] for item in _plugins}
                 result=store.create_package(identity.subject_id,request.form.get("name",""),
                     request.form.get("description",""),request.form.getlist("capabilities"),
                     features=request.form.getlist("features"),
+                    service_catalog_ids=request.form.getlist("service_catalog_ids"),
+                    permission_defaults={
+                        "manager": request.form.getlist("manager_defaults"),
+                        "member": request.form.getlist("member_defaults")},
                     service_limits=(json.loads(request.form["service_limits"])
                                     if "service_limits" in request.form else None),
-                    available_capabilities=tuple(capabilities),available_features=tuple(features))
+                    available_capabilities=tuple(capabilities),available_features=tuple(features),
+                    available_service_catalog_ids=_available_service_catalog_ids(store, active_plugins))
             elif action=="update":
+                active_plugins = {item["id"] for item in _plugins}
                 result=store.update_package(identity.subject_id,request.form.get("package_id",""),
                     request.form.get("name",""),request.form.get("description",""),
                     request.form.getlist("capabilities"),features=request.form.getlist("features"),
+                    service_catalog_ids=request.form.getlist("service_catalog_ids"),
+                    permission_defaults={
+                        "manager": request.form.getlist("manager_defaults"),
+                        "member": request.form.getlist("member_defaults")},
                     service_limits=(json.loads(request.form["service_limits"])
                                     if "service_limits" in request.form else None),
-                    available_capabilities=tuple(capabilities),available_features=tuple(features))
+                    available_capabilities=tuple(capabilities),available_features=tuple(features),
+                    available_service_catalog_ids=_available_service_catalog_ids(store, active_plugins))
             elif action=="duplicate":
                 result=store.duplicate_package(identity.subject_id,request.form.get("package_id",""),request.form.get("name",""))
             elif action=="deactivate":
@@ -1043,6 +1067,11 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                 result=store.assign_package(identity.subject_id,request.form.get("account_id",""),request.form.get("package_id",""))
             elif action=="assignment_status":
                 store.update_package_assignment_status(identity.subject_id,request.form.get("assignment_id",""),request.form.get("status")); result=None
+            elif action=="assignment_change":
+                result=store.change_package_assignment(identity.subject_id,
+                    request.form.get("assignment_id",""),
+                    int(request.form.get("expected_version", "0")),
+                    target_package_id=request.form.get("target_package_id", "") or None)
             else:
                 raise ValueError("action_invalid")
         except ValueError as exc:
@@ -1164,12 +1193,16 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         payload = request.get_json(silent=True) or {}
         capabilities, features, _plugins = _catalog(manager)
         try:
+            active_plugins = {item["id"] for item in _plugins}
             package_id = store.create_package(identity.subject_id, payload.get("name", ""),
                 payload.get("description", ""), payload.get("capabilities", []),
                 features=payload.get("features", []),
+                service_catalog_ids=payload.get("service_catalog_ids", []),
+                permission_defaults=payload.get("permission_defaults", {}),
                 service_limits=payload.get("service_limits"),
                 available_capabilities=tuple(capabilities),
-                available_features=tuple(features))
+                available_features=tuple(features),
+                available_service_catalog_ids=_available_service_catalog_ids(store, active_plugins))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"id": package_id}), 201
@@ -1180,11 +1213,15 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         payload = request.get_json(silent=True) or {}
         capabilities, features, _plugins = _catalog(manager)
         try:
+            active_plugins = {item["id"] for item in _plugins}
             version = store.update_package(identity.subject_id, package_id,
                 payload.get("name", ""), payload.get("description", ""),
                 payload.get("capabilities", []), features=payload.get("features", []),
+                service_catalog_ids=payload.get("service_catalog_ids"),
+                permission_defaults=payload.get("permission_defaults"),
                 service_limits=payload.get("service_limits"),
-                available_capabilities=tuple(capabilities), available_features=tuple(features))
+                available_capabilities=tuple(capabilities), available_features=tuple(features),
+                available_service_catalog_ids=_available_service_catalog_ids(store, active_plugins))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"id": package_id, "version": version})
@@ -1223,7 +1260,12 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         identity, _manager = _context(); csrf_required()
         payload = request.get_json(silent=True) or {}
         try:
-            store.update_package_assignment_status(identity.subject_id,assignment_id,payload.get("status"))
+            if payload.get("status") in {"active", "suspended", "ended"}:
+                store.update_package_assignment_status(identity.subject_id,assignment_id,payload.get("status"))
+            else:
+                return jsonify(store.change_package_assignment(identity.subject_id, assignment_id,
+                    payload.get("expected_version"), target_package_id=payload.get("package_id"),
+                    target_version=payload.get("package_version")))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"status": payload.get("status")})
