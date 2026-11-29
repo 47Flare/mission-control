@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 import secrets
 import re
+import sqlite3
 from decimal import Decimal
 from collections.abc import Mapping
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from flask import abort, current_app, jsonify, redirect, render_template, request, url_for
+from flask import abort, current_app, g, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import BuildError
 
@@ -28,6 +29,42 @@ CORE_FEATURES = {
 CORE_CAPABILITIES = {
     "servers:view": ("Consultar inventário de servidores", "View server inventory"),
 }
+
+
+def _customer_operation_failure_diagnostic(exc):
+    """Return only an allowlisted failure category and safe schema identifier.
+
+    Exception messages can contain SQL or submitted values, so they must never
+    be copied into operational logs. SQLite object names are emitted only when
+    they match a Core-owned identifier.
+    """
+    category = "unexpected_failure"
+    schema_object = None
+    if isinstance(exc, sqlite3.OperationalError):
+        category = "sqlite_operational_error"
+        message = str(exc).casefold()
+        for pattern, safe_category in (
+            (r"no such table: (core_[a-z0-9_]{1,80})", "sqlite_schema_missing_table"),
+            (r"no such column: (core_[a-z0-9_]{1,80})", "sqlite_schema_missing_column"),
+        ):
+            match = re.fullmatch(pattern, message)
+            if match:
+                category = safe_category
+                schema_object = match.group(1)
+                break
+        if "database is locked" in message or "database is busy" in message:
+            category = "sqlite_busy"
+        elif "database or disk is full" in message:
+            category = "sqlite_storage_full"
+    elif isinstance(exc, sqlite3.DatabaseError):
+        category = "sqlite_database_error"
+    elif isinstance(exc, AttributeError):
+        category = "attribute_error"
+    elif isinstance(exc, TypeError):
+        category = "type_error"
+    elif isinstance(exc, OSError):
+        category = "os_error"
+    return category, schema_object
 
 # Labels and scopes below are backed by the active plugin route policies and
 # service ownership. Unmapped capabilities stay verbatim in the advanced area.
@@ -1028,8 +1065,14 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
                 available_service_keys=available_service_keys)
         except ValueError as exc:
             return redirect("/dashboard/admin/core/customers?error=" + str(exc), code=303)
-        except Exception:
-            current_app.logger.error("Core customer operation failed")
+        except Exception as exc:
+            category, schema_object = _customer_operation_failure_diagnostic(exc)
+            correlation = getattr(g, "core_correlation_id", None)
+            if not isinstance(correlation, str) or not re.fullmatch(r"[a-f0-9]{32}", correlation):
+                correlation = "unavailable"
+            current_app.logger.error(
+                "core_customer_operation_failed correlation_id=%s category=%s schema_object=%s",
+                correlation, category, schema_object or "none")
             return "A operação de cliente não está disponível.", 503
         quota = result.get("contract_terms", {}).get("storage_quota")
         if (isinstance(quota, dict) and quota.get("mode") == "monitoring_only"

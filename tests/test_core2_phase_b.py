@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import patch
 from flask import Blueprint, Flask
 from werkzeug.routing import Rule
 
@@ -14,7 +15,8 @@ from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
 from core.contracts import AuthorizationDecision, Identity, PluginManifest
 from core.plugins import PluginSource
-from core.phase_b_routes import (_RESOURCE_AREAS_BY_TYPE, _client_service_cards, _safe_service_label,
+from core.phase_b_routes import (_RESOURCE_AREAS_BY_TYPE, _client_service_cards,
+                                 _customer_operation_failure_diagnostic, _safe_service_label,
                                  _storage_resource_presentation)
 from core.dashboard_shell import _plugin_menu_allowed_for_dashboard
 from core.standalone import create_standalone_app, initialize_standalone_instance
@@ -400,6 +402,27 @@ class Core2PhaseBTests(unittest.TestCase):
         summary = self.app.extensions["47flare.customer_storage"].account_summary(account_id)
         self.assertEqual(summary["quota_bytes"], 50_000_000_000)
         self.assertEqual(summary["quota_enforcement"], "monitoring_only")
+
+    def test_customer_create_failure_logs_only_sanitized_sqlite_diagnostic(self):
+        token = self.csrf(self.admin, "/dashboard/admin/core/customers")
+        failure = sqlite3.OperationalError("no such table: core_user_permission_grants")
+        with patch.object(AdministrationStore, "create_customer_operation", side_effect=failure):
+            with self.assertLogs(self.app.logger.name, level="ERROR") as captured:
+                response = self.admin.post("/dashboard/admin/core/customers", data={
+                    "csrf": token, "operation_key": secrets.token_urlsafe(32),
+                    "account_name": "Synthetic Diagnostic Account",
+                    "display_name": "Synthetic Diagnostic Manager",
+                    "email": "diagnostic@example.test", "package_id": "",
+                    "custom_package_name": "Synthetic Diagnostic Package",
+                })
+        self.assertEqual(response.status_code, 503)
+        logs = "\n".join(captured.output)
+        self.assertIn("category=sqlite_schema_missing_table", logs)
+        self.assertIn("schema_object=core_user_permission_grants", logs)
+        self.assertNotIn("submitted-value-must-not-log", logs)
+        self.assertNotIn("no such table", logs)
+        self.assertEqual(_customer_operation_failure_diagnostic(
+            TypeError("sensitive submitted value")), ("type_error", None))
 
     def test_customer_creation_requires_personal_quota_for_custom_per_account_package(self):
         package = self.store.create_package(
