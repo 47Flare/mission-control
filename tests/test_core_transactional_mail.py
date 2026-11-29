@@ -95,11 +95,12 @@ class CoreTransactionalMailTests(unittest.TestCase):
     def test_invalid_transactional_mail_language_fails_closed(self):
         smtp = FakeSMTP()
         mailer = CoreTransactionalMailer("synthetic-only", smtp_factory=lambda *a, **k: smtp)
-        result = mailer.send_password_reset(
-            recipient="synthetic@example.invalid",
-            reset_url="https://core.47flare.com/dashboard/reset-password#token=synthetic",
-            language="fr")
-        self.assertEqual((result.state, result.error_code), ("failed", "message_invalid"))
+        for language in ("fr", []):
+            result = mailer.send_password_reset(
+                recipient="synthetic@example.invalid",
+                reset_url="https://core.47flare.com/dashboard/reset-password#token=synthetic",
+                language=language)
+            self.assertEqual((result.state, result.error_code), ("failed", "message_invalid"))
         self.assertIsNone(smtp.sent)
 
     def test_refusal_and_uncertain_result_are_not_retried(self):

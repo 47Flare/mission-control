@@ -29,6 +29,8 @@ PUBLIC_BASE_URL = "https://core.47flare.com"
 
 
 def _mail_language(value):
+    if type(value) is not str:
+        return None
     if value in {"pt", "pt-PT"}:
         return "pt"
     if value == "en":
