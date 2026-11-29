@@ -12,7 +12,7 @@
 })();
 (function () {
   const translations = {
-    'Pesquisar ferramentas · Ctrl+K':'Search tools · Ctrl+K',
+    'Pesquisar ferramentas · Ctrl+K':'Search tools · Ctrl+K','Menu e Pesquisa':'Menu and Search',
     'Ligação SSH ao sharedhost:':'SSH connection to shared host:','Porta MariaDB:':'MariaDB port:','Ligação SSH ao servidor de email:':'SSH connection to mail server:','Estado operacional':'Operational status','Monitorização indisponível':'Monitoring unavailable','Sem dados recentes dos domínios.':'No recent domain data.','Falhas confirmadas nos domínios':'Confirmed domain failures','Domínios a verificar':'Domains needing attention','Domínios verificados sem falhas':'Monitored domains have no failures','Resultado da monitorização existente.':'Result of existing monitoring.','Estado do serviço desconhecido':'Service status unknown','Estado desconhecido':'Status unknown','Sem monitorização de backups integrada.':'No integrated backup monitoring.','Sem verificação de saúde DNS integrada.':'No integrated DNS health check.',
 
     'Ver perfil →':'View profile →','Dados inválidos':'Invalid details','Não foi possível guardar a configuração. Verifica o subdomínio, os aliases e o endereço de redirecionamento.':'The settings could not be saved. Check the subdomain, aliases and redirect address.','Voltar aos domínios':'Back to domains',
@@ -112,9 +112,75 @@
     'Estado alterado: Fechado':'Status changed: Closed','Prioridade alterada: Baixa':'Priority changed: Low',
     'Prioridade alterada: Normal':'Priority changed: Normal','Prioridade alterada: Alta':'Priority changed: High',
     'Prioridade alterada: Urgente':'Priority changed: Urgent','Atualização':'Update',
-    'Notificações de tickets por ler':'Unread ticket notifications'
+    'Notificações de tickets por ler':'Unread ticket notifications',
+    'Alteração guardada. Atualiza a ficha para ver o estado atual.':'Changes saved. Refresh the account page to see the current state.',
+    'O email não confirmou o envio. Reenvia o convite para criar uma ligação nova.':'Email delivery could not be confirmed. Resend the invitation to create a new link.',
+    'O envio de email não está disponível neste momento.':'Email delivery is unavailable right now.',
+    'Não foi possível enviar a ligação. O contacto pode pedir uma recuperação na página de login.':'The link could not be sent. The contact can request a reset from the login page.',
+    'O convite não foi enviado. Tenta novamente.':'The invitation was not sent. Try again.',
+    'O acesso já não está disponível nesta conta.':'Access is no longer available for this account.',
+    'Não foi possível guardar. Confirma os dados e tenta novamente.':'Could not save. Check the details and try again.',
+    'Convite enviado. A ligação é válida durante 48 horas e só pode ser utilizada uma vez.':'Invitation sent. The link is valid for 48 hours and can only be used once.',
+    'Já existe um convite por email válido.':'A valid invitation email already exists.',
+    'O convite está a ser processado.':'The invitation is being processed.',
+    'As sessões do utilizador foram revogadas.':'The user sessions have been revoked.',
+    'Ligação de recuperação enviada. Se não chegar, o contacto pode pedi-la na página de login.':'Recovery link sent. If it does not arrive, the contact can request one from the login page.',
+    'Alteração guardada.':'Changes saved.',
+    'Atualiza o nome da conta utilizado no Mission Control.':'Update the account name used in Mission Control.',
+    'Nome da conta':'Account name','Guardar nome':'Save name',
+    'Cada contacto usa a identidade existente no Mission Control. As ligações de ativação e recuperação são pessoais, temporárias e de utilização única.':'Each contact uses their existing Mission Control identity. Activation and recovery links are personal, temporary and single-use.',
+    'Métodos:':'Methods:','Nenhum método associado':'No sign-in method linked',
+    'Convite enviado':'Invitation sent','Envio do convite por confirmar':'Invitation delivery unconfirmed',
+    'Último envio falhou':'Last delivery failed','Convite por enviar':'Invitation not sent',
+    'Métodos de autenticação indisponíveis':'Sign-in methods unavailable',
+    'Convite a ser processado.':'The invitation is being processed.',
+    'O envio de convites não está configurado.':'Invitation delivery is not configured.',
+    'Ainda não há contactos associados.':'No contacts are linked yet.',
+    'Adicionar contacto à conta':'Add a contact to the account',
+    'Nome':'Name','Acesso':'Role','Associar contacto':'Link contact',
+    'Plano definido':'Plan','Plano contratado':'Assigned plan','Sem plano atribuído.':'No plan assigned.',
+    'Atribuir plano':'Assign plan','Escolher plano':'Choose a plan',
+    'Criar plano com limites suportados':'Create a plan with supported limits',
+    'Nome do plano':'Plan name','Máximo de caixas de email':'Maximum mailboxes',
+    'Armazenamento total de email (GiB)':'Total email storage (GiB)',
+    'Máximo de bases de dados':'Maximum databases',
+    'Máximo de utilizadores SQL':'Maximum SQL users',
+    'Funcionalidades incluídas neste plano':'Features included in this plan',
+    'Estas opções definem os acessos máximos deste plano. Os acessos de cada contacto são atribuídos em separado.':'These options set the maximum access included in this plan. Each contact is granted access separately.',
+    'Criar plano':'Create plan',
+    'Os limites aplicam-se apenas aos serviços que os suportam. Não há quota global de sites ou armazenamento nem medição de utilização nesta ficha.':'Limits apply only to services that support them. This page has no global site or storage quota and does not measure usage.',
+    'Sem serviços associados.':'No services are associated.',
+    'Adicionar serviço':'Add a service','Escolher serviço':'Choose a service',
+    'Associar serviço':'Associate service',
+    'Associar um serviço regista a contratação no Core; não provisiona automaticamente o recurso no servidor.':'Associating a service records the purchase in Core; it does not provision the resource on the server.',
+    'As permissões são atribuídas a contactos ativos. Os limites numéricos são configurados nos planos; utilização medida não está disponível nesta ficha.':'Permissions are granted to active contacts. Numeric limits are set by plans; measured usage is not available on this page.',
+    'Gerir permissões':'Manage permissions','Editar planos e limites':'Edit plans and limits',
+    'A lista de recursos não está disponível nesta composição.':'The resource list is unavailable in this composition.',
+    'Serviço':'Service','Estado conhecido':'Known status',
+    'A quota contratada, a quota atribuída pelos serviços e o consumo medido são valores distintos. Nesta versão o limite é monitorizado, não imposto globalmente; nenhum serviço será suspenso automaticamente.':'Contracted quota, quota assigned by services and measured usage are separate values. This version monitors limits but does not enforce them globally; no service is suspended automatically.',
+    'Consumo global medido':'Total measured usage','Subtotal medido conhecido':'Known measured subtotal',
+    'medições em falta ou desatualizadas':'measurements missing or out of date',
+    'Estimativas lógicas (separadas)':'Logical estimates (shown separately)',
+    'Bases de dados com estimativa':'Databases with estimates','sem estimativa atual':'no current estimate',
+    'Quota atribuída pelos serviços':'Quota assigned by services',
+    'Disponível na quota global':'Available global quota','Email — caixas':'Email — mailboxes',
+    'Quota atribuída':'Assigned quota','Consumo medido':'Measured usage',
+    'medições em falta/desatualizadas':'measurements missing/out of date',
+    'Backups (fora da quota global)':'Backups (excluded from global quota)',
+    'Subtotal conhecido':'Known subtotal','medições em falta':'measurements missing',
+    'Limite':'Limit','Unidade':'Unit','GB (10⁹ bytes)':'GB (10⁹ bytes)',
+    'GiB (2³⁰ bytes)':'GiB (2³⁰ bytes)','Guardar quota':'Save quota',
+    'Quota guardada e registada na auditoria.':'Quota saved and recorded in the audit log.',
+    'Não foi possível guardar a quota.':'Could not save the quota.',
+    'Medições por recurso':'Measurements by resource','Consumo':'Usage',
+    'Estado':'Status','Última medição':'Last measurement',
+    'Ainda não existem medições dos providers.':'No provider measurements are available yet.',
+    'Política de backups':'Backup policy','Aplicação':'Application',
+    'Medições consideradas atuais até':'Measurements are considered current for',
+    'dias':'days','está associado a':'is associated with',
+    'Não há relações registadas nesta conta.':'No relationships are recorded for this account.'
   };
-  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account'};
+  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account','Configurações':'Settings','Ações de segurança':'Security actions'};
   const nodes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
@@ -134,7 +200,7 @@
   function theme() {
     const value = savedTheme === 'dark' || savedTheme === 'light' ? savedTheme : (media.matches ? 'dark' : 'light');
     document.documentElement.dataset.theme=value;
-    document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.themeChoice === (savedTheme || 'auto'))));
+    document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.themeChoice === value)));
     document.querySelectorAll('[data-theme-toggle]').forEach(el => {
       const en=document.documentElement.lang==='en';
       el.setAttribute('aria-label',en?(value==='dark'?'Switch to light theme':'Switch to dark theme'):(value==='dark'?'Mudar para tema claro':'Mudar para tema escuro'));

@@ -130,7 +130,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertIn(b"Gest\xc3\xa3o de Superadmins", page.data)
         self.assertIn("Último Superadmin — indisponível".encode(), page.data)
         self.assertNotIn(b'name="action" value="superadmin_revoke"', page.data)
-        self.assertIn(b'data-theme-toggle', page.data)
+        self.assertIn(b'data-theme-choice="dark"', page.data)
         self.assertIn(b'data-open-account', page.data)
         self.assertIn(b'data-lang-choice="en"', page.data)
         self.assertIn(b'autocomplete="current-password"', page.data)
@@ -147,7 +147,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         launcher = self.admin.get("/dashboard/")
         self.assertEqual(launcher.status_code, 200)
         self.assertEqual(launcher.data.count(b'<nav class="dock"'), 1)
-        self.assertIn(b'data-theme-toggle', launcher.data)
+        self.assertIn(b'data-theme-choice="dark"', launcher.data)
         english = self.admin.get("/dashboard/admin/core/superadmins",
                                  headers={"Accept-Language": "en"})
         self.assertEqual(english.status_code, 200)
