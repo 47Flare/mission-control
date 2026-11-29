@@ -3536,6 +3536,42 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def available_service_id_for_key(self, account_id, service_key, plugin_id):
+        """Resolve a service included in an account, even before physical provisioning."""
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, plugin_id, service_key)):
+            return None
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT s.id FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
+                  AND c.service_key=? AND s.status IN ('active','unprovisioned')
+                  AND c.status='active' AND a.status='active'
+                ORDER BY s.id LIMIT 2""",
+                (account_id, plugin_id, plugin_id, service_key)).fetchall()
+            return rows[0][0] if len(rows) == 1 else None
+        finally:
+            db.close()
+
+    def account_service_is_available(self, account_id, service_id, plugin_id):
+        """Check account service entitlement without implying a provisioned resource."""
+        if not all(isinstance(value, str) and value for
+                   value in (account_id, service_id, plugin_id)):
+            return False
+        db = self._connect()
+        try:
+            return db.execute("""SELECT 1 FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.id=? AND s.account_id=? AND s.plugin_id=?
+                  AND s.status IN ('active','unprovisioned')
+                  AND c.plugin_id=? AND c.status='active' AND a.status='active'""",
+                (service_id, account_id, plugin_id, plugin_id)).fetchone() is not None
+        finally:
+            db.close()
+
     def service_limits_for_account(self, account_id, service_key):
         """Return conservative numeric ceilings from active assigned package versions."""
         import json

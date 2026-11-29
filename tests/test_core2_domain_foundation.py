@@ -107,6 +107,17 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.assertEqual(len(account_services), 1)
         self.assertEqual(account_services[0]["catalog_service_id"], catalog)
         self.assertEqual(account_services[0]["status"], "unprovisioned")
+        # The account can open its contracted service before a database resource
+        # is provisioned; resource writes still require the strictly active state.
+        self.assertIsNone(self.store.resource_service_id_for_key(
+            account_a, "sql-manager.sql", "sql-manager"))
+        service_id = self.store.available_service_id_for_key(
+            account_a, "sql-manager.sql", "sql-manager")
+        self.assertEqual(service_id, account_services[0]["id"])
+        self.assertTrue(self.store.account_service_is_available(
+            account_a, service_id, "sql-manager"))
+        self.assertFalse(self.store.resource_service_is_active(
+            account_a, service_id, "sql-manager"))
         self.assertTrue(self.store.has_permission(manager_a, account_a, "sql-manager:view"))
         self.assertTrue(self.store.has_permission(manager_a, account_a, "sql-manager:sql-write"))
         self.assertTrue(self.store.has_permission(member_a, account_a, "sql-manager:view"))
