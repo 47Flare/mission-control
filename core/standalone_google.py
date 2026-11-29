@@ -9,7 +9,7 @@ import json
 import sqlite3
 import hashlib
 from hmac import compare_digest
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from pathlib import Path
 
 from flask import Blueprint, abort, current_app, redirect, request, session
@@ -91,6 +91,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
         _clear_pending_google_authorizations()
         session.pop("standalone_google_invite_hash", None)
         session.pop("standalone_google_login_role", None)
+        session.pop("standalone_google_admin_link_actor_id", None)
+        session.pop("standalone_google_admin_link_account_id", None)
+        session.pop("standalone_google_admin_link_user_id", None)
         try:
             return redirect(flow.start())
         except OAuthFlowError:
@@ -114,6 +117,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
         _clear_pending_google_authorizations()
         session.pop("standalone_google_link_user_id", None)
         session.pop("standalone_google_link_role", None)
+        session.pop("standalone_google_admin_link_actor_id", None)
+        session.pop("standalone_google_admin_link_account_id", None)
+        session.pop("standalone_google_admin_link_user_id", None)
         try:
             url = flow.start()
             state = parse_qs(urlsplit(url).query)["state"][0]
@@ -139,6 +145,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 identity.subject_id, request.form.get("current_password", "")):
             abort(403)
         # Store only the canonical internal User ID and role in this session.
+        session.pop("standalone_google_admin_link_actor_id", None)
+        session.pop("standalone_google_admin_link_account_id", None)
+        session.pop("standalone_google_admin_link_user_id", None)
         session["standalone_google_link_user_id"] = identity.subject_id
         session["standalone_google_link_role"] = identity.role
         session.pop("standalone_google_invite_hash", None)
@@ -160,13 +169,58 @@ def register_standalone_google(app, *, root, database_path, store, services,
             session.pop("standalone_google_link_role", None)
             return "Não foi possível iniciar a associação Google.", 503
 
+    @bp.post("/dashboard/admin/core/accounts/google/link")
+    def admin_google_link_start():
+        identity = services.identity.current_identity()
+        if (not isinstance(identity, Identity) or identity.authenticated is not True
+                or identity.role != "superadmin"):
+            abort(403)
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        account_id = request.form.get("account_id", "")
+        user_id = request.form.get("user_id", "")
+        account_path = ("/dashboard/admin/core/accounts/" + quote(account_id, safe="")
+                        + "/infrastructure")
+        contacts = store.account_access_contacts(account_id) if account_id else ()
+        target = next((row for row in contacts if row["id"] == user_id), None)
+        if (target is None or target.get("user_status") != "active"
+                or not isinstance(target.get("email"), str) or not target["email"]):
+            abort(404)
+        if "google" in (target.get("authentication_methods") or "").split(","):
+            return redirect(account_path + "?error=google_identity_already_linked#client-access",
+                            code=303)
+        if not auth_store.verify_reauthentication(
+                identity.subject_id, request.form.get("current_password", "")):
+            return redirect(account_path + "?error=reauth_failed#client-access", code=303)
+
+        session.pop("standalone_google_link_user_id", None)
+        session.pop("standalone_google_link_role", None)
+        session.pop("standalone_google_invite_hash", None)
+        session["standalone_google_admin_link_actor_id"] = identity.subject_id
+        session["standalone_google_admin_link_account_id"] = account_id
+        session["standalone_google_admin_link_user_id"] = user_id
+        _clear_pending_google_authorizations()
+        try:
+            response = redirect(flow.start())
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+        except OAuthFlowError:
+            session.pop("standalone_google_admin_link_actor_id", None)
+            session.pop("standalone_google_admin_link_account_id", None)
+            session.pop("standalone_google_admin_link_user_id", None)
+            return "Não foi possível iniciar a associação Google.", 503
+
     @bp.get("/auth/google/callback")
     def google_callback():
         session_binding_present = isinstance(
             session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
         link_context_present = bool(
             isinstance(session.get("standalone_google_link_user_id"), str)
-            and session.get("standalone_google_link_role") in {"superadmin", "client"})
+            and session.get("standalone_google_link_role") in {"superadmin", "client"}) or bool(
+            isinstance(session.get("standalone_google_admin_link_actor_id"), str)
+            and isinstance(session.get("standalone_google_admin_link_account_id"), str)
+            and isinstance(session.get("standalone_google_admin_link_user_id"), str))
         admin_session_present = bool(
             isinstance(session.get("standalone_admin_id"), str)
             and type(session.get("standalone_session_version")) is int)
@@ -175,6 +229,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
             and key.startswith(getattr(state_store, "LEGACY_KEY_PREFIX", "\0"))))
         link_user_id = session.pop("standalone_google_link_user_id", None)
         link_role = session.pop("standalone_google_link_role", None)
+        admin_link_actor_id = session.pop("standalone_google_admin_link_actor_id", None)
+        admin_link_account_id = session.pop("standalone_google_admin_link_account_id", None)
+        admin_link_user_id = session.pop("standalone_google_admin_link_user_id", None)
         session.pop("standalone_google_login_role", None)
         try:
             verified = flow.verify_callback(state=request.args.get("state"),
@@ -203,6 +260,37 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 return redirect("/dashboard/admin/core/superadmins?google=linked"
                                 if current.role == "superadmin" else
                                 "/dashboard/client/?google=linked", code=303)
+            if isinstance(admin_link_actor_id, str):
+                if isinstance(link_user_id, str):
+                    abort(400)
+                current = services.identity.current_identity()
+                if (not isinstance(current, Identity) or current.authenticated is not True
+                        or current.role != "superadmin"
+                        or current.subject_id != admin_link_actor_id
+                        or not isinstance(admin_link_account_id, str)
+                        or not isinstance(admin_link_user_id, str)
+                        or verified.email_verified is not True):
+                    abort(401)
+                try:
+                    store.link_google_identity_for_account(
+                        current.subject_id, admin_link_account_id, admin_link_user_id,
+                        verified.subject_id, verified.email or "")
+                except ValueError as exc:
+                    code = str(exc)
+                    if code not in {"google_email_must_match_authenticated_user",
+                                    "google_identity_already_linked", "membership_required"}:
+                        code = "google_link_unavailable"
+                    target_path = ("/dashboard/admin/core/accounts/"
+                                   + quote(admin_link_account_id, safe="")
+                                   + "/infrastructure?error=" + quote(code, safe="")
+                                   + "#client-access")
+                    return redirect(target_path, code=303)
+                auth_store.emit("auth.google_linked", {
+                    "actor_hash": current.subject_id, "result": "linked"})
+                target_path = ("/dashboard/admin/core/accounts/"
+                               + quote(admin_link_account_id, safe="")
+                               + "/infrastructure?success=google_linked#client-access")
+                return redirect(target_path, code=303)
             if invite_hash is not None:
                 user_id = store.activate_client_google(invite_hash, verified.subject_id,
                                                        verified.email or "")

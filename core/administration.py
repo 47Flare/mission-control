@@ -754,6 +754,153 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def account_manager_permissions(self, user_id, account_id):
+        """Return only effective, currently granted permissions of an account manager."""
+        user_id, account_id = _text(user_id, 64), _text(account_id, 64)
+        db = self._connect()
+        try:
+            manager = db.execute("""SELECT 1 FROM core_memberships m
+                JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                WHERE m.user_id=? AND m.account_id=? AND m.role='manager'
+                AND u.role='client' AND u.status='active' AND a.status='active'""",
+                (user_id, account_id)).fetchone()
+            if manager is None:
+                return None
+            rows = db.execute("""SELECT capability FROM core_plugin_permission_grants
+                WHERE user_id=? AND account_id=? AND revoked_at IS NULL
+                UNION SELECT capability FROM core_user_permission_grants
+                WHERE user_id=? AND account_id=? AND revoked_at IS NULL""",
+                (user_id, account_id, user_id, account_id)).fetchall()
+        finally:
+            db.close()
+        # Reuse the same package ceiling and deny overrides as normal requests.
+        return tuple(sorted(row["capability"] for row in rows
+                            if self.has_permission(user_id, account_id, row["capability"])))
+
+    def account_membership_role(self, user_id, account_id):
+        """Return a role only for an active identity and membership in an active account."""
+        user_id, account_id = _text(user_id, 64), _text(account_id, 64)
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT m.role FROM core_memberships m
+                JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                WHERE m.user_id=? AND m.account_id=? AND u.role='client'
+                AND u.status='active' AND a.status='active'""", (user_id, account_id)).fetchone()
+            return row["role"] if row else None
+        finally:
+            db.close()
+
+    def unlink_google_identity(self, actor, account_id, user_id):
+        """Revoke one client's Google method without deleting its global identity.
+
+        A local password is required as a recovery path. The client session epoch
+        is advanced atomically so all sessions and Gateway bindings become stale.
+        """
+        actor, account_id, user_id = (_text(actor, 200), _text(account_id, 64),
+                                      _text(user_id, 64))
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            user = db.execute("""SELECT u.role,u.status,
+                EXISTS(SELECT 1 FROM core_authentication_methods am
+                       WHERE am.user_id=u.id AND am.provider='local_password') AS has_local
+                FROM core_users u JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND m.account_id=? AND a.status='active'""",
+                (user_id, account_id)).fetchone()
+            if user is None or user["role"] != "client" or user["status"] != "active":
+                raise ValueError("membership_required")
+            if not user["has_local"]:
+                raise ValueError("auth_recovery_method_required")
+            linked = db.execute("DELETE FROM core_authentication_methods WHERE user_id=? AND provider='google'",
+                                (user_id,)).rowcount
+            if linked != 1:
+                raise ValueError("google_identity_not_linked")
+            db.execute("UPDATE core_client_credentials SET session_version=session_version+1,updated_at=? WHERE user_id=?",
+                       (now, user_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'auth.google_unlinked','user',?)", (now, actor, user_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def link_google_identity_for_account(self, actor, account_id, user_id,
+                                         google_subject, verified_email):
+        """Link a verified Google identity to an active client in one account.
+
+        The caller must have performed Superadmin reauthentication and OAuth
+        state validation. This method independently checks the actor, target
+        membership, email binding and subject uniqueness before auditing.
+        """
+        actor, account_id, user_id = (_text(actor, 200), _text(account_id, 64),
+                                      _text(user_id, 64))
+        verified_email = _email(verified_email)
+        if (not isinstance(google_subject, str) or not 1 <= len(google_subject) <= 255
+                or any(ord(ch) < 33 for ch in google_subject)):
+            raise ValueError("google_subject_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            admin = db.execute("SELECT 1 FROM standalone_admins WHERE admin_id=? "
+                               "AND active=1 AND role='superadmin'", (actor,)).fetchone()
+            if admin is None:
+                raise ValueError("superadmin_required")
+            target = db.execute("""SELECT u.email,u.role,u.status FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND m.account_id=? AND a.status='active'""",
+                (user_id, account_id)).fetchone()
+            if target is None or target["role"] != "client" or target["status"] != "active":
+                raise ValueError("membership_required")
+            if _email(target["email"] or "", required=False) != verified_email:
+                raise ValueError("google_email_must_match_authenticated_user")
+            subject_owner = db.execute("SELECT user_id FROM core_authentication_methods "
+                                       "WHERE provider='google' AND provider_subject=?",
+                                       (google_subject,)).fetchone()
+            if subject_owner is not None:
+                if subject_owner["user_id"] == user_id:
+                    db.commit()
+                    return True
+                raise ValueError("google_identity_already_linked")
+            if db.execute("SELECT 1 FROM core_authentication_methods WHERE provider='google' "
+                          "AND user_id=?", (user_id,)).fetchone():
+                raise ValueError("google_identity_already_linked")
+            db.execute("INSERT INTO core_authentication_methods"
+                       "(id,user_id,provider,provider_subject,created_at) "
+                       "VALUES(?,?,'google',?,?)",
+                       ("google_" + uuid4().hex, user_id, google_subject, now))
+            db.execute("INSERT INTO core_admin_audit"
+                       "(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'auth.google_linked','user',?)",
+                       (now, actor, user_id))
+            db.commit()
+            return True
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            raise ValueError("google_identity_already_linked") from exc
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def authentication_history(self, user_id):
+        """Sanitized history of Google association changes for one identity."""
+        user_id = _text(user_id, 64)
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute("""SELECT occurred_at,event
+                FROM core_admin_audit WHERE entity_type='user' AND entity_id=?
+                AND event IN ('auth.google_linked','auth.google_unlinked',
+                              'auth.google_verified_email_linked')
+                ORDER BY id DESC LIMIT 20""", (user_id,))]
+        finally:
+            db.close()
+
     def authentication_providers(self, user_id):
         user_id = _text(user_id, 64)
         db = self._connect()

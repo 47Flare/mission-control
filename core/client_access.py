@@ -136,6 +136,141 @@ class StandaloneClientAccess:
     def blueprint(self, csrf):
         bp = Blueprint("standalone_client_access", __name__)
 
+        def require_account_manager():
+            identity = self.current_identity()
+            if identity is None or identity.role != "client":
+                abort(401)
+            context = self.current_context()
+            if not context or context.get("account_id") != identity.account_id:
+                abort(403)
+            role = self.store.account_membership_role(identity.subject_id, context["account_id"])
+            if role != "manager":
+                abort(403)
+            permissions = self.store.account_manager_permissions(
+                identity.subject_id, context["account_id"])
+            if permissions is None:
+                abort(403)
+            return identity, context, set(permissions)
+
+        @bp.get("/dashboard/client/account/users")
+        def account_users_page():
+            identity, context, permissions = require_account_manager()
+            contacts = self.store.account_access_contacts(context["account_id"])
+            snapshot = self.store.snapshot()
+            grants = [row for row in snapshot.get("grants", ())
+                      if row.get("account_id") == context["account_id"]]
+            manager = current_app.extensions.get("47flare.plugin_manager")
+            from .phase_b_routes import CORE_CAPABILITIES
+            declared = set(getattr(manager, "permissions", ())) if manager else set()
+            declared.update(CORE_CAPABILITIES)
+            editable = sorted(permissions & declared)
+            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+            from .phase_b_routes import capability_presentation
+            response = current_app.make_response(render_template(
+                "standalone_account_users.html", account=context,
+                contacts=contacts, grants_by_user={
+                    user_id: [row for row in grants if row["user_id"] == user_id]
+                    for user_id in {row["user_id"] for row in grants}},
+                editable_capabilities=editable, csrf=csrf.token(),
+                capability_labels={cap: capability_presentation(cap, language)
+                                   for cap in (set(editable) | {row["capability"] for row in grants})},
+                language=language,
+                success=request.args.get("success"), error=request.args.get("error")))
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+
+        @bp.post("/dashboard/client/account/users")
+        def account_users_mutate():
+            identity, context, permissions = require_account_manager()
+            if csrf.validate_current_request() is not True:
+                abort(400)
+            account_id = context["account_id"]
+            user_id = request.form.get("user_id", "")
+            action = request.form.get("action", "")
+            try:
+                if action == "invite":
+                    mailer = current_app.extensions.get("47flare.core_transactional_mailer")
+                    if mailer is None or not mailer.configured:
+                        raise ValueError("mail_not_configured")
+                    email = request.form.get("email", "").strip().casefold()
+                    contact = next((row for row in self.store.account_access_contacts(account_id)
+                                    if row["email"].casefold() == email), None)
+                    if contact is not None and contact["user_status"] != "pending":
+                        raise ValueError("membership_already_exists")
+                    existing_pending = contact is not None
+                    user_id = contact["id"] if contact else self.store.mutate(
+                        identity.subject_id, "membership_add_by_email", {
+                            "account_id": account_id, "email": email,
+                            "display_name": request.form.get("display_name", ""), "role": "member"})
+                    contact = next((row for row in self.store.account_access_contacts(account_id)
+                                    if row["id"] == user_id), None)
+                    if contact and contact["user_status"] == "pending":
+                        reservation = self.store.prepare_activation_email(
+                            user_id, identity.subject_id, force_resend=existing_pending)
+                        if reservation.get("state") == "queued":
+                            from .transactional_mail import MailSubmission
+                            try:
+                                sent = mailer.send_activation_invite(
+                                    recipient=reservation["recipient"],
+                                    display_name=reservation["display_name"],
+                                    token=reservation["token"],
+                                    expires_at=reservation["expires_at"],
+                                    language=self.store.account_email_language(account_id) or "pt")
+                            except Exception:
+                                sent = MailSubmission("uncertain", "smtp_result_uncertain")
+                            state = getattr(sent, "state", "uncertain")
+                            if state not in {"sent", "failed", "uncertain"}:
+                                state = "uncertain"
+                            self.store.finish_activation_email(
+                                reservation["delivery_id"], state,
+                                getattr(sent, "error_code", None), actor=identity.subject_id)
+                            if state != "sent":
+                                raise ValueError("activation_failed")
+                        elif reservation.get("state") not in {"already_sent", "sending"}:
+                            raise ValueError("activation_unavailable")
+                    return redirect("/dashboard/client/account/users?success=invite_sent", code=303)
+                if action in {"remove", "role"}:
+                    if not any(row["id"] == user_id for row in self.store.account_access_contacts(account_id)):
+                        abort(404)
+                    if action == "remove":
+                        self.store.mutate(identity.subject_id, "membership_remove", {
+                            "account_id": account_id, "user_id": user_id})
+                    else:
+                        role = request.form.get("role", "")
+                        if role not in {"member", "manager"}:
+                            raise ValueError("role_invalid")
+                        self.store.mutate(identity.subject_id, "membership_role_update", {
+                            "account_id": account_id, "user_id": user_id, "role": role})
+                    return redirect("/dashboard/client/account/users?success=updated", code=303)
+                if action in {"grant", "revoke"}:
+                    capability = request.form.get("capability", "")
+                    if capability not in permissions:
+                        abort(403)
+                    if not any(row["id"] == user_id for row in self.store.account_access_contacts(account_id)):
+                        abort(404)
+                    self.store.mutate(identity.subject_id,
+                        "permission_grant" if action == "grant" else "permission_revoke", {
+                            "account_id": account_id, "user_id": user_id,
+                            "capability": capability, "resource_id": "*"})
+                    return redirect("/dashboard/client/account/users?success=updated", code=303)
+                if action == "invite_revoke":
+                    if not any(row["id"] == user_id and row["user_status"] == "pending"
+                               for row in self.store.account_access_contacts(account_id)):
+                        abort(404)
+                    self.store.revoke_activation_invite(user_id, identity.subject_id)
+                    return redirect("/dashboard/client/account/users?success=invite_revoked", code=303)
+                raise ValueError("action_invalid")
+            except ValueError as exc:
+                allowed = {"email_invalid", "email_required", "display_name_required",
+                           "membership_already_exists", "user_recovery_required",
+                           "mail_not_configured", "activation_failed", "activation_unavailable",
+                           "activation_in_progress", "activation_not_revocable",
+                           "last_account_manager", "role_invalid", "membership_required"}
+                code = str(exc) if str(exc) in allowed else "operation_unavailable"
+                return redirect("/dashboard/client/account/users?error=" + code, code=303)
+
         @bp.before_app_request
         def require_temporary_password_rotation():
             if (self.password_change_required()

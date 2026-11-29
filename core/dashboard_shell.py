@@ -235,8 +235,14 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         csrf = current_app.extensions["47flare.csrf"].token()
         preferences = _dashboard_preferences(identity, tools)
         administration = current_app.extensions.get("47flare.administration.store")
+        client_access = current_app.extensions.get("47flare.client_access")
+        current_account = client_access.current_context() if client_access and identity.role == "client" else None
         client_auth_methods = (administration.authentication_providers(identity.subject_id)
                                if identity.role == "client" and administration else ())
+        client_account_manager = bool(
+            identity.role == "client" and administration and current_account
+            and administration.account_membership_role(
+                identity.subject_id, current_account.get("account_id", "")) == "manager")
         return render_template(
             "dashboard_modular.html",
             csrf=csrf, dashboard_tools=tools,
@@ -266,6 +272,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             google_link_available=bool(current_app.extensions.get("47flare.google_oidc.enabled")),
             client_google_linked="google" in client_auth_methods,
             client_auth_methods=client_auth_methods,
+            client_account_manager=client_account_manager,
             client_csrf=csrf,
         )
 
@@ -305,8 +312,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             csrf = current_app.extensions["47flare.csrf"].token()
             preferences = _dashboard_preferences(identity, tools)
             administration = current_app.extensions.get("47flare.administration.store")
+            client_access = current_app.extensions.get("47flare.client_access")
+            current_account = client_access.current_context() if client_access else None
             client_auth_methods = (administration.authentication_providers(identity.subject_id)
                                    if administration else ())
+            client_account_manager = bool(
+                administration and current_account and administration.account_membership_role(
+                    identity.subject_id, current_account.get("account_id", "")) == "manager")
             return render_template(
                 "dashboard_modular.html", csrf=csrf, dashboard_tools=tools,
                 core_identity_role=identity.role,
@@ -329,6 +341,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 google_link_available=bool(current_app.extensions.get("47flare.google_oidc.enabled")),
                 client_google_linked="google" in client_auth_methods,
                 client_auth_methods=client_auth_methods,
+                client_account_manager=client_account_manager,
                 client_csrf=csrf,
             )
 

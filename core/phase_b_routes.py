@@ -280,6 +280,29 @@ def _human_permission_label(value):
     return known[1] if known else value
 
 
+def capability_presentation(value, language="pt"):
+    """Return the existing human-facing label for a permission capability."""
+    known = _CAPABILITY_UI.get(value)
+    owner = _ADVANCED_CAPABILITIES.get(value)
+    core_label = CORE_CAPABILITIES.get(value)
+    return {
+        "id": value,
+        "group": ("Servers" if language == "en" and value == "servers:view" else
+                  "Servidores" if core_label else known[0] if known else
+                  _module_label(owner, language) if owner else
+                  ("Other access" if language == "en" else "Outros acessos")),
+        "label": (core_label[1] if language == "en" and core_label else
+                  core_label[0] if core_label else known[1] if known else
+                  _human_permission_label(value)),
+        "description": (("View server inventory." if language == "en" else
+                         "Permite consultar o inventário autorizado de servidores.") if core_label else
+                        known[2] if known else
+                        ("Permission declared by an enabled module; its effective scope is checked by that service."
+                         if language == "en" else
+                         "Permissão declarada por um módulo ativo; o serviço valida o âmbito efetivo.")),
+    }
+
+
 def _service_is_laboratory(service):
     """Classify only explicit provenance in existing service metadata."""
     text = " ".join((service.get("description") or "").casefold().split())
@@ -575,8 +598,27 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         }
         memberships = [row for row in snapshot["memberships"]
                        if row["account_id"] == account_id]
+        account_access_contacts = store.account_access_contacts(account_id)
+        auth_history = {row["id"]: store.authentication_history(row["id"])
+                        for row in account_access_contacts}
+        grants_by_user = {}
+        for grant in snapshot.get("grants", ()):
+            if grant.get("account_id") == account_id:
+                grants_by_user.setdefault(grant["user_id"], []).append(grant)
         account_services = [row for row in snapshot["account_services"]
                             if row["account_id"] == account_id]
+        capability_labels = []
+        for capability in _catalog(manager)[0]:
+            description = _CAPABILITY_UI.get(capability)
+            owner = _ADVANCED_CAPABILITIES.get(capability)
+            capability_labels.append({
+                "id": capability,
+                "label": description[1] if description else _human_permission_label(capability),
+                "group": description[0] if description else (
+                    _module_label(owner, language) if owner else "Outros acessos"),
+                "description": description[2] if description else
+                    "Permissão disponível na composição atual; confirma o âmbito com o serviço responsável.",
+            })
         account_packages = [row for row in snapshot["account_packages"]
                             if row["account_id"] == account_id]
         contract_limits = {"email": [], "databases": []}
@@ -623,7 +665,8 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
             contract_limits=contract_limits, limits_read_error=limits_read_error,
             csrf=current_app.extensions["47flare.csrf"].token(),
             memberships=memberships,
-            access_contacts=store.account_access_contacts(account_id),
+            access_contacts=account_access_contacts,
+            auth_history=auth_history, grants_by_user=grants_by_user,
             activation_delivery_by_user=snapshot.get("activation_delivery_by_user", {}),
             recovery_available=bool(current_app.extensions.get(
                 "47flare.password_recovery.enabled")),
@@ -645,8 +688,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                              and (not row.get("plugin_id") or manager.states.get(row["plugin_id"]) == "enabled")],
             permission_overrides=[row for row in snapshot["permission_overrides"] if row["account_id"] == account_id],
             grants=[row for row in snapshot["grants"] if row["account_id"] == account_id],
-            capabilities=[{"id": key, "label": _human_permission_label(key)}
-                          for key in _catalog(manager)[0]]))
+            capabilities=capability_labels))
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
