@@ -12,6 +12,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.server import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 logger = logging.getLogger("47flare.mcp")
 
@@ -24,6 +25,7 @@ class Settings:
     introspection_secret: str
     host: str = "127.0.0.1"
     port: int = 18770
+    allowed_origins: tuple[str, ...] = ()
 
     @classmethod
     def from_environment(cls):
@@ -32,6 +34,8 @@ class Settings:
         issuer = os.environ.get("MCP_OAUTH_ISSUER", core_url).rstrip("/")
         secret = os.environ.get("MCP_INTROSPECTION_SECRET", "")
         host = os.environ.get("MCP_BIND_HOST", "127.0.0.1")
+        allowed_origins = tuple(item.strip() for item in
+            os.environ.get("MCP_ALLOWED_ORIGINS", "").split(",") if item.strip())
         port_text = os.environ.get("MCP_BIND_PORT", "18770")
         try:
             port = int(port_text)
@@ -41,12 +45,19 @@ class Settings:
                            ("MCP_CORE_URL", core_url),
                            ("MCP_OAUTH_ISSUER", issuer)):
             parsed = urlsplit(url)
-            if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
-                raise ValueError(label + "_must_be_https")
+            if (parsed.scheme != "https" or not parsed.netloc
+                    or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+                    or parsed.username or parsed.password):
+                raise ValueError(label + "_must_be_https_origin")
         if (not isinstance(secret, str) or len(secret) < 32
                 or not 1024 <= port <= 65535 or not host):
             raise ValueError("mission_control_mcp_configuration_invalid")
-        return cls(public_url, core_url, issuer, secret, host, port)
+        for origin in allowed_origins:
+            parsed = urlsplit(origin)
+            if (parsed.scheme != "https" or not parsed.netloc or parsed.path
+                    or parsed.query or parsed.fragment or parsed.username or parsed.password):
+                raise ValueError("MCP_ALLOWED_ORIGINS_must_be_https_origins")
+        return cls(public_url, core_url, issuer, secret, host, port, allowed_origins)
 
     @property
     def resource_uri(self):
@@ -178,8 +189,17 @@ def create_server(settings: Settings | None = None) -> MCPServer:
 def main():
     logging.basicConfig(level=os.environ.get("MCP_LOG_LEVEL", "INFO"))
     settings = Settings.from_environment()
+    parsed = urlsplit(settings.public_url)
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("MCP_PUBLIC_URL_host_required")
+    allowed_hosts = [parsed.netloc]
+    public_origin = parsed.scheme + "://" + parsed.netloc
+    origins = tuple(dict.fromkeys((public_origin, *settings.allowed_origins)))
+    transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts, allowed_origins=list(origins))
     create_server(settings).run(transport="streamable-http", host=settings.host,
-                               port=settings.port)
+        port=settings.port, transport_security=transport_security)
 
 
 if __name__ == "__main__":

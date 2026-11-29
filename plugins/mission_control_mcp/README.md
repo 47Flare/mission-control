@@ -19,7 +19,7 @@ Não configurar secrets no cliente. O OAuth client é público e usa Authorizati
 
 ## Configuração do serviço
 
-O processo MCP requer `MCP_PUBLIC_URL`, `MCP_CORE_URL`, `MCP_OAUTH_ISSUER` e `MCP_INTROSPECTION_SECRET` via secret manager do ambiente; os URLs têm de ser HTTPS e o segredo tem pelo menos 32 caracteres. `MCP_BIND_HOST` e `MCP_BIND_PORT` são opcionais. Não imprimir valores destas variáveis nem incluí-los em documentação ou logs.
+O processo MCP requer `MCP_PUBLIC_URL`, `MCP_CORE_URL`, `MCP_OAUTH_ISSUER` e `MCP_INTROSPECTION_SECRET` via secret manager do ambiente; os URLs têm de ser HTTPS e o segredo tem pelo menos 32 caracteres. `MCP_BIND_HOST` e `MCP_BIND_PORT` são opcionais. A verificação de Host permite apenas o hostname público de `MCP_PUBLIC_URL`; `MCP_ALLOWED_ORIGINS` pode acrescentar origens HTTPS explicitamente autorizadas, separadas por vírgulas. Não imprimir valores destas variáveis nem incluí-los em documentação ou logs.
 
 O Core requer `CORE_EXTERNAL_OAUTH_ISSUER` e `CORE_MCP_INTROSPECTION_SECRET`; `CORE_MCP_RESOURCE_URI` pode substituir o resource URI derivado. Sem a configuração, as rotas OAuth não são registadas.
 
@@ -32,12 +32,14 @@ $env:PYTHONPATH = 'plugins\mission_control_mcp\src'
 python -m unittest tests.test_core_external_oauth plugins.mission_control_mcp.tests.test_server -v
 ```
 
-Os testes cobrem PKCE, consentimento, rotação/reutilização sequencial, revogação, alteração de permissões durante sessão, isolamento entre contas, logout de cliente, contexto Superadmin, registo exato das cinco ferramentas e validação issuer/audience/scope/expiração pelo resource server. Não substituem uma ligação end-to-end ao Core DEV nem testes com cada cliente MCP externo suportado.
+Os testes cobrem PKCE, consentimento, refresh concorrente/reutilização, expiração, limpeza/retenção, revogação, alterações de permissões durante sessão, isolamento entre contas, logout de cliente, contexto Superadmin, migração SQLite, rate limits, registo das cinco ferramentas e validação issuer/audience/scope/expiração pelo resource server. O cliente OAuth independente do MCP Python SDK executa discovery, DCR, PKCE, retry, `tools/list` e `tools/call` sobre HTTP Streamable real com o servidor MCP. Um teste de integração adicional executa o Authorization Server e o adapter Core reais do checkout através do cliente MCP oficial com stores de identidade sintéticas. Nenhum destes testes prova o estado do ambiente DEV nem substitui ensaios com clientes comerciais específicos.
 
 ## Limitações em aberto
 
 - Revisão Atlas obrigatória antes de integrar ou publicar alterações ao Core, autenticação, autorização ou contratos transversais.
-- Ainda falta fechar e testar atomicidade de refresh simultâneo e política de retenção/limpeza da base OAuth.
+- A especificação MCP de 2026-07-28 prefere CIMD ao DCR. CIMD fica desligado até a revisão Atlas aprovar um resolver metadata com prevenção SSRF; SDKs que mantêm fallback DCR já são suportados.
+- Limites atuais por IP e IP/cliente: DCR 8/min, 32/h; autorização 20/min, 80/h; token/refresh/revogação 30/min, 120/h; introspection/ferramentas 120/min, 480/h. Limites de corpo e retenção estão no contrato OAuth Core.
 - A configuração e o endpoint DEV só ficam ativos após publicação coordenada; não disponibilizar segredo de introspection a clientes externos.
+- O procedimento de deployment do Core, serviço/supervisor do MCP e ingress são host-owned e ainda aguardam ligação ao runbook [M2 DEV deployment/rollback](../../docs/core/MCP_M2_DEV_DEPLOYMENT_RUNBOOK.md).
 - As ferramentas `available_services`, `effective_permissions` e `authorized_resources` requerem `account_id`; `authorized_resources` requer também `resource_type` e `permission` que existam no catálogo Core.
 - Escritas, notificações, criação, edição e administração estão fora do âmbito e não são expostas.

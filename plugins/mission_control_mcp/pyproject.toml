@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Vendor-neutral, read-only MCP resource server for 47Flare Mission Control"
 requires-python = ">=3.11"
 dependencies = [
-  "mcp>=2.3,<3",
+  "mcp==2.3.0",
 ]
 
 [project.scripts]
