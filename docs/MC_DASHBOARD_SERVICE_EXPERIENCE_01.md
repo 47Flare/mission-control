@@ -30,4 +30,13 @@ O Core não cria operações de provisionamento nem disponibiliza atalhos para a
 
 ## DEV e reversão
 
-O publicador oficial `MC-DEVOPS-CORE-01` foi usado para consultar o estado antes da publicação. Antes da promoção, a release ativa era `atlas-mc-permissions-ux-03-f51cda9`, Core e worker ativos, health 200, composição `e2723d7c86ae` e os oito plugins Desired=Applied. A versão promovida, o backup e o identificador de rollback são registados no relatório de conclusão após a promoção.
+O publicador oficial `MC-DEVOPS-CORE-01` promoveu a release `atlas-dashboard-service-experience-01-e257b57` a partir de `atlas-mc-permissions-ux-03-f51cda9`. A promoção confirmou health do Core e Gateway, heartbeat do worker e registo de auditoria.
+
+- Backup consistente: `/opt/47flare-core-standalone/private-backups/core-atlas-dashboard-service-experience-01-e257b57-20261129T135409Z`.
+- Referência de rollback: `/opt/47flare-core-standalone/current-rollback-atlas-dashboard-service-experience-01-e257b57`.
+- Overlay publicado SHA-256: `a05b0fde6d81e8bb98ee0f8012ac24a4aa3483f36912a8dc0af857a7f7a85f9b`.
+- Promotor host-owned SHA-256: `5a8349e6e4d8902cf795c18a3a255ec5e6a751714541ff72dd62371e82c3c423`.
+
+Após a promoção, `plugin-dev.ps1 status` confirmou a release acima, Core e worker ativos, `PUBLIC_HEALTH 200` e os oito plugins Desired=Applied: Backup Manager 1.3.3, Core2 Reference 1.0.0, Domain Watcher 0.2.6, Maily 1.8.1, Servers Manager 1.5.15, SFTP Manager 0.3.5, SQL Manager 0.7.24 e Ticker 1.4.5. O publicador também confirmou health do Gateway.
+
+O Chrome controlável tinha uma sessão Superadmin. A navegação limpa para `/dashboard/client/services` devolveu HTTP 401, pelo que não foi feita autenticação artificial nem foi possível comprovar visualmente a jornada de cliente nesta sessão. A cobertura local e a promoção validam o código e o runtime; a validação autenticada do fluxo de cliente, isolamento A/B e destinos reais de plugin permanece pendente de uma sessão legítima de uma conta sintética.
