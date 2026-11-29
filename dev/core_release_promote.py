@@ -10,6 +10,7 @@ release if Core/Gateway/worker health checks fail.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import io
@@ -41,7 +42,17 @@ SERVICES = (
     "47flare-core-plugin-worker.service",
     "47flare-application-gateway-host.service",
 )
-REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.service",)
+REQUIRED_HEALTH_SERVICES = (
+    "47flare-core-standalone.service",
+    "47flare-core-plugin-worker.service",
+    "47flare-application-gateway-host.service",
+    "47flare-application-gateway-proxy.service",
+)
+PROMOTER_CAPABILITIES = ("gateway-host-lifecycle-v1",)
+REQUIRED_PROMOTER_CAPABILITIES = frozenset({"gateway-host-lifecycle-v1"})
+PROMOTER_INSTALL_GUARD_VERSION = 1
+GATEWAY_HOST_UNIT = "47flare-application-gateway-host.service"
+GATEWAY_PROXY_UNIT = "47flare-application-gateway-proxy.service"
 CORE_HEALTH = "https://mc.47flare.com/core/health"
 GATEWAY_HEALTH = "https://core.47flare.com/application-gateway/demo/health"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
@@ -57,6 +68,75 @@ class DeployError(RuntimeError):
 
 def _fail(code: str) -> None:
     raise DeployError(code)
+
+
+def _literal_top_level(tree: ast.Module, name: str):
+    """Read a literal module constant without importing or executing a helper."""
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == name
+                for target in node.targets):
+            try:
+                return ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError):
+                return None
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) \
+                and node.target.id == name:
+            try:
+                return ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError):
+                return None
+    return None
+
+
+def _validate_helper_source(body: bytes, *, current_body: bytes | None = None) -> None:
+    """Reject stale helper candidates before replacing the installed promoter.
+
+    The installed helper is a root-owned deployment boundary. A branch may be
+    older than the runtime, so require the Gateway lifecycle contract in the
+    candidate itself and prevent a candidate from dropping capabilities
+    already declared by the installed helper. Parsing is static; candidate
+    code is never executed during this check.
+    """
+    try:
+        candidate = ast.parse(body.decode("utf-8"))
+    except (UnicodeDecodeError, SyntaxError):
+        _fail("helper_source_invalid")
+
+    capabilities = _literal_top_level(candidate, "PROMOTER_CAPABILITIES")
+    guard_version = _literal_top_level(candidate, "PROMOTER_INSTALL_GUARD_VERSION")
+    services = _literal_top_level(candidate, "SERVICES")
+    health_services = _literal_top_level(candidate, "REQUIRED_HEALTH_SERVICES")
+    if not isinstance(capabilities, (tuple, list)) or not all(
+            isinstance(item, str) for item in capabilities):
+        _fail("helper_capabilities_invalid")
+    if not REQUIRED_PROMOTER_CAPABILITIES.issubset(capabilities):
+        _fail("helper_gateway_lifecycle_required")
+    if type(guard_version) is not int or guard_version < 1:
+        _fail("helper_install_guard_required")
+    if not isinstance(services, (tuple, list)) or not all(
+            isinstance(item, str) for item in services) \
+            or len(services) != len(set(services)) or GATEWAY_HOST_UNIT not in services:
+        _fail("helper_gateway_lifecycle_services_invalid")
+    if not isinstance(health_services, (tuple, list)) or not all(
+            isinstance(item, str) for item in health_services) \
+            or GATEWAY_HOST_UNIT not in health_services \
+            or GATEWAY_PROXY_UNIT not in health_services:
+        _fail("helper_gateway_lifecycle_health_invalid")
+
+    if current_body is None:
+        return
+    try:
+        current = ast.parse(current_body.decode("utf-8"))
+    except (UnicodeDecodeError, SyntaxError):
+        return
+    current_capabilities = _literal_top_level(current, "PROMOTER_CAPABILITIES")
+    if isinstance(current_capabilities, (tuple, list)) and not set(
+            current_capabilities).issubset(capabilities):
+        _fail("helper_capability_downgrade")
+    current_guard_version = _literal_top_level(current, "PROMOTER_INSTALL_GUARD_VERSION")
+    if type(current_guard_version) is int and guard_version < current_guard_version:
+        _fail("helper_install_guard_downgrade")
 
 
 def _sha256(data: bytes) -> str:
@@ -591,11 +671,14 @@ def install_self(source: Path, expected_sha: str) -> dict:
     if destination.exists() or destination.is_symlink():
         if destination.is_symlink() or not destination.is_file():
             _fail("helper_install_target_invalid")
+        _validate_helper_source(body, current_body=destination.read_bytes())
         backup = PRIVATE_BACKUPS / "core-release-helper-previous.py"
         if not backup.exists():
             shutil.copy2(destination, backup)
             os.chown(backup, 0, 0)
             os.chmod(backup, 0o600)
+    else:
+        _validate_helper_source(body)
     temporary = destination.with_name(destination.name + f".new-{os.getpid()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
     with os.fdopen(fd, "wb") as stream:

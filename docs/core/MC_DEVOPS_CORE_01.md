@@ -60,8 +60,9 @@ O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
    `RELEASE.json` e `deployment-manifest.json` com a proveniência. Configuração
    de instância e wheels não são alteradas.
 4. Volta a verificar a release e composição, troca `current` atomicamente sob
-   o lock existente e reinicia apenas Core e worker. Espera por Core/Gateway
-   HTTPS 200 e por heartbeat novo do worker. Compara novamente as oito entradas
+   o lock existente e reinicia Core, worker e Gateway Host pela ordem gerida.
+   Espera por Core/Gateway HTTPS 200, unidades Core/worker/Host/Proxy ativas,
+   e heartbeat novo do worker. Compara novamente as oito entradas
    do Plugin Manager (plugin, versão, Desired e Applied) e exige que cada
    leitura corresponda a um único `composition_id`. O Core gera um UUID novo
    ao construir cada processo; esse runtime ID pode mudar legitimamente após
@@ -71,9 +72,29 @@ O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
    tipados, sem IDs, segredos ou texto livre.
 
 Qualquer falha pós-troca repõe automaticamente `current` na release anterior e
-reinicia Core/worker. O helper não restaura SQLite no rollback de código. O
+reinicia Core, worker e Gateway Host. O helper não restaura SQLite no rollback de código. O
 backup mantém-se para reconciliação caso haja uma necessidade de dados
 específica.
+
+### Lifecycle do Application Gateway Host
+
+O Gateway Host acompanha o Core: a unidade mantém `PartOf=` e `After=` para o
+Core; o Core deve também incluí-la em `Wants=`. O drop-in versionado é
+`deploy/standalone/47flare-core-application-gateway-host.conf` e deve ser
+instalado como drop-in da unidade Core pelo procedimento host-owned, após
+backup e `systemctl daemon-reload`. Assim, qualquer arranque/restart do Core
+inclui o Host na mesma transação. O promotor e o executor de plugins continuam
+a gerir explicitamente o Host e a verificar a unidade, separadamente do Proxy
+e dos endpoints HTTPS.
+
+O instalador do promotor valida estaticamente as constantes do candidato antes
+de substituir o helper instalado. Exige `PROMOTER_CAPABILITIES` com
+`gateway-host-lifecycle-v1`, o Host em `SERVICES` e o Host e Proxy em
+`REQUIRED_HEALTH_SERVICES`, mais `PROMOTER_INSTALL_GUARD_VERSION`. Um helper
+antigo sem esse contrato é recusado; capacidades e versão do guard já
+instaladas não podem regredir. A validação usa AST e não executa o candidato.
+O rollback de release Core continua a utilizar o mesmo conjunto explícito de
+serviços.
 
 Rollback manual, se necessário, usa o mesmo promotor:
 
