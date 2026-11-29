@@ -72,7 +72,9 @@
       simplePlan.querySelector('[name="service_limits"]').value = JSON.stringify(serviceLimits);
     });
   }
-  if (!button || !choice || !custom || !preview) return;
+  // The package selector must work independently of the optional language
+  // toggle. Some Core shells do not render that control on this page.
+  if (!choice || !custom || !preview) return;
 
   const featureLabels = JSON.parse(choice.dataset.featureLabels || "{}");
 
@@ -175,7 +177,7 @@
     document.querySelectorAll("[data-pt][data-en]").forEach((element) => {
       element.textContent = element.dataset[selected];
     });
-    button.textContent = selected === "en" ? "PT" : "English";
+    if (button) button.textContent = selected === "en" ? "PT" : "English";
     localStorage.setItem("47flare_lang", selected);
     updatePackageFields();
   }
@@ -209,7 +211,7 @@
     updateDefaultPermissions();
     updateContractTerms();
   });
-  button.addEventListener("click", () => applyLanguage(root.lang === "en" ? "pt" : "en"));
+  if (button) button.addEventListener("click", () => applyLanguage(root.lang === "en" ? "pt" : "en"));
   updatePackageFields(true);
   const savedLanguage = localStorage.getItem("47flare_lang");
   if (savedLanguage) applyLanguage(savedLanguage);
