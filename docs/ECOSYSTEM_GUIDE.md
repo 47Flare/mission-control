@@ -207,4 +207,3 @@ Push GitHub, wheel construída, teste local, helper “preparado” e código in
 ## Manutenção deste guia
 
 Atualiza este documento sempre que mudar arquitetura publicada, contratos, versões/estado de plugins, endpoints de auth, topologia DEV ou procedimento de publicação. A entrada deve ligar ao documento normativo, identificar commit/release e indicar se o estado foi testado, observado ou apenas planeado. Atualiza README e AGENTS se o ponto de entrada ou invariantes mudarem. Revê contradições em documentos técnicos e converte snapshots antigos em notas explicitamente datadas, em vez de apagar histórico de release.
-
