@@ -492,6 +492,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
                                         administration_store=administration)
+    administration.migrate_supported_schema()
     administration.require_schema()
     administration.synchronize_local_admins()
     if auth.store.admin_exists() is not True:

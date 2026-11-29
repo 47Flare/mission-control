@@ -14,7 +14,8 @@ class StandaloneClientAccess:
     def __init__(self, store, auth_store, rate_limit_key):
         self.store, self.auth_store, self.rate_limit_key = store, auth_store, rate_limit_key
 
-    def establish_identity(self, user_id, *, expected_session_version=None):
+    def establish_identity(self, user_id, *, expected_session_version=None,
+                           auth_method="unknown"):
         """Start a normal client session after an official credential check.
 
         The current user status, synthetic-user gate and session epoch are
@@ -40,6 +41,10 @@ class StandaloneClientAccess:
         session.permanent = True
         session["standalone_client_id"] = user_id
         session["standalone_client_version"] = int(row["session_version"])
+        session_id = secrets.token_urlsafe(32)
+        self.store.register_client_session(user_id, session_id,
+                                            int(row["session_version"]), auth_method)
+        session["standalone_client_session_id"] = session_id
         session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
         host = current_app.extensions.get("47flare.application_gateway.host")
         if host is not None:
@@ -50,7 +55,7 @@ class StandaloneClientAccess:
 
     def establish_google_identity(self, user_id):
         """Compatibility entry point for a previously resolved Google identity."""
-        return self.establish_identity(user_id)
+        return self.establish_identity(user_id, auth_method="google")
 
     def current_identity(self):
         admin_id = session.get("standalone_admin_id")
@@ -67,6 +72,17 @@ class StandaloneClientAccess:
             return None
         try:
             live_id = self.store.client_identity(user_id, version, account_id)
+            session_id = session.get("standalone_client_session_id")
+            if isinstance(session_id, str):
+                lifetime = current_app.permanent_session_lifetime.total_seconds()
+                if not self.store.validate_client_session(
+                        user_id, version, session_id, max_age_seconds=lifetime):
+                    return None
+            else:
+                # Adopt valid cookies created before the session ledger existed.
+                session_id = secrets.token_urlsafe(32)
+                self.store.adopt_legacy_client_session(user_id, version, session_id)
+                session["standalone_client_session_id"] = session_id
         except Exception:
             current_app.logger.error("standalone client identity store unavailable")
             return None

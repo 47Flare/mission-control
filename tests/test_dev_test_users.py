@@ -75,7 +75,7 @@ class DevTestUsersTests(unittest.TestCase):
 
     def client_login(self, browser, email, password):
         response = browser.post("/dashboard/client/login", data={
-            "csrf": self.csrf(browser, "/dashboard/client/login"),
+            "csrf": self.csrf(browser, "/dashboard/login"),
             "email": email, "password": password})
         return response
 

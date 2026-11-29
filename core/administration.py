@@ -85,12 +85,38 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 7:
+            if row is None or row[0] != 8:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
         finally:
             db.close()
+
+    def migrate_supported_schema(self):
+        """Apply the single supported additive runtime migration (v7 to v8).
+
+        Standalone instance initialization remains responsible for creating a
+        database. At service startup we only upgrade an existing, recognized
+        schema while the caller holds the Core composition lock.
+        """
+        db = self._connect()
+        try:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_admin_schema'").fetchone()
+            if exists is None:
+                raise RuntimeError("core_admin_schema_not_initialized")
+            row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
+            if row is None:
+                raise RuntimeError("core_admin_schema_not_initialized")
+            version = row[0]
+        finally:
+            db.close()
+        if version == 8:
+            return False
+        if version != 7:
+            raise RuntimeError("core_admin_schema_migration_unsupported")
+        self.initialize_schema()
+        self.require_schema()
+        return True
 
     def synchronize_local_admins(self):
         """Link existing local-auth principals without changing credentials."""
@@ -463,7 +489,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 7:
+            if version and version[0] > 8:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -613,10 +639,31 @@ class AdministrationStore:
               operation_key TEXT PRIMARY KEY, actor_id TEXT NOT NULL,
               request_hash TEXT NOT NULL, result_json TEXT NOT NULL,
               created_at TEXT NOT NULL)""")
+            # Per-account access is separate from global identity status, so
+            # suspending one membership cannot disable the user elsewhere.
+            db.execute("""CREATE TABLE IF NOT EXISTS core_membership_access (
+              user_id TEXT NOT NULL, account_id TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('active','suspended')),
+              changed_by TEXT NOT NULL, changed_at TEXT NOT NULL,
+              PRIMARY KEY(user_id,account_id),
+              FOREIGN KEY(user_id,account_id) REFERENCES core_memberships(user_id,account_id)
+                ON DELETE CASCADE)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS core_client_sessions (
+              session_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
+              session_version INTEGER NOT NULL, auth_method TEXT NOT NULL
+                CHECK(auth_method IN ('password','google','unknown')),
+              created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, revoked_at TEXT)""")
+            db.execute("CREATE INDEX IF NOT EXISTS core_client_sessions_user_live "
+                       "ON core_client_sessions(user_id,session_version,revoked_at)")
+            user_columns = {row[1] for row in db.execute("PRAGMA table_info(core_users)")}
+            if "last_login_at" not in user_columns:
+                db.execute("ALTER TABLE core_users ADD COLUMN last_login_at TEXT")
+            if "last_login_method" not in user_columns:
+                db.execute("ALTER TABLE core_users ADD COLUMN last_login_method TEXT")
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(7)")
-            elif version[0] < 7:
-                db.execute("UPDATE core_admin_schema SET version=7")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(8)")
+            elif version[0] < 8:
+                db.execute("UPDATE core_admin_schema SET version=8")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -639,7 +686,7 @@ class AdministrationStore:
                     EXISTS(SELECT 1 FROM core_user_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) AS has_active_grants,
                     (SELECT COUNT(*) FROM core_memberships m WHERE m.user_id=u.id) AS membership_count
                     FROM core_users u WHERE role='client' ORDER BY display_name COLLATE NOCASE""",
-                "memberships": "SELECT m.*,u.display_name,u.status AS user_status,a.name AS account_name,(SELECT COUNT(*) FROM core_memberships mm JOIN core_users uu ON uu.id=mm.user_id WHERE mm.account_id=m.account_id AND mm.role='manager' AND uu.status='active') AS active_manager_count FROM core_memberships m JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id ORDER BY a.name,u.display_name",
+                "memberships": "SELECT m.*,COALESCE(ma.status,'active') AS membership_status,u.display_name,u.status AS user_status,a.name AS account_name,(SELECT COUNT(*) FROM core_memberships mm JOIN core_users uu ON uu.id=mm.user_id LEFT JOIN core_membership_access maa ON maa.user_id=mm.user_id AND maa.account_id=mm.account_id WHERE mm.account_id=m.account_id AND mm.role='manager' AND uu.status='active' AND COALESCE(maa.status,'active')='active') AS active_manager_count FROM core_memberships m JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id ORDER BY a.name,u.display_name",
                 "grants": "SELECT g.*,u.display_name,a.name AS account_name FROM core_user_permission_grants g JOIN core_users u ON u.id=g.user_id JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL ORDER BY a.name,u.display_name,g.capability",
                 "servers": "SELECT s.*,a.name AS account_name FROM core_servers s JOIN core_accounts a ON a.id=s.account_id ORDER BY s.name",
                 "audit": "SELECT * FROM core_admin_audit ORDER BY id DESC LIMIT 100",
@@ -735,22 +782,258 @@ class AdministrationStore:
         try:
             rows = db.execute("""SELECT u.id,u.display_name,u.email,u.role AS user_role,
                 u.status AS user_status,m.role AS membership_role,
+                COALESCE(ma.status,'active') AS membership_status,
+                u.last_login_at,u.last_login_method,
+                (SELECT COUNT(*) FROM core_client_sessions cs
+                   JOIN core_client_credentials cc ON cc.user_id=cs.user_id
+                  WHERE cs.user_id=u.id AND cs.session_version=cc.session_version
+                    AND cs.revoked_at IS NULL) AS active_session_count,
                 COALESCE((SELECT group_concat(provider, ',') FROM core_authentication_methods am
                           WHERE am.user_id=u.id),'') AS authentication_methods,
                 EXISTS(SELECT 1 FROM core_authentication_methods am
                        WHERE am.user_id=u.id AND am.provider='local_password') AS has_local_password,
+                EXISTS(SELECT 1 FROM core_authentication_methods am
+                       WHERE am.user_id=u.id AND am.provider IN ('local_password','webauthn')) AS has_alternative_auth,
                 EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_credentials,
                 d.status AS invitation_status,d.error_code AS invitation_error,
                 t.expires_at AS invitation_expires_at,t.consumed_at AS invitation_consumed_at
                 FROM core_memberships m JOIN core_users u ON u.id=m.user_id
                 JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                 LEFT JOIN (SELECT d1.* FROM core_activation_deliveries d1
                     JOIN (SELECT user_id,MAX(id) AS id FROM core_activation_deliveries GROUP BY user_id) latest
                     ON latest.id=d1.id) d ON d.user_id=u.id
                 LEFT JOIN core_activation_tokens t ON t.token_hash=d.token_hash
                 WHERE m.account_id=? AND a.status='active' AND u.role='client'
                 ORDER BY u.display_name COLLATE NOCASE,u.id""", (account_id,)).fetchall()
-            return [dict(row) for row in rows]
+            contacts = [dict(row) for row in rows]
+            now = datetime.now(timezone.utc)
+            for contact in contacts:
+                if contact["user_status"] != "pending" and contact["invitation_consumed_at"] is not None:
+                    contact["invitation_state"] = "accepted"
+                    contact["invitation_valid"] = False
+                elif contact["invitation_consumed_at"] is not None:
+                    contact["invitation_state"] = (
+                        "revoked" if contact["invitation_error"] == "activation_revoked"
+                        else "invalidated")
+                    contact["invitation_valid"] = False
+                elif contact["user_status"] != "pending":
+                    contact["invitation_state"] = "accepted" if contact["invitation_consumed_at"] else "not_required"
+                    contact["invitation_valid"] = False
+                elif contact["invitation_status"] == "sending":
+                    contact["invitation_state"] = "sending"
+                    contact["invitation_valid"] = False
+                elif contact["invitation_status"] == "uncertain":
+                    contact["invitation_state"] = "uncertain"
+                    contact["invitation_valid"] = False
+                elif contact["invitation_status"] == "failed":
+                    contact["invitation_state"] = "failed"
+                    contact["invitation_valid"] = False
+                else:
+                    try:
+                        expires = datetime.fromisoformat(contact["invitation_expires_at"])
+                        if expires.tzinfo is None:
+                            expires = expires.replace(tzinfo=timezone.utc)
+                        valid = (contact["invitation_status"] == "sent" and expires > now)
+                    except (TypeError, ValueError):
+                        valid = False
+                    contact["invitation_state"] = "valid" if valid else (
+                        "expired" if contact["invitation_expires_at"] else "not_sent")
+                    contact["invitation_valid"] = valid
+            return contacts
+        finally:
+            db.close()
+
+    def permission_details_for_user(self, account_id, user_id, capabilities):
+        """Describe explicit grants, package availability, overrides and live result."""
+        account_id, user_id = _text(account_id, 64), _text(user_id, 64)
+        if not isinstance(capabilities, (tuple, list, set, frozenset)):
+            raise ValueError("capability_invalid")
+        caps = sorted({self._capability(value) for value in capabilities})
+        db = self._connect()
+        try:
+            member = db.execute("""SELECT 1 FROM core_memberships m
+                JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE m.user_id=? AND m.account_id=? AND u.role='client' AND u.status='active'
+                  AND a.status='active' AND COALESCE(ma.status,'active')='active'""",
+                (user_id, account_id)).fetchone()
+            if member is None:
+                raise ValueError("membership_required")
+            explicit_rows = db.execute("""SELECT capability,resource_id FROM (
+                  SELECT capability,resource_id FROM core_user_permission_grants
+                   WHERE user_id=? AND account_id=? AND revoked_at IS NULL
+                  UNION ALL
+                  SELECT capability,resource_id FROM core_plugin_permission_grants
+                   WHERE user_id=? AND account_id=? AND revoked_at IS NULL)""",
+                (user_id, account_id, user_id, account_id)).fetchall()
+            explicit = {(row["capability"], row["resource_id"]) for row in explicit_rows}
+            override_rows = db.execute("SELECT capability,resource_type,effect FROM core_account_permission_overrides WHERE account_id=?",
+                                        (account_id,)).fetchall()
+            overrides = {(row["capability"], row["resource_type"]): row["effect"]
+                         for row in override_rows}
+            assignment_count = db.execute("SELECT COUNT(*) FROM core_account_packages WHERE account_id=?",
+                                          (account_id,)).fetchone()[0]
+            available = set()
+            if assignment_count:
+                now = _now()
+                available = {(row["capability"], row["resource_type"])
+                             for row in db.execute("""SELECT e.capability,e.resource_type
+                    FROM core_account_packages ap JOIN core_packages p ON p.id=ap.package_id
+                    JOIN core_package_entitlements e ON e.package_id=ap.package_id
+                      AND e.package_version=ap.package_version
+                    WHERE ap.account_id=? AND ap.status='active' AND p.status='active'
+                      AND ap.starts_at<=? AND (ap.ends_at IS NULL OR ap.ends_at>?)""",
+                    (account_id, now, now))}
+            overrides_for_account = overrides
+        finally:
+            db.close()
+        result = []
+        for capability in caps:
+            explicit_scopes = sorted(scope for cap, scope in explicit if cap == capability)
+            package_available = (not assignment_count or
+                (capability, "*") in available or
+                (capability, capability.split(":", 1)[0]) in available)
+            override = overrides_for_account.get((capability, "*"))
+            if override is None:
+                override = overrides_for_account.get((capability, capability.split(":", 1)[0]))
+            result.append({
+                "capability": capability,
+                "explicit_scopes": explicit_scopes,
+                "package_available": bool(package_available),
+                "override": override,
+                "effective": self.has_permission(user_id, account_id, capability),
+            })
+        return result
+
+    def register_client_session(self, user_id, session_id, session_version, auth_method):
+        user_id = _text(user_id, 64)
+        if (not isinstance(session_id, str) or not 32 <= len(session_id) <= 160
+                or type(session_version) is not int
+                or auth_method not in {"password", "google", "unknown"}):
+            raise ValueError("client_session_invalid")
+        now = _now()
+        digest = hashlib.sha256(session_id.encode("ascii", "strict")).hexdigest()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("""SELECT c.session_version FROM core_client_credentials c
+                JOIN core_users u ON u.id=c.user_id WHERE c.user_id=? AND c.session_version=?
+                  AND u.role='client' AND u.status='active'""",
+                (user_id, session_version)).fetchone()
+            if current is None:
+                raise ValueError("client_session_stale")
+            db.execute("INSERT INTO core_client_sessions(session_hash,user_id,session_version,auth_method,created_at,last_seen_at) VALUES(?,?,?,?,?,?)",
+                       (digest, user_id, session_version, auth_method, now, now))
+            if auth_method in {"password", "google"}:
+                db.execute("UPDATE core_users SET last_login_at=?,last_login_method=? WHERE id=?",
+                           (now, auth_method, user_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def adopt_legacy_client_session(self, user_id, session_version, session_id):
+        """Bind a pre-ledger signed session once, without extending its epoch."""
+        self.register_client_session(user_id, session_id, session_version, "unknown")
+
+    def revoke_client_session_on_logout(self, user_id, session_id):
+        if not isinstance(user_id, str) or not isinstance(session_id, str):
+            return False
+        digest = hashlib.sha256(session_id.encode("ascii", "ignore")).hexdigest()
+        now, db = _now(), self._connect()
+        try:
+            changed = db.execute("UPDATE core_client_sessions SET revoked_at=? WHERE session_hash=? AND user_id=? AND revoked_at IS NULL",
+                                 (now, digest, user_id)).rowcount
+            if changed:
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'auth.client_logout','session',?)",
+                           (now, user_id, user_id))
+            return changed == 1
+        finally:
+            db.close()
+
+    def list_client_sessions(self, account_id, user_id):
+        account_id, user_id = _text(account_id, 64), _text(user_id, 64)
+        db = self._connect()
+        try:
+            if not db.execute("""SELECT 1 FROM core_memberships m
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE m.user_id=? AND m.account_id=? AND a.status='active'""",
+                (user_id, account_id)).fetchone():
+                raise ValueError("membership_required")
+            return [dict(row) for row in db.execute("""SELECT cs.session_hash,cs.auth_method,
+                cs.created_at,cs.last_seen_at,cs.revoked_at
+                FROM core_client_sessions cs JOIN core_client_credentials c ON c.user_id=cs.user_id
+                WHERE cs.user_id=? AND cs.session_version=c.session_version AND cs.revoked_at IS NULL
+                ORDER BY cs.last_seen_at DESC LIMIT 50""", (user_id,))]
+        finally:
+            db.close()
+
+    def revoke_client_session(self, actor, account_id, user_id, session_hash):
+        actor, account_id, user_id = _text(actor, 200), _text(account_id, 64), _text(user_id, 64)
+        if not isinstance(session_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", session_hash):
+            raise ValueError("client_session_not_available")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            member = db.execute("SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id WHERE m.user_id=? AND m.account_id=? AND a.status='active'",
+                                (user_id, account_id)).fetchone()
+            if member is None:
+                raise ValueError("membership_required")
+            changed = db.execute("""UPDATE core_client_sessions SET revoked_at=?
+                WHERE session_hash=? AND user_id=? AND revoked_at IS NULL
+                  AND session_version=(SELECT session_version FROM core_client_credentials WHERE user_id=?)""",
+                (now, session_hash, user_id, user_id)).rowcount
+            if changed != 1:
+                raise ValueError("client_session_not_available")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'auth.client_session_revoked','session',?)",
+                       (now, actor, user_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def set_membership_status(self, actor, account_id, user_id, status):
+        actor, account_id, user_id = (_text(actor, 200), _text(account_id, 64), _text(user_id, 64))
+        if status not in {"active", "suspended"}:
+            raise ValueError("membership_status_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            member = db.execute("""SELECT m.role,u.status AS user_status,COALESCE(ma.status,'active') AS access_status
+                FROM core_memberships m JOIN core_users u ON u.id=m.user_id
+                JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE m.user_id=? AND m.account_id=? AND a.status='active' AND u.role='client'""",
+                (user_id, account_id)).fetchone()
+            if member is None:
+                raise ValueError("membership_required")
+            if status == "suspended" and member["role"] == "manager" and member["user_status"] == "active":
+                other = db.execute("""SELECT COUNT(*) FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id
+                    LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                    WHERE m.account_id=? AND m.role='manager' AND u.status='active'
+                      AND m.user_id!=? AND COALESCE(ma.status,'active')='active'""",
+                    (account_id, user_id)).fetchone()[0]
+                if other < 1:
+                    raise ValueError("last_account_manager")
+            db.execute("""INSERT INTO core_membership_access(user_id,account_id,status,changed_by,changed_at)
+                VALUES(?,?,?,?,?) ON CONFLICT(user_id,account_id) DO UPDATE SET
+                status=excluded.status,changed_by=excluded.changed_by,changed_at=excluded.changed_at""",
+                (user_id, account_id, status, actor, now))
+            event = "membership.suspended" if status == "suspended" else "membership.reactivated"
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)",
+                       (now, actor, event, "membership", user_id + ":" + account_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 
@@ -761,8 +1044,10 @@ class AdministrationStore:
         try:
             manager = db.execute("""SELECT 1 FROM core_memberships m
                 JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                 WHERE m.user_id=? AND m.account_id=? AND m.role='manager'
-                AND u.role='client' AND u.status='active' AND a.status='active'""",
+                AND u.role='client' AND u.status='active' AND a.status='active'
+                AND COALESCE(ma.status,'active')='active'""",
                 (user_id, account_id)).fetchone()
             if manager is None:
                 return None
@@ -784,8 +1069,10 @@ class AdministrationStore:
         try:
             row = db.execute("""SELECT m.role FROM core_memberships m
                 JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                 WHERE m.user_id=? AND m.account_id=? AND u.role='client'
-                AND u.status='active' AND a.status='active'""", (user_id, account_id)).fetchone()
+                AND u.status='active' AND a.status='active'
+                AND COALESCE(ma.status,'active')='active'""", (user_id, account_id)).fetchone()
             return row["role"] if row else None
         finally:
             db.close()
@@ -801,16 +1088,18 @@ class AdministrationStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            user = db.execute("""SELECT u.role,u.status,
+            user = db.execute("""SELECT u.role,u.status,COALESCE(ma.status,'active') AS membership_status,
                 EXISTS(SELECT 1 FROM core_authentication_methods am
-                       WHERE am.user_id=u.id AND am.provider='local_password') AS has_local
+                       WHERE am.user_id=u.id AND am.provider IN ('local_password','webauthn')) AS has_alternative
                 FROM core_users u JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                 WHERE u.id=? AND m.account_id=? AND a.status='active'""",
                 (user_id, account_id)).fetchone()
-            if user is None or user["role"] != "client" or user["status"] != "active":
+            if (user is None or user["role"] != "client" or user["status"] != "active"
+                    or user["membership_status"] != "active"):
                 raise ValueError("membership_required")
-            if not user["has_local"]:
+            if not user["has_alternative"]:
                 raise ValueError("auth_recovery_method_required")
             linked = db.execute("DELETE FROM core_authentication_methods WHERE user_id=? AND provider='google'",
                                 (user_id,)).rowcount
@@ -849,12 +1138,15 @@ class AdministrationStore:
                                "AND active=1 AND role='superadmin'", (actor,)).fetchone()
             if admin is None:
                 raise ValueError("superadmin_required")
-            target = db.execute("""SELECT u.email,u.role,u.status FROM core_users u
+            target = db.execute("""SELECT u.email,u.role,u.status,
+                COALESCE(ma.status,'active') AS membership_status FROM core_users u
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                 WHERE u.id=? AND m.account_id=? AND a.status='active'""",
                 (user_id, account_id)).fetchone()
-            if target is None or target["role"] != "client" or target["status"] != "active":
+            if (target is None or target["role"] != "client" or target["status"] != "active"
+                    or target["membership_status"] != "active"):
                 raise ValueError("membership_required")
             if _email(target["email"] or "", required=False) != verified_email:
                 raise ValueError("google_email_must_match_authenticated_user")
@@ -930,6 +1222,8 @@ class AdministrationStore:
                                  (now, user_id, row["session_version"])).rowcount
             if changed != 1:
                 raise ValueError("conflict_or_reference_invalid")
+            db.execute("UPDATE core_client_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                       (now, user_id))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'auth.client_sessions_revoked','user',?)",
                        (now, actor, user_id))
             db.commit()
@@ -1258,7 +1552,9 @@ class AdministrationStore:
             if not user["email"]:
                 raise ValueError("email_required")
             if not db.execute("""SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                WHERE m.user_id=? AND a.status='active' AND a.is_test=0 LIMIT 1""", (user_id,)).fetchone():
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE m.user_id=? AND a.status='active' AND a.is_test=0
+                  AND COALESCE(ma.status,'active')='active' LIMIT 1""", (user_id,)).fetchone():
                 raise ValueError("active_membership_required")
 
             latest = db.execute("""SELECT d.id,d.status,d.created_at,t.expires_at,t.consumed_at
@@ -1418,7 +1714,9 @@ class AdministrationStore:
             if user["is_test"]:
                 raise ValueError("dev_test_user_invite_forbidden")
             if not db.execute("""SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                WHERE m.user_id=? AND a.status='active' AND a.is_test=0 LIMIT 1""", (user_id,)).fetchone():
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE m.user_id=? AND a.status='active' AND a.is_test=0
+                  AND COALESCE(ma.status,'active')='active' LIMIT 1""", (user_id,)).fetchone():
                 raise ValueError("active_membership_required")
             db.execute("UPDATE core_activation_tokens SET consumed_at=? WHERE user_id=? AND consumed_at IS NULL", (now,user_id))
             db.execute("INSERT INTO core_activation_tokens VALUES(?,?,?,NULL,?)", (digest,user_id,expires,now))
@@ -1452,7 +1750,9 @@ class AdministrationStore:
                 JOIN core_users u ON u.id=t.user_id AND u.role='client' AND u.status='pending' AND u.is_test=0
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id AND a.status='active' AND a.is_test=0
-                WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>? LIMIT 1""", (token_digest, now)).fetchone()
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>?
+                  AND COALESCE(ma.status,'active')='active' LIMIT 1""", (token_digest, now)).fetchone()
             if (row is None or _email(row['email']) != email or db.execute(
                     "SELECT 1 FROM core_authentication_methods WHERE provider='google' AND provider_subject=?", (google_subject,)).fetchone()):
                 db.rollback()
@@ -1499,7 +1799,9 @@ class AdministrationStore:
                 JOIN core_users u ON u.id=t.user_id AND u.role='client' AND u.status='pending'
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id AND a.status='active' AND a.is_test=0
-                WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>?""", (digest,now)).fetchone()
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>?
+                  AND COALESCE(ma.status,'active')='active'""", (digest,now)).fetchone()
             if row is None:
                 db.rollback()
                 return False
@@ -1558,12 +1860,56 @@ class AdministrationStore:
             return row["id"]
         finally: db.close()
 
+    def validate_client_session(self, user_id, session_version, session_id, *, max_age_seconds=None):
+        if not isinstance(session_id, str) or not 32 <= len(session_id) <= 160:
+            return False
+        digest = hashlib.sha256(session_id.encode("ascii", "ignore")).hexdigest()
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT cs.created_at,cs.last_seen_at FROM core_client_sessions cs
+                JOIN core_client_credentials c ON c.user_id=cs.user_id
+                JOIN core_users u ON u.id=c.user_id
+                WHERE cs.session_hash=? AND cs.user_id=? AND cs.session_version=?
+                  AND c.session_version=? AND cs.revoked_at IS NULL AND u.status='active'""",
+                (digest, user_id, session_version, session_version)).fetchone()
+            if row is None:
+                return False
+            try:
+                last_seen = datetime.fromisoformat(row["last_seen_at"])
+                if last_seen.tzinfo is None:
+                    last_seen = last_seen.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                return False
+            if max_age_seconds is not None:
+                if type(max_age_seconds) not in {int, float} or max_age_seconds <= 0:
+                    return False
+                try:
+                    created = datetime.fromisoformat(row["created_at"])
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    return False
+                if (datetime.now(timezone.utc) - created).total_seconds() > max_age_seconds:
+                    now = _now()
+                    db.execute("UPDATE core_client_sessions SET revoked_at=? WHERE session_hash=? AND revoked_at IS NULL",
+                               (now, digest))
+                    db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'auth.client_session_expired','session',?)",
+                               (now, user_id, user_id))
+                    return False
+            if (datetime.now(timezone.utc) - last_seen).total_seconds() >= 60:
+                db.execute("UPDATE core_client_sessions SET last_seen_at=? WHERE session_hash=? AND revoked_at IS NULL",
+                           (_now(), digest))
+            return True
+        finally:
+            db.close()
+
     def client_contexts(self,user_id):
         db=self._connect()
         try:
             test_enabled = 1 if self.dev_test_users_enabled() else 0
             return [dict(r) for r in db.execute("""SELECT a.id AS account_id,a.name FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
                 JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND u.status='active' AND a.status='active'
+                AND COALESCE((SELECT ma.status FROM core_membership_access ma WHERE ma.user_id=m.user_id AND ma.account_id=m.account_id),'active')='active'
                 AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1) ORDER BY a.name""",(user_id,test_enabled,test_enabled))]
         finally: db.close()
 
@@ -1573,6 +1919,7 @@ class AdministrationStore:
             test_enabled = 1 if self.dev_test_users_enabled() else 0
             return db.execute("""SELECT a.id AS account_id,a.name FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
                 JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND m.account_id=? AND u.status='active' AND a.status='active'
+                AND COALESCE((SELECT ma.status FROM core_membership_access ma WHERE ma.user_id=m.user_id AND ma.account_id=m.account_id),'active')='active'
                 AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1)""",(user_id,account_id,test_enabled,test_enabled)).fetchone()
         finally: db.close()
 
@@ -1582,7 +1929,8 @@ class AdministrationStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
-                WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone(): raise ValueError("membership_required")
+                WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'
+                AND COALESCE((SELECT ma.status FROM core_membership_access ma WHERE ma.user_id=m.user_id AND ma.account_id=m.account_id),'active')='active'""",(user_id,account_id)).fetchone(): raise ValueError("membership_required")
             table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
             db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
                 VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,resource_id,actor,now))
@@ -1626,7 +1974,7 @@ class AdministrationStore:
         capability=self._capability(capability)
         db=self._connect()
         try:
-            member = db.execute("SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'",(user_id,account_id)).fetchone()
+            member = db.execute("SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active' AND COALESCE((SELECT ma.status FROM core_membership_access ma WHERE ma.user_id=m.user_id AND ma.account_id=m.account_id),'active')='active'",(user_id,account_id)).fetchone()
             if not member:
                 return False
             override = db.execute("SELECT effect FROM core_account_permission_overrides WHERE account_id=? AND capability=? AND resource_type IN (?, '*') ORDER BY CASE effect WHEN 'deny' THEN 0 ELSE 1 END, CASE resource_type WHEN ? THEN 0 ELSE 1 END LIMIT 1", (account_id,capability,resource_id or "*",resource_id or "*")).fetchone()
@@ -2633,13 +2981,16 @@ class AdministrationStore:
                     if user["status"] == "active":
                         managed_accounts = db.execute("""SELECT m.account_id FROM core_memberships m
                             JOIN core_accounts a ON a.id=m.account_id
-                            WHERE m.user_id=? AND m.role='manager' AND a.status='active'""",
+                            LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                            WHERE m.user_id=? AND m.role='manager' AND a.status='active'
+                              AND COALESCE(ma.status,'active')='active'""",
                             (entity_id,)).fetchall()
                         for managed in managed_accounts:
                             other_managers = db.execute("""SELECT COUNT(*) FROM core_memberships m
                                 JOIN core_users u ON u.id=m.user_id
+                                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                                 WHERE m.account_id=? AND m.role='manager' AND u.status='active'
-                                  AND u.id!=?""", (managed["account_id"],entity_id)).fetchone()[0]
+                                  AND u.id!=? AND COALESCE(ma.status,'active')='active'""", (managed["account_id"],entity_id)).fetchone()[0]
                             if not other_managers:
                                 raise ValueError("last_account_manager")
                     cur = db.execute("""UPDATE core_users SET status='disabled',updated_at=?
@@ -2734,8 +3085,10 @@ class AdministrationStore:
                     raise ValueError("record_not_found")
                 if member["role"] == "manager" and member["status"] == "active":
                     others = db.execute("""SELECT COUNT(*) FROM core_memberships m
-                        JOIN core_users u ON u.id=m.user_id WHERE m.account_id=?
-                        AND m.role='manager' AND u.status='active' AND m.user_id!=?""",
+                        JOIN core_users u ON u.id=m.user_id
+                        LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                        WHERE m.account_id=? AND m.role='manager' AND u.status='active'
+                          AND COALESCE(ma.status,'active')='active' AND m.user_id!=?""",
                         (account_id,user_id)).fetchone()[0]
                     if not others:
                         raise ValueError("last_account_manager")
@@ -2758,8 +3111,10 @@ class AdministrationStore:
                     raise ValueError("test_user_manager_role_forbidden")
                 if member["role"] == "manager" and role != "manager" and member["status"] == "active":
                     others = db.execute("""SELECT COUNT(*) FROM core_memberships m
-                        JOIN core_users u ON u.id=m.user_id WHERE m.account_id=?
-                        AND m.role='manager' AND u.status='active' AND m.user_id!=?""",
+                        JOIN core_users u ON u.id=m.user_id
+                        LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                        WHERE m.account_id=? AND m.role='manager' AND u.status='active'
+                          AND COALESCE(ma.status,'active')='active' AND m.user_id!=?""",
                         (account_id,user_id)).fetchone()[0]
                     if not others:
                         raise ValueError("last_account_manager")
@@ -2771,7 +3126,8 @@ class AdministrationStore:
                 capability=self._capability(values.get("capability"))
                 resource_id = _text(values.get("resource_id", "*"), 128)
                 if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
-                    WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone():
+                    WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'
+                    AND COALESCE((SELECT ma.status FROM core_membership_access ma WHERE ma.user_id=m.user_id AND ma.account_id=m.account_id),'active')='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")
                 require_test_scope(user_id, account_id)
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
