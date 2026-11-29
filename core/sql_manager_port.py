@@ -34,7 +34,8 @@ class SqlManagerHostPort:
 
     def __init__(self, instance_root, *, identity, authorization, client_context,
                  account_context_resolver, service_id_resolver,
-                 service_is_active, service_entitlements, audit=None,
+                 service_is_active=None, service_is_available=None,
+                 service_entitlements, audit=None,
                  adapter_provider_factory=None, mariadb_config_factory=None,
                  gateway_target_ready=None):
         self._root = Path(instance_root).resolve(strict=True)
@@ -43,7 +44,10 @@ class SqlManagerHostPort:
         self._client_context = client_context
         self._account_context = account_context_resolver
         self._service_id = service_id_resolver
-        self._service_is_active = service_is_active
+        availability = service_is_available or service_is_active
+        if not callable(availability):
+            raise ValueError("sql_manager_service_availability_unavailable")
+        self._service_is_available = availability
         self._entitlements = service_entitlements
         self._audit = audit
         self._adapter_provider_factory = adapter_provider_factory
@@ -82,7 +86,7 @@ class SqlManagerHostPort:
         context = self._authorized_context(account_id)
         service_id = self._service_id(account_id, "sql-manager.sql", "sql-manager")
         if (not service_id
-                or not self._service_is_active(account_id, service_id, "sql-manager")):
+                or not self._service_is_available(account_id, service_id, "sql-manager")):
             raise SqlManagerPortDenied()
         try:
             limits = self._entitlements.limits_for_service(

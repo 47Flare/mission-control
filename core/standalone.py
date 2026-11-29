@@ -643,7 +643,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .service_entitlements import AccountServiceEntitlements
     service_entitlements = AccountServiceEntitlements(
         administration, auth.services.identity, auth.services.authorization,
-        client_context, account_context, administration.resource_service_id_for_key,
+        client_context, account_context, administration.available_service_id_for_key,
         audit=auth.services.audit)
     gateway_readiness = {}
 
@@ -662,8 +662,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         authorization=auth.services.authorization,
         client_context=client_context,
         account_context_resolver=account_context,
-        service_id_resolver=administration.resource_service_id_for_key,
-        service_is_active=administration.resource_service_is_active,
+        service_id_resolver=administration.available_service_id_for_key,
+        service_is_available=administration.account_service_is_available,
         service_entitlements=service_entitlements,
         audit=auth.services.audit,
         gateway_target_ready=sql_gateway_target_ready)

@@ -207,7 +207,8 @@ class SqlManagerHostPortTests(unittest.TestCase):
             server_id="lab-mariadb", resource_id="db-resource-a"))
         self.assertEqual(self.gateway_readiness_calls[-1], {
             "target_id": "sql-manager.database", "account_id": "acct-test-a",
-            "server_id": "lab-mariadb", "resource_id": "db-resource-a"})
+            "server_id": "lab-mariadb", "resource_id": "db-resource-a",
+            "permission": "sql-manager:view"})
 
         self.active = False
         self.assertFalse(self.scoped.application_gateway_target_ready(

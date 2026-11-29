@@ -84,6 +84,24 @@ As quotas permanecem inalteradas e com a política existente. `monitoring_only`
 é contabilização/monitorização; esta funcionalidade não afirma impor bloqueios
 globais de armazenamento.
 
+## Serviço contratado antes do provisionamento
+
+O diagnóstico do SQL Manager revelou que o adaptador host-owned procurava a
+associação de serviço através do resolver estrito de recursos provisionados.
+Como uma atribuição de package cria a associação em estado `unprovisioned`, o
+SQL Manager respondia que a conta não tinha serviço ativo antes de existir uma
+base de dados. O Dashboard e os entitlements já tratavam esse estado como
+disponível contratualmente.
+
+O Core separa agora os dois usos: `available_service_id_for_key` e
+`account_service_is_available` aceitam uma associação `active` ou
+`unprovisioned`, desde que conta, catálogo, plugin e associação estejam ativos
+e coerentes. Só estes resolvers são usados para Service Entitlements e para a
+disponibilidade do SQL Manager. Os resolvers de recurso e provisionamento
+continuam a exigir `active`; isto não cria recursos nem confirma provisionamento
+físico. Remover/suspender a associação ou desativar conta/catálogo continua a
+falhar fechadamente.
+
 ## Validação
 
 Os testes locais usam contas, utilizadores, serviços e packages sintéticos.
