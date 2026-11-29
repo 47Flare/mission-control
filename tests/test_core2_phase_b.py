@@ -64,6 +64,89 @@ class Core2PhaseBTests(unittest.TestCase):
         })
         self.assertEqual(result.status_code, 303)
 
+    def test_permissions_workspace_is_account_first_and_rejects_cross_account_user(self):
+        account_a = self.store.mutate(self.actor, "account_create", {"name": "Permissions UX Synthetic A"})
+        account_b = self.store.mutate(self.actor, "account_create", {"name": "Permissions UX Synthetic B"})
+        user_a = self._active_synthetic_client(account_a, "permissions.a@example.test", "Permissions A")
+        user_b = self._active_synthetic_client(account_b, "permissions.b@example.test", "Permissions B")
+
+        listing = self.admin.get("/dashboard/admin/core/permissions")
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn(b"Permissions UX Synthetic A", listing.data)
+        self.assertIn(b"data-classification-filter", listing.data)
+        self.assertIn(b"core_permissions.js", listing.data)
+        self.assertIn(b"command-search", listing.data)
+        self.assertIn(b'class="dock"', listing.data)
+        self.assertNotIn(b"permission_grant", listing.data)
+        english = self.admin.get("/dashboard/admin/core/permissions?lang=en")
+        self.assertEqual(english.status_code, 200)
+        self.assertIn(b"Customers and laboratory", english.data)
+
+        account_page = self.admin.get(f"/dashboard/admin/core/permissions?account_id={account_a}")
+        self.assertEqual(account_page.status_code, 200)
+        self.assertIn(b"Permissions A", account_page.data)
+        self.assertNotIn(b"Permissions B", account_page.data)
+        self.assertIn("Histórico e segurança".encode(), account_page.data)
+
+        user_page = self.admin.get(
+            f"/dashboard/admin/core/permissions?account_id={account_a}&user_id={user_a}")
+        self.assertEqual(user_page.status_code, 200)
+        self.assertIn("Papel:".encode(), user_page.data)
+        self.assertIn(b"servers:view", user_page.data)
+        self.assertEqual(self.admin.get(
+            f"/dashboard/admin/core/permissions?account_id={account_a}&user_id={user_b}").status_code,
+            404)
+        self.assertEqual(self.admin.get(
+            "/dashboard/admin/core/permissions?account_id=unknown").status_code, 404)
+
+        client = self.app.test_client()
+        login_token = self.csrf(client, "/dashboard/login")
+        login = client.post("/dashboard/login", data={
+            "username": "permissions.a@example.test",
+            "password": "Synthetic-Identity-Access-Test-Passphrase-2032!",
+            "csrf": login_token})
+        self.assertEqual(login.status_code, 303)
+        self.assertEqual(client.get("/dashboard/admin/core/permissions").status_code, 403)
+
+    def test_permissions_workspace_uses_real_grant_flow_and_classification_audit(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Permissions UX Lab"})
+        user = self._active_synthetic_client(account, "permissions.grant@example.test", "Grant Synthetic")
+        rejected = self.admin.post("/dashboard/admin/core", data={
+            "action": "account_classify", "account_id": account,
+            "classification": "laboratory", "csrf": "invalid"})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIsNone(next(row for row in self.store.snapshot()["accounts"]
+                               if row["id"] == account)["admin_classification"])
+        classification = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/permissions"),
+            "action": "account_classify", "account_id": account,
+            "classification": "laboratory"})
+        self.assertEqual(classification.status_code, 303)
+        row = next(item for item in self.store.snapshot()["accounts"] if item["id"] == account)
+        self.assertEqual(row["admin_classification"], "laboratory")
+        self.assertEqual(self.store.has_permission(user, account, "servers:view"), False)
+
+        grant = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/permissions"),
+            "action": "permission_grant", "account_id": account,
+            "user_id": user, "capability": "servers:view"})
+        self.assertEqual(grant.status_code, 303)
+        self.assertTrue(self.store.has_permission(user, account, "servers:view"))
+        audit_events = {item["event"] for item in self.store.snapshot()["audit"]}
+        self.assertIn("account.classification_changed", audit_events)
+        self.assertIn("permission.granted", audit_events)
+
+    def test_permission_grant_cannot_exceed_assigned_package_entitlements(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Permissions Package Ceiling"})
+        user = self._active_synthetic_client(account, "permission.ceiling@example.test", "Ceiling Synthetic")
+        package = self.store.create_package(self.actor, "Permissions Empty Synthetic Plan", "", [])
+        self.store.assign_package(self.actor, account, package)
+        with self.assertRaisesRegex(ValueError, "capability_not_in_package"):
+            self.store.mutate(self.actor, "permission_grant", {
+                "account_id": account, "user_id": user, "capability": "servers:view"})
+        self.assertFalse(self.store.has_permission(user, account, "servers:view"))
+        self.assertEqual(self.store.snapshot()["grants"], [])
+
     def _active_synthetic_client(self, account, email, name):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": name, "email": email})

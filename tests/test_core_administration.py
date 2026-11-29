@@ -50,6 +50,34 @@ class CoreAdministrationStoreTests(unittest.TestCase):
             self.store.mutate(self.actor, "server_create", {
                 "account_id": account, "name": "Must not attach"})
 
+    def test_account_classification_is_explicit_audited_and_does_not_change_access(self):
+        account = self.add_account("Synthetic account; classification is not inferred")
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Synthetic member", "email": "classification@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account, "user_id": user, "role": "member"})
+        before = self.store.snapshot()
+        account_before = next(row for row in before["accounts"] if row["id"] == account)
+        self.assertIsNone(account_before["admin_classification"])
+        self.assertEqual(account_before["is_test"], 0)
+
+        changed = self.store.set_account_classification(self.actor, account, "laboratory")
+        self.assertIsNone(changed["previous"])
+        snapshot = self.store.snapshot()
+        account_after = next(row for row in snapshot["accounts"] if row["id"] == account)
+        self.assertEqual(account_after["admin_classification"], "laboratory")
+        self.assertEqual(account_after["is_test"], account_before["is_test"])
+        self.assertEqual(snapshot["memberships"], before["memberships"])
+        self.assertEqual(snapshot["grants"], before["grants"])
+        self.assertEqual(snapshot["audit"][0]["event"], "account.classification_changed")
+        self.assertEqual(snapshot["audit"][0]["actor_id"], self.actor)
+
+        self.store.set_account_classification(self.actor, account, "client")
+        final = next(row for row in self.store.snapshot()["accounts"] if row["id"] == account)
+        self.assertEqual(final["admin_classification"], "client")
+        with self.assertRaisesRegex(ValueError, "account_classification_invalid"):
+            self.store.set_account_classification(self.actor, account, "customer")
+
     def test_invalid_email_and_unknown_record_do_not_change_state(self):
         with self.assertRaisesRegex(ValueError, "email_required"):
             self.store.mutate(self.actor, "user_create", {

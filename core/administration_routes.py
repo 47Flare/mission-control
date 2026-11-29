@@ -37,10 +37,12 @@ _ADMIN_MESSAGES = {
     "local_password_unavailable": ("Esta identidade não tem uma password local ativa para exigir alteração.", "This identity has no active local password that can be required to change."),
     "client_session_not_available": ("Esta sessão já não está disponível.", "This session is no longer available."),
     "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
+    "capability_not_in_package": ("Esta capacidade não está incluída no plano ativo da conta. Não foi concedida.", "This capability is not included in the account's active package. It was not granted."),
     "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
     "permission_reason_required": ("Indica o motivo da exceção de permissão.", "Provide a reason for the permission exception."),
     "feature_unavailable": ("A funcionalidade selecionada não está disponível nesta instância.", "The selected feature is not available in this instance."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
+    "account_classification_invalid": ("Escolhe Cliente ou Laboratório.", "Choose Client or Laboratory."),
 }
 
 _ADMIN_SUCCESSES = {
@@ -48,10 +50,13 @@ _ADMIN_SUCCESSES = {
     "user_recovered_pending": ("Identidade recuperada como pendente. Associa-a a uma conta antes de enviar o convite.", "Identity recovered as pending. Associate it with an account before sending an invitation."),
     "membership_added": ("Identidade reutilizada ou criada e associada à conta. Não foram concedidas permissões.", "Identity reused or created and associated with the account. No permissions were granted."),
     "membership_role_updated": ("Papel da associação atualizado.", "Membership role updated."),
+    "permission_granted": ("Permissão concedida e registada. O acesso efetivo continua sujeito às verificações do Core.", "Permission granted and recorded. Effective access remains subject to Core checks."),
+    "permission_revoked": ("Permissão revogada e registada.", "Permission revoked and recorded."),
     "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
     "activation_in_progress": ("O convite está a ser processado. Evita repetir a submissão.", "The invitation is being processed. Do not submit it again."),
+    "account_classified": ("Classificação da conta atualizada. Não altera permissões nem contratos.", "Account classification updated. This does not change permissions or contracts."),
 }
 
 
@@ -60,6 +65,175 @@ def _feedback(messages, code, language):
     if pair is None:
         return None
     return pair[1] if language == "en" else pair[0]
+
+
+def _render_core_permissions(store, snapshot, csrf, language, capabilities):
+    """Render the account-first permissions workspace from authoritative Core state."""
+    from datetime import datetime, timezone
+    from .phase_b_routes import _CAPABILITY_UI
+
+    accounts = snapshot["accounts"]
+    account_id = request.args.get("account_id", "")
+    user_id = request.args.get("user_id", "")
+    account = next((row for row in accounts if row["id"] == account_id), None) if account_id else None
+    if account_id and account is None:
+        abort(404)
+    membership_rows = [row for row in snapshot["memberships"]
+                       if account is not None and row["account_id"] == account_id]
+    user = None
+    if user_id:
+        membership = next((row for row in membership_rows if row["user_id"] == user_id), None)
+        if membership is None:
+            abort(404)
+        user = next((row for row in snapshot["users"] if row["id"] == user_id), None)
+        if user is None:
+            abort(404)
+
+    catalog_by_id = {row["id"]: row for row in snapshot["service_catalog"]}
+    services_by_account = {}
+    for row in snapshot["account_services"]:
+        services_by_account.setdefault(row["account_id"], []).append(row)
+    now = datetime.now(timezone.utc)
+    packages_by_account = {}
+    for assignment in snapshot["account_packages"]:
+        if assignment["status"] != "active":
+            continue
+        try:
+            starts = datetime.fromisoformat(assignment["starts_at"].replace("Z", "+00:00"))
+            ends = assignment.get("ends_at")
+            if starts > now or (ends and datetime.fromisoformat(ends.replace("Z", "+00:00")) <= now):
+                continue
+        except (TypeError, ValueError):
+            continue
+        packages_by_account.setdefault(assignment["account_id"], []).append(assignment)
+
+    def package_entitled(account_key, capability):
+        assignments = packages_by_account.get(account_key, [])
+        if not assignments:
+            has_package_record = any(row["account_id"] == account_key
+                                     for row in snapshot["account_packages"])
+            return False if has_package_record else None
+        allowed = {(row["package_id"], row["package_version"], row["capability"])
+                   for row in snapshot["package_entitlements"]}
+        return any((item["package_id"], item["package_version"], capability) in allowed or
+                   (item["package_id"], item["package_version"], "*") in allowed
+                   for item in assignments)
+
+    def capability_view(capability):
+        known = _CAPABILITY_UI.get(capability)
+        plugin, _, operation = capability.partition(":")
+        if known:
+            group, label, help_text = known
+        else:
+            group_names = {
+                "backup-manager": ("Backups", "Backups"), "maily": ("Email", "Email"),
+                "email": ("Email", "Email"), "sftp-manager": ("SFTP", "SFTP"),
+                "sql-manager": ("Bases de dados", "Databases"),
+                "domain-watcher": ("Domínios", "Domains"),
+                "servers-manager": ("Servidores", "Servers"), "servers": ("Servidores", "Servers"),
+                "ticker": ("Suporte", "Support"),
+            }
+            names = group_names.get(plugin, ("Outros acessos", "Other access"))
+            group = names[1] if language == "en" else names[0]
+            labels = {"view": ("Consultar", "View"), "manage": ("Gerir", "Manage"),
+                      "create": ("Criar", "Create"), "delete": ("Eliminar", "Delete"),
+                      "sql-write": ("Alterar dados", "Write data"), "reply": ("Responder", "Reply"),
+                      "add": ("Adicionar", "Add"), "revoke": ("Revogar", "Revoke"),
+                      "replace-key": ("Substituir chave", "Replace key")}
+            label = labels.get(operation, ("Operação adicional", "Additional operation"))[1 if language == "en" else 0]
+            help_text = ("Acesso limitado às operações e recursos autorizados pelo Core."
+                         if language == "pt" else "Access is limited to operations and resources authorized by Core.")
+        if language == "en" and known:
+            translations = {"Bases de dados": "Databases", "Domínios": "Domains",
+                            "Consultar": "View", "Gerir": "Manage", "Remover": "Remove",
+                            "Alterar dados": "Write data", "Adicionar": "Add",
+                            "Criar": "Create", "Substituir chave": "Replace key",
+                            "Suporte": "Support", "Consultar pedidos": "View tickets",
+                            "Criar pedidos": "Create tickets", "Responder": "Reply"}
+            group, label = translations.get(group, group), translations.get(label, label)
+            help_text = {
+                "sql-manager:view": "View only databases associated with this account. Core revalidates every request.",
+                "sql-manager:sql-write": "Write data only in authorized databases. This does not grant access to other accounts.",
+                "sftp-manager:view": "View SFTP access associated with this account.",
+                "sftp-manager:create": "Create SFTP access within the account's authorized scope.",
+                "email:view": "View domains and mailboxes associated with the account. No changes.",
+            }.get(capability, help_text)
+        return {"id": capability, "group": group, "label": label, "help": help_text}
+
+    all_capabilities = sorted(set(capabilities))
+    permission_rows = []
+    if account is not None and user is not None:
+        member = next(row for row in membership_rows if row["user_id"] == user_id)
+        can_grant = (account["status"] == "active" and user["status"] == "active"
+                     and member["membership_status"] == "active")
+        grants = {}
+        for grant in snapshot["grants"]:
+            if grant["account_id"] == account_id and grant["user_id"] == user_id:
+                grants.setdefault(grant["capability"], []).append(grant.get("resource_id", "*"))
+        overrides = {(row["capability"], row["effect"])
+                     for row in snapshot["permission_overrides"]
+                     if row["account_id"] == account_id}
+        service_plugins = {row.get("plugin_id") for row in services_by_account.get(account_id, [])
+                           if row.get("status") == "active"}
+        for capability in all_capabilities:
+            view = capability_view(capability)
+            scopes = sorted(set(grants.get(capability, [])))
+            assigned = bool(scopes)
+            entitled = package_entitled(account_id, capability)
+            effective = store.has_permission(user_id, account_id, capability)
+            denied = (capability, "deny") in overrides
+            plugin = capability.partition(":")[0]
+            plugin = {"email": "maily"}.get(plugin, plugin)
+            view.update({"explicit": assigned, "entitled": entitled,
+                         "effective": effective, "denied": denied,
+                         "grant_scopes": scopes,
+                         "can_grant": can_grant,
+                         "service_active": plugin in service_plugins or capability == "servers:view",
+                         "member_status": member["membership_status"]})
+            permission_rows.append(view)
+        permission_rows.sort(key=lambda row: (row["group"], row["label"], row["id"]))
+
+    for account_row in accounts:
+        account_members = [row for row in snapshot["memberships"]
+                           if row["account_id"] == account_row["id"]]
+        account_row["permission_user_count"] = len(account_members)
+        service_names = []
+        for service in services_by_account.get(account_row["id"], []):
+            catalog = catalog_by_id.get(service.get("catalog_service_id"))
+            service_names.append({"name": (catalog or {}).get("name") or service["name"],
+                                  "status": service["status"]})
+        account_row["permission_services"] = service_names
+
+    response = current_app.make_response(render_template("core_permissions.html", accounts=accounts,
+        account=account, user=user, memberships=membership_rows, permission_rows=permission_rows,
+        services=services_by_account.get(account_id, []) if account else [],
+        catalog=catalog_by_id, language=language, csrf=csrf,
+        classification_filter=request.args.get("classification", "all"),
+        status_filter=request.args.get("status", "all"),
+        success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
+        error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language)))
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; img-src 'self'; script-src 'self'; connect-src 'self'; "
+        "style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    return response
+
+
+def _render_core_advanced(store, snapshot, csrf, language, capabilities):
+    response = current_app.make_response(render_template(
+        "core_admin_advanced.html", data=snapshot, capabilities=sorted(capabilities),
+        language=language, csrf=csrf,
+        success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
+        error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language)))
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; img-src 'self'; script-src 'self'; connect-src 'self'; "
+        "style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    return response
 
 
 def register_administration_routes(app, store, client_access):
@@ -218,7 +392,7 @@ def register_administration_routes(app, store, client_access):
     @app.get("/dashboard/admin/core/<section>")
     def core_administration_page(section):
         identity = require_admin()
-        if section not in {"overview", "accounts", "users", "servers", "permissions", "audit"}:
+        if section not in {"overview", "accounts", "users", "servers", "permissions", "audit", "advanced"}:
             abort(404)
         if section == "audit":
             return no_store(redirect("/dashboard/admin/logs-audit", code=303))
@@ -236,6 +410,10 @@ def register_administration_routes(app, store, client_access):
         requested_language = request.args.get("lang")
         language = requested_language if requested_language in {"pt", "en"} else (
             request.accept_languages.best_match(["pt", "en"]) or "pt")
+        if section == "permissions":
+            return _render_core_permissions(store, snapshot, csrf, language, capabilities)
+        if section == "advanced":
+            return _render_core_advanced(store, snapshot, csrf, language, capabilities)
         return no_store(render_template("core_administration.html", data=snapshot,
                                         csrf=csrf,
                                         error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language),
@@ -295,6 +473,18 @@ def register_administration_routes(app, store, client_access):
         if csrf is None or csrf.validate_current_request() is not True:
             abort(400)
         action = request.form.get("action", "")
+        if action == "account_classify":
+            account_id = request.form.get("account_id", "")
+            try:
+                store.set_account_classification(identity.subject_id, account_id,
+                                                 request.form.get("classification", ""))
+            except ValueError as exc:
+                code = str(exc) if str(exc) in {"record_not_found", "account_classification_invalid"} else "invalid_input"
+                return no_store(redirect("/dashboard/admin/core/permissions?error=" + code, code=303))
+            except Exception:
+                current_app.logger.error("Core account classification change failed")
+                return "Core account classification change failed.", 503
+            return no_store(redirect("/dashboard/admin/core/permissions?success=account_classified", code=303))
         if action == "user_google_unlink":
             account_id, user_id = request.form.get("account_id", ""), request.form.get("user_id", "")
             account_path = f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure"
@@ -379,7 +569,7 @@ def register_administration_routes(app, store, client_access):
             except Exception:
                 current_app.logger.error("Core permission override failed")
                 return "Core permission override failed.",503
-            return no_store(redirect("/dashboard/admin/core/permissions?success=permission_override",code=303))
+            return no_store(redirect("/dashboard/admin/core/advanced?success=permission_override",code=303))
         if len(action) > 40:
             abort(400)
         if action == "user_activation_revoke":
@@ -554,6 +744,13 @@ def register_administration_routes(app, store, client_access):
                 return no_store(redirect("/dashboard/admin/core/accounts?error=" + code, code=303))
             if action in {"user_create", "user_recover_pending", "user_activation_revoke"}:
                 return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+            if action in {"permission_grant", "permission_revoke"} and request.form.get("return_to") == "permissions":
+                account_id = quote(request.form.get("account_id", ""), safe="")
+                user_id = quote(request.form.get("user_id", ""), safe="")
+                if account_id and user_id:
+                    return no_store(redirect(
+                        f"/dashboard/admin/core/permissions?account_id={account_id}&user_id={user_id}&error={code}",
+                        code=303))
             account_id = request.form.get("account_id", "") or (
                 request.form.get("id", "") if action == "account_update" else "")
             target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
@@ -586,6 +783,10 @@ def register_administration_routes(app, store, client_access):
         target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}
                   else f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
                   if action == "membership_add_by_email" and account_id
+                  else (f"/dashboard/admin/core/permissions?account_id={quote(account_id, safe='')}&user_id={quote(request.form.get('user_id', ''), safe='')}"
+                        if action in {"permission_grant", "permission_revoke"} and account_id
+                        and request.form.get("user_id") else "/dashboard/admin/core/permissions")
+                  if action in {"permission_grant", "permission_revoke"} and request.form.get("return_to") == "permissions"
                   else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                   else f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
                   if account_id and action in {"account_update", "user_activate",

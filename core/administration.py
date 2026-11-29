@@ -615,7 +615,11 @@ class AdministrationStore:
                   account_id TEXT NOT NULL REFERENCES core_accounts(id), capability TEXT NOT NULL,
                   resource_type TEXT NOT NULL, effect TEXT NOT NULL CHECK(effect IN ('allow','deny')),
                   reason TEXT NOT NULL, changed_by TEXT NOT NULL, changed_at TEXT NOT NULL,
-                  PRIMARY KEY(account_id,capability,resource_type))"""):
+                  PRIMARY KEY(account_id,capability,resource_type))""", """
+                CREATE TABLE IF NOT EXISTS core_account_classifications (
+                  account_id TEXT PRIMARY KEY REFERENCES core_accounts(id) ON DELETE CASCADE,
+                  classification TEXT NOT NULL CHECK(classification IN ('client','laboratory')),
+                  changed_by TEXT NOT NULL, changed_at TEXT NOT NULL)"""):
                 db.execute(statement)
             db.execute("""CREATE TABLE IF NOT EXISTS core_plugin_permission_grants (
               user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
@@ -679,7 +683,10 @@ class AdministrationStore:
         db = self._connect()
         try:
             result = {key: [dict(row) for row in db.execute(query)] for key, query in {
-                "accounts": "SELECT * FROM core_accounts ORDER BY name COLLATE NOCASE",
+                "accounts": """SELECT a.*,c.classification AS admin_classification,
+                    c.changed_at AS classification_changed_at
+                    FROM core_accounts a LEFT JOIN core_account_classifications c
+                      ON c.account_id=a.id ORDER BY a.name COLLATE NOCASE""",
                 "users": """SELECT u.*,
                     COALESCE((SELECT group_concat(provider, ', ') FROM core_authentication_methods m WHERE m.user_id=u.id),'') AS authentication_methods,
                     EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_client_credentials,
@@ -2876,6 +2883,37 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
+    def set_account_classification(self, actor, account_id, classification):
+        """Set an audited display classification without changing authorization."""
+        actor, account_id = _text(actor, 200), _text(account_id, 64)
+        if classification not in {"client", "laboratory"}:
+            raise ValueError("account_classification_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM core_accounts WHERE id=?", (account_id,)).fetchone():
+                raise ValueError("record_not_found")
+            previous = db.execute(
+                "SELECT classification FROM core_account_classifications WHERE account_id=?",
+                (account_id,)).fetchone()
+            db.execute("""INSERT INTO core_account_classifications
+                (account_id,classification,changed_by,changed_at) VALUES(?,?,?,?)
+                ON CONFLICT(account_id) DO UPDATE SET classification=excluded.classification,
+                changed_by=excluded.changed_by,changed_at=excluded.changed_at""",
+                (account_id, classification, actor, now))
+            db.execute("""INSERT INTO core_admin_audit
+                (occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)""",
+                (now, actor, "account.classification_changed", "account", account_id))
+            db.commit()
+            return {"classification": classification,
+                    "previous": previous["classification"] if previous else None,
+                    "changed_at": now}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def client_servers(self,user_id,account_id,resource_id=None):
         db=self._connect()
         try:
@@ -3217,6 +3255,18 @@ class AdministrationStore:
                     AND COALESCE((SELECT ma.status FROM core_membership_access ma WHERE ma.user_id=m.user_id AND ma.account_id=m.account_id),'active')='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")
                 require_test_scope(user_id, account_id)
+                package_assignments = db.execute(
+                    "SELECT COUNT(*) FROM core_account_packages WHERE account_id=?",
+                    (account_id,)).fetchone()[0]
+                if package_assignments and not db.execute("""SELECT 1
+                    FROM core_account_packages ap
+                    JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
+                    JOIN core_package_entitlements e ON e.package_id=ap.package_id
+                      AND e.package_version=ap.package_version
+                    WHERE ap.account_id=? AND ap.status='active' AND ap.starts_at<=?
+                      AND (ap.ends_at IS NULL OR ap.ends_at>?) AND e.capability=? LIMIT 1""",
+                    (account_id, now, now, capability)).fetchone():
+                    raise ValueError("capability_not_in_package")
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
                 db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
                     VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,resource_id,actor,now))
