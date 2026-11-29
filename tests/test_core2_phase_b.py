@@ -264,7 +264,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn('class="access-action access-google-link"', source)
         self.assertIn(".access-google-link{display:grid;grid-template-columns:minmax(0,1fr) auto", source)
         self.assertIn(".access-google-link input{width:100%;min-width:0;box-sizing:border-box}", source)
-        self.assertIn(".access-google-link{grid-template-columns:minmax(0,1fr);width:100%;flex-basis:100%}", source)
+        self.assertIn(".access-google-link{display:grid;grid-template-columns:minmax(0,1fr);width:100%;flex-basis:100%}", source)
         self.assertIn(".access-google-link button{width:100%}", source)
 
     def test_customer_storage_quota_is_csrf_protected_audited_and_uses_bytes(self):
