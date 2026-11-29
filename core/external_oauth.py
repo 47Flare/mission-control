@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
@@ -34,12 +34,16 @@ _OAUTH_PRINCIPAL: ContextVar["OAuthPrincipal | None"] = ContextVar(
     "47flare_external_oauth_principal", default=None)
 
 
+class _RefreshReplay(Exception):
+    """Raised internally after committing family revocation for a replay."""
+
+
 def _now() -> int:
     return int(time.time())
 
 
 def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("ascii", "strict")).hexdigest()
+    return hashlib.sha256(value.encode("utf-8", "strict")).hexdigest()
 
 
 def _safe_redirect_uri(value: Any) -> bool:
@@ -69,6 +73,7 @@ class OAuthStore:
             raise ValueError("external_oauth_rate_key_invalid")
         self.rate_key = rate_key
         self.clock = clock or time.time
+        self.refresh_reuse_audit = None
 
     def _connect(self):
         if not self.path.exists() or self.path.is_symlink():
@@ -91,15 +96,15 @@ class OAuthStore:
             db.execute("PRAGMA busy_timeout=5000")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
+            if version > 3:
                 raise RuntimeError("external_oauth_schema_newer_than_code")
             if version == 0:
-                db.executescript("""
-                    CREATE TABLE oauth_clients(
+                statements = [
+                    """CREATE TABLE oauth_clients(
                       client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL,
                       redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL,
-                      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)));
-                    CREATE TABLE oauth_codes(
+                      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)))""",
+                    """CREATE TABLE oauth_codes(
                       code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,
                       subject_id TEXT NOT NULL, role TEXT NOT NULL,
                       session_version INTEGER NOT NULL, session_hash TEXT NOT NULL,
@@ -107,8 +112,8 @@ class OAuthStore:
                       scope TEXT NOT NULL, redirect_uri TEXT NOT NULL,
                       code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL,
                       expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
-                      FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id));
-                    CREATE TABLE oauth_tokens(
+                      FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id))""",
+                    """CREATE TABLE oauth_tokens(
                       token_hash TEXT PRIMARY KEY, token_kind TEXT NOT NULL
                         CHECK(token_kind IN ('access','refresh')),
                       family_id TEXT NOT NULL, client_id TEXT NOT NULL,
@@ -118,13 +123,33 @@ class OAuthStore:
                       scope TEXT NOT NULL, expires_at INTEGER NOT NULL,
                       revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
                       replaced_by TEXT, created_at INTEGER NOT NULL,
-                      FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id));
-                    CREATE INDEX oauth_tokens_family ON oauth_tokens(family_id,token_kind);
-                    CREATE TABLE oauth_limits(
+                      FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id))""",
+                    """CREATE TABLE oauth_limits(
                       bucket_hash TEXT PRIMARY KEY, window_started INTEGER NOT NULL,
-                      hits INTEGER NOT NULL CHECK(hits >= 0));
-                    PRAGMA user_version=1;
-                """)
+                      hits INTEGER NOT NULL CHECK(hits >= 0))""",
+                    "CREATE INDEX oauth_tokens_family ON oauth_tokens(family_id,token_kind)",
+                    "CREATE INDEX oauth_tokens_expiry ON oauth_tokens(expires_at)",
+                    "CREATE INDEX oauth_codes_expiry ON oauth_codes(expires_at)",
+                    "CREATE INDEX oauth_limits_window ON oauth_limits(window_started)",
+                ]
+                for statement in statements:
+                    db.execute(statement)
+                db.execute("PRAGMA user_version=1")
+                version = 1
+            if version < 2:
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_tokens_expiry ON oauth_tokens(expires_at)")
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_codes_expiry ON oauth_codes(expires_at)")
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_limits_window ON oauth_limits(window_started)")
+                db.execute("PRAGMA user_version=2")
+                version = 2
+            if version < 3:
+                db.execute("ALTER TABLE oauth_clients ADD COLUMN last_used_at "
+                           "INTEGER NOT NULL DEFAULT 0")
+                db.execute("UPDATE oauth_clients SET last_used_at=created_at "
+                           "WHERE last_used_at=0")
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_clients_last_used "
+                           "ON oauth_clients(last_used_at)")
+                db.execute("PRAGMA user_version=3")
             db.commit()
         except Exception:
             db.rollback()
@@ -137,12 +162,18 @@ class OAuthStore:
             pass
 
     def allow(self, action: str, source: str, *, limit=30, window=60) -> bool:
+        if (not isinstance(action, str) or not action or len(action) > 80
+                or not isinstance(source, str) or not source or len(source) > 512
+                or type(limit) is not int or limit < 1
+                or type(window) is not int or window < 1):
+            raise ValueError("oauth_rate_limit_arguments_invalid")
         bucket = hmac.new(self.rate_key, (action + ":" + source).encode(),
                           hashlib.sha256).hexdigest()
         now = int(self.clock())
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            self._cleanup_in_transaction(db, now)
             row = db.execute("SELECT window_started,hits FROM oauth_limits WHERE bucket_hash=?",
                              (bucket,)).fetchone()
             if row is None or now - row["window_started"] >= window:
@@ -163,6 +194,35 @@ class OAuthStore:
         finally:
             db.close()
 
+    def _cleanup_in_transaction(self, db, now):
+        # Keep codes one day after expiry, token digests 30 days after expiry,
+        # and rate buckets for up to 24 hours after the longest allowed window.
+        db.execute("DELETE FROM oauth_codes WHERE expires_at < ?", (now - 86400,))
+        db.execute("DELETE FROM oauth_tokens WHERE expires_at < ? AND "
+                   "(revoked=0 OR created_at < ?)",
+                   (now - 30 * 86400, now - 30 * 86400))
+        db.execute("DELETE FROM oauth_limits WHERE window_started < ?", (now - 86400,))
+        db.execute("UPDATE oauth_clients SET active=0 WHERE active=1 AND last_used_at < ?",
+                   (now - 90 * 86400,))
+        db.execute("DELETE FROM oauth_clients WHERE active=0 AND last_used_at < ? "
+                   "AND NOT EXISTS (SELECT 1 FROM oauth_tokens t "
+                   "WHERE t.client_id=oauth_clients.client_id) "
+                   "AND NOT EXISTS (SELECT 1 FROM oauth_codes c "
+                   "WHERE c.client_id=oauth_clients.client_id)", (now - 90 * 86400,))
+
+    def cleanup(self, *, now=None):
+        now = int(self.clock() if now is None else now)
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._cleanup_in_transaction(db, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def create_client(self, name: str, redirect_uris: list[str]):
         if (not isinstance(name, str) or not name.strip() or len(name) > 120
                 or not isinstance(redirect_uris, list) or not 1 <= len(redirect_uris) <= 20
@@ -172,8 +232,10 @@ class OAuthStore:
         client_id = secrets.token_urlsafe(24)
         db = self._connect()
         try:
-            db.execute("INSERT INTO oauth_clients VALUES(?,?,?,?,1)",
-                       (client_id, name.strip(), json.dumps(redirect_uris), int(self.clock())))
+            now = int(self.clock())
+            db.execute("INSERT INTO oauth_clients(client_id,client_name,redirect_uris,created_at,"
+                       "active,last_used_at) VALUES(?,?,?,?,1,?)",
+                       (client_id, name.strip(), json.dumps(redirect_uris), now, now))
         finally:
             db.close()
         return OAuthClient(client_id, name.strip(), tuple(redirect_uris))
@@ -183,6 +245,12 @@ class OAuthStore:
         try:
             row = db.execute("SELECT * FROM oauth_clients WHERE client_id=? AND active=1",
                              (client_id,)).fetchone()
+            if row and row["last_used_at"] < int(self.clock()) - 90 * 86400:
+                db.execute("UPDATE oauth_clients SET active=0 WHERE client_id=?", (client_id,))
+                return None
+            if row:
+                db.execute("UPDATE oauth_clients SET last_used_at=? WHERE client_id=? AND active=1",
+                           (int(self.clock()), client_id))
             return OAuthClient(row["client_id"], row["client_name"],
                                tuple(json.loads(row["redirect_uris"]))) if row else None
         finally:
@@ -209,6 +277,8 @@ class OAuthStore:
             db.close()
 
     def code(self, raw_code, client_id):
+        if not isinstance(raw_code, str) or not 1 <= len(raw_code) <= 8192:
+            return None
         db = self._connect()
         try:
             row = db.execute("SELECT * FROM oauth_codes WHERE code_hash=? AND client_id=? "
@@ -228,8 +298,10 @@ class OAuthStore:
         finally:
             db.close()
 
-    def save_token(self, token: dict, client, principal):
+    def save_token(self, token: dict, client, principal, old_refresh=None):
         now = int(self.clock())
+        if old_refresh is not None and not isinstance(token.get("refresh_token"), str):
+            raise RuntimeError("external_oauth_refresh_rotation_missing_replacement")
         family = principal.family_id or secrets.token_urlsafe(24)
         if token.get("refresh_token"):
             family = principal.family_id or family
@@ -237,6 +309,20 @@ class OAuthStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if old_refresh is not None:
+                current = db.execute("SELECT revoked,family_id,expires_at FROM oauth_tokens "
+                    "WHERE token_hash=? AND token_kind='refresh'",
+                    (old_refresh.token_hash,)).fetchone()
+                if (current is None or current["revoked"]
+                        or current["expires_at"] <= now):
+                    if current is not None:
+                        db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                                   (current["family_id"],))
+                    else:
+                        db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                                   (old_refresh.family_id,))
+                    db.commit()
+                    raise _RefreshReplay()
             if token.get("access_token"):
                 db.execute("INSERT INTO oauth_tokens VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,?)", (
                     _digest(token["access_token"]), "access", family, client.client_id,
@@ -250,6 +336,16 @@ class OAuthStore:
                     principal.session_hash, json.dumps(principal.account_ids),
                     token.get("scope", ""),
                     now + 30 * 86400, now))
+            if old_refresh is not None:
+                changed = db.execute("UPDATE oauth_tokens SET revoked=1,replaced_by=? "
+                    "WHERE token_hash=? AND token_kind='refresh' AND revoked=0 "
+                    "AND expires_at>?",
+                    (_digest(token["refresh_token"]), old_refresh.token_hash, now)).rowcount
+                if changed != 1:
+                    db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                               (family,))
+                    db.commit()
+                    raise _RefreshReplay()
             db.commit()
         except Exception:
             db.rollback()
@@ -260,6 +356,8 @@ class OAuthStore:
             principal.family_id = family
 
     def token(self, raw_token, kind=None):
+        if not isinstance(raw_token, str) or not 1 <= len(raw_token) <= 8192:
+            return None
         db = self._connect()
         try:
             sql = "SELECT * FROM oauth_tokens WHERE token_hash=?"
@@ -281,9 +379,13 @@ class OAuthStore:
     def revoke_family(self, family_id, reason="revoked"):
         db = self._connect()
         try:
+            row = db.execute("SELECT client_id FROM oauth_tokens WHERE family_id=? LIMIT 1",
+                             (family_id,)).fetchone()
             db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?", (family_id,))
         finally:
             db.close()
+        if reason == "refresh_reuse" and callable(self.refresh_reuse_audit):
+            self.refresh_reuse_audit(row["client_id"] if row else None)
 
     def revoke_token(self, raw_token):
         item = self.token(raw_token)
@@ -745,8 +847,19 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         OAUTH2_REFRESH_TOKEN_GENERATOR=True,
         OAUTH2_TOKEN_EXPIRES_IN={"authorization_code": 600, "refresh_token": 600},
         OAUTH2_SCOPES_SUPPORTED=sorted(_SCOPES))
+
+    def save_token(token, req):
+        old_refresh = getattr(req, "refresh_token", None)
+        try:
+            oauth_store.save_token(token, req.client, req.user, old_refresh=old_refresh)
+        except _RefreshReplay:
+            audit_oauth("oauth.refresh_reuse", "denied",
+                        client_id=getattr(old_refresh, "client_id", None), category="token")
+            from authlib.oauth2.rfc6749.errors import InvalidGrantError
+            raise InvalidGrantError() from None
+
     server = AuthorizationServer(app, query_client=oauth_store.client,
-        save_token=lambda token, req: oauth_store.save_token(token, req.client, req.user))
+        save_token=save_token)
 
     store_instance = oauth_store
     adapter_instance = adapter
@@ -810,11 +923,32 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             audit.emit(event, {"actor_hash": "anonymous", "result": result})
 
     def rate(action, limit):
-        source = request.remote_addr or "unknown"
-        if not oauth_store.allow(action, source, limit=limit):
+        source = (request.remote_addr or "unknown")[:128]
+        minute_ok = oauth_store.allow(action + ":minute", source, limit=limit)
+        hour_ok = oauth_store.allow(action + ":hour", source,
+                                    limit=limit * 4, window=3600)
+        if not minute_ok or not hour_ok:
             audit_oauth("oauth.rate_limited", "throttled", category=action)
             return False
+        client_id = request.values.get("client_id")
+        if not client_id and action == "mcp_tool":
+            authorization = request.headers.get("Authorization", "")
+            raw_token = authorization[7:] if authorization.startswith("Bearer ") else ""
+            item = oauth_store.token(raw_token, "access") if 0 < len(raw_token) <= 8192 else None
+            client_id = item.client_id if item is not None else None
+        if isinstance(client_id, str) and len(client_id) <= 256:
+            scoped = source + ":" + client_id
+            for suffix, bucket_limit, window in ((":minute", limit, 60),
+                                                  (":hour", limit * 4, 3600)):
+                if not oauth_store.allow(action + suffix, scoped,
+                                         limit=bucket_limit, window=window):
+                    audit_oauth("oauth.rate_limited", "throttled", client_id=client_id,
+                                category=action)
+                    return False
         return True
+
+    oauth_store.refresh_reuse_audit = lambda client_id: audit_oauth(
+        "oauth.refresh_reuse", "denied", client_id=client_id, category="token")
 
     def live_session_version(identity):
         if identity.role == "superadmin":
@@ -871,6 +1005,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 
     @bp.post("/oauth/register")
     def register_client():
+        if request.content_length is not None and request.content_length > 16384:
+            return jsonify({"error": "invalid_client_metadata"}), 413
         if not rate("register", 8):
             return jsonify({"error": "temporarily_unavailable"}), 429
         data = request.get_json(silent=True) or {}
@@ -894,6 +1030,10 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     @bp.get("/oauth/authorize")
     @bp.post("/oauth/authorize")
     def authorize():
+        if (len(request.query_string) > 8192
+                or request.method == "POST" and request.content_length is not None
+                and request.content_length > 16384):
+            return "", 413
         if not rate("authorize", 20):
             abort(429)
         identity = identity_service.current_identity()
@@ -963,6 +1103,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 
     @bp.post("/oauth/token")
     def token():
+        if request.content_length is not None and request.content_length > 16384:
+            return jsonify({"error": "invalid_request"}), 413
         if not rate("token", 30):
             return jsonify({"error": "temporarily_unavailable"}), 429
         response = server.create_token_response()
@@ -972,6 +1114,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 
     @bp.post("/oauth/revoke")
     def revoke():
+        if request.content_length is not None and request.content_length > 8192:
+            return "", 413
         if not rate("revoke", 30):
             return jsonify({"error": "temporarily_unavailable"}), 429
         raw = request.form.get("token", "")
@@ -986,6 +1130,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 
     @bp.post("/oauth/introspect")
     def introspect():
+        if request.content_length is not None and request.content_length > 8192:
+            return jsonify({"error": "invalid_request"}), 413
         if not rate("introspect", 120):
             return jsonify({"error": "temporarily_unavailable"}), 429
         supplied = request.headers.get("Authorization", "")

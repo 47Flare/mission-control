@@ -16,7 +16,9 @@
 
 Metadata RFC 8414 e RFC 9728 anunciam, pelo menos, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `revocation_endpoint`, `introspection_endpoint`, `code_challenge_methods_supported: ["S256"]`, scopes apenas de leitura e o identificador do resource MCP.
 
-O fluxo suporta RFC 7591 Dynamic Client Registration para clientes MCP que o usam. DCR é rate-limited, cria clientes públicos sem segredo e não concede autorização por si. Redirect URIs são validados por Authlib; aceitar apenas redirects HTTPS registados pelo cliente e loopback HTTP estritamente conforme a especificação OAuth para aplicações nativas. Client ID Metadata Documents não são buscados sem decisão Atlas sobre prevenção SSRF.
+O fluxo suporta RFC 7591 Dynamic Client Registration para clientes MCP que o usam. DCR é rate-limited, cria clientes públicos sem segredo e não concede autorização por si. Redirect URIs são validados por Authlib; aceitar apenas redirects HTTPS registados pelo cliente e loopback HTTP estritamente conforme a especificação OAuth para aplicações nativas. O cliente OAuth independente do MCP Python SDK foi exercitado em Streamable HTTP: descoberta PRM/AS, DCR, PKCE, retry com bearer, `tools/list` e `tools/call` passaram. Um teste composto também atravessa o Authorization Server Core e a rota do adapter Core reais deste checkout, com stores de identidade sintéticas. É validação de protocolo/código local, não uma certificação de cada aplicação cliente nem prova do Core DEV.
+
+A revisão MCP da especificação de 2026-07-28 prefere Client ID Metadata Documents (CIMD) face ao DCR. CIMD não está anunciado nem implementado: a busca de documentos client-owned introduz risco SSRF, requer validação DNS/IP/redirect e decisão de confiança Atlas. O SDK Python atual continua a completar o fluxo com DCR quando CIMD não é anunciado; testar clientes terceiros reais permanece parte do E2E DEV.
 
 O endpoint de autorização exige sessão Core autenticada e CSRF no consentimento. A interface mostra o nome/redirect do cliente, MCP server, operações read-only, contas pretendidas e duração. Utilizadores multi-account escolhem contas; cada pedido posterior resolve a conta selecionada de novo. Superadmin vê apenas contas aprovadas pelo resolver Core e escolhe explicitamente o contexto, sem impersonation.
 
@@ -24,11 +26,11 @@ O endpoint de autorização exige sessão Core autenticada e CSRF no consentimen
 
 - Authorization codes de curta duração, uso único, bound a client, redirect URI, sessão/identidade e PKCE S256 obrigatório.
 - Access tokens opacos, aleatórios, audience-bound ao MCP resource, scope mínimo, curta duração e persistidos apenas como digest criptográfico.
-- Refresh tokens rotativos, também persistidos como digest; reutilização de um token anterior revoga a família inteira e é auditada.
+- Refresh tokens rotativos, também persistidos como digest. A gravação dos tokens novos e invalidação do token anterior ocorrem numa transação SQLite `BEGIN IMMEDIATE`; falha da gravação conserva o token antigo. Um refresh concorrente que chega depois do primeiro commit é tratado como reutilização: revoga toda a família, incluindo o novo access token, e é auditado.
 - Revogação RFC 7009 invalida a família/grant e tem efeito na próxima verificação. RFC 7662 introspection é privada ao resource-server MCP e devolve somente claims allowlisted.
 - MCP resource server consulta introspection para cada pedido de sessão/call protegido, sem cache positivo que permita manter tokens revogados. O Core volta a avaliar membership, estado, grants/overrides/entitlements e recurso a cada ferramenta; mudanças têm efeito imediato mesmo num cliente MCP conectado.
 
-**Limitação de revisão:** a rotação sequencial e reutilização foram testadas, mas ainda falta fechar a atomicidade sob duas requisições de refresh simultâneas. A limpeza/retention de buckets de rate-limit e de registos expirados também precisa de ser concluída ou formalmente aprovada pelo Atlas antes de operação.
+**Validação:** testes concorrentes confirmam exatamente uma resposta de refresh bem-sucedida; a reutilização concorrente revoga imediatamente toda a família. Foi validada também expiração de access/refresh e limpeza após os períodos de retenção.
 
 ## Endpoints alvo
 
@@ -44,9 +46,9 @@ O endpoint de autorização exige sessão Core autenticada e CSRF no consentimen
 
 ## Auditoria, rate limits e armazenamento
 
-Aplicar limites separados por IP/client a DCR, autorização, token, refresh, revogação e introspection. Contabilizar allow, deny, consent, scope/account selecionados por referências pseudonimizadas, troca de code, refresh rotation/reuse, token revoke, throttling e falhas. Nunca guardar token, code, verifier, cookie, state, email, conteúdo de ferramenta, query ou exceção de fornecedor em logs.
+Limites são aplicados atomicamente por IP e, quando conhecido, também por combinação IP/client. Janelas: DCR 8/min e 32/h; autorização 20/min e 80/h; token, refresh e revogação 30/min e 120/h; introspection e ferramentas MCP 120/min e 480/h. Corpos DCR/token têm máximo de 16 KiB; revoke/introspection, 8 KiB; pedidos do adapter Core, 32 KiB. Endpoints autenticados também são sujeitos a throttling, com buckets pseudónimos HMAC. Contabilizar allow, deny, consent, scope/account selecionados por referências pseudonimizadas, troca de code, refresh rotation/reuse, token revoke, throttling e falhas. Nunca guardar token, code, verifier, cookie, state, email, conteúdo de ferramenta, query ou exceção de fornecedor em logs.
 
-As tabelas OAuth são persistidas no armazenamento privado Core com schema explícito e operação aditiva de upgrade. O arranque não executa migration implícita. Consentimentos/grants mantêm o estado para revogação de utilizador, administrador ou client; code/token/family têm expiração e índices de limpeza segura.
+O schema SQLite privado tem versão 3 e migrações aditivas transacionais ao compor a aplicação. Códigos são removidos um dia depois da expiração; digests de tokens 30 dias depois de expirarem; buckets de rate limit depois de 24 horas. Registos de clientes inativos são desativados e removidos após 90 dias sem utilização, quando já não têm códigos/tokens retidos. Índices de expiração tornam a limpeza seletiva. A migração de schema não apaga conteúdo de outras stores.
 
 ## Adapter MCP/Core
 
@@ -64,3 +66,4 @@ Solicitar confirmação de: branch/SHA predecessor compatível com Core DEV; cap
 - [Authlib PKCE / CodeChallenge](https://docs.authlib.org/en/stable/oauth2/authorization-server/flask/grants.html)
 - [OAuth 2.1 MCP Python SDK client flow](https://py.sdk.modelcontextprotocol.io/client/oauth-clients/)
 - [MCP SDK authorization guide](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/run/authorization.md)
+- [MCP Python SDK OAuth client flow (DCR fallback and CIMD)](https://py.sdk.modelcontextprotocol.io/client/oauth-clients/)
