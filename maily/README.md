@@ -1,5 +1,10 @@
 # 47Flare Maily
 
+## Maily 1.8.1 — correção do detalhe mobile
+
+A vista de detalhe de domínio força a quebra de nomes longos, endereços e
+valores DNS para manter o conteúdo dentro do Dashboard Shell em ecrãs estreitos.
+
 ## Maily 1.8.0 — administração por cliente
 
 A administração Superadmin apresenta listas filtráveis de clientes, domínios e

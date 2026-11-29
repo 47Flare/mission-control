@@ -36,9 +36,18 @@ Os blueprints Maily recebem `context.preferences` pelo bridge oficial do SDK. A 
 - `compileall` do pacote Maily: sucesso.
 - 141 testes focados/regressão: sucesso; 7 ignorados pelo próprio conjunto. Inclui projeções e isolamento A/B, associações ativas/revogadas, utilização zero/desconhecida, limites, filtros/renderização, bridge de idioma, operações existentes, laboratório sintético, Customer Storage e catálogos.
 - Wheel `47flare_maily_plugin-1.8.0-py3-none-any.whl`, manifesto 1.8.0, 53 ficheiros; SHA-256 `705996c16a3ca56e0c7cf7e1713e99dc499cd4f3d1c056d9a7032ecc73e6c848`.
+- Correção de overflow mobile em 1.8.1: 141 testes focados/regressão passaram, 7 ignorados. Wheel `47flare_maily_plugin-1.8.1-py3-none-any.whl`, manifesto 1.8.1, wrapping responsivo incluído; SHA-256 `d3591faca8ed60b45d913279eba029b3a9a46963cb203c9d0b06e1f5d3d8f105`.
 - Nenhuma escrita real no Stalwart ou modificação de domínios/caixas foi executada.
-- Versão fonte: Maily 1.8.0, descendente do baseline 1.7.7. A wheel e SHA-256 serão registados após build limpo.
+- Versão fonte: Maily 1.8.1, descendente do baseline 1.7.7.
 
-### Publicação e validação DEV
+### Publicação e estado DEV
 
-Pendente: publicação Git normal da branch `feature/maily-ux-02`, deployment pelo MC-DEVOPS-01 com predecessor 1.7.7, confirmação de backup/rollback e validação visual na sessão Chrome autenticada em desktop e 390×844. Nenhuma alteração do Core, permissões, associações, configuração Stalwart ou dados comerciais está no âmbito da release.
+- Commit fonte publicado por push normal na branch `feature/maily-ux-02`: `9ba79372a4edd4fdc91150eea92ca08206aaeba6`.
+- Maily 1.8.0 foi instalado pelo executor host-owned oficial, predecessor 1.7.7. Backup: `/opt/47flare-core-standalone/backups/plugin-maily-20261129T090525Z`; 13 bases SQLite preservadas e rollback da venv anterior em `.../venv-previous`.
+- O executor devolveu `installed`, versão 1.8.0 e `health=true`. A composição posterior confirma Desired=Applied para o Maily 1.8.0 e os outros sete plugins. Core e worker ativos, health público Core 200, proxy Gateway ativo e health Gateway 200.
+- Durante a verificação posterior, o release apontado por `current` mudou de `atlas-mc-dashboard-hide-reference-22a8385` para `atlas-mc-permissions-ux-01-243a376` e a unit `47flare-application-gateway-host.service` apareceu inativa (saída de processo por SIGTERM); a unit proxy Gateway manteve-se ativa e os endpoints públicos permaneceram 200. Não foi reiniciada nem alterada por esta missão. O comando status estrito, que espera ambas as units de Gateway ativas, por isso não passou, embora os health checks e a composição tenham passado.
+- A validação visual autenticada mostrou as vistas Clientes/Domínios e detalhe do domínio. Em viewport mobile, o detalhe ainda tinha overflow por nomes/valores longos, apesar de a lista usar scroll interno.
+- A correção está preparada em Maily 1.8.1 com wrapping e larguras limitadas; testes e wheel passaram. Commit/push, deploy com predecessor 1.8.0, backup/rollback e revalidação mobile 390×844 continuam pendentes.
+- Nenhuma caixa ou domínio real foi modificado; o detalhe aberto durante a validação foi o domínio de laboratório.
+
+Nenhuma alteração do Core, permissões, associações, configuração Stalwart ou dados comerciais foi feita.

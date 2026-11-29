@@ -2,6 +2,12 @@
 {% block title %}{{ row.domain }}{% endblock %}
 {% block content %}{% include 'maily/_language.html' %}
 <style>
+/* Long domain names, addresses and DNS values must wrap within the shared Shell. */
+main.shell, main.shell > * { min-width: 0; max-width: 100%; }
+h1, h2, h3, p, summary, strong, label, a, small { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.group, .client-row, .maily-mailboxes, .maily-dns-zone, .maily-dns-diagnostic { min-width: 0; max-width: 100%; }
+.maily-mailboxes article, .maily-mailboxes details, .maily-mailboxes form { min-width: 0; max-width: 100%; }
+input, select, textarea, button { min-width: 0; max-width: 100%; }
 .maily-dns-diagnostic { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .maily-dns-diagnostic p { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .maily-dns-zone p { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }

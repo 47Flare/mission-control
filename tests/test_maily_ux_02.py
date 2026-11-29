@@ -135,6 +135,8 @@ class MailyCorePreferencesTests(unittest.TestCase):
         self.assertIn("@media(max-width:480px)", email)
         self.assertIn("overflow-x:auto", email)
         self.assertIn("<details><summary>{{ maily_text('Gerir caixa'", detail)
+        self.assertIn("overflow-wrap: anywhere", detail)
+        self.assertIn("main.shell > * { min-width: 0; max-width: 100%; }", detail)
         self.assertNotIn("name=\"password\"", email)
 
 
