@@ -184,6 +184,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
         contacts = store.account_access_contacts(account_id) if account_id else ()
         target = next((row for row in contacts if row["id"] == user_id), None)
         if (target is None or target.get("user_status") != "active"
+                or target.get("membership_status") != "active"
                 or not isinstance(target.get("email"), str) or not target["email"]):
             abort(404)
         if "google" in (target.get("authentication_methods") or "").split(","):

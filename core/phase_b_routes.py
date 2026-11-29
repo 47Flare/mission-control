@@ -608,8 +608,16 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
         memberships = [row for row in snapshot["memberships"]
                        if row["account_id"] == account_id]
         account_access_contacts = store.account_access_contacts(account_id)
-        auth_history = {row["id"]: store.authentication_history(row["id"])
+        auth_history = {row["id"]: store.authentication_history(row["id"], account_id)
                         for row in account_access_contacts}
+        sessions_by_user = {}
+        permission_details_by_user = {}
+        for contact in account_access_contacts:
+            try:
+                sessions_by_user[contact["id"]] = store.list_client_sessions(account_id, contact["id"])
+            except Exception:
+                current_app.logger.error("Core customer sessions read failed")
+                sessions_by_user[contact["id"]] = []
         grants_by_user = {}
         for grant in snapshot.get("grants", ()):
             if grant.get("account_id") == account_id:
@@ -628,6 +636,12 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                 "description": description[2] if description else
                     "Permissão disponível na composição atual; confirma o âmbito com o serviço responsável.",
             })
+        for contact in account_access_contacts:
+            try:
+                permission_details_by_user[contact["id"]] = store.permission_details_for_user(
+                    account_id, contact["id"], [row["id"] for row in capability_labels])
+            except ValueError:
+                permission_details_by_user[contact["id"]] = []
         account_packages = [row for row in snapshot["account_packages"]
                             if row["account_id"] == account_id]
         contract_limits = {"email": [], "databases": []}
@@ -676,6 +690,8 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
             memberships=memberships,
             access_contacts=account_access_contacts,
             auth_history=auth_history, grants_by_user=grants_by_user,
+            sessions_by_user=sessions_by_user,
+            permission_details_by_user=permission_details_by_user,
             activation_delivery_by_user=snapshot.get("activation_delivery_by_user", {}),
             recovery_available=bool(current_app.extensions.get(
                 "47flare.password_recovery.enabled")),

@@ -64,6 +64,109 @@ class Core2PhaseBTests(unittest.TestCase):
         })
         self.assertEqual(result.status_code, 303)
 
+    def _active_synthetic_client(self, account, email, name):
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": name, "email": email})
+        self.store.mutate(self.actor, "membership_add_by_email", {
+            "account_id": account, "email": email, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(
+            token, "Synthetic-Identity-Access-Test-Passphrase-2032!"))
+        return user
+
+    def test_admin_manual_activation_requires_verified_existing_identity_and_scope(self):
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access Activation Synthetic"})
+        user = self._active_synthetic_client(account, "identity.access@example.test",
+                                             "Identity Access Contact")
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("UPDATE core_users SET status='pending' WHERE id=?", (user,))
+            before = db.execute("SELECT session_version FROM core_client_credentials WHERE user_id=?",
+                                (user,)).fetchone()[0]
+            db.commit()
+        finally:
+            db.close()
+        account_path = f"/dashboard/admin/core/accounts/{account}/infrastructure"
+        access_page = self.admin.get(account_path)
+        self.assertEqual(access_page.status_code, 200)
+        self.assertIn(b"user_activate", access_page.data)
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, account_path), "action": "user_activate",
+            "user_id": user, "account_id": account})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("identity_activated", response.headers["Location"])
+        db = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(db.execute("SELECT status FROM core_users WHERE id=?",
+                                        (user,)).fetchone()[0], "active")
+            self.assertEqual(db.execute("SELECT session_version FROM core_client_credentials WHERE user_id=?",
+                                        (user,)).fetchone()[0], before + 1)
+        finally:
+            db.close()
+        events = {row["event"] for row in self.store.authentication_history(user, account)}
+        self.assertIn("user.activated_by_admin", events)
+
+        unverified = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Unverified Synthetic Contact", "email": "unverified@example.test"})
+        self.store.mutate(self.actor, "membership_add_by_email", {
+            "account_id": account, "email": "unverified@example.test", "role": "member"})
+        with self.assertRaisesRegex(ValueError, "identity_activation_not_ready"):
+            self.store.mutate(self.actor, "user_activate", {
+                "user_id": unverified, "account_id": account})
+
+    def test_admin_password_change_requirement_revokes_sessions_and_is_audited(self):
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access Password Synthetic"})
+        user = self._active_synthetic_client(account, "password.change@example.test",
+                                             "Password Change Contact")
+        db = sqlite3.connect(self.db)
+        try:
+            before = db.execute("SELECT session_version FROM core_client_credentials WHERE user_id=?",
+                                (user,)).fetchone()[0]
+            db.commit()
+        finally:
+            db.close()
+        self.store.mutate(self.actor, "user_password_change_require", {
+            "user_id": user, "account_id": account})
+        db = sqlite3.connect(self.db)
+        try:
+            version, required = db.execute("SELECT session_version,must_change_password "
+                "FROM core_client_credentials WHERE user_id=?", (user,)).fetchone()
+            self.assertEqual(version, before + 1)
+            self.assertEqual(required, 1)
+        finally:
+            db.close()
+        self.assertTrue(self.store.client_password_change_required(user))
+        self.assertIn("auth.password_change_required", {
+            row["event"] for row in self.store.authentication_history(user, account)})
+
+    def test_account_access_history_and_permission_effectiveness_are_scoped(self):
+        account_a = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access History A"})
+        account_b = self.store.mutate(self.actor, "account_create", {
+            "name": "Identity Access History B"})
+        user = self._active_synthetic_client(account_a, "history.scoped@example.test",
+                                             "History Scoped Contact")
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account_b, "user_id": user, "role": "member"})
+        self.store.mutate(self.actor, "permission_grant", {
+            "account_id": account_a, "user_id": user,
+            "capability": "servers:view", "resource_id": "server-a"})
+        self.store.mutate(self.actor, "permission_grant", {
+            "account_id": account_b, "user_id": user,
+            "capability": "servers:view", "resource_id": "server-b"})
+        self.store.mutate(self.actor, "permission_revoke", {
+            "account_id": account_a, "user_id": user,
+            "capability": "servers:view", "resource_id": "server-a"})
+        events_a = self.store.authentication_history(user, account_a)
+        self.assertIn("permission.revoked", {row["event"] for row in events_a})
+        self.assertEqual(sum(row["event"] == "permission.granted" for row in events_a), 1)
+        details = self.store.permission_details_for_user(
+            account_b, user, ["servers:view"])[0]
+        self.assertEqual(details["scope_results"], [
+            {"resource_id": "server-b", "effective": True}])
+
     def make_operation(self, *, email="new.customer@example.test", package_id="",
                        service_ids=(), features=("core.client_services",),
                        capabilities=("servers:view",), new_service=None):
@@ -156,6 +259,15 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(self.admin.get(
             "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
 
+    def test_customer_google_link_form_has_bounded_responsive_layout(self):
+        source = (Path(__file__).resolve().parents[1]
+                  / "templates/core_account_infrastructure.html").read_text(encoding="utf-8-sig")
+        self.assertIn('class="access-action access-google-link"', source)
+        self.assertIn(".access-google-link{display:grid;grid-template-columns:minmax(0,1fr) auto", source)
+        self.assertIn(".access-google-link input{width:100%;min-width:0;box-sizing:border-box}", source)
+        self.assertIn(".access-google-link{display:grid;grid-template-columns:minmax(0,1fr);width:100%;flex-basis:100%}", source)
+        self.assertIn(".access-google-link button{width:100%}", source)
+
     def test_customer_storage_quota_is_csrf_protected_audited_and_uses_bytes(self):
         account_id = self.store.mutate(self.actor, "account_create",
                                        {"name": "Synthetic Storage Account"})
@@ -180,6 +292,29 @@ class Core2PhaseBTests(unittest.TestCase):
             {"category": "administration"})
         self.assertTrue(any(row["event"] == "customer_storage.quota_updated"
                             for row in logged["events"]))
+
+    def test_standalone_startup_applies_only_supported_admin_schema_upgrade(self):
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("DROP TABLE core_client_sessions")
+            db.execute("DROP TABLE core_membership_access")
+            db.execute("UPDATE core_admin_schema SET version=7")
+            db.commit()
+        finally:
+            db.close()
+        upgraded_app = create_standalone_app(self.root)
+        upgraded_app.extensions["47flare.administration.store"].require_schema()
+        db = sqlite3.connect(self.db)
+        try:
+            version = db.execute("SELECT version FROM core_admin_schema").fetchone()[0]
+            tables = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            columns = {row[1] for row in db.execute("PRAGMA table_info(core_users)")}
+        finally:
+            db.close()
+        self.assertEqual(version, 8)
+        self.assertTrue({"core_client_sessions", "core_membership_access"}.issubset(tables))
+        self.assertTrue({"last_login_at", "last_login_method"}.issubset(columns))
 
     def test_storage_resource_types_render_under_the_centralized_category(self):
         self.assertEqual(_storage_resource_presentation("maily.mailbox"),
@@ -287,6 +422,76 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(sum(row["event"] == "auth.client_sessions_revoked"
                              for row in self.store.snapshot()["audit"]), 1)
 
+    def test_client_session_ledger_records_login_revokes_device_and_enforces_absolute_expiry(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Session Account"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Synthetic Session User", "email": "session@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account, "user_id": user, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Session-Passphrase-2032!"))
+
+        browser = self.app.test_client()
+        csrf = self.csrf(browser, "/dashboard/login")
+        response = browser.post("/dashboard/client/login", data={
+            "csrf": csrf, "email": "session@example.test",
+            "password": "Synthetic-Session-Passphrase-2032!"})
+        self.assertEqual(response.status_code, 303)
+        sessions = self.store.list_client_sessions(account, user)
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["auth_method"], "password")
+        self.assertTrue(sessions[0]["created_at"].endswith("+00:00"))
+
+        page = f"/dashboard/admin/core/accounts/{account}/infrastructure"
+        csrf = self.csrf(self.admin, page)
+        revoked = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "client_session_revoke", "account_id": account,
+            "user_id": user, "session_hash": sessions[0]["session_hash"]})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertEqual(browser.get("/dashboard/client/").status_code, 302)
+        self.assertEqual(self.store.list_client_sessions(account, user), [])
+
+        second = self.app.test_client()
+        csrf = self.csrf(second, "/dashboard/login")
+        response = second.post("/dashboard/client/login", data={
+            "csrf": csrf, "email": "session@example.test",
+            "password": "Synthetic-Session-Passphrase-2032!"})
+        self.assertEqual(response.status_code, 303)
+        session_hash = self.store.list_client_sessions(account, user)[0]["session_hash"]
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("UPDATE core_client_sessions SET created_at='2000-01-01T00:00:00+00:00' WHERE session_hash=?",
+                       (session_hash,))
+            db.commit()
+        finally:
+            db.close()
+        self.assertEqual(second.get("/dashboard/client/").status_code, 302)
+        self.assertEqual(self.store.list_client_sessions(account, user), [])
+
+    def test_membership_suspension_is_account_scoped_and_audited(self):
+        account_a = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Membership A"})
+        account_b = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Membership B"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Synthetic Membership User", "email": "membership@example.test"})
+        for account in (account_a, account_b):
+            self.store.mutate(self.actor, "membership_add", {
+                "account_id": account, "user_id": user, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Membership-Passphrase-2032!"))
+        self.assertEqual({row["account_id"] for row in self.store.client_contexts(user)},
+                         {account_a, account_b})
+        self.store.set_membership_status(self.actor, account_a, user, "suspended")
+        self.assertEqual({row["account_id"] for row in self.store.client_contexts(user)},
+                         {account_b})
+        with self.assertRaises(ValueError):
+            self.store.set_membership_status(self.actor, account_a, user, "unknown")
+        self.store.set_membership_status(self.actor, account_a, user, "active")
+        self.assertEqual({row["account_id"] for row in self.store.client_contexts(user)},
+                         {account_a, account_b})
+        events = [row["event"] for row in self.store.snapshot()["audit"]]
+        self.assertIn("membership.suspended", events)
+        self.assertIn("membership.reactivated", events)
+
     def test_customer_ficha_uses_shell_and_existing_core_operations(self):
         account_id = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Managed Account"})
         package_id = self.store.create_package(self.actor, "Synthetic Plan", "", ["servers:view"])
@@ -343,6 +548,20 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertTrue(any(row["account_id"] == account_id and row["user_id"] == user_id
                             and row["capability"] == "servers:view"
                             for row in self.store.snapshot()["grants"]))
+        details = self.store.permission_details_for_user(account_id, user_id, ["servers:view"])
+        self.assertEqual(details[0]["explicit_scopes"], ["*"])
+        self.assertTrue(details[0]["effective"])
+        csrf = self.csrf(self.admin, path)
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_revoke", "account_id": account_id,
+            "user_id": user_id, "capability": "servers:view", "resource_id": "*"})
+        self.assertEqual(response.status_code, 303)
+        details = self.store.permission_details_for_user(account_id, user_id, ["servers:view"])
+        self.assertEqual(details[0]["explicit_scopes"], [])
+        self.assertFalse(details[0]["effective"])
+        self.assertEqual(self.app.test_client().post("/dashboard/admin/core", data={
+            "action": "membership_status_update", "account_id": account_id,
+            "user_id": user_id, "status": "suspended"}).status_code, 401)
 
     def test_customer_infrastructure_view_renders_registry_relations_without_private_metadata(self):
         account_id = self.store.mutate(self.actor, "account_create",

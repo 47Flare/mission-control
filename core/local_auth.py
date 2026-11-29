@@ -952,7 +952,8 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
             try:
                 if client_access is None or not client_access.establish_identity(
                         identity_value.subject_id,
-                        expected_session_version=authenticated.client_session_version):
+                        expected_session_version=authenticated.client_session_version,
+                        auth_method="password"):
                     store.emit("auth.login", {"actor_hash": "anonymous", "result": "denied"})
                     return _invalid_credentials(csrf)
             except Exception:
@@ -991,6 +992,13 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
         if csrf.validate_current_request() is not True:
             abort(400)
         was_client = isinstance(session.get("standalone_client_id"), str)
+        if was_client and client_access is not None:
+            try:
+                client_access.store.revoke_client_session_on_logout(
+                    session.get("standalone_client_id"),
+                    session.get("standalone_client_session_id"))
+            except Exception:
+                current_app.logger.error("standalone client logout session update failed")
         gateway_host = current_app.extensions.get("47flare.application_gateway.host")
         if gateway_host is not None:
             gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
