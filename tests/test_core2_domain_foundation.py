@@ -36,8 +36,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.assertEqual(snap["account_packages"][0]["package_version"], 1)
         self.assertEqual(snap["account_packages"][0]["id"], assignment)
         self.assertEqual(snap["package_entitlements"][0]["capability"], "servers:view")
-        with self.assertRaisesRegex(ValueError, "package_already_assigned"):
-            self.store.assign_package(self.actor, account, package)
+        self.assertEqual(self.store.assign_package(self.actor, account, package), assignment)
 
     def test_service_registration_is_only_a_core_record_and_override_deny_wins(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Account"})
@@ -101,14 +100,13 @@ class Core2DomainFoundationTests(unittest.TestCase):
             available_service_catalog_ids=[catalog])
 
         assignment = self.store.assign_package(self.actor, account_a, package)
-        with self.assertRaisesRegex(ValueError, "package_already_assigned"):
-            self.store.assign_package(self.actor, account_a, package)
+        self.assertEqual(self.store.assign_package(self.actor, account_a, package), assignment)
         self.store.assign_package(self.actor, account_b, package)
         account_services = [row for row in self.store.snapshot()["account_services"]
                             if row["account_id"] == account_a]
         self.assertEqual(len(account_services), 1)
         self.assertEqual(account_services[0]["catalog_service_id"], catalog)
-        self.assertEqual(account_services[0]["status"], "active")
+        self.assertEqual(account_services[0]["status"], "unprovisioned")
         self.assertTrue(self.store.has_permission(manager_a, account_a, "sql-manager:view"))
         self.assertTrue(self.store.has_permission(manager_a, account_a, "sql-manager:sql-write"))
         self.assertTrue(self.store.has_permission(member_a, account_a, "sql-manager:view"))
@@ -119,6 +117,20 @@ class Core2DomainFoundationTests(unittest.TestCase):
             account_a, member_a, capabilities)}
         self.assertTrue(details["sql-manager:view"]["inherited"])
         self.assertTrue(details["sql-manager:view"]["effective"])
+
+        # The existing batch permission editor maps an unchecked inherited
+        # capability to a user deny, and checking it restores inheritance.
+        revision = self.store.permission_grant_revision(member_a, account_a)
+        self.store.set_account_permission_grants(self.actor, member_a, account_a,
+            ["sql-manager:view"], [], revision)
+        self.assertFalse(self.store.has_permission(member_a, account_a, "sql-manager:view"))
+        revision = self.store.permission_grant_revision(member_a, account_a)
+        self.store.set_account_permission_grants(self.actor, member_a, account_a,
+            ["sql-manager:view"], ["sql-manager:view"], revision)
+        self.assertTrue(self.store.has_permission(member_a, account_a, "sql-manager:view"))
+        self.assertFalse(any(row["user_id"] == member_a and row["account_id"] == account_a
+                             and row["capability"] == "sql-manager:view" and row["revoked_at"] is None
+                             for row in self.store.snapshot()["grants"]))
 
         revision = self.store.permission_grant_revision(member_a, account_a)
         self.store.set_user_permission_adjustment(self.actor, member_a, account_a,
@@ -144,12 +156,11 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.assertEqual(self.store.change_package_assignment(self.actor, assignment, 1)[
             "package_version"], 2)
         self.assertFalse(self.store.has_permission(member_a, account_a, "sql-manager:sql-write"))
-        with self.assertRaisesRegex(ValueError, "package_already_assigned"):
-            self.store.assign_package(self.actor, account_a, package)
+        self.assertEqual(self.store.assign_package(self.actor, account_a, package), assignment)
         linked = [row for row in self.store.snapshot()["account_services"]
                   if row["account_id"] == account_a and row["catalog_service_id"] == catalog]
         self.assertEqual(len(linked), 1)
-        self.assertEqual(linked[0]["status"], "active")
+        self.assertEqual(linked[0]["status"], "unprovisioned")
         self.assertTrue(any(row["event"] == "package.assignment_changed"
                             for row in self.store.snapshot()["audit"]))
 
@@ -175,7 +186,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         assignment = self.store.assign_package(self.actor, account, package)
         before = next(row for row in self.store.snapshot()["account_services"]
                       if row["account_id"] == account)
-        self.assertEqual(before["status"], "active")
+        self.assertEqual(before["status"], "unprovisioned")
         self.store.create_package_version(self.actor, package, [], service_catalog_ids=[],
             available_capabilities=[], available_service_catalog_ids=[])
         self.store.change_package_assignment(self.actor, assignment, 1)

@@ -30,8 +30,8 @@ class FakeMailer:
         self.state = state
         self.submissions = []
 
-    def send_password_reset(self, *, recipient, reset_url):
-        self.submissions.append((recipient, reset_url))
+    def send_password_reset(self, *, recipient, reset_url, language="pt"):
+        self.submissions.append((recipient, reset_url, language))
         return type("Submission", (), {"state": self.state})()
 
 
@@ -214,6 +214,7 @@ class PasswordRecoveryTests(unittest.TestCase):
         self.assertEqual(known.json, unknown.json)
         self.assertEqual(known.headers["Cache-Control"], "no-store")
         self.assertEqual(len(mailer.submissions), 1)
+        self.assertEqual(mailer.submissions[0][2], "pt")
         self.assertIn("#token=", mailer.submissions[0][1])
         reset_token = mailer.submissions[0][1].split("#token=", 1)[1]
         reset = client.post("/auth/password-reset", json={
@@ -250,6 +251,25 @@ class PasswordRecoveryTests(unittest.TestCase):
         for bad in ("http://mc.47flare.com", "https://user@mc.47flare.com",
                     "https://mc.47flare.com/path", "//mc.47flare.com"):
             self.assertIsNone(configured_public_origin({"FLAREBO_PASSWORD_RESET_BASE_URL": bad}))
+
+    def test_route_uses_resolved_email_language(self):
+        mailer = FakeMailer()
+        csrf = SessionCSRF(session_token_key="csrf", form_token_fields=("csrf",))
+        app = Flask(__name__)
+        app.secret_key = "test-only-secret-key"
+        register_password_recovery(
+            app, store=self.store, csrf=csrf, mailer=mailer,
+            public_origin="https://mc.47flare.com",
+            email_language_resolver=lambda kind, subject, accept: "en")
+        client = app.test_client()
+        with client.session_transaction() as session:
+            token = secrets.token_urlsafe(32)
+            session["csrf"] = token
+        response = client.post("/auth/password-recovery",
+                               json={"email": "client@example.invalid"},
+                               headers={"X-CSRF-Token": token, "Accept-Language": "en"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(mailer.submissions[0][2], "en")
 
     def test_rate_limits_are_pseudonymous_and_enforced(self):
         for _ in range(5):

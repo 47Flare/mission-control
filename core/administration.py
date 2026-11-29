@@ -743,9 +743,12 @@ class AdministrationStore:
                 package["latest_capabilities"] = definition.get("capabilities", [])
                 package["latest_features"] = definition.get("features", [])
                 package["latest_service_limits"] = definition.get("service_limits", {})
+                package["latest_default_permissions"] = definition.get("default_permissions", [])
+                package["latest_default_service_keys"] = definition.get("default_service_keys", [])
+                package["latest_contract_terms"] = definition.get("contract_terms", {})
                 package["latest_service_catalog_ids"] = definition.get("service_catalog_ids", [])
                 package["latest_permission_defaults"] = definition.get(
-                    "permission_defaults", {"manager": [], "member": []})
+                    "permission_defaults", {"manager": definition.get("default_permissions", []), "member": []})
             result["grants"].extend(dict(row) for row in db.execute("""SELECT g.*,u.display_name,a.name AS account_name
                 FROM core_plugin_permission_grants g JOIN core_users u ON u.id=g.user_id
                 JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL
@@ -928,8 +931,9 @@ class AdministrationStore:
                 WHERE ap.account_id=? AND ap.status='active' AND ap.starts_at<=?
                   AND (ap.ends_at IS NULL OR ap.ends_at>?)""", (account_id, _now(), _now())):
                 try:
-                    defaults = __import__("json").loads(definition_row["definition_json"]).get(
-                        "permission_defaults", {})
+                    definition = __import__("json").loads(definition_row["definition_json"])
+                    defaults = definition.get("permission_defaults", {
+                        "manager": definition.get("default_permissions", []), "member": []})
                 except (TypeError, ValueError):
                     defaults = {}
                 if isinstance(defaults, dict):
@@ -2090,14 +2094,15 @@ class AdministrationStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            member = db.execute("""SELECT u.status AS user_status,u.role,u.is_test AS user_test,
+            member = db.execute("""SELECT u.status AS user_status,u.role AS identity_role,
+                m.role AS membership_role,u.is_test AS user_test,
                 a.status AS account_status,a.is_test AS account_test,
                 COALESCE(ma.status,'active') AS membership_status
                 FROM core_users u JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
                 LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
                 WHERE u.id=? AND m.account_id=?""", (user_id, account_id)).fetchone()
-            if (member is None or member["role"] != "client" or member["user_status"] != "active"
+            if (member is None or member["identity_role"] != "client" or member["user_status"] != "active"
                     or member["account_status"] != "active" or member["membership_status"] != "active"):
                 raise ValueError("membership_required")
             if member["user_test"] != member["account_test"]:
@@ -2127,7 +2132,7 @@ class AdministrationStore:
             if revision != expected_revision:
                 raise ValueError("permission_state_changed")
 
-            role = member["role"]
+            role = member["membership_role"]
             defaults = set()
             for definition_row in db.execute("""SELECT v.definition_json FROM core_account_packages ap
                 JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
@@ -2164,7 +2169,7 @@ class AdministrationStore:
                         plugin = service_for[capability]
                         if not db.execute("""SELECT 1 FROM core_account_services s
                             JOIN core_service_catalog c ON c.id=s.catalog_service_id
-                            WHERE s.account_id=? AND s.plugin_id=? AND s.status='active'
+                            WHERE s.account_id=? AND s.plugin_id=? AND s.status IN ('active','unprovisioned')
                               AND c.status='active' AND c.plugin_id=? LIMIT 1""",
                                           (account_id, plugin, plugin)).fetchone():
                             raise ValueError("service_unavailable")
@@ -2265,7 +2270,7 @@ class AdministrationStore:
             plugin = "maily" if plugin == "email" else plugin
             if effect == "allow" and capability != "servers:view" and not db.execute("""SELECT 1
                 FROM core_account_services s JOIN core_service_catalog c ON c.id=s.catalog_service_id
-                WHERE s.account_id=? AND s.plugin_id=? AND s.status='active' AND c.status='active'
+                WHERE s.account_id=? AND s.plugin_id=? AND s.status IN ('active','unprovisioned') AND c.status='active'
                   AND c.plugin_id=? LIMIT 1""", (account_id, plugin, plugin)).fetchone():
                 raise ValueError("service_unavailable")
             defaults = set()
@@ -2375,7 +2380,9 @@ class AdministrationStore:
             inherited = False
             for definition_row in definitions:
                 try:
-                    defaults = json.loads(definition_row["definition_json"]).get("permission_defaults", {})
+                    definition = json.loads(definition_row["definition_json"])
+                    defaults = definition.get("permission_defaults", {
+                        "manager": definition.get("default_permissions", []), "member": []})
                 except (TypeError, ValueError):
                     continue
                 if isinstance(defaults, dict) and capability in defaults.get(member["role"], ()):
@@ -2390,7 +2397,7 @@ class AdministrationStore:
                 plugin_id = "maily"
             return bool(db.execute("""SELECT 1 FROM core_account_services s
                 JOIN core_service_catalog c ON c.id=s.catalog_service_id
-                WHERE s.account_id=? AND s.status='active' AND c.status='active'
+                WHERE s.account_id=? AND s.status IN ('active','unprovisioned') AND c.status='active'
                   AND s.plugin_id=? AND c.plugin_id=? LIMIT 1""",
                 (account_id, plugin_id, plugin_id)).fetchone())
         finally: db.close()
@@ -2403,9 +2410,12 @@ class AdministrationStore:
         return value
 
     def create_package(self, actor, name, description, capabilities, *, features=(),
-                       service_limits=None, service_catalog_ids=(),
-                       permission_defaults=None, available_capabilities=None,
-                       available_features=None, available_service_catalog_ids=None):
+                       service_limits=None, available_capabilities=None,
+                       available_features=None, default_permissions=(),
+                       default_service_keys=(), contract_terms=None,
+                       permission_defaults=None,
+                       available_service_keys=None, service_catalog_ids=(),
+                       available_service_catalog_ids=None):
         """Create package v1; definitions are immutable and contain no secrets."""
         import json
         actor, name = _text(actor, 200), _text(name)
@@ -2414,8 +2424,12 @@ class AdministrationStore:
             raise ValueError("package_definition_invalid")
         normalized = self._available_capabilities(capabilities, available_capabilities)
         normalized_features = self._available_features(features, available_features)
+        defaults = self._customer_default_permissions(
+            default_permissions, normalized, available_capabilities)
+        if permission_defaults is None:
+            permission_defaults = {"manager": defaults, "member": []}
         normalized_defaults = self._normalize_permission_defaults(
-            permission_defaults or {}, normalized, available_capabilities)
+            permission_defaults, normalized, available_capabilities)
         normalized_services = self._normalize_service_catalog_ids(
             service_catalog_ids, available_service_catalog_ids)
         from .service_entitlements import normalize_service_limits
@@ -2427,7 +2441,12 @@ class AdministrationStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            service_keys = self._package_services(default_service_keys, db, available_service_keys)
+            terms = self._package_contract_terms(contract_terms)
             self._validate_catalog_services_db(db, normalized_services)
+            definition.update({"default_permissions": defaults,
+                               "default_service_keys": service_keys,
+                               "contract_terms": terms})
             db.execute("INSERT INTO core_packages VALUES(?,?,?,'active',?,?)",(package_id,name,description,now,now))
             db.execute("INSERT INTO core_package_versions VALUES(?,1,?,?,?)",(package_id,json.dumps(definition,sort_keys=True,separators=(",",":")),actor,now))
             db.executemany("INSERT INTO core_package_entitlements VALUES(?,1,?,'*',?)",[(package_id,c,now) for c in normalized])
@@ -2439,10 +2458,12 @@ class AdministrationStore:
         finally: db.close()
 
     def create_package_version(self, actor, package_id, capabilities, *, features=None,
-                               service_limits=None, service_catalog_ids=None,
-                               permission_defaults=None,
+                               service_limits=None,
                                available_capabilities=None, available_features=None,
-                               available_service_catalog_ids=None):
+                               default_permissions=None, default_service_keys=None,
+                               permission_defaults=None,
+                               contract_terms=None, available_service_keys=None,
+                               service_catalog_ids=None, available_service_catalog_ids=None):
         """Publish a new immutable package definition without changing existing assignments."""
         import json
         actor, package_id = _text(actor, 200), _text(package_id, 64)
@@ -2466,20 +2487,40 @@ class AdministrationStore:
             normalized_features = self._available_features(features, available_features)
             if service_limits is None:
                 service_limits = previous_definition.get("service_limits", {})
+            if default_permissions is None:
+                default_permissions = previous_definition.get("default_permissions", [])
+            if default_service_keys is None:
+                default_service_keys = previous_definition.get("default_service_keys", [])
+            if contract_terms is None:
+                contract_terms = previous_definition.get("contract_terms", {})
             if service_catalog_ids is None:
                 service_catalog_ids = previous_definition.get("service_catalog_ids", [])
             normalized_services = self._normalize_service_catalog_ids(
                 service_catalog_ids, available_service_catalog_ids)
             if permission_defaults is None:
                 permission_defaults = previous_definition.get(
-                    "permission_defaults", {"manager": [], "member": []})
+                    "permission_defaults", {
+                        "manager": previous_definition.get("default_permissions", default_permissions),
+                        "member": []})
             normalized_defaults = self._normalize_permission_defaults(
                 permission_defaults, normalized, available_capabilities)
             self._validate_catalog_services_db(db, normalized_services)
             from .service_entitlements import normalize_service_limits
             normalized_limits = normalize_service_limits(service_limits)
+            defaults = self._customer_default_permissions(
+                default_permissions, normalized, available_capabilities)
+            service_keys = self._package_services(default_service_keys, db, available_service_keys)
+            terms = self._package_contract_terms(contract_terms)
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM core_package_versions WHERE package_id=?",(package_id,)).fetchone()[0]
-            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized,"features":normalized_features,"service_limits":normalized_limits,"service_catalog_ids":normalized_services,"permission_defaults":normalized_defaults},sort_keys=True,separators=(",",":")),actor,now))
+            definition = {"capabilities":normalized,"features":normalized_features,
+                          "service_limits":normalized_limits,
+                          "default_permissions":defaults,
+                          "default_service_keys":service_keys,
+                          "contract_terms":terms}
+            definition.update({"service_catalog_ids": normalized_services,
+                               "permission_defaults": normalized_defaults})
+            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",
+                       (package_id, version, json.dumps(definition, sort_keys=True, separators=(",", ":")), actor, now))
             db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",[(package_id,version,cap,"*",now) for cap in normalized])
             db.execute("UPDATE core_packages SET updated_at=? WHERE id=?",(now,package_id))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'package.version_created','package',?)",(now,actor,package_id+":"+str(version)))
@@ -2503,13 +2544,12 @@ class AdministrationStore:
             existing = db.execute("SELECT id FROM core_account_packages WHERE account_id=? AND package_id=?",
                                   (account_id, package_id)).fetchone()
             if existing:
-                raise ValueError("package_already_assigned")
+                db.commit()
+                return existing["id"]
             version_row = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? AND version=?",
                                      (package_id, row["version"])).fetchone()
             definition = self._package_definition(version_row[0] if version_row else "{}")
-            service_ids = self._normalize_service_catalog_ids(
-                definition.get("service_catalog_ids", []), None)
-            self._validate_catalog_services_db(db, service_ids)
+            service_ids = self._service_ids_for_package_definition(db, definition)
             db.execute("INSERT INTO core_account_packages VALUES(?,?,?,?,'active',?,NULL,?,?)",(assignment,account_id,package_id,row["version"],now,actor,now))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.assigned','account_package',?)",(now,actor,assignment))
             self._sync_package_services_db(db, actor, assignment, account_id, package_id,
@@ -2558,9 +2598,7 @@ class AdministrationStore:
             if version_row is None:
                 raise ValueError("record_not_available")
             definition = self._package_definition(version_row["definition_json"])
-            service_ids = self._normalize_service_catalog_ids(
-                definition.get("service_catalog_ids", []), None)
-            self._validate_catalog_services_db(db, service_ids)
+            service_ids = self._service_ids_for_package_definition(db, definition)
             if package_id != current["package_id"] and db.execute(
                     "SELECT 1 FROM core_account_packages WHERE account_id=? AND package_id=? AND id<>?",
                     (current["account_id"], package_id, assignment_id)).fetchone():
@@ -2570,11 +2608,9 @@ class AdministrationStore:
                 db.commit()
                 return {"assignment_id": assignment_id, "package_id": package_id,
                         "package_version": version, "changed": False}
-            previous_package_id = current["package_id"]
             db.execute("UPDATE core_account_packages SET package_id=?,package_version=? WHERE id=?",
                        (package_id, version, assignment_id))
-            if previous_package_id != package_id:
-                self._refresh_package_managed_services_db(db, current["account_id"], now)
+            self._refresh_package_managed_services_db(db, current["account_id"], now)
             self._sync_package_services_db(db, actor, assignment_id, current["account_id"],
                 package_id, version, service_ids, active=current["status"] == "active", now=now)
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
@@ -2612,6 +2648,85 @@ class AdministrationStore:
             raise ValueError("package_definition_invalid")
         if available is not None and not set(normalized).issubset(set(available)):
             raise ValueError("feature_unavailable")
+        return normalized
+
+    @staticmethod
+    def _package_services(values, db, available=None):
+        """Normalize default service keys against the active Core catalog."""
+        if not isinstance(values, (list, tuple)) or len(values) > 30:
+            raise ValueError("package_definition_invalid")
+        normalized = sorted({_text(value, 120) for value in values})
+        if any(not re.fullmatch(r"[a-z][a-z0-9_.-]{0,119}", value)
+               for value in normalized):
+            raise ValueError("package_definition_invalid")
+        owner_map = available if isinstance(available, dict) else None
+        allowed = set(owner_map) if owner_map is not None else (set(available) if available is not None else None)
+        if allowed is not None and not set(normalized).issubset(allowed):
+            raise ValueError("service_not_available")
+        if normalized:
+            marks = ",".join("?" for _ in normalized)
+            rows = list(db.execute(
+                f"SELECT service_key,plugin_id FROM core_service_catalog WHERE status='active' "
+                f"AND service_key IN ({marks})", normalized))
+            found = {row["service_key"] for row in rows}
+            if found != set(normalized):
+                raise ValueError("service_not_available")
+            if owner_map is not None and any(
+                    row["plugin_id"] != owner_map.get(row["service_key"]) for row in rows):
+                raise ValueError("service_not_available")
+        return normalized
+
+    @staticmethod
+    def _package_contract_terms(value):
+        """Strict, versioned commercial terms; unrelated service limits stay separate."""
+        if value is None:
+            value = {}
+        if not isinstance(value, dict) or set(value) - {"storage_quota"}:
+            raise ValueError("package_definition_invalid")
+        quota = value.get("storage_quota")
+        if quota is None:
+            return {}
+        if not isinstance(quota, dict) or set(quota) - {
+                "mode", "bytes", "display_unit", "include_backups"}:
+            raise ValueError("package_definition_invalid")
+        mode = quota.get("mode")
+        if mode == "monitoring_only":
+            amount = quota.get("bytes")
+            unit = quota.get("display_unit")
+            if (type(amount) is not int or not 0 <= amount <= 2**63 - 1
+                    or unit not in {"GB", "GiB"}):
+                raise ValueError("package_definition_invalid")
+        elif mode == "custom_per_account":
+            if quota.get("bytes") is not None or quota.get("display_unit") not in {None, "GB", "GiB"}:
+                raise ValueError("package_definition_invalid")
+            amount, unit = None, quota.get("display_unit")
+        else:
+            raise ValueError("package_definition_invalid")
+        include_backups = quota.get("include_backups", False)
+        if type(include_backups) is not bool or include_backups:
+            # Backups remain a separate bucket under the current Core contract.
+            raise ValueError("package_definition_invalid")
+        normalized = {"mode": mode, "bytes": amount,
+                      "display_unit": unit, "include_backups": False}
+        return {"storage_quota": normalized}
+
+    @staticmethod
+    def _customer_default_permissions(values, ceiling, available):
+        """Allow explicit, installed client capabilities, never host/admin authority."""
+        if not isinstance(values, (list, tuple)) or len(values) > 100:
+            raise ValueError("package_definition_invalid")
+        normalized = sorted({AdministrationStore._capability(item) for item in values})
+        for permission in normalized:
+            parts = permission.split(":")
+            if (permission.startswith(("admin:", "settings:"))
+                    or any(part in {"admin", "superadmin"} for part in parts)
+                    or permission in {"sftp-manager:agents", "ticker:manage",
+                                      "domain-watcher:preferences"}):
+                raise ValueError("customer_default_permission_forbidden")
+        if not set(normalized).issubset(set(ceiling)):
+            raise ValueError("customer_default_exceeds_package_ceiling")
+        if available is not None and not set(normalized).issubset(set(available)):
+            raise ValueError("capability_unavailable")
         return normalized
 
     @staticmethod
@@ -2653,6 +2768,7 @@ class AdministrationStore:
                 raise ValueError("permission_default_exceeds_package")
             if allowed is not None and not set(items).issubset(allowed):
                 raise ValueError("capability_unavailable")
+            cls._customer_default_permissions(items, ceiling, allowed)
             normalized[role] = items
         return normalized
 
@@ -2663,6 +2779,23 @@ class AdministrationStore:
                               (service_id,)).fetchone()
             if row is None or row["status"] != "active":
                 raise ValueError("service_not_available")
+
+    @classmethod
+    def _service_ids_for_package_definition(cls, db, definition):
+        ids = set(cls._normalize_service_catalog_ids(
+            definition.get("service_catalog_ids", []), None))
+        keys = cls._package_services(definition.get("default_service_keys", []), db)
+        if keys:
+            marks = ",".join("?" for _ in keys)
+            rows = db.execute(
+                f"SELECT id,service_key FROM core_service_catalog WHERE status='active' "
+                f"AND service_key IN ({marks})", keys).fetchall()
+            if {row["service_key"] for row in rows} != set(keys):
+                raise ValueError("service_not_available")
+            ids.update(row["id"] for row in rows)
+        normalized = sorted(ids)
+        cls._validate_catalog_services_db(db, normalized)
+        return normalized
 
     @staticmethod
     def _refresh_package_managed_services_db(db, account_id, now):
@@ -2677,12 +2810,12 @@ class AdministrationStore:
                   AND b.package_version=ap.package_version AND ap.status='active'
                   AND ap.starts_at<=? AND (ap.ends_at IS NULL OR ap.ends_at>?) LIMIT 1""",
                 (account_id, row["catalog_service_id"], now, now)).fetchone()
-            target_status = "active" if live else "suspended"
+            target_status = "unprovisioned" if live else "suspended"
             current = db.execute("SELECT status FROM core_account_services WHERE id=?",
                                   (row["account_service_id"],)).fetchone()
             if current and current["status"] != target_status:
                 db.execute("UPDATE core_account_services SET status=?,updated_at=? WHERE id=? "
-                           "AND status IN ('active','suspended')",
+                           "AND status IN ('active','unprovisioned','suspended')",
                            (target_status, now, row["account_service_id"]))
                 db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
                            "VALUES(?,? ,?,'account_service',?)",
@@ -2717,7 +2850,7 @@ class AdministrationStore:
             created = association is None
             if created:
                 association_id = "svc_" + uuid4().hex
-                status = "active" if active else "suspended"
+                status = "unprovisioned" if active else "suspended"
                 db.execute("""INSERT INTO core_account_services
                     (id,account_id,name,service_type,status,plugin_id,reference,created_by,
                      created_at,updated_at,catalog_service_id)
@@ -2738,7 +2871,9 @@ class AdministrationStore:
                  association_id, int(created)))
         AdministrationStore._refresh_package_managed_services_db(db, account_id, now)
 
-    def create_customer_operation(self, actor, operation_key, values, *, available_capabilities=(), available_features=(), available_service_catalog_ids=None):
+    def create_customer_operation(self, actor, operation_key, values, *, available_capabilities=(),
+                                  available_features=(), available_service_keys=None,
+                                  available_service_catalog_ids=None):
         """Atomically create an account, its manager, package and service links.
 
         The signed-session CSRF token is checked by the route. The independent
@@ -2756,6 +2891,11 @@ class AdministrationStore:
         custom_name = values.get("custom_package_name", "")
         capabilities = self._available_capabilities(
             values.get("capabilities", []), available_capabilities)
+        requested_defaults = values.get("default_permissions")
+        if requested_defaults is not None and not isinstance(requested_defaults, (list, tuple)):
+            raise ValueError("package_definition_invalid")
+        requested_defaults = (None if requested_defaults is None else
+                              sorted({self._capability(item) for item in requested_defaults}))
         features = self._available_features(values.get("features", []), available_features)
         if not isinstance(package_id, str) or len(package_id) > 64:
             raise ValueError("record_not_available")
@@ -2779,12 +2919,13 @@ class AdministrationStore:
             }
             if new_service["plugin_id"] and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", new_service["plugin_id"]):
                 raise ValueError("plugin_id_invalid")
-        if package_id and (capabilities or features):
+        if package_id and features:
             raise ValueError("package_selection_conflict")
         request_body = {
             "account_name": account_name, "display_name": display_name, "email": email,
             "package_id": package_id or None, "custom_package_name": custom_name or None,
             "capabilities": capabilities if not package_id else [],
+            "default_permissions": requested_defaults,
             "features": features if not package_id else [],
             "service_ids": service_ids, "new_service": new_service,
         }
@@ -2832,21 +2973,57 @@ class AdministrationStore:
                        (now, actor, user_id + ":" + account_id))
 
             if package_id:
-                package = db.execute("""SELECT p.status,MAX(v.version) AS version
+                package = db.execute("""SELECT p.status,v.version,v.definition_json
                     FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id
-                    WHERE p.id=? GROUP BY p.id""", (package_id,)).fetchone()
+                    WHERE p.id=? ORDER BY v.version DESC LIMIT 1""", (package_id,)).fetchone()
                 if package is None or package["status"] != "active":
                     raise ValueError("record_not_available")
                 selected_package_id, version = package_id, package["version"]
-                package_definition_row = db.execute("SELECT definition_json FROM core_package_versions "
-                    "WHERE package_id=? AND version=?", (package_id, version)).fetchone()
-                package_service_ids = self._normalize_service_catalog_ids(
-                    self._package_definition(package_definition_row["definition_json"]).get(
-                        "service_catalog_ids", []), available_service_catalog_ids)
-                self._validate_catalog_services_db(db, package_service_ids)
+                package_definition = json.loads(package["definition_json"])
+                package_ceiling = [row[0] for row in db.execute(
+                    "SELECT capability FROM core_package_entitlements "
+                    "WHERE package_id=? AND package_version=? AND resource_type='*'",
+                    (package_id, version))]
+                if requested_defaults is None:
+                    requested_defaults = package_definition.get("default_permissions", [])
+                default_permissions = self._customer_default_permissions(
+                    requested_defaults, package_ceiling, available_capabilities)
+                role_defaults = self._normalize_permission_defaults(
+                    package_definition.get("permission_defaults", {
+                        "manager": package_definition.get("default_permissions", []),
+                        "member": []}), package_ceiling, available_capabilities)
+                default_permissions = self._customer_default_permissions(
+                    sorted(set(default_permissions) | set(role_defaults["manager"])),
+                    package_ceiling, available_capabilities)
+                default_service_keys = self._package_services(
+                    package_definition.get("default_service_keys", []), db, available_service_keys)
+                package_service_ids = self._service_ids_for_package_definition(db, package_definition)
+                contract_terms = self._package_contract_terms(
+                    values.get("contract_terms", package_definition.get("contract_terms", {})))
+                required_quota = package_definition.get("contract_terms", {}).get("storage_quota")
+                selected_quota = contract_terms.get("storage_quota")
+                if (isinstance(required_quota, dict)
+                        and required_quota.get("mode") == "custom_per_account"
+                        and not (isinstance(selected_quota, dict)
+                                 and selected_quota.get("mode") == "monitoring_only"
+                                 and type(selected_quota.get("bytes")) is int)):
+                    raise ValueError("account_quota_required")
+                service_ids_were_supplied = "service_ids" in values
+                if not service_ids_were_supplied:
+                    service_ids = []
             else:
+                default_permissions = self._customer_default_permissions(
+                    requested_defaults or (), capabilities, available_capabilities)
+                default_service_keys = self._package_services(
+                    values.get("default_service_keys", []), db, available_service_keys)
+                contract_terms = self._package_contract_terms(values.get("contract_terms", {}))
                 package_service_ids = []
-                definition = json.dumps({"capabilities": capabilities, "features": features}, sort_keys=True,
+                definition = json.dumps({"capabilities": capabilities, "features": features,
+                                         "default_permissions": default_permissions,
+                                         "default_service_keys": default_service_keys,
+                                         "permission_defaults": {"manager": default_permissions,
+                                                                  "member": []},
+                                         "contract_terms": contract_terms}, sort_keys=True,
                                         separators=(",", ":"))
                 reusable = db.execute("""SELECT p.id,p.status,v.version,v.definition_json
                     FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id
@@ -2875,6 +3052,18 @@ class AdministrationStore:
             if package_service_ids:
                 self._sync_package_services_db(db, actor, assignment_id, account_id,
                     selected_package_id, version, package_service_ids, active=True, now=now)
+
+            # Defaults are explicit grants to this account's initial manager,
+            # bounded by the exact immutable package version. Package edits do
+            # not mutate existing assignments or grants.
+            for capability in default_permissions:
+                table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
+                db.execute(f"""INSERT INTO {table}
+                    (user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
+                    VALUES(?,?,?,'*',?,?,NULL)""",
+                    (user_id, account_id, capability, actor, now))
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'permission.granted','permission',?)",
+                           (now, actor, user_id + ":" + account_id + ":" + capability))
 
             linked_service_ids = []
             for catalog_id in (set(service_ids) - set(package_service_ids)):
@@ -2907,7 +3096,8 @@ class AdministrationStore:
                       "user_status": user_status, "package_id": selected_package_id,
                       "package_version": version, "assignment_id": assignment_id,
                       "service_catalog_ids": sorted(set(linked_service_ids) | set(package_service_ids)),
-                      "replayed": False}
+                      "default_permissions": default_permissions,
+                      "contract_terms": contract_terms, "replayed": False}
             db.execute("INSERT INTO core_admin_operations VALUES(?,?,?,?,?)",
                        (operation_key, actor, request_hash,
                         json.dumps(result, sort_keys=True, separators=(",", ":")), now))
@@ -3124,8 +3314,8 @@ class AdministrationStore:
             for assignment in assignments:
                 definition_row = db.execute("SELECT definition_json FROM core_package_versions "
                     "WHERE package_id=? AND version=?", (package_id, assignment["package_version"])).fetchone()
-                service_ids = self._package_definition(definition_row["definition_json"]).get(
-                    "service_catalog_ids", [])
+                service_ids = self._service_ids_for_package_definition(
+                    db, self._package_definition(definition_row["definition_json"]))
                 self._sync_package_services_db(db, actor, assignment["id"], assignment["account_id"],
                     package_id, assignment["package_version"], service_ids, active=False, now=now)
             db.execute("UPDATE core_account_packages SET status='suspended' WHERE package_id=? AND status='active'",
@@ -3160,8 +3350,8 @@ class AdministrationStore:
                 raise ValueError("record_not_available")
             definition_row = db.execute("SELECT definition_json FROM core_package_versions "
                 "WHERE package_id=? AND version=?", (account["package_id"], account["package_version"])).fetchone()
-            service_ids = self._package_definition(definition_row["definition_json"]).get(
-                "service_catalog_ids", [])
+            service_ids = self._service_ids_for_package_definition(
+                db, self._package_definition(definition_row["definition_json"]))
             changed = db.execute("UPDATE core_account_packages SET status=? WHERE id=?",
                                  (status,assignment_id)).rowcount
             if not changed:
@@ -3207,9 +3397,13 @@ class AdministrationStore:
             db.close()
 
     def update_package(self, actor, package_id, name, description, capabilities, *,
-                       features=(), service_limits=None, service_catalog_ids=None,
-                       permission_defaults=None, available_capabilities=None,
-                       available_features=None, available_service_catalog_ids=None):
+                       features=(), service_limits=None,
+                       available_capabilities=None, available_features=None,
+                       default_permissions=None, default_service_keys=None,
+                       contract_terms=None, available_service_keys=None,
+                       service_catalog_ids=None,
+                       permission_defaults=None,
+                       available_service_catalog_ids=None):
         actor, package_id, name = _text(actor,200), _text(package_id,64), _text(name)
         description = _optional_text(description,1000,multiline=True)
         capabilities = self._available_capabilities(capabilities,available_capabilities)
@@ -3232,19 +3426,34 @@ class AdministrationStore:
                 latest_definition = {}
             if service_limits is None:
                 service_limits = latest_definition.get("service_limits", {})
+            if default_permissions is None:
+                default_permissions = latest_definition.get("default_permissions", [])
+            if default_service_keys is None:
+                default_service_keys = latest_definition.get("default_service_keys", [])
+            if contract_terms is None:
+                contract_terms = latest_definition.get("contract_terms", {})
             if service_catalog_ids is None:
                 service_catalog_ids = latest_definition.get("service_catalog_ids", [])
             service_catalog_ids = self._normalize_service_catalog_ids(
                 service_catalog_ids, available_service_catalog_ids)
             if permission_defaults is None:
                 permission_defaults = latest_definition.get(
-                    "permission_defaults", {"manager": [], "member": []})
+                    "permission_defaults", {
+                        "manager": latest_definition.get("default_permissions", default_permissions),
+                        "member": []})
             permission_defaults = self._normalize_permission_defaults(
                 permission_defaults, capabilities, available_capabilities)
             from .service_entitlements import normalize_service_limits
+            defaults = self._customer_default_permissions(
+                default_permissions, capabilities, available_capabilities)
+            service_keys = self._package_services(default_service_keys, db, available_service_keys)
+            terms = self._package_contract_terms(contract_terms)
             definition = __import__("json").dumps({
                 "capabilities":capabilities,"features":features,
                 "service_limits":normalize_service_limits(service_limits),
+                "default_permissions":defaults,
+                "default_service_keys":service_keys,
+                "contract_terms":terms,
                 "service_catalog_ids":service_catalog_ids,
                 "permission_defaults":permission_defaults},
                 sort_keys=True,separators=(",",":"))
@@ -3418,7 +3627,7 @@ class AdministrationStore:
                 c.description FROM core_account_services s
                 JOIN core_service_catalog c ON c.id=s.catalog_service_id
                 JOIN core_accounts a ON a.id=s.account_id
-                WHERE s.account_id=? AND s.status='active' AND c.status='active'
+                WHERE s.account_id=? AND s.status IN ('active','unprovisioned') AND c.status='active'
                   AND a.status='active' ORDER BY s.name COLLATE NOCASE""",
                 (account_id,)).fetchall())
         finally:

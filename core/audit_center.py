@@ -5,6 +5,7 @@ or a plugin-facing audit API. Each source has a fixed query and fixed output
 projection so arbitrary payloads can never reach the Dashboard.
 """
 from __future__ import annotations
+from .user_preferences import current_request_language
 
 import hashlib
 import json
@@ -88,7 +89,7 @@ _CATEGORY_LABELS = {
 }
 _CORE_EVENT_PREFIXES = frozenset({
     "auth", "account", "client", "customer_storage", "dev_test_user", "gateway",
-    "membership", "package", "permission", "plugin", "resource",
+    "domain_ownership", "membership", "package", "permission", "plugin", "resource",
     "resource_authorization", "service", "user", "application_gateway",
 })
 _PAGE_SIZE = 50
@@ -130,7 +131,7 @@ def _safe_result(value):
 
 def _category(event, entity_type=""):
     name = event.casefold()
-    if name.startswith("customer_storage."):
+    if name.startswith(("customer_storage.", "domain_ownership.")):
         return "administration"
     if any(part in name for part in ("activation", "invite", "invitation", "recovery")):
         return "invitations"
@@ -622,7 +623,7 @@ def register_audit_center_routes(app, center, store, *, csrf=None):
         require_admin()
         language = request.args.get("lang")
         if language not in {"pt", "en"}:
-            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+            language = current_request_language()
         error = None
         try:
             data = center.query(request.args)

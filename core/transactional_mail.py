@@ -93,7 +93,8 @@ class CoreTransactionalMailer:
         )
         return self.submit(message)
 
-    def send_password_reset(self, *, recipient: str, reset_url: str) -> MailSubmission:
+    def send_password_reset(self, *, recipient: str, reset_url: str,
+                            language: str = "pt") -> MailSubmission:
         """Send a short-lived local-password reset link, never the password."""
         if not self.configured:
             return MailSubmission("unavailable", "smtp_not_configured")
@@ -114,19 +115,25 @@ class CoreTransactionalMailer:
         message = EmailMessage()
         message["From"] = formataddr(("47Flare Mission Control", SUPPORT_ADDRESS))
         message["To"] = recipient
-        message["Subject"] = "Recuperação de password — 47Flare Mission Control"
+        language = language if language in {"pt", "en"} else "pt"
+        message["Subject"] = ("Password recovery — 47Flare Mission Control"
+                              if language == "en" else
+                              "Recuperação de password — 47Flare Mission Control")
         message["Date"] = datetime.now(timezone.utc)
         message["Message-ID"] = f"<password-reset-{uuid4().hex}@core.47flare.com>"
-        message.set_content(
-            "Foi pedido um link para redefinir a password local do Mission Control.\n\n"
-            f"Abre esta ligação nos próximos 30 minutos:\n{reset_url}\n\n"
-            "A ligação só pode ser utilizada uma vez. Se não pediste esta alteração, "
-            "ignora esta mensagem; a password não foi alterada.\n\n"
-            "--- English ---\n"
-            "A link was requested to reset your local Mission Control password.\n\n"
-            f"Open this link within 30 minutes:\n{reset_url}\n\n"
-            "The link can only be used once. If you did not request this, ignore this "
-            "message; your password has not changed.\n")
+        if language == "en":
+            body = (
+                "A link was requested to reset your local Mission Control password.\n\n"
+                f"Open this link within 30 minutes:\n{reset_url}\n\n"
+                "The link can only be used once. If you did not request this, ignore this "
+                "message; your password has not changed.\n")
+        else:
+            body = (
+                "Foi pedido um link para redefinir a password local do Mission Control.\n\n"
+                f"Abre esta ligação nos próximos 30 minutos:\n{reset_url}\n\n"
+                "A ligação só pode ser utilizada uma vez. Se não pediste esta alteração, "
+                "ignora esta mensagem; a password não foi alterada.\n")
+        message.set_content(body)
         return self.submit(message)
 
     def send_notification(self, *, recipient: str, title: str, summary: str,

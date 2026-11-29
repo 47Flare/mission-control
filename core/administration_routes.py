@@ -235,7 +235,7 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
                      for row in snapshot["permission_overrides"]
                      if row["account_id"] == account_id}
         service_plugins = {row.get("plugin_id") for row in services_by_account.get(account_id, [])
-                           if row.get("status") == "active"
+                           if row.get("status") in {"active", "unprovisioned"}
                            and row.get("catalog_service_id") in catalog_by_id
                            and catalog_by_id[row.get("catalog_service_id")].get("status") == "active"
                            and catalog_by_id[row.get("catalog_service_id")].get("plugin_id") == row.get("plugin_id")}

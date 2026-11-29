@@ -137,7 +137,7 @@ def _plugin_menu_allowed_for_dashboard(app, manager, identity, item):
         except Exception:
             return False
         if not any(row.get("plugin_id") == plugin_id
-                   and row.get("status") == "active"
+                   and row.get("status") in {"active", "unprovisioned"}
                    and row.get("catalog_status") == "active" for row in services):
             return False
     try:
@@ -488,6 +488,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
             abort(401)
         return send_from_directory(static_root, "core_customers.js",
+                                   mimetype="application/javascript")
+
+    @app.get("/dashboard/core-packages.js", endpoint="core_dashboard_packages_js")
+    def modular_core_packages_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_packages.js",
                                    mimetype="application/javascript")
 
     @app.get("/dashboard/core-admin-ui.js", endpoint="core_dashboard_admin_ui_js")

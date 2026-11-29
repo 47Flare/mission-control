@@ -299,6 +299,129 @@ class Core2PhaseBTests(unittest.TestCase):
             self.store.create_customer_operation(self.actor, key, modified,
                 available_capabilities=("servers:view",), available_features=("core.client_services",))
 
+    def test_package_defaults_grant_only_within_ceiling_and_associate_declared_service(self):
+        available = ("sql-manager:view", "sql-manager:sql-write")
+        service_id = self.store.create_service_catalog_entry(
+            self.actor, "Synthetic SQL Service", "database", plugin_id="sql-manager",
+            service_key="sql-manager.sql")
+        with self.assertRaisesRegex(ValueError, "service_not_available"):
+            self.store.create_package(
+                self.actor, "Synthetic Wrong Service Owner", "", [],
+                default_service_keys=["sql-manager.sql"],
+                available_service_keys={"sql-manager.sql": "domain-watcher"})
+        package_id = self.store.create_package(
+            self.actor, "Synthetic Defaults A", "", list(available),
+            default_permissions=["sql-manager:view"],
+            default_service_keys=["sql-manager.sql"],
+            contract_terms={"storage_quota": {
+                "mode": "monitoring_only", "bytes": 50_000_000_000,
+                "display_unit": "GB", "include_backups": False}},
+            available_capabilities=available,
+            available_service_keys=("sql-manager.sql",))
+        values = self.make_operation(email="defaults.a@example.test", package_id=package_id,
+                                     features=(), capabilities=())
+        values.pop("service_ids")  # Omitted associations resolve from this package version.
+        first = self.store.create_customer_operation(
+            self.actor, secrets.token_urlsafe(32), values,
+            available_capabilities=available, available_service_keys=("sql-manager.sql",))
+        self.assertEqual(first["contract_terms"]["storage_quota"]["bytes"], 50_000_000_000)
+        first_grants = {(row["account_id"], row["capability"]) for row in self.store.snapshot()["grants"]}
+        self.assertIn((first["account_id"], "sql-manager:view"), first_grants)
+        self.assertNotIn((first["account_id"], "sql-manager:sql-write"), first_grants)
+        association = next(row for row in self.store.snapshot()["account_services"]
+                           if row["account_id"] == first["account_id"])
+        self.assertEqual(association["catalog_service_id"], service_id)
+        self.assertEqual(association["status"], "unprovisioned")
+
+        version = self.store.update_package(
+            self.actor, package_id, "Synthetic Defaults A", "",
+            list(available), default_permissions=list(available),
+            default_service_keys=["sql-manager.sql"],
+            contract_terms={"storage_quota": {
+                "mode": "monitoring_only", "bytes": 50_000_000_000,
+                "display_unit": "GB", "include_backups": False}},
+            available_capabilities=available,
+            available_service_keys=("sql-manager.sql",))
+        self.assertEqual(version, 2)
+        second_values = self.make_operation(email="defaults.b@example.test", package_id=package_id,
+                                            features=(), capabilities=())
+        second_values.pop("service_ids")
+        second = self.store.create_customer_operation(
+            self.actor, secrets.token_urlsafe(32), second_values,
+            available_capabilities=available, available_service_keys=("sql-manager.sql",))
+        grants = {(row["account_id"], row["capability"]) for row in self.store.snapshot()["grants"]}
+        self.assertNotIn((first["account_id"], "sql-manager:sql-write"), grants)
+        self.assertIn((second["account_id"], "sql-manager:sql-write"), grants)
+        assignments = {row["account_id"]: row for row in self.store.snapshot()["account_packages"]}
+        self.assertEqual(assignments[first["account_id"]]["package_version"], 1)
+        self.assertEqual(assignments[second["account_id"]]["package_version"], 2)
+
+    def test_package_defaults_reject_grants_outside_ceiling_and_host_administration(self):
+        with self.assertRaisesRegex(ValueError, "customer_default_exceeds_package_ceiling"):
+            self.store.create_package(
+                self.actor, "Synthetic Invalid Defaults", "", ["sql-manager:view"],
+                default_permissions=["sql-manager:sql-write"],
+                available_capabilities=("sql-manager:view", "sql-manager:sql-write"))
+        with self.assertRaisesRegex(ValueError, "customer_default_permission_forbidden"):
+            self.store.create_package(
+                self.actor, "Synthetic Admin Defaults", "", ["admin:core"],
+                default_permissions=["admin:core"],
+                available_capabilities=("admin:core",))
+
+    def test_customer_creation_uses_package_defaults_and_sets_monitoring_quota(self):
+        package = self.store.create_package(
+            self.actor, "Synthetic Route Defaults", "", ["servers:view"],
+            default_permissions=["servers:view"],
+            contract_terms={"storage_quota": {
+                "mode": "monitoring_only", "bytes": 50_000_000_000,
+                "display_unit": "GB", "include_backups": False}},
+            available_capabilities=("servers:view",))
+        token = self.csrf(self.admin, "/dashboard/admin/core/customers")
+        response = self.admin.post("/dashboard/admin/core/customers", data={
+            "csrf": token, "operation_key": secrets.token_urlsafe(32),
+            "account_name": "Synthetic Route Defaults Account",
+            "display_name": "Synthetic Route Defaults Owner",
+            "email": "route-defaults@example.test", "package_id": package,
+            # Empty JS fields must not erase server-side version defaults.
+            "default_permissions_json": "[]", "default_permissions_explicit": "0",
+            "contract_terms_json": "{}", "contract_terms_explicit": "0",
+            "service_selection_explicit": "0",
+        })
+        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+        result = next(row for row in self.store.snapshot()["accounts"]
+                      if row["name"] == "Synthetic Route Defaults Account")
+        account_id = result["id"]
+        owner = next(row for row in self.store.snapshot()["memberships"]
+                     if row["account_id"] == account_id)
+        activation = self.store.issue_activation(owner["user_id"], self.actor)
+        self.assertTrue(self.store.activate_client(
+            activation, "Synthetic-Route-Defaults-Passphrase-2032!"))
+        self.assertTrue(self.store.has_permission(owner["user_id"], account_id, "servers:view"))
+        summary = self.app.extensions["47flare.customer_storage"].account_summary(account_id)
+        self.assertEqual(summary["quota_bytes"], 50_000_000_000)
+        self.assertEqual(summary["quota_enforcement"], "monitoring_only")
+
+    def test_customer_creation_requires_personal_quota_for_custom_per_account_package(self):
+        package = self.store.create_package(
+            self.actor, "Synthetic Per Account Quota", "", ["servers:view"],
+            contract_terms={"storage_quota": {
+                "mode": "custom_per_account", "bytes": None,
+                "display_unit": "GB", "include_backups": False}},
+            available_capabilities=("servers:view",))
+        values = self.make_operation(email="per-quota@example.test", package_id=package,
+                                     features=(), capabilities=())
+        with self.assertRaisesRegex(ValueError, "account_quota_required"):
+            self.store.create_customer_operation(
+                self.actor, secrets.token_urlsafe(32), values,
+                available_capabilities=("servers:view",))
+        values["contract_terms"] = {"storage_quota": {
+            "mode": "monitoring_only", "bytes": 25_000_000_000,
+            "display_unit": "GB", "include_backups": False}}
+        created = self.store.create_customer_operation(
+            self.actor, secrets.token_urlsafe(32), values,
+            available_capabilities=("servers:view",))
+        self.assertEqual(created["contract_terms"]["storage_quota"]["bytes"], 25_000_000_000)
+
     def test_customer_form_disables_custom_package_validation_for_existing_package(self):
         package = self.store.create_package(
             self.actor, "Synthetic Existing Package", "", ["servers:view"],
@@ -314,6 +437,10 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn('input.disabled = !isCustom', javascript)
         self.assertLess(javascript.index('const choice ='), javascript.index('const savedLanguage ='))
         self.assertEqual(self.app.test_client().get('/dashboard/core-customers.js').status_code, 401)
+        package_script = self.admin.get('/dashboard/core-packages.js')
+        self.assertEqual(package_script.status_code, 200)
+        self.assertIn(b"data-default-permission", package_script.data)
+        self.assertEqual(self.app.test_client().get('/dashboard/core-packages.js').status_code, 401)
         self.assertIn(f'value="{package}"', html)
 
     def test_core_admin_interactions_use_csp_allowed_authenticated_asset(self):
@@ -1238,6 +1365,7 @@ class Core2PhaseBTests(unittest.TestCase):
             response=self.admin.get(path)
             self.assertEqual(response.status_code,200,path)
             self.assertIn(b"<!doctype html>",response.data.lower())
+        self.assertEqual(self.admin.get("/dashboard/core-packages.js").status_code, 200)
         client=self.app.test_client()
         self.assertEqual(client.get("/api/v1/core/packages").status_code,401)
         self.assertEqual(self.admin.get("/api/v1/core/packages").status_code,200)
@@ -1248,6 +1376,40 @@ class Core2PhaseBTests(unittest.TestCase):
             "name":"API Synthetic Package","description":"","features":["core.client_services"],
             "capabilities":["servers:view"]},headers={"X-CSRF-Token":token})
         self.assertEqual(created.status_code,201,created.get_data(as_text=True))
+
+    def test_package_api_persists_role_defaults_and_catalog_service_idempotently(self):
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Package API Defaults Synthetic"})
+        catalog_id = self.store.create_service_catalog_entry(
+            self.actor, "Synthetic Package Service", "hosting")
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/packages")
+        headers = {"X-CSRF-Token": csrf}
+        created = self.admin.post("/api/v1/core/packages", json={
+            "name": "Package API Defaults Synthetic", "description": "",
+            "capabilities": ["servers:view"],
+            "service_catalog_ids": [catalog_id],
+            "permission_defaults": {"manager": ["servers:view"], "member": []},
+        }, headers=headers)
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        package_id = created.get_json()["id"]
+        package = next(row for row in self.store.snapshot()["packages"]
+                       if row["id"] == package_id)
+        self.assertEqual(package["latest_service_catalog_ids"], [catalog_id])
+        self.assertEqual(package["latest_permission_defaults"], {
+            "manager": ["servers:view"], "member": []})
+
+        path = f"/api/v1/core/accounts/{account}/packages"
+        assignment = self.admin.post(path, json={"package_id": package_id}, headers=headers)
+        self.assertEqual(assignment.status_code, 201, assignment.get_data(as_text=True))
+        assignment_id = assignment.get_json()["assignment_id"]
+        repeated = self.admin.post(path, json={"package_id": package_id}, headers=headers)
+        self.assertEqual(repeated.status_code, 201, repeated.get_data(as_text=True))
+        self.assertEqual(repeated.get_json()["assignment_id"], assignment_id)
+        state = self.store.snapshot()
+        self.assertEqual(sum(row["account_id"] == account for row in state["account_packages"]), 1)
+        self.assertEqual(sum(row["account_id"] == account and
+                             row.get("catalog_service_id") == catalog_id
+                             for row in state["account_services"]), 1)
 
     def test_package_limit_controls_survive_language_script(self):
         self.store.create_package(
@@ -1265,6 +1427,10 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(html.count('name="service_limits"'), 2)
         self.assertEqual(html.count('<span data-pt="Limites quantitativos por service_key (JSON)"'), 2)
         self.assertNotIn('<label data-pt="Limites quantitativos por service_key (JSON)"', html)
+        self.assertIn('name="manager_defaults"', html)
+        self.assertIn('name="member_defaults"', html)
+        self.assertIn("[data-default-permission], [data-role-default-permission]", self.admin.get(
+            "/dashboard/core-packages.js").get_data(as_text=True))
 
     def test_customer_form_can_send_one_activation_invite_after_commit(self):
         mailer=FakeMailer()
@@ -1361,13 +1527,13 @@ class Core2PhaseBTests(unittest.TestCase):
                 route_app, fake_manager, identity, navigation[0]))
         self.store.update_account_service(self.actor, association, {"status": "unprovisioned"})
         with route_app.test_request_context():
-            self.assertFalse(_plugin_menu_allowed_for_dashboard(
+            self.assertTrue(_plugin_menu_allowed_for_dashboard(
                 route_app, fake_manager, identity, navigation[0]))
         with route_app.test_request_context():
             pending_cards = _client_service_cards(fake_manager, identity,
                 self.store.client_services(user, account), route_app)
-        self.assertEqual(pending_cards[0]["state"], "unavailable")
-        self.assertIsNone(pending_cards[0]["path"])
+        self.assertEqual(pending_cards[0]["state"], "available")
+        self.assertEqual(pending_cards[0]["path"], "/dashboard/synthetic-mail")
         self.store.update_account_service(self.actor, association, {"status": "active"})
 
         client = self.app.test_client()
