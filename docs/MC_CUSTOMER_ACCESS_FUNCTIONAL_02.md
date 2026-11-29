@@ -16,7 +16,7 @@ This change connects the existing customer access panel to the Core's invitation
 
 ## Schema and lifecycle
 
-Administration schema version 8 adds `core_membership_access`, `core_client_sessions` and the `core_users.last_login_at` / `last_login_method` columns. Initialization is transactional and additive. The session ledger stores only a SHA-256 digest of a random session identifier. Client session validation checks identity status, credential epoch, revocation and the configured permanent-session lifetime; the default lifetime remains four hours.
+Administration schema version 8 adds `core_membership_access`, `core_client_sessions` and the `core_users.last_login_at` / `last_login_method` columns. Startup accepts only the recognized v7→v8 upgrade and applies the existing transactional, additive schema initializer while holding the Core composition lock; it does not create a missing database or guess at an older schema. The session ledger stores only a SHA-256 digest of a random session identifier. Client session validation checks identity status, credential epoch, revocation and the configured permanent-session lifetime; the default lifetime remains four hours.
 
 ## Validation
 

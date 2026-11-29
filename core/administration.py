@@ -92,6 +92,32 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def migrate_supported_schema(self):
+        """Apply the single supported additive runtime migration (v7 to v8).
+
+        Standalone instance initialization remains responsible for creating a
+        database. At service startup we only upgrade an existing, recognized
+        schema while the caller holds the Core composition lock.
+        """
+        db = self._connect()
+        try:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_admin_schema'").fetchone()
+            if exists is None:
+                raise RuntimeError("core_admin_schema_not_initialized")
+            row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
+            if row is None:
+                raise RuntimeError("core_admin_schema_not_initialized")
+            version = row[0]
+        finally:
+            db.close()
+        if version == 8:
+            return False
+        if version != 7:
+            raise RuntimeError("core_admin_schema_migration_unsupported")
+        self.initialize_schema()
+        self.require_schema()
+        return True
+
     def synchronize_local_admins(self):
         """Link existing local-auth principals without changing credentials."""
         db = self._connect()

@@ -180,6 +180,29 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertTrue(any(row["event"] == "customer_storage.quota_updated"
                             for row in logged["events"]))
 
+    def test_standalone_startup_applies_only_supported_admin_schema_upgrade(self):
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("DROP TABLE core_client_sessions")
+            db.execute("DROP TABLE core_membership_access")
+            db.execute("UPDATE core_admin_schema SET version=7")
+            db.commit()
+        finally:
+            db.close()
+        upgraded_app = create_standalone_app(self.root)
+        upgraded_app.extensions["47flare.administration.store"].require_schema()
+        db = sqlite3.connect(self.db)
+        try:
+            version = db.execute("SELECT version FROM core_admin_schema").fetchone()[0]
+            tables = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            columns = {row[1] for row in db.execute("PRAGMA table_info(core_users)")}
+        finally:
+            db.close()
+        self.assertEqual(version, 8)
+        self.assertTrue({"core_client_sessions", "core_membership_access"}.issubset(tables))
+        self.assertTrue({"last_login_at", "last_login_method"}.issubset(columns))
+
     def test_storage_resource_types_render_under_the_centralized_category(self):
         self.assertEqual(_storage_resource_presentation("maily.mailbox"),
                          ("email", "Caixa de email", "Email mailbox"))
