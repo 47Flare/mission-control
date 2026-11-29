@@ -13,8 +13,9 @@ from decimal import Decimal
 from collections.abc import Mapping
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from flask import abort, current_app, jsonify, redirect, render_template, request
+from flask import abort, current_app, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
+from werkzeug.routing import BuildError
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
 from .customer_storage import CustomerStorageError, quota_bytes
@@ -74,6 +75,124 @@ _FEATURE_OWNERS = {
     "sql-manager.phpmyadmin_signon": "sql-manager", "sql-manager.phpmyadmin_write": "sql-manager",
     "ticker.support": "ticker",
 }
+
+_CLIENT_SERVICE_PRESENTATION = {
+    "maily": ("Email", "Email", "Gerir domínios e caixas de correio.",
+              "Manage your domains and mailboxes."),
+    "backup-manager": ("Backups", "Backups", "Consultar os backups disponíveis para a conta.",
+                       "Review the backups available to this account."),
+    "sftp-manager": ("SFTP", "SFTP", "Gerir os acessos de ficheiros autorizados.",
+                     "Manage authorized file access."),
+    "sql-manager": ("Bases de dados", "Databases", "Gerir as bases de dados autorizadas.",
+                    "Manage authorized databases."),
+    "domain-watcher": ("Domínios", "Domains", "Consultar os domínios associados à conta.",
+                       "Review domains associated with this account."),
+    "servers-manager": ("Alojamento", "Hosting", "Consultar os serviços de alojamento disponíveis.",
+                        "Review available hosting services."),
+    "ticker": ("Suporte", "Support", "Consultar e acompanhar os pedidos de suporte.",
+               "Review and track support requests."),
+}
+
+# Official plugin service-to-navigation bindings where the stable service key
+# and the plugin's user-facing navigation key intentionally differ.
+_SERVICE_NAVIGATION_KEYS = {
+    "backup-manager.archives": {"backup.client"},
+    "sftp-manager.access": {"sftp-manager.home"},
+    "sql-manager.sql": {"sql-manager.home"},
+    "servers-manager.inventory": {"servers-manager.home"},
+}
+
+
+def _client_service_cards(manager, identity, rows, app):
+    """Project contracted account services onto authorized, official plugin entry points."""
+    menus_by_plugin = {}
+    for item in getattr(manager, "menus", ()):
+        endpoint = item.get("endpoint", "")
+        plugin_id = endpoint.split(".", 1)[0] if isinstance(endpoint, str) else ""
+        roles = item.get("roles", ())
+        if plugin_id and (not roles or "client" in roles):
+            menus_by_plugin.setdefault(plugin_id, []).append(item)
+
+    cards = []
+    for row in rows:
+        if row.get("catalog_status") != "active" or row.get("status") in {"ended", "inactive"}:
+            continue
+        plugin_id = row.get("plugin_id")
+        if not isinstance(plugin_id, str) or not plugin_id:
+            continue
+        source = getattr(manager, "sources", {}).get(plugin_id)
+        enabled = (getattr(manager, "states", {}).get(plugin_id) == "enabled"
+                   and source is not None)
+        presentation = _CLIENT_SERVICE_PRESENTATION.get(plugin_id)
+        if presentation is None:
+            # Unknown services may still be shown, but never expose technical catalog names.
+            title_pt = title_en = "Serviço"
+            description_pt = "Serviço associado à conta."
+            description_en = "Service associated with this account."
+        else:
+            title_pt, title_en, description_pt, description_en = presentation
+
+        entry_point = None
+        setup_entry_point = None
+        denied = False
+        if enabled:
+            declared = {entry.get("key"): entry for entry in
+                        getattr(source.manifest, "navigation", ())}
+            for menu in menus_by_plugin.get(plugin_id, ()):
+                declaration = declared.get(menu.get("key"))
+                if declaration is None or declaration.get("endpoint") != menu.get("endpoint"):
+                    continue
+                if menu.get("endpoint") not in app.view_functions:
+                    continue
+                try:
+                    path = url_for(menu["endpoint"])
+                except (BuildError, KeyError):
+                    continue
+                if not path.startswith("/") or path.startswith("//") or "\\" in path:
+                    continue
+                try:
+                    decision = manager.services.authorization.authorize(AuthorizationRequest(
+                        identity=identity,
+                        permission=menu.get("permission") or "core:authenticated"))
+                except Exception:
+                    denied = True
+                    continue
+                if isinstance(decision, AuthorizationDecision) and decision.allowed is True:
+                    candidate = {"path": path, "label": menu["label"],
+                                 "key": menu.get("key", "")}
+                    if any(marker in candidate["key"].casefold()
+                           for marker in (".setup", ".configure", ".configuration")):
+                        setup_entry_point = candidate
+                    elif entry_point is None:
+                        entry_point = candidate
+                else:
+                    denied = True
+
+        service_status = row.get("status")
+        if service_status == "suspended":
+            state = "suspended"
+        elif service_status == "unprovisioned" and setup_entry_point:
+            state, entry_point = "setup", setup_entry_point
+        elif service_status == "active" and entry_point:
+            state = "available"
+        elif denied:
+            state = "denied"
+        elif not enabled:
+            state = "unavailable"
+        else:
+            state = "unavailable"
+        cards.append({
+            "title_pt": title_pt, "title_en": title_en,
+            "description_pt": description_pt, "description_en": description_en,
+            "icon": {"maily": "✉", "backup-manager": "◷", "sftp-manager": "⇄",
+                     "sql-manager": "▤", "domain-watcher": "◎",
+                     "servers-manager": "⌂", "ticker": "◉"}.get(plugin_id, "◇"),
+            "state": state,
+            "path": entry_point["path"] if entry_point and state in {"available", "setup"} else None,
+            "action_pt": "Configurar acesso" if state == "setup" else "Abrir serviço",
+            "action_en": "Set up access" if state == "setup" else "Open service",
+        })
+    return cards
 
 
 def _context():
@@ -555,12 +674,30 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
             source = manager.sources.get(plugin_id)
             if state != "enabled" or source is None:
                 continue
+            associated_keys = set()
+            for service in service_rows:
+                if service.get("plugin_id") != plugin_id:
+                    continue
+                service_key = service.get("service_key")
+                if isinstance(service_key, str):
+                    associated_keys.add(service_key)
+                    associated_keys.update(_SERVICE_NAVIGATION_KEYS.get(service_key, ()))
             links = []
             for entry in source.manifest.navigation:
+                # Account pages may link only to navigation declared for an
+                # actually associated service. Platform settings (for example
+                # maily.settings.mail) stay in the global Settings area.
+                if entry.get("key") not in associated_keys:
+                    continue
                 if entry.get("roles") and identity.role not in entry["roles"]:
                     continue
                 path = entry.get("path", "")
                 if not path.startswith("/") or path.startswith("//"):
+                    continue
+                try:
+                    current_app.url_map.bind("localhost").match(
+                        urlsplit(path).path, method="GET")
+                except HTTPException:
                     continue
                 try:
                     decision = manager.services.authorization.authorize(AuthorizationRequest(
@@ -996,20 +1133,13 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
         rows = store.client_services(identity.subject_id, identity.account_id)
         if rows is None:
             abort(403)
-        active_plugins = {plugin_id for plugin_id,state in manager.states.items()
-                          if state == "enabled" and plugin_id in manager.sources}
-        for row in rows:
-            if row["catalog_status"] == "inactive":
-                row["availability"] = "inactive"
-            elif row["plugin_id"] and row["plugin_id"] not in active_plugins:
-                row["availability"] = "plugin_unavailable"
-            elif row["status"] == "unprovisioned":
-                row["availability"] = "unprovisioned"
-            else:
-                row["availability"] = row["status"]
+        cards = _client_service_cards(manager, identity, rows, current_app)
+        contexts = client_access.contexts()
+        language = request.args.get("lang") if request.args.get("lang") in {"pt", "en"} else (
+            request.accept_languages.best_match(["pt", "en"]) or "pt")
         response = current_app.make_response(render_template(
-            "standalone_client_services.html", account=context["name"], rows=rows,
-            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+            "dashboard_client_services.html", account=context["name"], cards=cards,
+            language=language, context_count=len(contexts)))
         response.headers["Cache-Control"] = "no-store"
         return response
 

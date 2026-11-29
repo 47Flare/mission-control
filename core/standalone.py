@@ -682,6 +682,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         audit=auth.services.audit, worker_mode=worker_mode)
     from .notifications import NotificationStore
     notification_store = NotificationStore(event_outbox, audit=auth.services.audit)
+    from .user_preferences import SQLiteUserPreferences, resolve_email_language
+    user_preferences = SQLiteUserPreferences(
+        event_outbox.path, identity=auth.services.identity, audit=auth.services.audit)
     account_directory = SuperadminAccountDirectory(
         auth.services.identity, auth.services.authorization,
         administration.active_accounts_for_plugin_admin,
@@ -735,6 +738,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
         plugin_configuration=plugin_config,
         resource_registry=resource_registry,
+        user_preferences=user_preferences,
         plugin_ports={
             **dict(auth.services.plugin_ports),
             "core.plugin_storage": plugin_storage,
@@ -801,7 +805,6 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .plugin_audit import install_request_correlation
     install_request_correlation(app)
     app.extensions["47flare.domain_ownership"] = domain_ownership
-    app.extensions["47flare.resource_registry"] = resource_registry
 
     manager = app.extensions.get("47flare.plugin_manager")
     plugin_manager_ref["manager"] = manager
@@ -828,6 +831,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     app.extensions["47flare.customer_storage"] = customer_storage
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
     app.extensions["47flare.notification_store"] = notification_store
+    app.extensions["47flare.user_preferences"] = user_preferences
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(
         source.manifest.name for source in approved_sources)
     app.extensions["47flare.local_auth_store"] = auth.store
@@ -903,9 +907,22 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                                     register_password_recovery)
     recovery_store = PasswordRecoveryStore(database_path, key=rate_limit_key)
     recovery_store.initialize_schema()
+
+    def recovery_email_language(kind, subject, accept_language):
+        account_language = None
+        if kind == "client":
+            try:
+                account_language = administration.account_email_language_for_user(subject)
+            except Exception:
+                pass
+        return resolve_email_language(user_preferences, str(subject),
+                                      account_language=account_language,
+                                      accept_language=accept_language)
+
     register_password_recovery(
         app, store=recovery_store, csrf=auth.csrf, mailer=mailer,
-        public_origin=configured_public_origin())
+        public_origin=configured_public_origin(),
+        email_language_resolver=recovery_email_language)
     from .password_recovery_pages import register_password_recovery_pages
     register_password_recovery_pages(app, csrf=auth.csrf)
     from .notifications import NotificationDispatcher
@@ -963,7 +980,21 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     @app.context_processor
     def standalone_template_identity():
         identity = manager.services.identity.current_identity()
-        return {"core_identity_role": identity.role if identity else None}
+        preferences = None
+        if identity is not None and user_preferences is not None:
+            try:
+                snapshot = user_preferences.current()
+                preferences = {
+                    "language": snapshot.language,
+                    "language_preference": snapshot.language_preference,
+                    "theme": snapshot.theme,
+                }
+            except Exception:
+                # Preferences are optional presentation state; a store outage
+                # must not make otherwise-authorized dashboard pages fail.
+                preferences = None
+        return {"core_identity_role": identity.role if identity else None,
+                "core_user_preferences": preferences}
 
     return app
 

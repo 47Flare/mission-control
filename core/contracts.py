@@ -201,6 +201,23 @@ class DashboardPreferencesStore(Protocol):
                default_paths: Sequence[str]) -> DashboardPreferenceState: ...
 
 
+@dataclass(frozen=True)
+class UserPreferencesSnapshot:
+    """Language and theme preferences for the authenticated principal."""
+
+    language_preference: Literal["auto", "pt-PT", "en"]
+    language: Literal["pt-PT", "en"]
+    theme: Literal["system", "light", "dark"]
+
+
+class UserPreferencesProvider(Protocol):
+    """Request-bound preferences. Callers cannot select another principal."""
+
+    def current(self) -> UserPreferencesSnapshot: ...
+    def update_current(self, *, language: str | None = None,
+                       theme: str | None = None) -> UserPreferencesSnapshot: ...
+
+
 class AuditSink(Protocol):
     """Core-owned sink used by host services and lifecycle events."""
     def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
@@ -301,6 +318,8 @@ class CoreServices:
     # Optional generic cross-plugin resource index. PluginManager exposes only
     # a provider-scoped view to explicitly approved sources.
     resource_registry: Any | None = None
+    # Optional request-bound preferences for authenticated Core/plugin views.
+    user_preferences: UserPreferencesProvider | None = None
 
 
 @dataclass(frozen=True)
