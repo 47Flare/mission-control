@@ -131,6 +131,23 @@ def test_global_settings_menu_is_role_contextual_and_preserves_search():
     assert 'href="/dashboard/admin/core/permissions"' not in client
     assert 'href="/dashboard/notifications"' in client
     assert 'data-open-account' in admin and 'class="mark"' in admin
+    assert client.count('class="settings-links"') == 1
+    assert 'class="settings-footer"' in admin and 'class="settings-footer"' in client
+    assert 'aria-label="Modo escuro"' in admin and 'aria-label="Modo claro"' in admin
+    assert 'title="Dark mode"' not in admin  # starts in PT; JS localizes both label and tooltip
+    assert 'SETTINGS</' not in admin and 'THEME</' not in admin and 'LANGUAGE</' not in admin
+    assert admin.count('class="settings-links"') == 1
+    for path in (
+        "/dashboard/admin/core",
+        "/dashboard/admin/core/accounts",
+        "/dashboard/admin/core/users",
+        "/dashboard/admin/core/superadmins",
+        "/dashboard/admin/core/packages",
+        "/dashboard/admin/core/services",
+        "/dashboard/admin/core/permissions",
+        "/dashboard/admin/logs-audit",
+    ):
+        assert f'href="{path}"' in admin
 
 
 def test_account_membership_controls_keep_routes_csrf_and_responsive_sizing():
@@ -153,3 +170,17 @@ def test_preferences_script_persists_language_and_supports_new_search_label():
     assert "localStorage.setItem('47flare_lang',savedLang)" in source
     assert "localStorage.setItem('47flare_theme',savedTheme)" in source
     assert 'el.dataset.themeChoice === value' in source
+    assert "if(el.hasAttribute('title')) el.setAttribute('title',label)" in source
+    assert "if(el.hasAttribute('aria-label')) el.setAttribute('aria-label',label)" in source
+
+
+def test_settings_menu_uses_compact_footer_and_viewport_sized_panel():
+    source = (ROOT / "templates/_nav.html").read_text(encoding="utf-8-sig")
+    assert "max-height:min(82dvh,760px)" in source
+    assert "max-height:min(78dvh,700px)" in source
+    assert "position:fixed;left:50%;bottom:80px;transform:translateX(-50%)" in source
+    assert "scrollbar-width:thin" in source
+    assert "overflow-y:auto" in source
+    assert "position:sticky;bottom:-8px" in source
+    assert '<span class="language-divider" aria-hidden="true">|</span>' in source
+    assert '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.3' in source
