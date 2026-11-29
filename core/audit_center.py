@@ -5,6 +5,7 @@ or a plugin-facing audit API. Each source has a fixed query and fixed output
 projection so arbitrary payloads can never reach the Dashboard.
 """
 from __future__ import annotations
+from .user_preferences import current_request_language
 
 import hashlib
 import json
@@ -622,7 +623,7 @@ def register_audit_center_routes(app, center, store, *, csrf=None):
         require_admin()
         language = request.args.get("lang")
         if language not in {"pt", "en"}:
-            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+            language = current_request_language()
         error = None
         try:
             data = center.query(request.args)

@@ -4,6 +4,7 @@ This module never installs or executes code. It records desired state for a
 future Core composition and reports the live manager state separately.
 """
 from __future__ import annotations
+from .user_preferences import current_request_language
 
 import hashlib
 import hmac
@@ -548,7 +549,7 @@ def _register_configuration_views(blueprint):
             raise
         except Exception:
             return _error("plugin_configuration_unavailable", 503)
-        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        language = current_request_language()
         return _no_store(render_template(
             "plugin_settings.html", plugin_id=plugin_id, plugin_name=plugin_id,
             fields=fields, values=values, secret_set=secret_set, csrf=csrf,
@@ -612,7 +613,7 @@ def _register_configuration_views(blueprint):
                 token = csrf_provider.token()
             except Exception:
                 return _error("plugin_configuration_unavailable", 503)
-            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+            language = current_request_language()
             return _no_store(current_app.make_response((render_template(
                 "plugin_settings.html", plugin_id=plugin_id, plugin_name=plugin_id,
                 fields=fields, values=values, secret_set=secret_set, csrf=token,

@@ -16,6 +16,8 @@ from .contracts import AuthorizationRequest, ClientContext
 _EVENT = re.compile(r"[a-z][a-z0-9_.-]{0,119}\Z")
 _IDEMPOTENCY = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 _SENSITIVE_KEY = re.compile(r"password|secret|token|credential|private.?key|api.?key", re.I)
+NOTIFICATION_EVENT_RATE_LIMIT = 120
+NOTIFICATION_EVENT_RATE_WINDOW = 300
 
 
 def _contains_sensitive_key(value, *, depth=0):
@@ -78,12 +80,51 @@ class SQLitePluginEventOutbox:
                     UNIQUE(plugin_id,account_id,idempotency_key));
                 CREATE INDEX IF NOT EXISTS plugin_event_due
                     ON plugin_event_outbox(status,next_attempt,created_at);
+                CREATE TABLE IF NOT EXISTS plugin_notification_event_limits(
+                    plugin_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                    window_started REAL NOT NULL, event_count INTEGER NOT NULL,
+                    PRIMARY KEY(plugin_id,account_id));
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(plugin_event_outbox)")}
             if "permission" not in columns:
                 db.execute("ALTER TABLE plugin_event_outbox ADD COLUMN permission TEXT NOT NULL DEFAULT ''")
         if os.name != "nt":
             self.path.chmod(0o600)
+
+    def enqueue(self, *, event_id, plugin_id, account_id, event_type, permission,
+                idempotency_key, payload_json, payload_hash, rate_limited=False):
+        """Atomically insert an event and apply a per-plugin/account notification cap."""
+        now = time.time()
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT event_id,payload_hash FROM plugin_event_outbox "
+                "WHERE plugin_id=? AND account_id=? AND idempotency_key=?",
+                (plugin_id, account_id, idempotency_key)).fetchone()
+            if existing is None and rate_limited:
+                limit = db.execute(
+                    "SELECT window_started,event_count FROM plugin_notification_event_limits "
+                    "WHERE plugin_id=? AND account_id=?", (plugin_id, account_id)).fetchone()
+                if limit is None or now - float(limit["window_started"]) >= NOTIFICATION_EVENT_RATE_WINDOW:
+                    db.execute("INSERT INTO plugin_notification_event_limits "
+                               "(plugin_id,account_id,window_started,event_count) VALUES(?,?,?,1) "
+                               "ON CONFLICT(plugin_id,account_id) DO UPDATE SET "
+                               "window_started=excluded.window_started,event_count=1",
+                               (plugin_id, account_id, now))
+                elif int(limit["event_count"]) >= NOTIFICATION_EVENT_RATE_LIMIT:
+                    db.rollback()
+                    raise PermissionError("event_notification_rate_limited")
+                else:
+                    db.execute("UPDATE plugin_notification_event_limits SET event_count=event_count+1 "
+                               "WHERE plugin_id=? AND account_id=?", (plugin_id, account_id))
+            if existing is None:
+                db.execute("INSERT INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (event_id, plugin_id, account_id, event_type, permission,
+                            idempotency_key, payload_json, payload_hash, now, now))
+                existing = {"event_id": event_id, "payload_hash": payload_hash}
+            db.commit()
+            return dict(existing)
 
     def for_plugin(self, plugin_id, event_types, permissions, notification_events=()):
         return PluginEventView(self, plugin_id, event_types, permissions,
@@ -155,7 +196,8 @@ class SQLitePluginEventOutbox:
         with self._db() as db:
             return tuple(dict(row) for row in db.execute("""SELECT d.id,d.state,d.attempts,
                 n.id AS notification_id,n.recipient_id,n.account_id,n.plugin_id,
-                n.event_type,n.permission,n.service_key,n.resource_id,n.title,n.summary
+                n.event_type,n.permission,n.service_key,n.resource_id,n.title,n.summary,
+                n.email_title,n.email_summary,n.email_language,n.template_version
                 FROM core_notification_deliveries d JOIN core_notifications n ON n.id=d.notification_id
                 WHERE d.channel='email' AND d.state='queued' AND d.next_attempt<=?
                 ORDER BY d.next_attempt,n.created_at LIMIT ?""", (now, limit)).fetchall())
@@ -213,6 +255,10 @@ class PluginEventView:
         notification_policy = self._notification_policies.get(event_type)
         if notification_policy is not None and permission != notification_policy.get("permission"):
             raise PermissionError("event_notification_permission_mismatch")
+        if notification_policy is not None:
+            from .notifications import notification_payload_valid
+            if not notification_payload_valid(notification_policy, payload):
+                raise ValueError("event_notification_payload_invalid")
         try:
             identity = self._identity.current_identity()
         except RuntimeError:
@@ -244,11 +290,22 @@ class PluginEventView:
         digest = hashlib.sha256(json.dumps({"type": event_type, "payload": payload},
                                            ensure_ascii=False, sort_keys=True,
                                            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-        with self._store._db() as db:
-            db.execute("INSERT OR IGNORE INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (event_id,self._plugin_id,context.access_account_id,event_type,permission,
-                        idempotency_key,encoded,digest,time.time(),time.time()))
-            row = db.execute("SELECT event_id,payload_hash FROM plugin_event_outbox WHERE plugin_id=? AND account_id=? AND idempotency_key=?", (self._plugin_id,context.access_account_id,idempotency_key)).fetchone()
+        try:
+            row = self._store.enqueue(
+                event_id=event_id, plugin_id=self._plugin_id,
+                account_id=context.access_account_id, event_type=event_type,
+                permission=permission, idempotency_key=idempotency_key,
+                payload_json=encoded, payload_hash=digest,
+                rate_limited=notification_policy is not None)
+        except PermissionError as exc:
+            if str(exc) == "event_notification_rate_limited" and self._audit is not None:
+                try:
+                    self._audit.emit("plugin_notification_rate_limited", {
+                        "plugin": self._plugin_id, "event": event_type,
+                        "account": context.access_account_id})
+                except Exception:
+                    pass
+            raise
         if row is None or row["payload_hash"] != digest:
             raise ValueError("event_idempotency_conflict")
         if self._audit is not None:
@@ -268,6 +325,10 @@ class PluginEventView:
         notification_policy = self._notification_policies.get(event_type)
         if notification_policy is not None and permission != notification_policy.get("permission"):
             raise PermissionError("event_notification_permission_mismatch")
+        if notification_policy is not None:
+            from .notifications import notification_payload_valid
+            if not notification_payload_valid(notification_policy, payload):
+                raise ValueError("event_notification_payload_invalid")
         # Background tasks have no browser account context. Resolve the
         # service association from the host-approved event policy instead of
         # requiring plugins to keep or manufacture an internal service ID.
@@ -304,12 +365,21 @@ class PluginEventView:
         digest = hashlib.sha256(json.dumps(
             {"type": event_type, "payload": payload}, ensure_ascii=False,
             sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-        with self._store._db() as db:
-            db.execute("INSERT OR IGNORE INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (event_id,self._plugin_id,account_id,event_type,permission,
-                        idempotency_key,encoded,digest,time.time(),time.time()))
-            row = db.execute("SELECT event_id,payload_hash FROM plugin_event_outbox WHERE plugin_id=? AND account_id=? AND idempotency_key=?",
-                             (self._plugin_id,account_id,idempotency_key)).fetchone()
+        try:
+            row = self._store.enqueue(
+                event_id=event_id, plugin_id=self._plugin_id, account_id=account_id,
+                event_type=event_type, permission=permission,
+                idempotency_key=idempotency_key, payload_json=encoded,
+                payload_hash=digest, rate_limited=notification_policy is not None)
+        except PermissionError as exc:
+            if str(exc) == "event_notification_rate_limited" and self._audit is not None:
+                try:
+                    self._audit.emit("plugin_notification_rate_limited", {
+                        "plugin": self._plugin_id, "event": event_type,
+                        "account": account_id})
+                except Exception:
+                    pass
+            raise
         if row is None or row["payload_hash"] != digest:
             raise ValueError("event_idempotency_conflict")
         if self._audit is not None:

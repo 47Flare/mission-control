@@ -1,9 +1,15 @@
 """Authenticated Core APIs for inbox preferences and notification operations."""
 from __future__ import annotations
 
-from flask import abort, jsonify, render_template, request
+from pathlib import Path
+from uuid import uuid4
+from flask import abort, jsonify, render_template, request, send_from_directory
 
 from .contracts import AuthorizationRequest
+from .notifications import (NOTIFICATION_TEMPLATE_VERSION,
+                            _render_notification_html,
+                            _render_notification_summary,
+                            notification_variables_valid)
 
 
 def register_notification_routes(app, store, dispatcher, administration,
@@ -44,6 +50,49 @@ def register_notification_routes(app, store, dispatcher, administration,
             return None
         return next((dict(item) for item in source.manifest.notification_events
                      if item.get("event") == event_type), None)
+
+    def notification_template_catalog():
+        templates = []
+        for plugin_id, source in plugin_manager.sources.items():
+            if plugin_manager.states.get(plugin_id) != "enabled":
+                continue
+            for policy in source.manifest.notification_events:
+                templates.append({
+                    "plugin_id": plugin_id, "event_type": policy["event"],
+                    "severity": policy["severity"], "title": dict(policy["title"]),
+                    "variables": [{"name": name,
+                                   "type": policy.get("body_field_types", {}).get(name, "scalar"),
+                                   "required": name in policy.get("required_body_fields", ())}
+                                  for name in policy["body_fields"]],
+                    "channels": list(policy["channels"]),
+                    "version": NOTIFICATION_TEMPLATE_VERSION,
+                })
+        return templates
+
+    def notification_preview(policy, language, variables):
+        if (not isinstance(language, str) or language not in {"pt", "en"}
+                or not notification_variables_valid(policy, variables)):
+            abort(400)
+        title = policy["title"][language]
+        text = _render_notification_summary({**policy, "_render_language": language}, variables)
+        return {"language": language, "title": title, "text": text,
+                "html": _render_notification_html(title, text),
+                "version": NOTIFICATION_TEMPLATE_VERSION}
+
+    def admin_status():
+        data = store.admin_status()
+        data["transport"] = {
+            "configured": bool(getattr(dispatcher.mailer, "configured", False)),
+            "email_enabled": data["email_enabled"],
+        }
+        return data
+
+    @app.get("/dashboard/core-notification-admin.js")
+    def notification_admin_script():
+        current_identity()
+        return send_from_directory(Path(__file__).resolve().parents[1] / "static",
+                                   "core_notification_admin.js",
+                                   mimetype="application/javascript", max_age=0)
 
     def client_preferences(identity, account_id):
         rows = []
@@ -133,10 +182,11 @@ def register_notification_routes(app, store, dispatcher, administration,
     @app.get("/dashboard/admin/core/notifications")
     def notification_admin_page():
         identity = require_admin("admin:notifications:view")
-        return render_template("core_notification_admin.html", data=store.admin_status(),
+        return render_template("core_notification_admin.html", data=admin_status(),
                                csrf=csrf.token(),
                                inbox=store.list_for_admin(identity.subject_id),
-                               preferences=admin_preferences(identity))
+                               preferences=admin_preferences(identity),
+                               templates=notification_template_catalog())
 
     @app.post("/dashboard/admin/core/notifications/<notification_id>/read")
     def notification_admin_mark_read_page(notification_id):
@@ -217,7 +267,82 @@ def register_notification_routes(app, store, dispatcher, administration,
             abort(400)
         if not 1 <= limit <= 200:
             abort(400)
-        return jsonify(store.admin_status(limit=limit))
+        data = store.admin_status(limit=limit)
+        data["transport"] = {
+            "configured": bool(getattr(dispatcher.mailer, "configured", False)),
+            "email_enabled": data["email_enabled"],
+        }
+        return jsonify(data)
+
+    @app.get("/api/v1/core/admin/notifications/templates")
+    def notification_admin_templates():
+        require_admin("admin:notifications:view")
+        return jsonify({"templates": notification_template_catalog()})
+
+    @app.post("/api/v1/core/admin/notifications/templates/preview")
+    def notification_admin_template_preview():
+        require_csrf()
+        require_admin("admin:notifications:view")
+        payload = request.get_json(silent=True)
+        if (not isinstance(payload, dict)
+                or set(payload) != {"plugin_id", "event_type", "language", "variables"}
+                or not isinstance(payload["plugin_id"], str)
+                or not isinstance(payload["event_type"], str)):
+            abort(400)
+        policy = declared_policy(payload["plugin_id"], payload["event_type"])
+        if policy is None:
+            abort(404)
+        return jsonify(notification_preview(policy, payload["language"], payload["variables"]))
+
+    @app.post("/api/v1/core/admin/notifications/test-send")
+    def notification_admin_test_send():
+        require_csrf()
+        identity = require_admin("admin:notifications:manage")
+        payload = request.get_json(silent=True)
+        expected = {"account_id", "plugin_id", "event_type", "language", "variables", "recipient_id"}
+        if (not isinstance(payload, dict) or set(payload) != expected
+                or any(not isinstance(payload[key], str) or not payload[key]
+                       for key in ("account_id", "plugin_id", "event_type", "recipient_id"))):
+            abort(400)
+        if not store.email_enabled() or not bool(getattr(dispatcher.mailer, "configured", False)):
+            return jsonify({"state": "unavailable", "error_code": "email_transport_unavailable"}), 409
+        account_id = payload["account_id"]
+        policy = declared_policy(payload["plugin_id"], payload["event_type"])
+        if (policy is None or "email" not in policy["channels"]
+                or not administration.account_is_active(account_id)
+                or not administration.notification_service_active(
+                    account_id, payload["plugin_id"], policy["service_key"])):
+            abort(404)
+        if not notification_variables_valid(policy, payload["variables"]):
+            abort(400)
+        recipients = administration.notification_recipients(account_id, policy["permission"])
+        recipient = next((row for row in recipients
+                          if row.get("id") == payload["recipient_id"]
+                          and row.get("status") == "active"), None)
+        email = recipient.get("email") if recipient else None
+        # Test delivery is deliberately restricted to the reserved non-routable
+        # example.test domain; no arbitrary or customer mailbox is accepted.
+        if (not isinstance(email, str) or "@" not in email
+                or email.rsplit("@", 1)[1].lower() != "example.test"):
+            abort(403)
+        if not store.consume_test_send_slot(identity.subject_id):
+            return jsonify({"state": "rate_limited", "error_code": "test_send_rate_limited"}), 429
+        preview = notification_preview(policy, payload["language"], payload["variables"])
+        result = dispatcher.mailer.send_notification(
+            recipient=email, title=preview["title"], summary=preview["text"],
+            html_body=preview["html"], notification_id=uuid4().hex)
+        state = getattr(result, "state", "uncertain")
+        raw_error = getattr(result, "error_code", None)
+        error = raw_error if isinstance(raw_error, str) and raw_error in {
+            "smtp_not_configured", "smtp_auth_rejected", "smtp_recipient_rejected",
+            "smtp_temporary", "smtp_rejected", "smtp_result_uncertain", "message_invalid"
+        } else None
+        if state not in {"accepted", "temporary", "permanent", "unavailable", "uncertain"}:
+            state = "uncertain"
+        store.audit_delivery(identity.subject_id, "notification.test_send." +
+                             state, account_id, "synthetic-test", error,
+                             language=preview["language"], template_version=preview["version"])
+        return jsonify({"state": state, "error_code": error if isinstance(error, str) else None})
 
     @app.get("/api/v1/core/admin/notifications/inbox")
     def notification_admin_inbox():

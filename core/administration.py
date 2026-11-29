@@ -712,10 +712,21 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def account_email_language_for_user(self, user_id):
+    def account_email_language_for_user(self, user_id, account_id=None):
         user_id = _text(user_id, 64)
         db = self._connect()
         try:
+            if account_id is not None:
+                account_id = _text(account_id, 64)
+                membership = db.execute(
+                    "SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id "
+                    "WHERE m.user_id=? AND m.account_id=? AND a.status='active'",
+                    (user_id, account_id)).fetchone()
+                if membership is None:
+                    return None
+                row = db.execute("SELECT setting_value FROM core_admin_settings WHERE setting_key=?",
+                                 (self._account_email_language_key(account_id),)).fetchone()
+                return row[0] if row and row[0] in {"pt", "en"} else "pt"
             account_ids = [row[0] for row in db.execute(
                 "SELECT a.id FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id "
                 "WHERE m.user_id=? AND a.status='active' ORDER BY a.id", (user_id,))]

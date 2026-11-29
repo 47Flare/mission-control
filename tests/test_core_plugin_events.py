@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from core.contracts import AuthorizationDecision, ClientContext, Identity
 from core.plugin_events import SQLitePluginEventOutbox
+import core.plugin_events as plugin_events_module
 
 
 class IdentityPort:
@@ -79,6 +80,27 @@ class PluginEventTests(unittest.TestCase):
             db.execute("UPDATE plugin_event_outbox SET status='delivering' WHERE event_id=?", (event_id,))
         self.store.recover_interrupted()
         self.assertEqual(self.store.pending()[0]["event_id"], event_id)
+
+    def test_notification_events_are_rate_limited_atomically_but_idempotent_retry_is_free(self):
+        view = self.store.for_plugin(
+            "domainer", ("domain_watcher.incident.opened",), ("domains:monitor",),
+            notification_events=({"event": "domain_watcher.incident.opened",
+                                  "permission": "domains:monitor",
+                                  "body_fields": (), "required_body_fields": ()},))
+        old_limit = plugin_events_module.NOTIFICATION_EVENT_RATE_LIMIT
+        try:
+            plugin_events_module.NOTIFICATION_EVENT_RATE_LIMIT = 2
+            publish = lambda key: view.publish(
+                "domain_watcher.incident.opened", idempotency_key=key,
+                permission="domains:monitor", payload={"resource_id": "synthetic"})
+            first = publish("rate-limit-0001")
+            self.assertEqual(publish("rate-limit-0001"), first)
+            publish("rate-limit-0002")
+            with self.assertRaisesRegex(PermissionError, "event_notification_rate_limited"):
+                publish("rate-limit-0003")
+            self.assertEqual(len(self.store.pending()), 2)
+        finally:
+            plugin_events_module.NOTIFICATION_EVENT_RATE_LIMIT = old_limit
 
     def test_worker_resolves_declared_service_key_and_is_idempotent(self):
         class WorkerIdentity:

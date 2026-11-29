@@ -123,7 +123,8 @@ class Core2PhaseBTests(unittest.TestCase):
         javascript = script.get_data(as_text=True)
         self.assertIn('input.required = isCustom && input.name === "custom_package_name"', javascript)
         self.assertIn('input.disabled = !isCustom', javascript)
-        self.assertLess(javascript.index('const choice ='), javascript.index('const savedLanguage ='))
+        self.assertLess(javascript.index('const choice ='),
+                        javascript.index('if (window.AtlasPreferences)'))
         self.assertEqual(self.app.test_client().get('/dashboard/core-customers.js').status_code, 401)
         self.assertIn(f'value="{package}"', html)
 

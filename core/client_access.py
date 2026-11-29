@@ -1,5 +1,6 @@
 """Standalone client activation, login, account context and scoped resources."""
 from __future__ import annotations
+from .user_preferences import current_request_language, resolve_email_language
 
 import secrets
 from pathlib import Path
@@ -8,6 +9,17 @@ from flask import (Blueprint, abort, current_app, redirect, render_template,
                    request, send_from_directory, session)
 
 from .contracts import AuthorizationDecision, AuthorizationRequest, Identity
+
+
+def _recipient_email_language(app, store, user_id, account_id, accept_language):
+    preferences = app.extensions.get("47flare.user_preferences")
+    try:
+        account_language = store.account_email_language(account_id)
+    except Exception:
+        account_language = None
+    return resolve_email_language(
+        preferences, user_id, account_language=account_language,
+        accept_language=accept_language)
 
 
 class StandaloneClientAccess:
@@ -164,7 +176,7 @@ class StandaloneClientAccess:
             declared = set(getattr(manager, "permissions", ())) if manager else set()
             declared.update(CORE_CAPABILITIES)
             editable = sorted(permissions & declared)
-            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+            language = current_request_language()
             from .phase_b_routes import capability_presentation
             response = current_app.make_response(render_template(
                 "standalone_account_users.html", account=context,
@@ -217,7 +229,9 @@ class StandaloneClientAccess:
                                     display_name=reservation["display_name"],
                                     token=reservation["token"],
                                     expires_at=reservation["expires_at"],
-                                    language=self.store.account_email_language(account_id) or "pt")
+                                    language=_recipient_email_language(
+                                        current_app, self.store, user_id, account_id,
+                                        request.headers.get("Accept-Language", "")))
                             except Exception:
                                 sent = MailSubmission("uncertain", "smtp_result_uncertain")
                             state = getattr(sent, "state", "uncertain")
