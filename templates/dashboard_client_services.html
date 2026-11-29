@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="{{ 'en' if language == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>47Flare · {{ 'My services' if language == 'en' else 'Os meus serviços' }}</title>
+  <style>
+    :root{color-scheme:dark;--bg:#06100f;--panel:#101b19;--line:rgba(155,209,200,.18);--text:#eff6f4;--muted:#a8bbb7;--accent:#86d5fa}
+    html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--panel:#fff;--line:rgba(20,71,61,.18);--text:#132c27;--muted:#526e67;--accent:#087e76}
+    *{box-sizing:border-box}body{margin:0;color:var(--text);font:15px/1.5 system-ui,sans-serif;background:radial-gradient(ellipse at 0 0,rgba(0,199,182,.2),transparent 42%),var(--bg)}
+    html[data-theme=light] body{background:radial-gradient(ellipse at 0 0,rgba(0,199,182,.13),transparent 42%),var(--bg)}
+    main{width:min(1180px,100%);margin:auto;padding:30px 22px 180px}.intro{margin:38px 0 24px}.intro h1{font-size:clamp(2rem,5vw,3rem);line-height:1.08;margin:.4rem 0}.muted,.description{color:var(--muted)}
+    .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px}.service-card{display:flex;min-width:0;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--line);border-radius:16px;background:#ffffff08;color:inherit;text-decoration:none}.service-card:hover,.service-card:focus-visible{border-color:var(--accent);outline-color:var(--accent)}html[data-theme=light] .service-card{background:#ffffffd9}
+    .service-head{display:flex;align-items:center;gap:12px}.service-icon{display:grid;place-items:center;flex:0 0 42px;height:42px;border:1px solid var(--line);border-radius:13px;color:var(--accent);font-size:1.35rem}.service-title{font-size:1.1rem;font-weight:700}.service-state{align-self:flex-start;padding:3px 10px;border:1px solid var(--line);border-radius:999px;font-size:.86rem}.service-action{margin-top:auto;color:var(--accent);font-weight:650}.empty{padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--muted)}
+    .command-pt{display:inline}.command-en{display:none}html[lang=en] .command-pt{display:none}html[lang=en] .command-en{display:inline}
+    @media(max-width:700px){main{padding:24px 16px 180px}.intro{margin-top:24px}.cards{grid-template-columns:1fr}.service-card{padding:16px}}
+  </style>
+  <script src="/dashboard/preferences.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="intro" aria-labelledby="services-title">
+      <p class="muted">{{ account }}</p>
+      <h1 id="services-title"><span class="command-pt">Os meus serviços</span><span class="command-en">My services</span></h1>
+      <p class="muted"><span class="command-pt">Acede às ferramentas associadas à tua conta.</span><span class="command-en">Open the tools associated with your account.</span></p>
+      <a href="/dashboard/"><span class="command-pt">Voltar ao Dashboard</span><span class="command-en">Back to Dashboard</span></a>
+      {% if context_count > 1 %}<span aria-hidden="true"> · </span><a href="/dashboard/select-account"><span class="command-pt">Mudar de conta</span><span class="command-en">Switch account</span></a>{% endif %}
+    </section>
+    {% if cards %}<section class="cards" aria-label="Serviços da conta">
+      {% for card in cards %}
+      <article class="service-card">
+        <div class="service-head"><span class="service-icon" aria-hidden="true">{{ card.icon }}</span><span class="service-title"><span class="command-pt">{{ card.title_pt }}</span><span class="command-en">{{ card.title_en }}</span></span></div>
+        <p class="description"><span class="command-pt">{{ card.description_pt }}</span><span class="command-en">{{ card.description_en }}</span></p>
+        <span class="service-state" role="status">
+          {% if card.state == 'available' %}<span class="command-pt">Disponível</span><span class="command-en">Available</span>
+          {% elif card.state == 'setup' %}<span class="command-pt">Por configurar</span><span class="command-en">Needs setup</span>
+          {% elif card.state == 'denied' %}<span class="command-pt">Sem acesso</span><span class="command-en">No access</span>
+          {% elif card.state == 'suspended' %}<span class="command-pt">Suspenso</span><span class="command-en">Suspended</span>
+          {% else %}<span class="command-pt">Indisponível</span><span class="command-en">Unavailable</span>{% endif %}
+        </span>
+        {% if card.path %}<a class="service-action" href="{{ card.path }}"><span class="command-pt">{{ card.action_pt }} →</span><span class="command-en">{{ card.action_en }} →</span></a>
+        {% elif card.state == 'denied' %}<span class="muted"><span class="command-pt">Contacta o administrador da conta para obter acesso.</span><span class="command-en">Contact your account administrator to request access.</span></span>
+        {% else %}<span class="muted"><span class="command-pt">Esta ação não está disponível neste momento.</span><span class="command-en">This action is not available right now.</span></span>{% endif %}
+      </article>
+      {% endfor %}
+    </section>{% else %}<section class="empty" role="status"><span class="command-pt">Ainda não existem serviços ativos associados a esta conta.</span><span class="command-en">There are no active services associated with this account yet.</span></section>{% endif %}
+  </main>
+  {% include '_nav.html' %}
+</body>
+</html>
