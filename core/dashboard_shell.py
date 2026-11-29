@@ -465,6 +465,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         return send_from_directory(static_root, "core_customers.js",
                                    mimetype="application/javascript")
 
+    @app.get("/dashboard/core-packages.js", endpoint="core_dashboard_packages_js")
+    def modular_core_packages_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_packages.js",
+                                   mimetype="application/javascript")
+
     @app.get("/dashboard/core-admin-ui.js", endpoint="core_dashboard_admin_ui_js")
     def modular_core_admin_ui_js():
         if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
