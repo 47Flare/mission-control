@@ -1,7 +1,7 @@
 # 47Flare Mission Control — guia central do ecossistema
 
-**Atualizado em:** 29-11-2026  
-**Repositório:** privado `47Flare/mission-control`  
+**Atualizado em:** 29-11-2026
+**Repositório:** privado `47Flare/mission-control`
 **Âmbito:** orientação de agentes e estado conhecido do Core modular, Mission Control e plugins.
 
 > **Regra de atualidade:** este documento é um mapa, não substitui a verificação do runtime. O snapshot de serviços/release abaixo foi lido pelo procedimento oficial `dev/core-release.ps1 status` em 29-11-2026 13:12 UTC. Antes de publicar, instalar, alterar dados ou afirmar estado operacional, confirma novamente a release, composição, serviços e health. Registos em `docs/core/releases/` descrevem o que ocorreu na respetiva data, não o estado presente.
@@ -207,3 +207,4 @@ Push GitHub, wheel construída, teste local, helper “preparado” e código in
 ## Manutenção deste guia
 
 Atualiza este documento sempre que mudar arquitetura publicada, contratos, versões/estado de plugins, endpoints de auth, topologia DEV ou procedimento de publicação. A entrada deve ligar ao documento normativo, identificar commit/release e indicar se o estado foi testado, observado ou apenas planeado. Atualiza README e AGENTS se o ponto de entrada ou invariantes mudarem. Revê contradições em documentos técnicos e converte snapshots antigos em notas explicitamente datadas, em vez de apagar histórico de release.
+
