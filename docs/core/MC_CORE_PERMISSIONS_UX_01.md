@@ -21,6 +21,12 @@ Quando uma conta tem registos de pacotes atribuídos, `permission_grant` recusa 
 
 Foi criada a tabela aditiva `core_account_classifications`, com valores `client` ou `laboratory`, autor e timestamp. A ausência de registo aparece como “Por classificar”. A classificação é manual, auditada em `core_admin_audit` como `account.classification_changed` e não altera `core_accounts.is_test`, grants, billing, serviços ou autorização.
 
+### Migração corretiva
+
+A primeira publicação manteve o marcador de esquema em v8. Em instâncias já na v8, `migrate_supported_schema()` considerava a base atualizada e não executava `initialize_schema()`, deixando a nova tabela ausente. O `snapshot()` da administração falhava então ao executar o `LEFT JOIN` da classificação e a rota apresentava 503 genérico. A correção eleva o esquema para v9 e aceita migração aditiva de v7 ou v8; a criação da tabela continua idempotente e não altera classificações existentes. O teste de arranque parte de uma base v8 sem a tabela, confirma a migração para v9 e executa `snapshot()` com sucesso.
+
+Release corretiva: `atlas-mc-permissions-ux-01-2cfbf1a`. A alteração de runtime limita-se à migração em `core/administration.py`.
+
 ## Administração avançada
 
 Overrides continuam disponíveis em `/dashboard/admin/core/advanced`, destinados a operações técnicas. A página normal de Permissões não mostra os formulários de override nem inventário de servidores. Os destinos existentes de contas, utilizadores, servidores e logs são preservados.
