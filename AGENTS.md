@@ -1,80 +1,42 @@
-# 47Flare Mission Control — instruções específicas
+# 47Flare Mission Control — instruções para agentes
 
-Para o estado operacional dos plugins e os comandos já verificados no DEV, consultar [Desenvolvimento e publicação de plugins](docs/AGENT_PLUGIN_DEVELOPMENT_AND_DEPLOY.md). O guia assinala explicitamente as operações ainda bloqueadas; uma wheel construída ou um commit local não demonstram publicação.
+## Fonte de verdade
 
-## Plugins Atlas — leitura obrigatória antes de desenvolver
+Antes de qualquer trabalho, lê [`docs/ECOSYSTEM_GUIDE.md`](docs/ECOSYSTEM_GUIDE.md). Este guia identifica a linha modular atual, separa código de runtime e histórico, indica a confiança de cada estado e encaminha para contratos técnicos. Se um documento histórico contradisser o estado atual, prevalece o guia central e o registo de release mais recente confirmado.
 
-Qualquer agente que crie ou adapte um plugin tem de começar por [`docs/core/PLUGIN_AGENT_START_HERE.md`](docs/core/PLUGIN_AGENT_START_HERE.md) e seguir [`docs/core/PLUGIN_CONTRACT_V1.md`](docs/core/PLUGIN_CONTRACT_V1.md) e [`docs/core/PLUGIN_SDK_V1.md`](docs/core/PLUGIN_SDK_V1.md), além das extensões aí referenciadas, incluindo [`docs/core/PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`](docs/core/PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md) quando aplicável. Esta secção é um índice obrigatório; os detalhes técnicos permanecem nesses documentos.
+Confirma sempre `git status`, branch, HEAD e worktrees antes de editar. O GitHub privado `47Flare/mission-control` é a referência central; `main`, `develop`, branches antigas e worktrees não são automaticamente a base atual do DEV. Não mistures o painel legado (`panel/`) com o Core modular (`core/`, SDK e plugins).
 
-- Antes de escrever código, regista no plano do trabalho a versão do Plugin Contract, Core API e extensões utilizadas. Confirma que a branch/commit de referência é compatível com o Core DEV alvo; não assumes que o branch de outro agente ou uma versão antiga do SDK está atualizado.
-- Desenvolve o plugin numa branch/worktree própria, como pacote independente com manifesto e wheel instalável. Integra configurações, permissões, navegação e endpoints apenas pelos contratos aprovados; não alteres o Core, as suas rotas/templates/tabelas, nem o código de outros plugins para integrar o teu plugin.
-- Para recursos partilhados, declara tipos/relações e usa `context.resources` conforme [`docs/core/PLUGIN_RESOURCE_DISCOVERY.md`](docs/core/PLUGIN_RESOURCE_DISCOVERY.md). Nunca leias diretamente a SQLite ou os dados internos de outro plugin.
-- Para eventos notificáveis, consulta [`docs/core/NOTIFICATION_DISPATCHER_V1.md`](docs/core/NOTIFICATION_DISPATCHER_V1.md). `events` sem `notification_events` continua apenas publicação na outbox; para notificações, declara política tipada e usa o publisher de sessão ou o adaptador supervisionado descritos no contrato.
-- A declaração tipada `assistant_actions` e a integração da Kiki são experimentais; não as apresentes como executor disponível. `email_templates` continua metadata declarativa. A entrega de email por notificações fica desligada até configuração explícita Superadmin; push continua futuro. Consulta `docs/core/PLUGIN_HOST_INFRASTRUCTURE_V1.md` e `docs/core/NOTIFICATION_DISPATCHER_V1.md` para distinguir capacidades publicadas, candidatas e futuras.
-- Mantém lógica de negócio independente da interface Web, componentes responsivos e operações reutilizáveis pelo backend, preservando compatibilidade futura Android/iOS; não desenvolvas integração móvel nesta fase.
-- Constrói e testa a wheel em ambiente isolado, incluindo autorização, CSRF quando aplicável, isolamento por conta, lifecycle e falha segura. Entrega branch/commit, versão do contrato, testes e limitações.
-- Se faltar uma capacidade genérica do Core/SDK, documenta uma reprodução mínima e comunica-a ao Atlas com a versão dos contratos e a fronteira de segurança afetada. Mantém essa integração opcional e falha fechadamente; não cries uma exceção no Core.
+## Segurança e âmbito
 
-### Referência de contratos
+- Mantém identidade, sessão, contexto de conta, autorização, CSRF e auditoria sob autoridade do Core. Revalida permissão, associação, entitlement, grant e propriedade do recurso no backend em cada operação.
+- Não exponhas credenciais, cookies, tokens, chaves, payloads de recuperação ou dados privados em Git, logs ou relatórios. Não acedas à SQLite operacional do Core ou de outro plugin por fora dos contratos publicados.
+- Preserva isolamento entre contas, revogação, expiração e falha fechada. A seleção de conta/recurso, uma feature, package ou associação de serviço não concede acesso por si só.
+- Operações no DEV só são autorizadas quando o pedido aplicável as autoriza expressamente. Identifica o CT/serviço e usa o procedimento oficial atual. Uma autorização de uma missão não se estende a clientes reais, serviços partilhados ou outros CTs.
+- Não contornes recusas do executor, preflight, autenticação, integridade ou revisão automática. Não faças force-push nem merges para `main`/`develop` sem autorização explícita.
+- Antes de alterar ou publicar, verifica trabalho concorrente, cria backup conforme o procedimento e confirma rollback. Não restaures uma base operacional antiga sobre escritas posteriores.
 
-O snapshot de integração Resource Registry está publicado em `feature/atlas-resource-registry`, código `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; o registo da release DEV está no commit `635d5b3e8fbbd3938b3e251c3505241a17ed9e03`. A branch é a referência viva para os documentos atuais. O contrato base continua a ser Plugin Contract v1.0 / Core API 1.1.0. Resource Registry v1 está implementado e publicado no DEV como extensão Python in-process, com scopes de leitura aprovados pelo host. Consulte sempre o guia de entrada para alterações posteriores.
+## Trabalho Git e colaboração
 
-As ações tipadas para assistentes continuam experimentais; email/templates e eventos continuam declarações sem serviços comuns operacionais. Capacidades futuras ou experimentais não devem ser descritas como estáveis.
+- Usa uma branch e worktree dedicadas por tarefa. Baseia o trabalho na referência atual confirmada, não num branch fixo assumido. Coloca worktrees em `C:\Users\Montas\Documents\47flare\worktrees` quando disponível.
+- Não edites a worktree de outro agente. Antes de retomar uma tarefa, confirma a respetiva atribuição, branch, estado sujo e comunicação de handoff. Para descobrir worktrees, usa `git worktree list --porcelain`; este inventário é dinâmico e não deve ser copiado para documentação permanente.
+- Publica apenas a branch da tarefa quando autorizado e através dos mecanismos aprovados. Confirma commit remoto e release/runtime separadamente: push não é deployment.
 
-As instruções desta raiz aplicam-se às pastas de plugins existentes. Não é necessário criar `AGENTS.md` repetidos dentro de cada diretório de plugin; consulte os documentos técnicos ligados acima.
+## Desenvolvimento de plugins
 
-O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O GitHub privado `47Flare/mission-control` é a referência central do código; branches e worktrees locais são áreas de trabalho.
+Antes de criar/adaptar um plugin, começa por [`docs/core/PLUGIN_AGENT_START_HERE.md`](docs/core/PLUGIN_AGENT_START_HERE.md) e consulta o [índice de contratos](docs/core/PLUGIN_DOCUMENTATION_INDEX.md), [Plugin Contract v1](docs/core/PLUGIN_CONTRACT_V1.md), [SDK v1](docs/core/PLUGIN_SDK_V1.md), [permissões e isolamento](docs/core/PLUGIN_PERMISSIONS_ISOLATION_V1.md) e [pacotes e serviços](docs/core/PLUGIN_PACKAGES_SERVICES_V1.md).
 
-Alterações e publicações no ambiente de desenvolvimento podem ser feitas quando expressamente autorizadas pelo utilizador. Para pequenas alterações de desenvolvimento, prioriza implementação funcional e testes; não imponhas procedimentos de produção. Preserva dados existentes, clientes, autenticação e isolamento. Não alteres serviços partilhados do node1 nem as demos WooCommerce. Operações destrutivas ou com impacto em serviços partilhados exigem autorização específica. Nunca faças merge para `main` ou `develop`, nem deploy, sem autorização aplicável.
+- Regista as versões Plugin Contract, Core API e extensões utilizadas; verifica-as contra o Core DEV atual.
+- Distribui como package independente, com manifesto e entry point aprovado. Não alteres Core, rotas/templates do Core ou outros plugins para integrar uma funcionalidade de plugin, salvo missão Core explicitamente atribuída.
+- Usa apenas `context.resources` e portas declaradas, aprovadas pelo host e disponíveis na composição. O manifesto não aprova a si próprio.
+- `features`, `permissions`, `services`, entitlements e grants são conceitos diferentes. O package define um teto contratado; não atribui grants, associa serviços nem provisiona infraestrutura.
+- Métodos mutáveis exigem autorização backend e CSRF. Navegação/visibilidade não é controlo de acesso.
+- Plugins são carregados no processo do Core: a composição reduz acesso acidental, mas não é sandbox de código hostil. Só instalar distribuição revista e aprovada.
+- Testa quando solicitado ou exigido pela tarefa, com dados sintéticos e casos de negação/isolamento. Descreve precisamente o que os testes cobrem e o que não cobrem.
 
-O backend usa Flask e SQLite local. `auth.py` contém as rotas, `clients.py` autorização e acesso SQLite, `hosting.py`, `servers.py`, `databases.py` e `activity.py` organizam os módulos. `migrations/` contém referências do esquema atual; não é um motor de migrações versionadas nem deve ser executado em produção sem revisão.
+## Legado e pré-visualização
 
-Antes de desenvolver, ler os documentos operacionais da raiz `47Flare` e confirmar o estado atual. A pré-visualização local utiliza fixtures artificiais. Não utilizar bases, sessões ou credenciais reais nos testes. Não ativar acesso a servidores reais por mudanças no laboratório. Não modificar infraestruturas, serviços ou contas de clientes sem âmbito autorizado. Ver `docs/development-status.md` para a distinção entre desenvolvimento publicado, laboratório e serviços partilhados.
+`panel/`, `dev/run_local.py`, `auth.py` e módulos Flask/SQLite antigos descrevem a aplicação legada e a respetiva fixture local; não são a implementação de referência do Mission Control modular publicado. Consulta o guia central antes de usar esses comandos. A pré-visualização local usa dados artificiais e não deve ser exposta à rede nem apresentada como validação do runtime real.
 
-## Acesso operacional aos servidores 47Flare
+## Atualização documental obrigatória
 
-O node1 é o ponto central de gestão dos containers Proxmox da 47Flare. Para cada missão, identificar o CT correto e utilizar os procedimentos operacionais existentes, quando o ambiente disponibiliza acesso autorizado.
-
-O acesso técnico não substitui aprovação: leituras e diagnósticos previstos na missão podem avançar; publicação, alterações a dados reais, reinícios, operações destrutivas e mudanças de rede ou segurança exigem autorização explícita. Não repetir pedidos de autorização já concedida e aplicável.
-
-Não colocar credenciais ou chaves privadas no repositório. Se o acesso remoto for bloqueado pelo ambiente Codex, documentar o impedimento e entregar comandos limitados para execução pelo operador, sem tentar contornar restrições de acesso.
-
-### SQL-eler — piloto de leitura autorizado
-
-O utilizador escolheu a base de demonstração **`demo_47flare_15`** (não em uso) para leitura real controlada; isto **não** autoriza escrita, eliminação, acesso a outros esquemas ou publicação. Topologia conhecida: CT 47000 (origem `10.50.0.100`), CT 247 MariaDB 10.11.14 (`10.50.0.10:3306`). TLS do servidor está ativo (`have_ssl=YES`); houve ligação MariaDB validada com TLS 1.3, verificação de certificado e SAN para `10.50.0.10`. PyMySQL 1.2.3 está instalado num venv isolado em `/root/sql-eler-pilot/venv`, **não** no runtime publicado. Não presumir acesso a essa pasta como utilizador não privilegiado.
-
-Existe a conta MariaDB `sql_eler_demo15_ro`@`10.50.0.100`, com apenas `SELECT`, `SHOW VIEW` sobre `demo_47flare_15.*` e `REQUIRE SSL`. A CA pública está em `/root/sql-eler-pilot/ca.crt` no CT 47000; credenciais existentes em `/root/sql-eler-pilot/demo15-credentials.cnf` no CT 247. **Estes caminhos são referências para provisionamento administrativo, não garantem acesso do agente; não imprimir, copiar para o Git ou divulgar credenciais.**
-
-O SQL-eler deve desenvolver o adaptador no checkout próprio e validar consultas reais apenas por um canal de acesso delegado e comprovado, com verificação TLS de CA e identidade, limites de paginação/tempo/tamanho, auditoria, isolamento e negação de escrita. Se não existir tal canal, solicitar **uma única operação de bootstrap ao operador** para conta/chave temporárias e cópia segura da CA/credencial para uma pasta dedicada no CT 47000; não fingir autonomia administrativa, não pedir acesso root amplo nem continuar a tentar SSH desconhecido. Executar testes remotos só depois do bootstrap e da autorização correspondente.
-
-## Desenvolvimento
-
-No PowerShell, a partir da raiz desta worktree:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-New-Item -ItemType Directory -Force devdata | Out-Null
-$env:TEMP=(Resolve-Path devdata).Path
-$env:TMP=$env:TEMP
-$env:FLAREBO_LAB='1'
-$env:PYTHONPATH="$PWD;$PWD\tests"
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'
-.\.venv\Scripts\python.exe dev\run_local.py
-```
-
-Se `python` não estiver disponível no PATH, neste PC pode criar a venv com `& "C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" -m venv .venv`.
-
-Abrir `http://127.0.0.1:18769/__fixture/admin` ou `/__fixture/client`. É um ambiente sintético sem autenticação real; não expor à rede. Os bloqueios de socket e subprocesso são guardas da aplicação de teste, não uma sandbox de segurança de sistema operativo. Nunca usar este runner para dados reais.
-
-## Branches e colaboração
-
-Criar uma branch e worktree exclusivas por tarefa paralela, a partir da referência adequada confirmada com `git fetch origin`. A base funcional habitual é `origin/feature/mission-control`; confirmar as instruções da tarefa antes de escolher outra base. Criar worktrees dentro de `C:\Users\Montas\Documents\47Flare\worktrees`:
-
-```powershell
-Set-Location C:\Users\Montas\Documents\47Flare\panel
-git fetch origin
-git worktree add -b feature/nome-da-tarefa ..\worktrees\nome-da-tarefa origin/feature/mission-control
-```
-
-Abrir a worktree no Codex, ler este ficheiro e os documentos comuns, desenvolver, testar com dados artificiais e rever diferenças. Publicar apenas a branch de tarefa quando expressamente autorizado. Não fazer merges para `main` ou `develop` sem autorização. Em conflito, não sobrescrever trabalho alheio: parar, ler as alterações de ambos e resolver por intenção; pedir contexto se necessário. Não apagar worktrees com alterações não guardadas.
+Cada publicação de módulo/release ou alteração de arquitetura atualiza, no mesmo trabalho, o guia central, o índice técnico pertinente e o registo da release. Indica data, branch/commit, release observada, evidência, limites e rollback; nunca transforma uma observação antiga em estado atual. Não registes segredos ou dados pessoais.

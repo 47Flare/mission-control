@@ -1,6 +1,6 @@
 # Desenvolvimento e publicação de plugins no Mission Control DEV
 
-**Estado em 27-11-2026:** SSH, push GitHub, lock de composição/worker e comando host-owned de instalação/rollback estão operacionais no CT 47000. A validação visual autenticada continua dependente de uma sessão autorizada. Este documento distingue os resultados efetivos dos ensaios locais.
+> **Aviso de snapshot (revisto em 29-11-2026):** as operações abaixo foram exercitadas e registadas em 27-11-2026, mas este documento não comprova o estado atual de SSH, Git, lock, executor, unidade ou runtime. Usa o [guia central](ECOSYSTEM_GUIDE.md) para o snapshot mais recente e executa `status`/preflight oficiais antes de qualquer instalação. Um comando que passou numa sessão anterior pode estar indisponível ou ter mudado.
 
 ## Ambiente e identidade
 
@@ -31,7 +31,7 @@ O comando recusa `main`/`develop` e worktrees sujas, faz apenas push normal e co
 
 ## Composição e concorrência
 
-O Core DEV executa a release `atlas-mc-devops-lock-e1213a4`. `plugin-operations.lock` é um `flock` de sistema operativo distinto de `plugin-scheduler.lock`. O Core usa-o durante a composição, o worker durante callbacks/dispatch e o Plugin Manager durante mudanças de estado. O executor laboratorial também o usa durante a promoção. O ficheiro operacional pertence a `flarecore`, tem modo `0600` e fica no diretório privado da instância. Um executor privilegiado abre o ficheiro existente; não o recria com outro dono.
+No snapshot de 27-11-2026, o Core DEV executava `atlas-mc-devops-lock-e1213a4`. `plugin-operations.lock` era um `flock` de sistema operativo distinto de `plugin-scheduler.lock`, partilhado pelos intervenientes descritos abaixo. Estes detalhes de release, ownership e caminho são históricos e têm de ser reconfirmados antes da operação. Não remover lock nem reutilizar `plugin-scheduler.lock` como lock de deployment.
 
 O lock impede intervenientes cooperantes de alterar o estado partilhado ao mesmo tempo. Ele não instala uma wheel, nem transforma o executor G62 laboratorial num instalador standalone. Não lançar `pip install` diretamente no Core web/worker nem usar `plugin-scheduler.lock` como lock de implantação.
 
@@ -64,7 +64,7 @@ Para rollback, usar o mesmo comando com `-Version` anterior, `-Predecessor` atua
 
 ## Evidência operacional
 
-No CT 47000, o lock foi testado entre processos e entre `flarecore` e um executor privilegiado. A release acima arrancou com Core/Gateway HTTPS 200, worker ativo e heartbeat `ok`; sete plugins tinham Desired=Applied=Ativo sob um único ID de composição. O backup anterior à publicação contém 13 SQLite operacionais em `/opt/47flare-core-standalone/backups/mc-devops-lock-20261127T-before`. O rollback de código aponta `current` para `atlas-mc-core-admin-01-b68047f` e reinicia apenas Core e worker.
+No snapshot de 27-11-2026, o lock foi testado entre processos e o backup continha 13 SQLite operacionais; Core/worker/health foram verificados e sete plugins estavam aplicados. Esta evidência descreve somente aquela operação. O número de plugins, release, backup disponível e rollback atual têm de ser obtidos novamente do runtime/helper antes de publicar.
 
 O Sol concluiu um deploy real do Maily 1.7.0 e um rollback/redeploy pelo comando acima. Um agente GPT-6 Luna executou `status` e `verify`, reproduziu a falha do helper dentro do sandbox e repetiu `publish` com elevação autorizada: `Everything up-to-date`, `PUBLISHED feature/mc-devops-01 50e0f1f58bbc0325d72edc9506a9445b80455efd`. Confirmou o mesmo HEAD remoto com `ls-remote` e o SSH estrito ao CT 47000. Um segundo agente GPT-6 Luna usou só este guia para executar rollback Maily 1.7.0 → 1.6.9 e redeploy 1.6.9 → 1.7.0 pelo comando oficial; o estado final é a composição `e9b0a1cea7c7`, sete plugins Desired=Applied, Core/worker ativos e health 200. Os backups, hashes e commits de cada etapa constam de `docs/core/releases/atlas-mc-devops-maily-1.7.0.md`.
 

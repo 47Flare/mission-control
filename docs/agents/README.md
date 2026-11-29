@@ -1,16 +1,31 @@
-# Inventário dos agentes
+# Agentes, worktrees e handoffs
 
-Inventário inicial baseado na G5 e confirmado em leitura no início da G6. Os registos distinguem o estado Git observado das pistas históricas ainda por recuperar ou validar. A posse de escrita por uma sessão deve ser confirmada com o integrador antes de retomar trabalho.
+Este índice é um diretório de documentação e especializações, não um inventário de execução em tempo real. A atribuição, branch, worktree, HEAD e estado sujo mudam por missão. Confirma-os na conversa/handoff e em `git worktree list --porcelain` antes de tocar numa árvore.
 
-| Agente | Branch | Registo |
-| --- | --- | --- |
-| Maily | `agent/maily` | [Maily](maily.md) |
-| Filer | `agent/filer` | [Filer](filer.md) |
-| Ticker | `agent/ticker` | [Ticker](ticker.md) |
-| SQL-Eler | `agent/sql-eler` | [SQL-Eler](sql-eler.md) |
-| Seth | `agent/seth` | [Seth](seth.md) |
-| Terra | `agent/terra` | [Terra](terra.md) |
+## Diretório de especializações
 
-Os caminhos `worktrees/agents/<nome>` dos registos são relativos a `C:\Users\Montas\Documents\47Flare`.
+| Agente/área | Referência local | Especialização usual |
+|---|---|---|
+| Atlas/Core (inclui missões anteriormente atribuídas a Terra) | [Terra](terra.md) | Core, identidade/auth, host adapters, composição, Gateway e operações Core. O responsável efetivo depende do handoff. |
+| Seth | [Seth](seth.md) | Dashboard Shell e experiência visual. |
+| Maily | [Maily](maily.md) | Plugin e integração de correio. |
+| Filer | [Filer](filer.md) | Agente/contratos de armazenamento de alojamentos. |
+| Ticker | [Ticker](ticker.md) | Plugin de suporte. |
+| SQL-Eler | [SQL-Eler](sql-eler.md) | Projeto SQL-Eler; não confundir automaticamente com o plugin SQL Manager. |
+| Domain Watcher | A branch do plugin e o handoff atual | Monitorização de domínios/DNS. |
+| Servers Manager | A branch do plugin e o handoff atual | Servidores, sites, alojamentos e métricas. |
+| SFTP Manager | A branch do plugin e o handoff atual | Acessos SFTP limitados a recursos/bindings. |
+| SQL Manager | A branch do plugin e o handoff atual | Administração SQL e integração phpMyAdmin. |
+| Backup Manager | A branch do plugin e o handoff atual | Backups/arquivos autorizados. |
+| MCP Server | A branch do plugin e o handoff atual | Contrato e ferramentas MCP em evolução. |
 
-Mantém os registos na worktree central por intermédio do integrador. O agente envia a atualização com a entrega ou passagem de testemunho, seguindo o [modelo](HANDOFF_TEMPLATE.md). Regista apenas referências, evidências e contexto técnico necessários. Exclui credenciais, sessões e dados de clientes. Consulta o [ciclo de vida](../development/AGENT_LIFECYCLE.md) para atribuições e substituições.
+As referências nas colunas não provam que a worktree exista, esteja limpa, publicada ou atribuída neste instante. Consulta o respetivo ficheiro de agente como contexto adicional; prevalecem missão atual, branch verificada e handoff explícito.
+
+## Regras de handoff
+
+- Usa [HANDOFF_TEMPLATE.md](HANDOFF_TEMPLATE.md) e regista branch, commit, artefacto/hash quando aplicável, testes, runtime/release confirmados, limitações e próximo passo.
+- Não coloques passwords, tokens, cookies, chaves, recibos Gateway ou payloads privados em handoffs.
+- Antes de continuar, verifica worktree/branch e alterações não guardadas. Não apagues nem sobrescrevas trabalho de outro agente.
+- Mantém os documentos técnicos específicos de plugin e release com o responsável do componente, mas liga-os a partir do [guia central](../ECOSYSTEM_GUIDE.md).
+
+`docs/coordination/ACTIVE_MISSIONS.md` e inventários antigos são históricos e podem estar desatualizados. O estado de atividade é dinâmico e não deve ser inferido apenas do nome de um branch.

@@ -1,6 +1,6 @@
 # Core Resource Authorization v1
 
-**Estado:** contrato integrado na linha atual e publicado no Atlas DEV na release `atlas-mc-core-baseline-01-7e85f93`; coberto por testes locais e preflight da candidata.
+> **Estado de versão:** esta nota preserva decisões e testes do snapshot `atlas-mc-core-baseline-01-7e85f93`. Releases Core e SQL Manager posteriores foram reportadas; para o estado/runtime atual, consulte [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md) e confirme a composição. O contrato abaixo continua a descrever as fronteiras de segurança, mas exemplos de versão/política não são um inventário operacional.
 
 **Versão:** `1.0.0` (`core.contracts.RESOURCE_AUTHORIZATION_CONTRACT_VERSION`).
 
@@ -11,7 +11,7 @@
 
 `core.resource_authorization` permite a um plugin aprovado executar uma operação administrativa sobre um recurso de uma conta cliente selecionada, sem criar uma sessão de cliente ou imitar a identidade do cliente. O Core deriva a identidade Superadmin da sessão HTTP atual. A conta selecionada, por si só, não autoriza uma operação: o host exige autorização administrativa Core, política host-owned explícita, associação de serviço ativa e recurso ativo do Resource Registry, pertencentes ao mesmo plugin/conta/serviço.
 
-O contrato é inicialmente mapeado no host para SQL Manager (`sql-manager` / `sql-manager.sql` / `database`). A versão atual do SQL Manager não declara nem consome esta capability; por isso, a publicação do Core não ativa operações administrativas SQL nem o Gateway para Superadmin. A integração do plugin exige uma alteração coordenada do agente SQL Manager e aprovação da nova distribuição/port key.
+O contrato foi inicialmente mapeado no host para SQL Manager (`sql-manager` / `sql-manager.sql` / `database`). O texto original refletia SQL Manager 0.7.14 e antecede as versões posteriores com integração administrativa. A operação real continua dependente de versão compatível, aprovação da distribuição/port key e política Gateway host-owned; confirma estas três condições em cada release.
 
 ## Capability e interface
 
@@ -41,7 +41,7 @@ O pedido tem de ocorrer numa rota normal do plugin autenticada pelo Core e prote
 
 ## Mapeamento SQL Manager suportado pelo Core
 
-O Core valida os mapeamentos abaixo, mas a política operacional atualmente carregada em `instance/application-gateway.json` ainda não declara `admin_operation` em nenhum dos dois targets SQL. Portanto, neste momento, as operações administrativas SQL permanecem fechadas e não são emitidos grants utilizáveis pelo Gateway. O SQL Manager operacional continua em 0.7.14; a versão 0.7.16 não foi instalada nesta release.
+No snapshot que originou esta secção, a política `instance/application-gateway.json` não declarava `admin_operation` nos targets SQL e o SQL Manager era 0.7.14. Missões posteriores reportaram publicação do suporte administrativo Gateway e atualizações do SQL Manager; não interpretes a frase antiga como estado atual. Confirma a política efetivamente carregada, a aprovação da distribuição e a versão/composição antes de testar. O host mantém responsabilidade por não ativar grants/tarefas fora das regras desta secção.
 
 | Operação | Permissões declaradas requeridas | Emissão (CSRF) | Métodos Gateway | Gateway target |
 |---|---|---|---|---|

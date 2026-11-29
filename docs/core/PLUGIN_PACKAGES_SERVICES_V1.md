@@ -1,5 +1,7 @@
 # Integração de plugins com pacotes e serviços v1.0
 
+> **Nota de atualidade (29-11-2026):** este contrato é normativo para os significados e relações dos objetos, mas o texto operacional abaixo contém snapshots antigos (incluindo a composição standalone “vazia”). Consulte [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md) e verifique a release/composição real antes de assumir que um catálogo está vazio, que uma feature está disponível ou que uma extensão foi publicada.
+
 ## Modelo
 
 O manifesto plugin anuncia integração; o Core mantém contratos e estado comercial:
@@ -17,9 +19,9 @@ Uma versão de pacote delimita o entitlement máximo. Mesmo com feature/capabili
 
 ## Caminho atual
 
-Na composição modular, `core.phase_b_routes` recolhe features e capabilities Core e acrescenta os metadados dos plugins ativos. O Core valida seleção ao criar/editar uma versão de pacote. `core.administration` guarda versões e atribuições à conta. Os serviços têm catálogo Core e associação explícita por conta.
+Na composição modular, `core.phase_b_routes` recolhe features e capabilities Core e acrescenta os metadados dos plugins ativos. O Core valida seleção ao criar/editar uma versão de pacote. `core.administration` guarda versões e atribuições à conta. Os serviços têm catálogo Core e associação explícita por conta. A configuração/estado efetivamente publicado deve ser conferida no Plugin Manager e Package Manager; o contrato não é inventário do runtime.
 
-O manifesto é consultado apenas de fontes host-approved. Um plugin ausente/inativo não publica features/capabilities válidas para nova atribuição. A standalone DEV publicada atualmente inicia com fontes/allowlist vazias; não está disponível para ativar plugins nem para associar features de plugins.
+O manifesto é consultado apenas de fontes host-approved. Um plugin ausente/inativo não publica features/capabilities válidas para nova atribuição. O estado de fontes/allowlist varia por release; qualquer afirmação histórica de catálogo vazio ou impossibilidade de ativação não é atual sem confirmação runtime.
 
 ## Receita de integração
 

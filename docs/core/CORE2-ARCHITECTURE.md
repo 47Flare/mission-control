@@ -1,5 +1,7 @@
 # Core 2.0 — arquitetura atual
 
+> **Estado operacional:** arquitetura/contratos neste documento foram atualizados em snapshots históricos. Para release, plugins, URLs e disponibilidade atuais, consultar [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md); verificar release ativa antes de operar.
+
 **Estado de referência: 12-11-2026.** Este documento descreve o código existente e separa as interfaces de laboratório da composição standalone publicada.
 
 ## Responsabilidades

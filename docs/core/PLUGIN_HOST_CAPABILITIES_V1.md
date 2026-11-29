@@ -1,6 +1,8 @@
 # Generic plugin host capabilities v1
 
-The updated status for storage, account directory, scheduler, and events is maintained in [PLUGIN_HOST_INFRASTRUCTURE_V1.md](PLUGIN_HOST_INFRASTRUCTURE_V1.md). This branch is not installed in standalone DEV.
+> Estado desta branch abaixo é histórico. Extensões podem ter sido publicadas desde a redação; consulte [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md), a release atual e a allowlist host-owned antes de declarar disponibilidade.
+
+The contract details for storage, account directory, scheduler, and events are maintained in [PLUGIN_HOST_INFRASTRUCTURE_V1.md](PLUGIN_HOST_INFRASTRUCTURE_V1.md). This file describes implementation state at its original snapshot, not the current runtime.
 
 Status: baseline capabilities were implemented on `feature/atlas-generic-plugin-host-capabilities` (commit `59f77b6`). This branch adds generic administrative account discovery, declarative service-key resolution, and role-scoped navigation/backend guards. These additions are implemented and tested here; they become available to DEV plugins only after publication and host catalog allowlisting. Plugin Contract v1.0 / Core API 1.1.0 remain compatible; Resource Registry v1 storage schema is unchanged.
 

@@ -1,5 +1,7 @@
 # Core 2.0 — documentação para autores de plugins
 
+> Estado corrente e branch de referência: [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md). Este índice orienta contratos; não é inventário de runtime e inclui documentos com snapshots históricos.
+
 Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migrar um módulo BO. Não é necessário consultar o histórico de conversas ou adaptar a solução a um agente específico.
 
 ## Percurso recomendado

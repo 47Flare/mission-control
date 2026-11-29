@@ -1,6 +1,8 @@
 # Capacidades operacionais partilhadas dos plugins
 
-Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. É a referência desta branch Atlas; ainda não representa uma release instalada no standalone DEV.
+> **Estado sincronizado:** a tabela abaixo é um snapshot de implementação/branch, não por si só um estado operacional atual. Para a última informação consolidada e a confiança atribuída, ver [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md). Quando uma linha diz “candidata” ou “não publicada”, isso descreve a data/branch de redação até que um registo de release posterior a atualize. Capacidades opcionais continuam sujeitas a allowlist host-owned e composição ativa.
+
+Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. Descreve capacidades e limites técnicos; a sua disponibilidade em DEV só é comprovada por release/runtime e aprovação host-owned atuais.
 
 ## Estado por contrato
 
@@ -15,7 +17,7 @@ Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. É a referênc
 | Notificações | Implementadas e publicadas no standalone DEV como `atlas-notification-dispatcher-00eeb25` | Política tipada `notification_events`, resolução de destinatários/grants, inbox, preferências, mutes, retries, heartbeat do worker e mailer Core. Email desativado por omissão. Push ainda futuro. Consulte o [registo da release](releases/atlas-notification-dispatcher-00eeb25.md). |
 | Relações entre plugins | Implementadas e publicadas no Resource Registry v1 | `relate` preserva ownership e exige conta/serviços ativos; a relação não concede leitura nem operação no alvo. |
 | DNS público | `core.dns_resolver` publicado no standalone DEV `atlas-core-maily-service-catalog-4bf5107` | Capacidade opcional allowlisted; consulta apenas MX/TXT/CNAME com timeout e limites. A interpretação de erros sanitizados pertence ao plugin consumidor. Consulte [DNS Resolver Port v1](DNS_RESOLVER_PORT_V1.md). |
-| Autorização administrativa de recurso | Candidata nesta branch; não publicada no DEV | `core.resource_authorization` emite referências curtas, ligadas à sessão Superadmin, conta, serviço, tipo/recurso, operação e permissões declaradas. A seleção de conta não basta. O plugin tem de declarar a capability na distribuição aprovada e a allowlist host tem de a autorizar. Gateway valida novamente cada pedido. Consulte [Admin Resource Authorization v1](ADMIN_RESOURCE_AUTHORIZATION_V1.md). |
+| Autorização administrativa de recurso | Contrato integrado/publicado em release Core identificada; evolução SQL posterior reportada | `core.resource_authorization` emite autorização limitada à sessão Superadmin, conta, serviço, tipo/recurso, operação e permissões. A seleção de conta não basta. Cada consumidor ainda exige distribuição/port aprovada e política Gateway. Confirme release e allowlist. Consulte [Admin Resource Authorization v1](ADMIN_RESOURCE_AUTHORIZATION_V1.md). |
 
 Não anuncies como operacionais integrações cujo código esteja apenas nesta branch. O Resource Registry e o Notification Dispatcher têm releases DEV identificadas nas respetivas linhas.
 

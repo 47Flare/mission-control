@@ -1,5 +1,7 @@
 # Plugins Core — começar aqui
 
+> **Estado e referências:** este documento acumula snapshots de branches/release. Para estado atual, referência Git e disponibilidade no DEV, prevalece [`../ECOSYSTEM_GUIDE.md`](../ECOSYSTEM_GUIDE.md). Afirmações abaixo como “ainda não publicado”, commits/branches fixos e valores de instalação são históricas até verificação runtime. Confirma a linha compatível antes de iniciar um plugin.
+
 Este guia permite iniciar um plugin independente contra o Plugin Contract v1.0 / Core API 1.1.0 e as extensões aprovadas da referência Atlas atual, sem alterar o Core ou os outros plugins.
 
 ## Compatibilidade futura Android/iOS
@@ -24,9 +26,9 @@ Esta diretriz orienta apenas desenvolvimento novo; não pede reescrita preventiv
 
 - **Contrato normativo v1.0:** `feature/atlas-plugin-contract-v1`, commit `1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09).
 - **SDK e exercício standalone:** `feature/atlas-plugin-standalone`, commit `8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5). A branch pode avançar com este guia; o commit acima identifica a versão validada original.
-- **Referência atual para desenvolver plugins:** `feature/atlas-resource-registry`, código e Resource Registry v1 no commit `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; relatório da release DEV no commit `635d5b3e8fbbd3938b3e251c3505241a17ed9e03` — [branch publicada no GitHub](https://github.com/47Flare/mission-control/tree/feature/atlas-resource-registry). Confirma o HEAD remoto antes de começar, pois podem existir atualizações compatíveis posteriores.
+- **Referência de contrato histórica:** `feature/atlas-resource-registry`, com o snapshot Resource Registry v1 referido nos respetivos commits. Isto não fixa a base de desenvolvimento atual nem a versão instalada no DEV; usa a release e branch compatíveis confirmadas no [guia central](../ECOSYSTEM_GUIDE.md).
 
-Antes de começar, regista as versões do Plugin Contract, Core API e extensões que o plugin utilizará. Usa como base atual `origin/feature/atlas-resource-registry`, salvo se o Atlas publicar uma referência posterior compatível. Não uses `feature/atlas-core2-consolidation` como base: é uma linha divergente.
+Antes de começar, regista as versões do Plugin Contract, Core API e extensões que o plugin utilizará. Escolhe a base por compatibilidade comprovada com o Core DEV e a missão atual; não uses `origin/feature/atlas-resource-registry` nem qualquer branch fixa como pressuposto. Branches Core2 históricas podem divergir; compara antes de integrar.
 
 ## Documentação e exemplos
 
@@ -37,9 +39,9 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 - Pacotes e serviços: [`PLUGIN_PACKAGES_SERVICES_V1.md`](PLUGIN_PACKAGES_SERVICES_V1.md)
 - Migração de módulos BO: [`PLUGIN_MIGRATION_GUIDE_V1.md`](PLUGIN_MIGRATION_GUIDE_V1.md)
 - Instalação, ciclo de vida e testes: [`PLUGIN_INSTALL_UNINSTALL_V1.md`](PLUGIN_INSTALL_UNINSTALL_V1.md)
-- Infraestrutura operacional partilhada (estado e limites): [`PLUGIN_HOST_INFRASTRUCTURE_V1.md`](PLUGIN_HOST_INFRASTRUCTURE_V1.md). As extensões desta branch ainda não estão publicadas no DEV; valida o commit remoto e release antes de as usar.
+- Infraestrutura operacional partilhada (estado e limites): [`PLUGIN_HOST_INFRASTRUCTURE_V1.md`](PLUGIN_HOST_INFRASTRUCTURE_V1.md). Consulta estado e release; os marcadores “candidata/não publicada” são snapshots datados e têm de ser reconfirmados.
 - Eventos notificáveis, destinatários, preferências, worker e email: [`NOTIFICATION_DISPATCHER_V1.md`](NOTIFICATION_DISPATCHER_V1.md). Até confirmação da publicação DEV, considera a integração candidata.
-- Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Esta extensão está implementada nesta branch Atlas, mas ainda não publicada no DEV.
+- Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Presença no código não comprova aprovação host-owned nem ativação na composição; confirma ambas no runtime.
 - Referência sem permissões próprias: [`sdk/examples/47flare_core2_reference_plugin/`](../../sdk/examples/47flare_core2_reference_plugin/)
 - Exemplo com permissões próprias, GET/POST e CSRF: [`sdk/examples/47flare_example_plugin/`](../../sdk/examples/47flare_example_plugin/)
 - Prova independente do Core: [`sdk/independent_demo/`](../../sdk/independent_demo/)
@@ -117,7 +119,7 @@ Crie um teste do package instalado usando `sdk/tests/test_installed_example_plug
 
 ## O que já existe e o que não prometer
 
-Para integrar uma aplicação Web externa através de um gateway, consulta [`APPLICATION_GATEWAY_AUTHORIZATION_V1.md`](APPLICATION_GATEWAY_AUTHORIZATION_V1.md), [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md) e [`APPLICATION_GATEWAY_LAB_DEMO.md`](APPLICATION_GATEWAY_LAB_DEMO.md). A extensão `application-gateway-authorization/1.1.0` está operacional no Atlas DEV com upstream sintético. Para SQL Manager/phpMyAdmin, seguir também [`APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`](APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md): target/service/permission/resource usam IDs exatos declarados, o Core revalida cada pedido, e recibos só passam server-to-server por mTLS. O protocolo host-side está publicado, mas a política DEV não configura broker nem target SQL; phpMyAdmin não está integrado. Cada aplicação real exige política host-owned, upstream isolado por ACL/mTLS e validação de isolamento antes de ser apontada pelo Gateway.
+Para integrar uma aplicação Web externa através de um gateway, consulta [`APPLICATION_GATEWAY_AUTHORIZATION_V1.md`](APPLICATION_GATEWAY_AUTHORIZATION_V1.md), [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md) e [`APPLICATION_GATEWAY_LAB_DEMO.md`](APPLICATION_GATEWAY_LAB_DEMO.md). Estes documentos incluem snapshots Gateway 1.1/1.2 e Signon/Broker v1.1. A integração SQL Manager/phpMyAdmin foi reportada como tendo passado uma consulta `SELECT` real em teste DEV anterior; este guia não prova o estado atual da política, upstream ou versão. Antes de usar, confirma a release atual, target/service/permissão/resource declarados, mTLS e isolamento. Cada aplicação real exige política host-owned e validação ponta a ponta.
 
 Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core API 1.1.0): manifestos v1 e compatibilidade, fontes explicitamente aprovadas e import lazy, lifecycle básico, rotas protegidas por autorização Core, CSRF central, permissões opcionais, navegação PT/EN, portas `plugin_ports` aprovadas pelo host, configurações declarativas administradas pelo Core e Resource Registry v1 por `context.resources`. A distribuição/instalação e alteração do catálogo continuam operações privadas do host. Não existe instalação self-service pelo browser.
 
