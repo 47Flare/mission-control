@@ -26,6 +26,13 @@ def local_resource_hash(resource_type: str, local_id: str) -> str:
 def project_inventory_event(event: str, fields: dict) -> tuple[str, dict]:
     """Project the private legacy outbox to the strict Core audit allowlist."""
     prefix = "servers_manager_"
+    if event == prefix + "port_preset_created":
+        return "configuration.changed", {
+            "category": "administration", "result": "created", "severity": "info",
+            "metadata": {"service": "servers-manager.inventory",
+                         "operation": "configure_port_catalog",
+                         "feature": "named_management_port"},
+        }
     if not isinstance(event, str) or not event.startswith(prefix):
         raise ValueError("servers_manager_audit_event_invalid")
     code = event[len(prefix):]

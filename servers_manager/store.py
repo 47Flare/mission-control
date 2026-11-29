@@ -53,10 +53,10 @@ _TEXT = {
     "ownership": 24,
 }
 _CHOICES = {
-    "server_type": {"physical", "virtual", "vps", "external"},
+    "server_type": {"unclassified", "physical", "virtual", "vps", "external"},
     "environment": {"production", "staging", "development"},
     "status": {"active", "inactive", "archived"},
-    "ownership": {"internal", "client", "third_party"},
+    "ownership": {"unspecified", "internal", "client", "third_party"},
 }
 _INSTANCE_TEXT = {"name": 120, "external_id": 255, "status": 16,
                   "environment": 32, "operating_system": 100,
@@ -108,6 +108,24 @@ _DATABASE_RELATIONS = {
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _valid_host_label(hostname):
+    if not hostname or len(hostname) > 253:
+        return False
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        pass
+    try:
+        ascii_name = hostname.rstrip(".").encode("idna").decode("ascii")
+    except UnicodeError:
+        return False
+    return bool(ascii_name) and all(
+        len(label) <= 63 and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+        for label in ascii_name.split(".")
+    )
 
 
 def _mapping(value):
@@ -180,6 +198,12 @@ class InventoryStore:
                 CREATE TABLE IF NOT EXISTS inventory_schema (version INTEGER NOT NULL);
                 INSERT INTO inventory_schema(version)
                   SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM inventory_schema);
+                CREATE TABLE IF NOT EXISTS server_port_presets (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                  port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
+                  created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS instances (
                   id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('virtual_machine','container')),
                   name TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL,
@@ -373,6 +397,7 @@ class InventoryStore:
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
             if schema_version > 5:
                 raise RuntimeError("servers_manager_schema_newer_than_plugin")
+            db.execute("INSERT OR IGNORE INTO server_port_presets(name,port,created_at) VALUES('SSH',22,?)", (_now(),))
             if schema_version < 5:
                 db.execute("UPDATE inventory_schema SET version=5")
             db.commit()
@@ -394,12 +419,16 @@ class InventoryStore:
             if len(raw) > max_length or any(ord(char) < 32 and char not in "\t\n\r" for char in raw):
                 raise InventoryValidationError("field_invalid")
             values[key] = raw
+        # Legacy classification/ownership remain stored for compatibility, but
+        # are optional in the simplified form. New records use neutral values.
+        values["server_type"] = values["server_type"] or "unclassified"
+        values["ownership"] = values["ownership"] or "unspecified"
         for key, choices in _CHOICES.items():
             if values[key] not in choices:
                 raise InventoryValidationError("choice_invalid")
         if not values["name"]:
             raise InventoryValidationError("name_required")
-        if values["hostname"] and ("/" in values["hostname"] or "\\" in values["hostname"]):
+        if values["hostname"] and not _valid_host_label(values["hostname"]):
             raise InventoryValidationError("hostname_invalid")
         if values["ip_address"]:
             try:
@@ -432,6 +461,8 @@ class InventoryStore:
 
     def create(self, form, account_ids):
         values, accounts = self._normalize(_mapping(form)), self._accounts(account_ids)
+        if values["management_protocol"] not in {"", "ssh"}:
+            raise InventoryValidationError("management_protocol_unsupported")
         ident, now = uuid.uuid4().hex, _now()
         db = self._connect()
         try:
@@ -458,9 +489,16 @@ class InventoryStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT status FROM servers WHERE id=?", (server_id,)).fetchone()
+            current = db.execute("SELECT status,server_type,ownership,ssh_fingerprint,management_protocol FROM servers WHERE id=?", (server_id,)).fetchone()
             if current is None:
                 raise KeyError(server_id)
+            submitted = _mapping(form)
+            if ("management_protocol" in submitted
+                    and values["management_protocol"] not in {"", "ssh", current["management_protocol"]}):
+                raise InventoryValidationError("management_protocol_unsupported")
+            for key in ("server_type", "ownership", "ssh_fingerprint", "management_protocol"):
+                if key not in submitted:
+                    values[key] = current[key]
             before = {row[0] for row in db.execute("SELECT account_id FROM server_accounts WHERE server_id=?", (server_id,))}
             removed = before - set(accounts)
             becoming_inactive = values["status"] != "active"
@@ -572,6 +610,60 @@ class InventoryStore:
             return rows
         finally:
             db.close()
+
+    def list_server_port_presets(self):
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(
+                "SELECT id,name,port FROM server_port_presets ORDER BY CASE WHEN name='SSH' THEN 0 ELSE 1 END,name COLLATE NOCASE")]
+        finally:
+            db.close()
+
+    def get_server_port_preset(self, preset_id):
+        try:
+            ident = int(preset_id)
+        except (TypeError, ValueError):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT id,name,port FROM server_port_presets WHERE id=?", (ident,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def add_server_port_preset(self, name, port):
+        if not isinstance(name, str):
+            raise InventoryValidationError("port_preset_name_invalid")
+        clean_name = name.strip()
+        if (not clean_name or len(clean_name) > 40
+                or any(ord(char) < 32 for char in clean_name)):
+            raise InventoryValidationError("port_preset_name_invalid")
+        if isinstance(port, bool):
+            raise InventoryValidationError("port_invalid")
+        try:
+            clean_port = int(port)
+        except (TypeError, ValueError) as exc:
+            raise InventoryValidationError("port_invalid") from exc
+        if not 1 <= clean_port <= 65535 or str(clean_port) != str(port).strip():
+            raise InventoryValidationError("port_invalid")
+        if clean_name.casefold() == "ssh":
+            raise InventoryValidationError("port_preset_reserved")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO server_port_presets(name,port,created_at) VALUES(?,?,?)",
+                       (clean_name, clean_port, _now()))
+            self._enqueue_audit(db, "servers_manager_port_preset_created", {}, _now())
+            db.commit()
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            raise InventoryValidationError("port_preset_name_taken") from exc
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return next(row for row in self.list_server_port_presets() if row["name"] == clean_name)
 
     def _pending(self, server_id=None):
         db = self._connect()

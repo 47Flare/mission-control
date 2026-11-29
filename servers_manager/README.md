@@ -72,3 +72,11 @@ Todas as páginas administrativas e erros esperados herdam o template partilhado
 ## MC-SERVERS-OPERATIONS-01 — associações administrativas
 
 Na versão 1.5.3, os formulários de alojamentos, sites, serviços e bases explicam o âmbito de conta exigido pelo anfitrião/recurso pai. As listagens e os detalhes apresentam a etiqueta atual `nome (id)` do `core.account_directory`; não há cópia persistente de contas. A validação backend existente continua a confirmar contexto e associação explícita antes de qualquer escrita/publicação. Não há alterações ao schema 5, permissões, tipos/relações Registry ou operações SFTP. Ver [relatório de validação](../docs/mc-servers-operations-01.md).
+
+## SERVERS-MANAGER-UX-02 — formulário e conectividade
+
+A versão 1.5.13 organiza o registo em Identificação, Conectividade, Autenticação, Sistema e Contas. Nome, domínio/hostname, IPv4/IPv6, ambiente, estado e descrição mantêm-se no modelo. A classificação física/virtual deixou a listagem principal e passou a opcional; novos registos usam `unclassified`. A propriedade deixou o formulário; novos registos usam `unspecified`, e edições sem estes campos preservam os valores legados. O fingerprint antigo continua visível como legado e nunca é tratado como uma host key verificada.
+
+O perfil de inventário oferece SSH e porta 22 por omissão, portas personalizadas e um catálogo nomeado restrito ao Superadmin, guardado numa tabela auxiliar aditiva. O schema principal continua em 5: a versão anterior ignora a tabela nova e continua compatível com rollback. Guardar um servidor não abre ligações de rede. O catálogo e a página mantêm CSRF e autorização Core. Nenhuma chave privada ou passphrase é recolhida.
+
+O Core/SDK disponível não oferece executor SSH, perfil de host-key pinning, resolução A/AAAA, catálogo de túneis WireGuard ou Secret Store por servidor. O `core.dns_resolver` documentado noutra branch só aceita MX/TXT/CNAME e não pode satisfazer consultas A/AAAA. Portanto, deteção DNS, teste SSH, deteção do sistema operativo, upload/cola de chave, passphrase e seleção WireGuard ficam indisponíveis, com explicação na interface. Ver [limites e contratos de conectividade](../docs/servers-manager-ux-02.md).

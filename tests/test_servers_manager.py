@@ -14,7 +14,7 @@ from core.resource_registry import (ResourceRegistryDenied,
 from core.administration import AdministrationStore
 from core.account_context import SuperadminAccountContextResolver
 from servers_manager import _sync_error_fields, create_plugin
-from servers_manager.store import (InventoryStore, InventoryValidationError,
+from servers_manager.store import (InventoryStore, InventoryValidationError, _valid_host_label,
                                    RegistryRelationFailure)
 
 
@@ -1588,6 +1588,120 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertIn("edge-01", response.get_data(as_text=True))
             self.assertEqual(len(registry.calls), 0)
 
+    def test_server_form_is_compact_bilingual_and_uses_neutral_legacy_defaults(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _ = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager/new")
+            body = response.get_data(as_text=True)
+            self.assertEqual(response.status_code, 200)
+            for label in ("Identificação", "Conectividade", "Autenticação", "Sistema"):
+                self.assertIn(label, body)
+            english = client.get("/servers-manager/new", headers={"Accept-Language": "en"}).get_data(as_text=True)
+            for label in ("Identification", "Connectivity", "Authentication", "System"):
+                self.assertIn(label, english)
+            self.assertIn('value="22"', body)
+            self.assertIn('name="management_protocol"', body)
+            self.assertNotIn('name="ownership"', body)
+            self.assertIn("não disponibiliza um executor", body)
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', body).group(1)
+            data = {"csrf_token": token, "name": "Synthetic unclassified", "status": "active",
+                    "environment": "development", "hostname": "synthetic.example.test",
+                    "ip_address": "2001:db8::10", "management_port": "22",
+                    "management_protocol": "ssh", "operating_system": "Linux",
+                    "account_ids": []}
+            response = client.post("/servers-manager", data=data)
+            self.assertEqual(response.status_code, 303)
+            server_id = response.headers["Location"].rsplit("/", 1)[-1].split("?", 1)[0]
+            stored = InventoryStore(Path(tmp) / "inventory.sqlite3").get(server_id)
+            self.assertEqual(stored["server_type"], "unclassified")
+            self.assertEqual(stored["ownership"], "unspecified")
+            self.assertEqual(stored["management_port"], 22)
+            self.assertEqual(stored["ip_address"], "2001:db8::10")
+
+    def test_server_form_rejects_url_hostnames_and_unimplemented_protocols(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InventoryStore(Path(tmp) / "inventory.sqlite3")
+            with self.assertRaises(InventoryValidationError):
+                store.create(form(hostname="https://example.test/admin"), "")
+            with self.assertRaises(InventoryValidationError):
+                store.create(form(management_protocol="telnet"), "")
+            self.assertTrue(_valid_host_label("server.example.test"))
+            self.assertTrue(_valid_host_label("2001:db8::10"))
+            self.assertFalse(_valid_host_label("user@server.example.test"))
+
+    def test_update_without_legacy_classification_preserves_existing_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InventoryStore(Path(tmp) / "inventory.sqlite3")
+            server = store.create(form(), "acct_a")
+            update_data = form(name="Renamed synthetic server")
+            for legacy_key in ("server_type", "ownership", "ssh_fingerprint", "management_protocol"):
+                update_data.pop(legacy_key)
+            updated = store.update(server["id"], update_data, "acct_a")
+            self.assertEqual(updated["server_type"], "vps")
+            self.assertEqual(updated["ownership"], "internal")
+            self.assertEqual(updated["ssh_fingerprint"], "SHA256:synthetic")
+            self.assertEqual(updated["management_protocol"], "ssh")
+
+    def test_server_port_catalog_migrates_additively_and_validates_named_ports(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "inventory.sqlite3"
+            store = InventoryStore(path)
+            server = store.create(form(), "acct_a")
+            db = sqlite3.connect(path)
+            db.execute("DROP TABLE server_port_presets")
+            db.execute("UPDATE inventory_schema SET version=5")
+            db.commit()
+            db.close()
+
+            migrated = InventoryStore(path)
+            self.assertEqual(migrated.get(server["id"])["name"], "edge-01")
+            self.assertEqual(migrated.list_server_port_presets()[0],
+                             {"id": 1, "name": "SSH", "port": 22})
+            named = migrated.add_server_port_preset("SSH alternativo", "2222")
+            self.assertEqual(named["port"], 2222)
+            with self.assertRaises(InventoryValidationError):
+                migrated.add_server_port_preset("SSH", "2200")
+            with self.assertRaises(InventoryValidationError):
+                migrated.add_server_port_preset("Bad port", "70000")
+            db = sqlite3.connect(path)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            db.close()
+
+    def test_http_saved_port_preset_is_superadmin_csrf_protected_and_applied(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, state, _ = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager/new")
+            body = response.get_data(as_text=True)
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', body).group(1)
+            self.assertEqual(client.post("/servers-manager/ports", data={"name": "Custom SSH", "port": "2222"}).status_code, 400)
+            state["identity"] = Identity("synthetic-client", "acct_a", "client", True)
+            self.assertEqual(client.post("/servers-manager/ports", data={"csrf_token": token,
+                "name": "Denied SSH", "port": "2200"}).status_code, 403)
+            state["identity"] = Identity("synthetic-admin", None, "superadmin", True)
+            saved = client.post("/servers-manager/ports", data={"csrf_token": token,
+                "name": "Custom SSH", "port": "2222"})
+            self.assertEqual(saved.status_code, 303)
+            audit_events = app.extensions["test_audit_events"]
+            self.assertTrue(any(event[0] == "servers-manager.configuration.changed" for event in audit_events))
+            self.assertNotIn("Custom SSH", repr(audit_events))
+            self.assertNotIn("2222", repr(audit_events))
+            store = InventoryStore(Path(tmp) / "inventory.sqlite3")
+            preset = next(row for row in store.list_server_port_presets() if row["name"] == "Custom SSH")
+            response = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            data = {"csrf_token": token, "name": "Synthetic custom port host", "status": "active",
+                    "environment": "development", "hostname": "synthetic.example.test",
+                    "management_protocol": "ssh", "management_port": "22",
+                    "port_preset": str(preset["id"]), "account_ids": []}
+            self.assertEqual(client.post("/servers-manager", data=data).status_code, 303)
+            server = next(row for row in store.list_servers() if row["name"] == "Synthetic custom port host")
+            self.assertEqual(server["management_port"], 2222)
+
     def test_overview_filters_and_safe_bilingual_errors(self):
         import re
         with tempfile.TemporaryDirectory() as tmp:
@@ -1983,7 +2097,7 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             body = response.get_data(as_text=True)
             self.assertIn("Synthetic A (acct_a)", body)
-            self.assertIn('multiple size="8"', body)
+            self.assertIn('multiple size="5"', body)
             self.assertNotIn("textarea id=\"account_ids\"", body)
 
     def test_account_selector_fails_closed_without_host_capability(self):
