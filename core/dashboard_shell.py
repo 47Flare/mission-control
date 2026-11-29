@@ -472,6 +472,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         return send_from_directory(static_root, "core_admin_ui.js",
                                    mimetype="application/javascript")
 
+    @app.get("/dashboard/core_permissions.js", endpoint="core_dashboard_permissions_js")
+    def modular_core_permissions_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_permissions.js",
+                                   mimetype="application/javascript")
+
     @app.get("/dashboard/superadmin-autofill-guard.js",
              endpoint="core_superadmin_autofill_guard_js")
     def superadmin_autofill_guard_js():

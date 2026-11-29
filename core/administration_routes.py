@@ -38,6 +38,10 @@ _ADMIN_MESSAGES = {
     "client_session_not_available": ("Esta sessão já não está disponível.", "This session is no longer available."),
     "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
     "capability_not_in_package": ("Esta capacidade não está incluída no plano ativo da conta. Não foi concedida.", "This capability is not included in the account's active package. It was not granted."),
+    "service_unavailable": ("Este serviço não está ativo para a conta. Nenhuma alteração foi guardada.", "This service is not active for this account. No changes were saved."),
+    "permission_denied_by_account": ("A conta tem uma restrição que impede esta permissão. Nenhuma alteração foi guardada.", "An account restriction prevents this permission. No changes were saved."),
+    "permission_state_changed": ("As permissões mudaram desde que abriste esta página. Atualiza e revê novamente antes de guardar.", "Permissions changed since you opened this page. Reload and review them before saving."),
+    "permission_set_invalid": ("Não foi possível validar o conjunto de permissões. Atualiza a página e tenta novamente.", "The permission set could not be validated. Reload and try again."),
     "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
     "permission_reason_required": ("Indica o motivo da exceção de permissão.", "Provide a reason for the permission exception."),
     "feature_unavailable": ("A funcionalidade selecionada não está disponível nesta instância.", "The selected feature is not available in this instance."),
@@ -52,6 +56,7 @@ _ADMIN_SUCCESSES = {
     "membership_role_updated": ("Papel da associação atualizado.", "Membership role updated."),
     "permission_granted": ("Permissão concedida e registada. O acesso efetivo continua sujeito às verificações do Core.", "Permission granted and recorded. Effective access remains subject to Core checks."),
     "permission_revoked": ("Permissão revogada e registada.", "Permission revoked and recorded."),
+    "permissions_saved": ("Alterações guardadas e registadas na auditoria.", "Changes saved and recorded in the audit log."),
     "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
@@ -72,7 +77,7 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
     from datetime import datetime, timezone
     from .phase_b_routes import _CAPABILITY_UI
 
-    accounts = snapshot["accounts"]
+    accounts = sorted(snapshot["accounts"], key=lambda row: str(row.get("name", "")).casefold())
     account_id = request.args.get("account_id", "")
     user_id = request.args.get("user_id", "")
     account = next((row for row in accounts if row["id"] == account_id), None) if account_id else None
@@ -174,7 +179,10 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
                      for row in snapshot["permission_overrides"]
                      if row["account_id"] == account_id}
         service_plugins = {row.get("plugin_id") for row in services_by_account.get(account_id, [])
-                           if row.get("status") == "active"}
+                           if row.get("status") == "active"
+                           and row.get("catalog_service_id") in catalog_by_id
+                           and catalog_by_id[row.get("catalog_service_id")].get("status") == "active"
+                           and catalog_by_id[row.get("catalog_service_id")].get("plugin_id") == row.get("plugin_id")}
         for capability in all_capabilities:
             view = capability_view(capability)
             scopes = sorted(set(grants.get(capability, [])))
@@ -200,9 +208,44 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
         service_names = []
         for service in services_by_account.get(account_row["id"], []):
             catalog = catalog_by_id.get(service.get("catalog_service_id"))
-            service_names.append({"name": (catalog or {}).get("name") or service["name"],
-                                  "status": service["status"]})
-        account_row["permission_services"] = service_names
+            if (service.get("status") != "active" or catalog is None
+                    or catalog.get("status") != "active"
+                    or catalog.get("plugin_id") != service.get("plugin_id")):
+                continue
+            service_names.append((catalog.get("name") or service["name"]).strip())
+        active_names = list(dict.fromkeys(service_names))
+        account_row["permission_services"] = active_names[:3]
+        account_row["permission_service_more"] = max(0, len(active_names) - 3)
+        account_row["permission_has_services"] = bool(active_names)
+
+    permission_groups = []
+    permission_revision = ""
+    if account is not None and user is not None:
+        permission_revision = store.permission_grant_revision(user_id, account_id)
+        grouped = {}
+        for row in permission_rows:
+            grouped.setdefault(row["group"], []).append(row)
+        for group, rows in sorted(grouped.items()):
+            by_id = {row["id"]: row for row in rows}
+            view_row = next((row for row in rows if row["id"].endswith(":view")), None)
+            manage_row = by_id.get(view_row["id"].replace(":view", ":manage")) if view_row else None
+            primary_rows = [row for row in (view_row, manage_row) if row]
+            extras = [row for row in rows if row not in primary_rows]
+            available_extras = [row for row in extras if row["service_active"] and row["entitled"] is not False]
+            view_available = bool(view_row and view_row["service_active"] and view_row["entitled"] is not False)
+            manage_available = bool(manage_row and manage_row["service_active"] and manage_row["entitled"] is not False)
+            available = view_available or bool(available_extras) or manage_available
+            editable = bool(view_available and view_row["can_grant"])
+            managed_rows = ([row for row in primary_rows if row["can_grant"] and row["service_active"]
+                             and row["entitled"] is not False]
+                            + [row for row in available_extras if row["can_grant"]])
+            permission_groups.append({"name": group, "rows": rows, "view": view_row,
+                "manage": manage_row, "available": available, "editable": editable,
+                "manage_available": manage_available,
+                "extras": extras, "available_extras": available_extras,
+                "managed_rows": managed_rows,
+                "view_selected": bool(view_row and "*" in view_row["grant_scopes"]),
+                "manage_selected": bool(manage_row and "*" in manage_row["grant_scopes"])})
 
     response = current_app.make_response(render_template("core_permissions.html", accounts=accounts,
         account=account, user=user, memberships=membership_rows, permission_rows=permission_rows,
@@ -210,6 +253,7 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
         catalog=catalog_by_id, language=language, csrf=csrf,
         classification_filter=request.args.get("classification", "all"),
         status_filter=request.args.get("status", "all"),
+        permission_groups=permission_groups, permission_revision=permission_revision,
         success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
         error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language)))
     response.headers["Cache-Control"] = "no-store"
@@ -408,8 +452,10 @@ def register_administration_routes(app, store, client_access):
             capabilities.update(permission for permission in manager.permissions
                                 if not permission.startswith(("admin:", "core:")))
         requested_language = request.args.get("lang")
-        language = requested_language if requested_language in {"pt", "en"} else (
-            request.accept_languages.best_match(["pt", "en"]) or "pt")
+        saved_language = request.cookies.get("47flare_lang", "")
+        language = (requested_language if requested_language in {"pt", "en"} else
+                    saved_language if saved_language in {"pt", "en"} else
+                    request.accept_languages.best_match(["pt", "en"]) or "pt")
         if section == "permissions":
             return _render_core_permissions(store, snapshot, csrf, language, capabilities)
         if section == "advanced":
@@ -557,6 +603,44 @@ def register_administration_routes(app, store, client_access):
                 if not permission.startswith(("admin:", "core:"))} if manager else set())
             if capability not in available:
                 return no_store(redirect("/dashboard/admin/core/permissions?error=capability_unavailable", code=303))
+        if action == "permission_grant":
+            capability = request.form.get("capability", "")
+            plugin = capability.partition(":")[0]
+            if capability != "servers:view":
+                plugin = "maily" if plugin == "email" else plugin
+                snapshot = store.snapshot()
+                catalog = {row["id"]: row for row in snapshot["service_catalog"]}
+                if not any(row["account_id"] == request.form.get("account_id", "")
+                           and row.get("plugin_id") == plugin and row["status"] == "active"
+                           and row.get("catalog_service_id") in catalog
+                           and catalog[row["catalog_service_id"]].get("status") == "active"
+                           and catalog[row["catalog_service_id"]].get("plugin_id") == plugin
+                           for row in snapshot["account_services"]):
+                    return no_store(redirect("/dashboard/admin/core/permissions?error=service_unavailable", code=303))
+        if action == "permission_set":
+            account_id = request.form.get("account_id", "")
+            user_id = request.form.get("user_id", "")
+            back = ("/dashboard/admin/core/permissions?account_id=" + quote(account_id, safe="")
+                    + "&user_id=" + quote(user_id, safe=""))
+            manager = current_app.extensions.get("47flare.plugin_manager")
+            declared = {"servers:view"} | ({value for value in manager.permissions
+                if not value.startswith(("admin:", "core:"))} if manager else set())
+            managed = request.form.getlist("managed_capabilities")
+            desired = request.form.getlist("capabilities")
+            if (len(managed) > 100 or len(set(managed)) != len(managed)
+                    or len(set(desired)) != len(desired)
+                    or not set(managed) <= declared or not set(desired) <= set(managed)):
+                return no_store(redirect(back + "&error=permission_set_invalid", code=303))
+            try:
+                store.set_account_permission_grants(identity.subject_id, user_id, account_id,
+                    managed, desired, request.form.get("expected_revision", ""))
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "permission_set_invalid"
+                return no_store(redirect(back + "&error=" + quote(code, safe=""), code=303))
+            except Exception:
+                current_app.logger.error("Core permission set update failed")
+                return "Core permission update failed.", 503
+            return no_store(redirect(back + "&success=permissions_saved", code=303))
         if action == "permission_override":
             try:
                 store.set_account_permission_override(identity.subject_id,
@@ -744,7 +828,7 @@ def register_administration_routes(app, store, client_access):
                 return no_store(redirect("/dashboard/admin/core/accounts?error=" + code, code=303))
             if action in {"user_create", "user_recover_pending", "user_activation_revoke"}:
                 return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
-            if action in {"permission_grant", "permission_revoke"} and request.form.get("return_to") == "permissions":
+            if action in {"permission_set", "permission_grant", "permission_revoke"} and request.form.get("return_to") == "permissions":
                 account_id = quote(request.form.get("account_id", ""), safe="")
                 user_id = quote(request.form.get("user_id", ""), safe="")
                 if account_id and user_id:

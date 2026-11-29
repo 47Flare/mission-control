@@ -1996,6 +1996,126 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
+    def permission_grant_revision(self, user_id, account_id):
+        """Stable revision for account-wide and resource-scoped grants."""
+        import hashlib, json
+        db = self._connect()
+        try:
+            rows = []
+            for table in ("core_user_permission_grants", "core_plugin_permission_grants"):
+                rows.extend(tuple(row) for row in db.execute(
+                    f"SELECT capability,resource_id FROM {table} WHERE user_id=? AND account_id=? AND revoked_at IS NULL",
+                    (user_id, account_id)))
+            prefix = user_id + ":" + account_id + ":"
+            last_permission_audit = db.execute("""SELECT COALESCE(MAX(id),0) FROM core_admin_audit
+                WHERE entity_type='permission' AND event IN ('permission.granted','permission.revoked')
+                  AND substr(entity_id,1,?)=?""", (len(prefix), prefix)).fetchone()[0]
+            payload = json.dumps([sorted(rows), last_permission_audit], separators=(",", ":"), ensure_ascii=True)
+            return hashlib.sha256(payload.encode("ascii")).hexdigest()
+        finally:
+            db.close()
+
+    def set_account_permission_grants(self, actor, user_id, account_id, managed, desired,
+                                      expected_revision):
+        """Atomically reconcile only account-wide grants for an explicit set of capabilities."""
+        actor = _text(actor, 200)
+        user_id, account_id = _text(user_id, 64), _text(account_id, 64)
+        if (not isinstance(managed, (list, tuple, set, frozenset))
+                or not isinstance(desired, (list, tuple, set, frozenset))):
+            raise ValueError("capability_invalid")
+        managed = {self._capability(value) for value in managed}
+        desired = {self._capability(value) for value in desired}
+        if len(managed) > 100 or not desired <= managed:
+            raise ValueError("capability_invalid")
+        if not isinstance(expected_revision, str) or len(expected_revision) != 64:
+            raise ValueError("permission_state_changed")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            member = db.execute("""SELECT u.status AS user_status,u.role,u.is_test AS user_test,
+                a.status AS account_status,a.is_test AS account_test,
+                COALESCE(ma.status,'active') AS membership_status
+                FROM core_users u JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
+                WHERE u.id=? AND m.account_id=?""", (user_id, account_id)).fetchone()
+            if (member is None or member["role"] != "client" or member["user_status"] != "active"
+                    or member["account_status"] != "active" or member["membership_status"] != "active"):
+                raise ValueError("membership_required")
+            if member["user_test"] != member["account_test"]:
+                raise ValueError("test_identity_account_restricted")
+            if member["user_test"] and (not self.dev_test_users_host_enabled
+                                        or not self._dev_test_users_enabled_db(db)):
+                raise ValueError("test_identity_account_restricted")
+            current_rows = []
+            for table in ("core_user_permission_grants", "core_plugin_permission_grants"):
+                current_rows.extend(tuple(row) for row in db.execute(
+                    f"SELECT capability,resource_id FROM {table} WHERE user_id=? AND account_id=? AND revoked_at IS NULL",
+                    (user_id, account_id)))
+            import hashlib, json
+            prefix = user_id + ":" + account_id + ":"
+            last_permission_audit = db.execute("""SELECT COALESCE(MAX(id),0) FROM core_admin_audit
+                WHERE entity_type='permission' AND event IN ('permission.granted','permission.revoked')
+                  AND substr(entity_id,1,?)=?""", (len(prefix), prefix)).fetchone()[0]
+            revision = hashlib.sha256(json.dumps([sorted(current_rows), last_permission_audit],
+                separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
+            if revision != expected_revision:
+                raise ValueError("permission_state_changed")
+
+            service_for = {"servers:view": None}
+            for capability in managed:
+                plugin = capability.partition(":")[0]
+                service_for[capability] = "maily" if plugin == "email" else plugin
+            changed = []
+            for capability in sorted(managed):
+                table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
+                account_grant = db.execute(
+                    f"SELECT revoked_at FROM {table} WHERE user_id=? AND account_id=? AND capability=? AND resource_id='*'",
+                    (user_id, account_id, capability)).fetchone()
+                is_granted = account_grant is not None and account_grant["revoked_at"] is None
+                want = capability in desired
+                if want and not is_granted:
+                    if capability != "servers:view":
+                        plugin = service_for[capability]
+                        if not db.execute("""SELECT 1 FROM core_account_services s
+                            JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                            WHERE s.account_id=? AND s.plugin_id=? AND s.status='active'
+                              AND c.status='active' AND c.plugin_id=? LIMIT 1""",
+                                          (account_id, plugin, plugin)).fetchone():
+                            raise ValueError("service_unavailable")
+                    package_count = db.execute(
+                        "SELECT COUNT(*) FROM core_account_packages WHERE account_id=?", (account_id,)).fetchone()[0]
+                    if package_count and not db.execute("""SELECT 1 FROM core_account_packages ap
+                        JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
+                        JOIN core_package_entitlements e ON e.package_id=ap.package_id AND e.package_version=ap.package_version
+                        WHERE ap.account_id=? AND ap.status='active' AND ap.starts_at<=?
+                          AND (ap.ends_at IS NULL OR ap.ends_at>?) AND e.capability IN (?, '*')
+                          AND e.resource_type IN ('*', ?) LIMIT 1""",
+                        (account_id, now, now, capability, capability.partition(":")[0])).fetchone():
+                        raise ValueError("capability_not_in_package")
+                    if db.execute("SELECT 1 FROM core_account_permission_overrides WHERE account_id=? AND capability=? AND resource_type='*' AND effect='deny'",
+                                  (account_id, capability)).fetchone():
+                        raise ValueError("permission_denied_by_account")
+                    db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
+                        VALUES(?,?,?,'*',?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id)
+                        DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",
+                        (user_id, account_id, capability, actor, now))
+                    changed.append((capability, "permission.granted"))
+                elif not want and is_granted:
+                    db.execute(f"UPDATE {table} SET revoked_at=? WHERE user_id=? AND account_id=? AND capability=? AND resource_id='*' AND revoked_at IS NULL",
+                               (now, user_id, account_id, capability))
+                    changed.append((capability, "permission.revoked"))
+            for capability, event in changed:
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)",
+                           (now, actor, event, "permission", user_id + ":" + account_id + ":" + capability))
+            db.commit()
+            return len(changed)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def revoke_plugin_permission_grants(self, capabilities, actor):
         actor = _text(actor, 200)
         if not isinstance(capabilities, (list, tuple, set, frozenset)):
