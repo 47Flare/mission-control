@@ -30,8 +30,10 @@ class CorePermissionsUxTests(unittest.TestCase):
         self.assertIn(b".dock{position:fixed", listing.data)
         self.assertIn(b"bottom:calc(90px + env(safe-area-inset-bottom))", listing.data)
         editor = c.admin.get(f"/dashboard/admin/core/permissions?account_id={account}&user_id={user}")
-        self.assertIn(b".form-actions{position:sticky", editor.data)
+        self.assertIn(b".form-actions{position:static", editor.data)
+        self.assertNotIn(b".form-actions{position:sticky", editor.data)
         self.assertIn(b"Guardar altera", editor.data)
+        self.assertNotIn(b"<ol class=\"steps\"", editor.data)
 
     def test_permission_batch_is_atomic_audited_and_rejects_stale_state(self):
         c = self.fixture
@@ -107,6 +109,57 @@ class CorePermissionsUxTests(unittest.TestCase):
             c.store.set_account_permission_grants(
                 c.actor, user, account, ["servers:view"], ["servers:view"], revision)
         self.assertFalse(c.store.has_permission(user, account, "servers:view"))
+
+    def test_customer_user_breadcrumbs_tabs_and_account_scoped_history(self):
+        c = self.fixture
+        account_a = c.store.mutate(c.actor, "account_create", {"name": "History UX A"})
+        account_b = c.store.mutate(c.actor, "account_create", {"name": "History UX B"})
+        user = self.active_client(account_a, "permissions.history@example.test", "History UX Member")
+        c.store.mutate(c.actor, "membership_add", {
+            "account_id": account_b, "user_id": user, "role": "member"})
+        c.store.mutate(c.actor, "permission_grant", {
+            "account_id": account_a, "user_id": user,
+            "capability": "servers:view", "resource_id": "synthetic-a"})
+        c.store.mutate(c.actor, "permission_revoke", {
+            "account_id": account_a, "user_id": user,
+            "capability": "servers:view", "resource_id": "synthetic-a"})
+        c.store.mutate(c.actor, "permission_grant", {
+            "account_id": account_b, "user_id": user,
+            "capability": "servers:view", "resource_id": "synthetic-b"})
+
+        base = f"/dashboard/admin/core/permissions?account_id={account_a}&user_id={user}"
+        permissions = c.admin.get(base)
+        self.assertEqual(permissions.status_code, 200)
+        self.assertIn(b"History UX A", permissions.data)
+        self.assertIn(b"History UX Member", permissions.data)
+        self.assertIn("aria-current=\"page\">Permissões</a>".encode(), permissions.data)
+        self.assertIn(f"account_id={account_a}&amp;user_id={user}&amp;tab=history".encode(), permissions.data)
+        self.assertNotIn(b"1. Customer", permissions.data)
+
+        history_a = c.admin.get(base + "&tab=history")
+        self.assertEqual(history_a.status_code, 200)
+        self.assertIn("Permissão revogada".encode(), history_a.data)
+        self.assertIn("aria-current=\"page\">Histórico</a>".encode(), history_a.data)
+        self.assertNotIn(b"data-permission-editor", history_a.data)
+        self.assertNotIn(b"server-b", history_a.data)
+
+        history_b = c.admin.get(
+            f"/dashboard/admin/core/permissions?account_id={account_b}&user_id={user}&tab=history")
+        self.assertEqual(history_b.status_code, 200)
+        self.assertNotIn(b"Permission revoked", history_b.data)
+
+    def test_empty_service_copy_and_english_role_translation(self):
+        c = self.fixture
+        account = c.store.mutate(c.actor, "account_create", {"name": "Empty Service UX"})
+        user = self.active_client(account, "permissions.empty@example.test", "Empty Service Member")
+        path = f"/dashboard/admin/core/permissions?account_id={account}&user_id={user}"
+        portuguese = c.admin.get(path)
+        self.assertIn("Este cliente ainda não tem serviços disponíveis para gerir permissões.".encode(),
+                      portuguese.data)
+        english = c.admin.get(path + "&lang=en")
+        self.assertIn(b"Member", english.data)
+        self.assertNotIn("Colaborador".encode(), english.data)
+        self.assertIn(b"Available through Core", english.data)
 
 
 if __name__ == "__main__":

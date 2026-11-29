@@ -80,6 +80,9 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
     accounts = sorted(snapshot["accounts"], key=lambda row: str(row.get("name", "")).casefold())
     account_id = request.args.get("account_id", "")
     user_id = request.args.get("user_id", "")
+    selected_tab = request.args.get("tab", "permissions")
+    if selected_tab not in {"permissions", "history"} or not user_id:
+        selected_tab = "permissions"
     account = next((row for row in accounts if row["id"] == account_id), None) if account_id else None
     if account_id and account is None:
         abort(404)
@@ -93,6 +96,53 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
         user = next((row for row in snapshot["users"] if row["id"] == user_id), None)
         if user is None:
             abort(404)
+
+    permission_history = []
+    permission_history_available = True
+    if user is not None and selected_tab == "history":
+        history_labels = {
+            "auth.google_linked": ("Conta Google associada", "Google account linked"),
+            "auth.google_unlinked": ("Associação Google removida", "Google association removed"),
+            "auth.google_verified_email_linked": ("Conta Google associada após verificação", "Google account linked after verification"),
+            "auth.client_sessions_revoked": ("Sessões revogadas", "Sessions revoked"),
+            "auth.password_change_required": ("Foi pedida uma alteração de password", "Password change required"),
+            "user.activation_email_started": ("Convite enviado", "Invitation sent"),
+            "user.activation_email_sent": ("Convite entregue", "Invitation delivered"),
+            "user.activation_email_failed": ("Falha no envio do convite", "Invitation delivery failed"),
+            "user.activation_email_uncertain": ("Entrega do convite por confirmar", "Invitation delivery uncertain"),
+            "user.activation_email_revoked": ("Convite revogado", "Invitation revoked"),
+            "user.activation_issued": ("Ligação de ativação criada", "Activation link issued"),
+            "user.activated": ("Utilizador ativado", "User activated"),
+            "user.activated_by_admin": ("Utilizador ativado pelo administrador", "User activated by administrator"),
+            "user.disabled": ("Utilizador desativado", "User disabled"),
+            "user.recovered_pending": ("Acesso recuperado; ativação pendente", "Access recovered; activation pending"),
+            "membership.created": ("Associação à conta criada", "Account membership created"),
+            "membership.revoked": ("Associação à conta revogada", "Account membership revoked"),
+            "membership.suspended": ("Associação à conta suspensa", "Account membership suspended"),
+            "membership.reactivated": ("Associação à conta reativada", "Account membership reactivated"),
+            "membership.role_updated": ("Papel na conta atualizado", "Account role updated"),
+            "permission.granted": ("Permissão concedida", "Permission granted"),
+            "permission.revoked": ("Permissão revogada", "Permission revoked"),
+        }
+        try:
+            rows = store.authentication_history(user_id, account_id)
+            for row in rows:
+                labels = history_labels.get(row.get("event"))
+                try:
+                    stamp = datetime.fromisoformat(str(row.get("occurred_at", "")).replace("Z", "+00:00"))
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=timezone.utc)
+                    stamp = stamp.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                except (TypeError, ValueError):
+                    stamp = "—"
+                permission_history.append({
+                    "occurred_at": stamp,
+                    "label": (labels[1] if language == "en" else labels[0]) if labels
+                             else ("Registo de acesso" if language != "en" else "Access record"),
+                })
+        except Exception:
+            current_app.logger.error("Core permissions history read failed")
+            permission_history_available = False
 
     catalog_by_id = {row["id"]: row for row in snapshot["service_catalog"]}
     services_by_account = {}
@@ -183,6 +233,10 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
                            and row.get("catalog_service_id") in catalog_by_id
                            and catalog_by_id[row.get("catalog_service_id")].get("status") == "active"
                            and catalog_by_id[row.get("catalog_service_id")].get("plugin_id") == row.get("plugin_id")}
+        associated_service_plugins = {row.get("plugin_id") for row in services_by_account.get(account_id, [])
+                                      if row.get("plugin_id")
+                                      and row.get("catalog_service_id") in catalog_by_id
+                                      and catalog_by_id[row.get("catalog_service_id")].get("plugin_id") == row.get("plugin_id")}
         for capability in all_capabilities:
             view = capability_view(capability)
             scopes = sorted(set(grants.get(capability, [])))
@@ -239,13 +293,55 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
             managed_rows = ([row for row in primary_rows if row["can_grant"] and row["service_active"]
                              and row["entitled"] is not False]
                             + [row for row in available_extras if row["can_grant"]])
+            group_plugins = {row["id"].partition(":")[0] for row in rows}
+            group_plugins = {"maily" if plugin == "email" else plugin for plugin in group_plugins}
+            has_association = bool(group_plugins & associated_service_plugins)
+            has_active_service = bool(group_plugins & service_plugins)
+            if all(row["entitled"] is False for row in rows):
+                contract_state = "not_in_package"
+            elif has_active_service:
+                contract_state = "available"
+            elif has_association:
+                contract_state = "unavailable"
+            elif any(row["id"] == "servers:view" for row in rows):
+                contract_state = "platform"
+            else:
+                contract_state = "not_contracted"
+            scoped_only = any(
+                row["grant_scopes"] and "*" not in row["grant_scopes"]
+                for row in rows)
+            assigned = any(row["explicit"] for row in rows)
+            effective = any(row["effective"] for row in rows)
+            denied = any(row["denied"] for row in rows)
+            if denied:
+                user_permission_state = "denied"
+            elif effective:
+                user_permission_state = "effective"
+            elif scoped_only:
+                user_permission_state = "resource_scoped"
+            elif assigned:
+                user_permission_state = "assigned_ineffective"
+            else:
+                user_permission_state = "none"
             permission_groups.append({"name": group, "rows": rows, "view": view_row,
                 "manage": manage_row, "available": available, "editable": editable,
                 "manage_available": manage_available,
                 "extras": extras, "available_extras": available_extras,
                 "managed_rows": managed_rows,
                 "view_selected": bool(view_row and "*" in view_row["grant_scopes"]),
-                "manage_selected": bool(manage_row and "*" in manage_row["grant_scopes"])})
+                "manage_selected": bool(manage_row and "*" in manage_row["grant_scopes"]),
+                "contract_state": contract_state,
+                "user_permission_state": user_permission_state})
+
+    active_service_names = []
+    if account is not None:
+        for service in services_by_account.get(account_id, []):
+            catalog_row = catalog_by_id.get(service.get("catalog_service_id"))
+            if (service.get("status") == "active" and catalog_row is not None
+                    and catalog_row.get("status") == "active"
+                    and catalog_row.get("plugin_id") == service.get("plugin_id")):
+                active_service_names.append(catalog_row.get("name") or service.get("name", ""))
+    active_service_names = list(dict.fromkeys(name.strip() for name in active_service_names if name.strip()))
 
     response = current_app.make_response(render_template("core_permissions.html", accounts=accounts,
         account=account, user=user, memberships=membership_rows, permission_rows=permission_rows,
@@ -254,6 +350,9 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
         classification_filter=request.args.get("classification", "all"),
         status_filter=request.args.get("status", "all"),
         permission_groups=permission_groups, permission_revision=permission_revision,
+        selected_tab=selected_tab, permission_history=permission_history,
+        permission_history_available=permission_history_available,
+        active_service_names=active_service_names,
         success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
         error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language)))
     response.headers["Cache-Control"] = "no-store"

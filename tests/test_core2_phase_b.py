@@ -86,7 +86,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(account_page.status_code, 200)
         self.assertIn(b"Permissions A", account_page.data)
         self.assertNotIn(b"Permissions B", account_page.data)
-        self.assertIn("Histórico e segurança".encode(), account_page.data)
+        self.assertNotIn("Histórico e segurança".encode(), account_page.data)
 
         user_page = self.admin.get(
             f"/dashboard/admin/core/permissions?account_id={account_a}&user_id={user_a}")
