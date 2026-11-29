@@ -335,8 +335,9 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
 class _StandaloneDashboardReadModel:
     """Core Dashboard projection derived from the current identity and grants."""
 
-    def __init__(self, store, client_access):
+    def __init__(self, store, client_access, *, domain_ownership_available=None):
         self.store, self.client_access = store, client_access
+        self.domain_ownership_available = domain_ownership_available
 
     def read(self, identity):
         if identity.authenticated is not True:
@@ -361,6 +362,17 @@ class _StandaloneDashboardReadModel:
                                           "Resources linked to the selected account."),
                           "path": "/dashboard/client/resources", "state": "operational",
                           "icon": "▤"},)
+            if callable(self.domain_ownership_available):
+                try:
+                    if self.domain_ownership_available(identity.account_id, identity.subject_id):
+                        tools = tools + ({"category": ("Conta", "Account"),
+                            "name": ("Domínios", "Domains"),
+                            "description": ("Consultar e comprovar associações de domínios.",
+                                            "Review and verify domain associations."),
+                            "path": "/dashboard/client/domains", "state": "operational",
+                            "icon": "◇"},)
+                except Exception:
+                    pass
             contexts = self.client_access.contexts()
             return DashboardReadData(
                 tools=tools, client_links=(), client_context={"client": {"id": identity.account_id,
@@ -490,6 +502,11 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                 "DEV test automation credentials are invalid") from exc
     administration = AdministrationStore(
         database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
+    from .domain_ownership import DomainOwnershipStore, DomainOwnershipDirectory
+    domain_ownership = DomainOwnershipStore(
+        root / "domain-ownership.sqlite3",
+        account_is_active=administration.account_is_active)
+    domain_ownership.initialize_schema()
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
                                         administration_store=administration)
     administration.migrate_supported_schema()
@@ -608,6 +625,21 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     if not callable(client_context):
         client_context = lambda: _standalone_client_context(
             auth.services.identity, auth.client_access)
+
+    def domain_ownership_plugin_active(plugin_id):
+        manager = plugin_manager_ref.get("manager")
+        return bool(manager is not None and manager.states.get(plugin_id) == "enabled")
+
+    domain_ownership_directory = DomainOwnershipDirectory(
+        domain_ownership,
+        identity=auth.services.identity,
+        authorization=auth.services.authorization,
+        client_context=client_context,
+        account_context_resolver=account_context,
+        service_id_resolver=administration.resource_service_id_for_key,
+        service_is_active=administration.resource_service_is_active,
+        plugin_is_active=domain_ownership_plugin_active,
+        audit=auth.services.audit)
     from .service_entitlements import AccountServiceEntitlements
     service_entitlements = AccountServiceEntitlements(
         administration, auth.services.identity, auth.services.authorization,
@@ -712,6 +744,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             "core.service_entitlements": service_entitlements,
             "core.resource_authorization": resource_authorization,
             "core.customer_storage": customer_storage,
+            "core.domain_ownership": domain_ownership_directory,
             "core.dns_resolver": DNSResolver(),
             "sql-manager.sql": sql_manager_port,
             **({"sftp-manager": sftp_manager_host_port}
@@ -736,7 +769,16 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         additional_plugin_specs=plugin_specs,
         include_core_dashboard_shell=True,
         dashboard_read_model=_StandaloneDashboardReadModel(
-            administration, getattr(auth, "client_access", None)),
+            administration, getattr(auth, "client_access", None),
+            domain_ownership_available=lambda account_id, subject_id: (
+                domain_ownership_plugin_active("domain-watcher")
+                and "domain-watcher:view" in manager.permissions
+                and bool((service_id := administration.resource_service_id_for_key(
+                    account_id, "domain-watcher.domains", "domain-watcher"))
+                    and administration.resource_service_is_active(
+                        account_id, service_id, "domain-watcher")
+                    and administration.has_permission(
+                        subject_id, account_id, "domain-watcher:view")))),
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         acknowledge_plugin_state=acknowledge_plugin_state,
@@ -758,6 +800,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     )
     from .plugin_audit import install_request_correlation
     install_request_correlation(app)
+    app.extensions["47flare.domain_ownership"] = domain_ownership
+    app.extensions["47flare.resource_registry"] = resource_registry
 
     manager = app.extensions.get("47flare.plugin_manager")
     plugin_manager_ref["manager"] = manager
@@ -904,7 +948,10 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         app.register_blueprint(create_blueprint(
             store=administration, credentials_path=dev_test_automation_credentials))
     from .phase_b_routes import register_phase_b_routes
-    register_phase_b_routes(app, administration, customer_storage=customer_storage)
+    register_phase_b_routes(app, administration, customer_storage=customer_storage,
+                            domain_ownership=domain_ownership)
+    from .domain_routes import register_domain_routes
+    register_domain_routes(app, administration, domain_ownership, DNSResolver())
     if getattr(auth, "client_access", None) is not None:
         app.extensions["47flare.client_access"] = auth.client_access
     from .standalone_google import register_standalone_google

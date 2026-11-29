@@ -88,7 +88,7 @@ _CATEGORY_LABELS = {
 }
 _CORE_EVENT_PREFIXES = frozenset({
     "auth", "account", "client", "customer_storage", "dev_test_user", "gateway",
-    "membership", "package", "permission", "plugin", "resource",
+    "domain_ownership", "membership", "package", "permission", "plugin", "resource",
     "resource_authorization", "service", "user", "application_gateway",
 })
 _PAGE_SIZE = 50
@@ -130,7 +130,7 @@ def _safe_result(value):
 
 def _category(event, entity_type=""):
     name = event.casefold()
-    if name.startswith("customer_storage."):
+    if name.startswith(("customer_storage.", "domain_ownership.")):
         return "administration"
     if any(part in name for part in ("activation", "invite", "invitation", "recovery")):
         return "invitations"

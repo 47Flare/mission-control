@@ -327,7 +327,7 @@ def _safe_service_label(service):
     return value.strip()
 
 
-def register_phase_b_routes(app, store, *, customer_storage=None):
+def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownership=None):
     def csrf_required():
         csrf = current_app.extensions.get("47flare.csrf")
         if csrf is None or csrf.validate_current_request() is not True:
@@ -691,6 +691,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
             account_services=account_services,
             account_packages=account_packages,
             storage_summary=storage_summary,
+            domain_ownership_available=domain_ownership is not None,
             storage_view=storage_view,
             storage_rows=storage_rows,
             summary={"resource_count": len(resources),

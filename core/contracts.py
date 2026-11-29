@@ -5,6 +5,7 @@ from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 CORE_API_VERSION = "1.1.0"
 RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.0.0"
 PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
+DOMAIN_OWNERSHIP_CONTRACT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,17 @@ class ServiceEntitlementsView(Protocol):
     """Read the active package's numeric ceilings for an authorized service."""
     def limits_for_service(self, service_key: str, *, permission: str,
                            context: ClientContext | None = None) -> Mapping[str, Mapping[str, Any]]: ...
+
+
+class DomainOwnershipView(Protocol):
+    """Read-only Core-owned domain associations in an authorized account scope."""
+    def list_domains(self, *, context: ClientContext | None = None,
+                     limit: int = 50) -> Sequence[Mapping[str, Any]]: ...
+
+
+class DomainOwnershipProvider(Protocol):
+    """Host provider that binds the domain directory to one approved plugin."""
+    def for_plugin(self, plugin_id: str) -> DomainOwnershipView: ...
 
 
 class HostingContextResolver(Protocol):
