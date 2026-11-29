@@ -454,7 +454,18 @@ class StandaloneCompositionTests(unittest.TestCase):
             self.assertEqual(app.test_client().get("/reference/status").status_code, 401)
             dashboard = browser(app).get("/dashboard/")
             self.assertEqual(dashboard.status_code, 200)
-            self.assertIn(b"Estado", dashboard.data)
+            self.assertNotIn(b"Reference status", dashboard.data)
+            self.assertNotIn(b"Estado de refer\xc3\xaancia", dashboard.data)
+            self.assertNotIn(b'href="/reference/status"', dashboard.data)
+            # Dashboard presentation is independent from plugin lifecycle and
+            # direct route authorization: the active plugin remains available
+            # in Plugin Manager and its authenticated route stays mounted.
+            plugin_manager_page = browser(app).get("/dashboard/admin/plugins")
+            self.assertEqual(plugin_manager_page.status_code, 200)
+            self.assertIn(b"core2-reference", plugin_manager_page.data)
+            self.assertEqual(app.extensions["47flare.plugin_manager"].states[
+                "core2-reference"], "enabled")
+            self.assertEqual(browser(app).get("/reference/status").status_code, 200)
             self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
             disabled = state_change(app, 1, False, "reference-disable-001")

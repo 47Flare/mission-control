@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import (abort, current_app, redirect, render_template, request,
                    send_from_directory)
@@ -15,6 +16,46 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.routing import BuildError
 
 from .contracts import AuthorizationRequest
+
+
+# Host-owned Dashboard presentation metadata. Plugin Manager discovery and
+# route registration deliberately do not consult this mapping: hiding a
+# development reference from ordinary navigation must not disable the plugin.
+_DASHBOARD_PLUGIN_PRESENTATION = {
+    "core2-reference": {"visible": False},
+}
+
+
+def _hidden_dashboard_plugin_navigation(manager):
+    """Return manifest navigation keys/paths hidden by Core presentation policy."""
+    keys, paths = set(), set()
+    sources = getattr(manager, "sources", {})
+    if not isinstance(sources, dict):
+        return keys, paths
+    for plugin_id, metadata in _DASHBOARD_PLUGIN_PRESENTATION.items():
+        if metadata.get("visible") is not False:
+            continue
+        source = sources.get(plugin_id)
+        manifest = getattr(source, "manifest", None)
+        for item in getattr(manifest, "navigation", ()):
+            key, path = item.get("key"), item.get("path")
+            if isinstance(key, str):
+                keys.add(key)
+            if isinstance(path, str) and path.startswith("/") and not path.startswith("//"):
+                paths.add(urlsplit(path).path)
+    return keys, paths
+
+
+def _dashboard_navigation_visible(manager, *, path=None, key=None):
+    hidden_keys, hidden_paths = _hidden_dashboard_plugin_navigation(manager)
+    return key not in hidden_keys and (
+        path is None or urlsplit(path).path not in hidden_paths)
+
+
+def _visible_dashboard_plugin_menus(manager):
+    hidden_keys, _hidden_paths = _hidden_dashboard_plugin_navigation(manager)
+    return tuple(item for item in getattr(manager, "menus", ())
+                 if item.get("key") not in hidden_keys)
 
 
 def apply_modular_dashboard_security_headers(response, *, endpoint):
@@ -88,8 +129,10 @@ def _tool_route_authorized(app, manager, identity, tool, route_policies):
 def _authorized_dashboard_tools(app, manager, identity, tools):
     route_policies = {endpoint: permission for (endpoint, method), permission
                       in manager._route_policies.items() if method == "GET"}
-    authorized = [tool for tool in tools if _tool_route_authorized(
-        app, manager, identity, tool, route_policies)]
+    authorized = [tool for tool in tools
+                  if _dashboard_navigation_visible(manager, path=tool.get("path"))
+                  and _tool_route_authorized(
+                      app, manager, identity, tool, route_policies)]
     # Core and host catalogs may supply localized pairs as either lists or
     # tuples. Jinja's groupby sorts keys before grouping, and Python cannot
     # compare those two container types even when their labels are identical.
@@ -155,7 +198,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         authorized = {}
         tools = _authorized_dashboard_tools(
             current_app, manager, identity, tools)
-        for item in manager.menus:
+        for item in _visible_dashboard_plugin_menus(manager):
             if item.get("roles") and identity.role not in item["roles"]:
                 continue
             if item["endpoint"] not in current_app.view_functions:
@@ -199,7 +242,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             current_app, manager, identity, tools)
         plugin_route_paths = set()
         authorized_plugin_tools = {}
-        for item in manager.menus:
+        for item in _visible_dashboard_plugin_menus(manager):
             if item.get("roles") and identity.role not in item["roles"]:
                 continue
             if item["endpoint"] not in current_app.view_functions:
