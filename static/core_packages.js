@@ -1,7 +1,8 @@
 (() => {
   document.querySelectorAll("form[data-package-form]").forEach((form) => {
     const ceilingInputs = [...form.querySelectorAll("[data-ceiling-permission]")];
-    const defaultInputs = [...form.querySelectorAll("[data-default-permission]")];
+    const defaultInputs = [...form.querySelectorAll(
+      "[data-default-permission], [data-role-default-permission]")];
     const quotaMode = form.querySelector("[data-quota-mode]");
     const quotaValue = form.querySelector("[data-quota-value]");
     const quotaUnit = form.querySelector("[data-quota-unit]");
@@ -11,7 +12,8 @@
       const ceiling = new Set(ceilingInputs.filter((input) => input.checked)
         .map((input) => input.dataset.ceilingPermission));
       defaultInputs.forEach((input) => {
-        input.disabled = !ceiling.has(input.dataset.defaultPermission);
+        const capability = input.dataset.defaultPermission || input.dataset.roleDefaultPermission;
+        input.disabled = !ceiling.has(capability);
         if (input.disabled) input.checked = false;
       });
     }

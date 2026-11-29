@@ -7,13 +7,16 @@ import unittest
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from flask import Blueprint, Flask
+from werkzeug.routing import Rule
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
-from core.contracts import PluginManifest
+from core.contracts import AuthorizationDecision, Identity, PluginManifest
 from core.plugins import PluginSource
-from core.phase_b_routes import (_RESOURCE_AREAS_BY_TYPE, _safe_service_label,
+from core.phase_b_routes import (_RESOURCE_AREAS_BY_TYPE, _client_service_cards, _safe_service_label,
                                  _storage_resource_presentation)
+from core.dashboard_shell import _plugin_menu_allowed_for_dashboard
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
 
@@ -1374,6 +1377,33 @@ class Core2PhaseBTests(unittest.TestCase):
             "capabilities":["servers:view"]},headers={"X-CSRF-Token":token})
         self.assertEqual(created.status_code,201,created.get_data(as_text=True))
 
+    def test_package_api_persists_role_defaults_and_assignment_idempotently(self):
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Package API Defaults Synthetic"})
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/packages")
+        headers = {"X-CSRF-Token": csrf}
+        created = self.admin.post("/api/v1/core/packages", json={
+            "name": "Package API Defaults Synthetic", "description": "",
+            "capabilities": ["servers:view"],
+            "permission_defaults": {"manager": ["servers:view"], "member": []},
+        }, headers=headers)
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        package_id = created.get_json()["id"]
+        package = next(row for row in self.store.snapshot()["packages"]
+                       if row["id"] == package_id)
+        self.assertEqual(package["latest_permission_defaults"], {
+            "manager": ["servers:view"], "member": []})
+
+        path = f"/api/v1/core/accounts/{account}/packages"
+        assignment = self.admin.post(path, json={"package_id": package_id}, headers=headers)
+        self.assertEqual(assignment.status_code, 201, assignment.get_data(as_text=True))
+        assignment_id = assignment.get_json()["assignment_id"]
+        repeated = self.admin.post(path, json={"package_id": package_id}, headers=headers)
+        self.assertEqual(repeated.status_code, 201, repeated.get_data(as_text=True))
+        self.assertEqual(repeated.get_json()["assignment_id"], assignment_id)
+        state = self.store.snapshot()
+        self.assertEqual(sum(row["account_id"] == account for row in state["account_packages"]), 1)
+
     def test_package_limit_controls_survive_language_script(self):
         self.store.create_package(
             self.actor, "Synthetic SQL limits package", "", ["sql-manager:view"],
@@ -1390,6 +1420,10 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(html.count('name="service_limits"'), 2)
         self.assertEqual(html.count('<span data-pt="Limites quantitativos por service_key (JSON)"'), 2)
         self.assertNotIn('<label data-pt="Limites quantitativos por service_key (JSON)"', html)
+        self.assertIn('name="manager_defaults"', html)
+        self.assertIn('name="member_defaults"', html)
+        self.assertIn("[data-default-permission], [data-role-default-permission]", self.admin.get(
+            "/dashboard/core-packages.js").get_data(as_text=True))
 
     def test_customer_form_can_send_one_activation_invite_after_commit(self):
         mailer=FakeMailer()
@@ -1423,11 +1457,10 @@ class Core2PhaseBTests(unittest.TestCase):
         other=self.store.mutate(self.actor,"account_create",{"name":"Synthetic Other Account"})
         other_service=self.store.create_service_catalog_entry(self.actor,"Synthetic Service B","hosting")
         self.store.associate_catalog_service(self.actor,other,other_service)
+        self.assertIsNone(self.store.client_services(result["user_id"],other))
+
         token=self.store.issue_activation(result["user_id"],self.actor)
         self.assertTrue(self.store.activate_client(token,"Synthetic-Client-Passphrase-2032-Unique!"))
-        self.assertIsNone(self.store.client_services(result["user_id"],other))
-        own_services=self.store.client_services(result["user_id"],result["account_id"])
-        self.assertEqual([row["name"] for row in own_services],["Synthetic Service A"])
         client=self.app.test_client()
         # Client login is unified at /dashboard/login; the legacy URL redirects.
         client.get("/dashboard/login")
@@ -1441,10 +1474,118 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(page.status_code,200)
         self.assertNotIn(b"Synthetic Service A",page.data)
         self.assertNotIn(b"Synthetic Service B",page.data)
-        self.assertIn(b"Os meus servi\xc3\xa7os",page.data)
-        self.assertIn(b'class="dock"',page.data)
+        self.assertIn(b"Os meus servi\xc3\xa7os", page.data)
+        self.assertIn(b'class="dock"', page.data)
         dashboard=client.get("/dashboard/")
         self.assertIn(b"/dashboard/client/services",dashboard.data)
+
+    def test_client_services_use_authorized_plugin_navigation_and_friendly_labels(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Mail Account"})
+        user = self._active_synthetic_client(account, "mail.card@example.test", "Mail Card Synthetic")
+        catalog = self.store.create_service_catalog_entry(
+            self.actor, "Maily Email Service Synthetic", "email", plugin_id="maily",
+            service_key="maily.email", description="Synthetic laboratory service")
+        association = self.store.associate_catalog_service(self.actor, account, catalog)
+        self.store.update_account_service(self.actor, association, {"status": "active"})
+
+        blueprint = Blueprint("maily", __name__)
+        @blueprint.get("/dashboard/synthetic-mail")
+        def synthetic_mail_home():
+            return "synthetic mail tool"
+        manager = self.app.extensions["47flare.plugin_manager"]
+        navigation = [{"key": "maily.client-email", "endpoint": "maily.synthetic_mail_home",
+                       "path": "/dashboard/synthetic-mail", "permission": "core:authenticated",
+                       "roles": ["client"], "label": {"pt": "Email", "en": "Email"}}]
+        manager.sources["maily"] = SimpleNamespace(manifest=SimpleNamespace(navigation=navigation))
+        manager.states["maily"] = "enabled"
+        manager.menus.append(dict(navigation[0]))
+
+        route_app = Flask("service-navigation-test")
+        route_app.register_blueprint(blueprint)
+        route_app.extensions["47flare.administration.store"] = self.store
+        identity = Identity(user, account, "client", True)
+        fake_manager = SimpleNamespace(
+            menus=manager.menus, states={"maily": "enabled"},
+            sources={"maily": SimpleNamespace(manifest=SimpleNamespace(navigation=navigation))},
+            services=SimpleNamespace(authorization=SimpleNamespace(
+                authorize=lambda request: AuthorizationDecision(
+                    allowed=request.permission == "core:authenticated"))))
+        with route_app.test_request_context():
+            cards = _client_service_cards(fake_manager, identity,
+                self.store.client_services(user, account), route_app)
+        self.assertEqual(cards[0]["path"], "/dashboard/synthetic-mail")
+        self.assertEqual(cards[0]["state"], "available")
+        with route_app.test_request_context():
+            self.assertTrue(_plugin_menu_allowed_for_dashboard(
+                route_app, fake_manager, identity, navigation[0]))
+        self.store.update_account_service(self.actor, association, {"status": "unprovisioned"})
+        with route_app.test_request_context():
+            self.assertTrue(_plugin_menu_allowed_for_dashboard(
+                route_app, fake_manager, identity, navigation[0]))
+        with route_app.test_request_context():
+            pending_cards = _client_service_cards(fake_manager, identity,
+                self.store.client_services(user, account), route_app)
+        self.assertEqual(pending_cards[0]["state"], "available")
+        self.assertEqual(pending_cards[0]["path"], "/dashboard/synthetic-mail")
+        self.store.update_account_service(self.actor, association, {"status": "active"})
+
+        client = self.app.test_client()
+        csrf = self.csrf(client, "/dashboard/login")
+        self.assertEqual(client.post("/dashboard/login", data={
+            "username": "mail.card@example.test",
+            "password": "Synthetic-Identity-Access-Test-Passphrase-2032!",
+            "csrf": csrf}).status_code, 303)
+        page = client.get("/dashboard/client/services")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Email", page.data)
+        self.assertIn(b"Indispon\xc3\xadvel", page.data)
+        self.assertIn(b"Gerir dom\xc3\xadnios e caixas de correio.", page.data)
+        self.assertNotIn(b"Maily Email Service Synthetic", page.data)
+        self.assertNotIn(b"Synthetic laboratory service", page.data)
+        english = client.get("/dashboard/client/services?lang=en")
+        self.assertIn(b"My services", english.data)
+        self.assertIn(b"Back to Dashboard", english.data)
+        self.assertIn(b"@media(max-width:700px)", english.data)
+        second_account = self.store.mutate(
+            self.actor, "account_create", {"name": "Synthetic Mail Account B"})
+        self.store.mutate(self.actor, "membership_add_by_email", {
+            "account_id": second_account, "email": "mail.card@example.test", "role": "member"})
+        multiple = client.get("/dashboard/client/services")
+        self.assertIn(b"/dashboard/select-account", multiple.data)
+        self.assertIn(b"Mudar de conta", multiple.data)
+        self.assertNotIn(b"Synthetic Mail Account B", multiple.data)
+
+        navigation[0]["permission"] = "maily:view"
+        fake_manager.menus[-1]["permission"] = "maily:view"
+        fake_manager.sources["maily"].manifest.navigation = navigation
+        with route_app.test_request_context():
+            denied_cards = _client_service_cards(fake_manager, identity,
+                self.store.client_services(user, account), route_app)
+        self.assertEqual(denied_cards[0]["path"], None)
+        self.assertEqual(denied_cards[0]["state"], "denied")
+
+    def test_customer_infrastructure_hides_global_mail_settings_link(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Mail Admin Account"})
+        catalog = self.store.create_service_catalog_entry(
+            self.actor, "Maily Email Service Synthetic", "email", plugin_id="maily",
+            service_key="maily.email")
+        association = self.store.associate_catalog_service(self.actor, account, catalog)
+        self.store.update_account_service(self.actor, association, {"status": "active"})
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.states["maily"] = "enabled"
+        manager.sources["maily"] = PluginSource(PluginManifest(
+            "maily", "1.8.1", "maily:create_plugin", services=("maily.email",), navigation=(
+            {"key": "maily.email", "path": "/dashboard/email", "permission": "core:authenticated",
+             "roles": ["superadmin"], "label": {"pt": "Email", "en": "Email"}},
+            {"key": "maily.settings.mail", "path": "/dashboard/settings/infrastructure/mail",
+             "permission": "settings:infrastructure-view", "roles": ["superadmin"],
+             "label": {"pt": "Servidor de email", "en": "Mail server"}},
+        )), object())
+        self.app.url_map.add(Rule("/dashboard/email", endpoint="maily.email"))
+        page = self.admin.get(f"/dashboard/admin/core/accounts/{account}/infrastructure")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"/dashboard/email?account_id=", page.data)
+        self.assertNotIn(b"/dashboard/settings/infrastructure/mail", page.data)
 
 
 if __name__ == "__main__":

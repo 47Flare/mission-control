@@ -112,6 +112,42 @@ def _path_available(app, path):
         return False
 
 
+def _plugin_menu_allowed_for_dashboard(app, manager, identity, item):
+    """Filter official plugin navigation by role, account service, route and permission."""
+    if item.get("roles") and identity.role not in item["roles"]:
+        return False
+    endpoint = item.get("endpoint")
+    if not isinstance(endpoint, str) or endpoint not in app.view_functions:
+        return False
+    from flask import url_for
+    try:
+        path = url_for(endpoint)
+    except BuildError:
+        return False
+    if not _path_available(app, path):
+        return False
+    if identity.role == "client":
+        store = app.extensions.get("47flare.administration.store")
+        account_id = identity.account_id
+        plugin_id = endpoint.split(".", 1)[0]
+        if store is None or not isinstance(account_id, str) or not account_id:
+            return False
+        try:
+            services = store.resource_services_for_account(account_id)
+        except Exception:
+            return False
+        if not any(row.get("plugin_id") == plugin_id
+                   and row.get("status") in {"active", "unprovisioned"}
+                   and row.get("catalog_status") == "active" for row in services):
+            return False
+    try:
+        decision = manager.services.authorization.authorize(AuthorizationRequest(
+            identity=identity, permission=item.get("permission") or "core:authenticated"))
+    except Exception:
+        return False
+    return decision.allowed is True
+
+
 def _tool_route_authorized(app, manager, identity, tool, route_policies):
     try:
         endpoint, _values = app.url_map.bind("localhost").match(
@@ -199,9 +235,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         tools = _authorized_dashboard_tools(
             current_app, manager, identity, tools)
         for item in _visible_dashboard_plugin_menus(manager):
-            if item.get("roles") and identity.role not in item["roles"]:
-                continue
-            if item["endpoint"] not in current_app.view_functions:
+            if not _plugin_menu_allowed_for_dashboard(current_app, manager, identity, item):
                 continue
             try:
                 href = url_for(item["endpoint"])
@@ -210,17 +244,14 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             if not _path_available(current_app, href):
                 continue
             plugin_paths.add(href)
-            decision = manager.services.authorization.authorize(AuthorizationRequest(
-                identity=identity, permission=item.get("permission") or "core:authenticated"))
-            if decision.allowed is True:
-                existing = next((tool for tool in tools if tool["path"] == href), None)
-                authorized[href] = existing or {
-                    "category": ("Extensões", "Extensions"),
-                    "name": (item["label"]["pt"], item["label"]["en"]),
-                    "description": ("Interface do plugin.",
-                                    "Plugin interface."),
-                    "path": href, "state": "operational", "icon": "◇",
-                }
+            existing = next((tool for tool in tools if tool["path"] == href), None)
+            authorized[href] = existing or {
+                "category": ("Extensões", "Extensions"),
+                "name": (item["label"]["pt"], item["label"]["en"]),
+                "description": ("Interface do plugin.",
+                                "Plugin interface."),
+                "path": href, "state": "operational", "icon": "◇",
+            }
         tools = [tool for tool in tools if tool["path"] not in plugin_paths]
         tools.extend(authorized.values())
         return {"dashboard_shell_tools": tools}
@@ -243,9 +274,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         plugin_route_paths = set()
         authorized_plugin_tools = {}
         for item in _visible_dashboard_plugin_menus(manager):
-            if item.get("roles") and identity.role not in item["roles"]:
-                continue
-            if item["endpoint"] not in current_app.view_functions:
+            if not _plugin_menu_allowed_for_dashboard(current_app, manager, identity, item):
                 continue
             from flask import url_for
             try:
@@ -256,10 +285,6 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             if not _path_available(current_app, href):
                 continue
             plugin_route_paths.add(href)
-            decision = manager.services.authorization.authorize(AuthorizationRequest(
-                identity=identity, permission=item.get("permission") or "core:authenticated"))
-            if decision.allowed is not True:
-                continue
             existing = next((tool for tool in tools if tool["path"] == href), None)
             authorized_plugin_tools[href] = existing or {
                 "category": ("Extensões", "Extensions"),

@@ -173,7 +173,7 @@ def _client_service_cards(manager, identity, rows, app):
             state = "suspended"
         elif service_status == "unprovisioned" and setup_entry_point:
             state, entry_point = "setup", setup_entry_point
-        elif service_status == "active" and entry_point:
+        elif service_status in {"active", "unprovisioned"} and entry_point:
             state = "available"
         elif denied:
             state = "denied"
@@ -1093,6 +1093,9 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
                                     if "service_limits" in request.form else None),
                     default_permissions=request.form.getlist("default_permissions"),
                     default_service_keys=request.form.getlist("default_service_keys"),
+                    permission_defaults={
+                        "manager": request.form.getlist("manager_defaults"),
+                        "member": request.form.getlist("member_defaults")},
                     contract_terms=contract_terms,
                     available_service_keys=available_service_keys,
                     available_capabilities=tuple(capabilities),available_features=tuple(features))
@@ -1104,6 +1107,9 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
                                     if "service_limits" in request.form else None),
                     default_permissions=request.form.getlist("default_permissions"),
                     default_service_keys=request.form.getlist("default_service_keys"),
+                    permission_defaults={
+                        "manager": request.form.getlist("manager_defaults"),
+                        "member": request.form.getlist("member_defaults")},
                     contract_terms=contract_terms,
                     available_service_keys=available_service_keys,
                     available_capabilities=tuple(capabilities),available_features=tuple(features))
@@ -1242,6 +1248,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
                 service_limits=payload.get("service_limits"),
                 default_permissions=payload.get("default_permissions", []),
                 default_service_keys=payload.get("default_service_keys", []),
+                permission_defaults=payload.get("permission_defaults"),
                 contract_terms=payload.get("contract_terms"),
                 available_service_keys={key: plugin["id"] for plugin in _plugins
                                         for key in plugin["services"]},
@@ -1263,6 +1270,7 @@ def register_phase_b_routes(app, store, *, customer_storage=None, domain_ownersh
                 service_limits=payload.get("service_limits"),
                 default_permissions=payload.get("default_permissions"),
                 default_service_keys=payload.get("default_service_keys"),
+                permission_defaults=payload.get("permission_defaults"),
                 contract_terms=payload.get("contract_terms"),
                 available_service_keys={key: plugin["id"] for plugin in _plugins
                                         for key in plugin["services"]},
