@@ -22,7 +22,7 @@ bp = Blueprint('email_manager', __name__, template_folder=_TEMPLATE_FOLDER,
 install_template_filters(bp)
 
 
-def create_plugin_blueprints():
+def create_plugin_blueprints(preferences_provider=None):
     """Build independent Core policy groups from the public route functions.
 
     Core v1 authorizes at blueprint granularity, so read and manage routes
@@ -33,8 +33,8 @@ def create_plugin_blueprints():
                      root_path=_BLUEPRINT_ROOT)
     manage = Blueprint('maily_email_manage', __name__, template_folder=_TEMPLATE_FOLDER,
                        root_path=_BLUEPRINT_ROOT)
-    install_template_filters(read)
-    install_template_filters(manage)
+    install_template_filters(read, preferences_provider)
+    install_template_filters(manage, preferences_provider)
     read_routes = (
         ('/dashboard/email', 'admin_list', ['GET']),
         ('/dashboard/email/<domain>', 'admin_domain', ['GET']),
@@ -924,12 +924,21 @@ def admin_list():
     q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
     account_id=request.args.get('account_id','').strip()
     service_id=request.args.get('service_id','').strip()
+    view=request.args.get('view','clients').strip().lower()
+    domain_filter=request.args.get('domain','').strip().lower()
+    state_filter=request.args.get('state','all').strip().lower()
+    server_filter=request.args.get('server','all').strip().lower()
     if (len(q)>100 or owner not in ('','assigned','unassigned')
             or len(account_id)>128 or len(service_id)>128
+            or len(domain_filter)>253 or view not in ('clients','domains','mailboxes')
+            or state_filter not in ('all','active','suspended','unassigned','associated',
+                                    'association_unavailable','unavailable','not_determined','ambiguous')
+            or server_filter not in ('all','stalwart')
             or (service_id and not account_id)):
         abort(400)
     if getattr(core, "resource_context", None) is not None:
-        return _core_admin_list(q, owner, account_id, service_id)
+        return _core_admin_list(q, owner, account_id, service_id, view,
+                                domain_filter, state_filter, server_filter)
     if account_id or service_id:
         abort(400)
     customer_rows=[dict(row) for row in core.clients.active_clients()]
@@ -955,9 +964,70 @@ def admin_list():
     except EmailProviderError as exc:
         live = None
         status = str(exc)
+    # The pre-modular fallback has no Core Registry identities. Keep its
+    # read-only domain and mailbox catalogue visible, but never invent Core
+    # account/service associations or contractual limits for it.
+    from maily.services.admin_inventory import filter_admin_lists
+    legacy_domains = []
+    legacy_mailboxes = []
+    remote_domain_state = {
+        str(item.get("name", "")).casefold(): item.get("enable")
+        for item in (live.get("domains", []) if live else [])
+        if isinstance(item, Mapping)
+    }
+    for item in local_rows.values():
+        domain = str(item.get("domain", "")).casefold()
+        observed = item.get("observed", [])
+        observed = [row for row in observed if isinstance(row, Mapping)]
+        quotas = [row.get("quota") for row in observed]
+        usages = [row.get("used", row.get("usedQuota")) for row in observed]
+        legacy_domains.append({
+            "domain": domain, "account_id": "", "service_id": "",
+            "client_name": item.get("client_name"), "service_name": None,
+            "mailbox_count": len(observed),
+            "associated_mailbox_count": len(observed) if item.get("client_id") else 0,
+            "used_bytes": (sum(usages) if usages and all(type(value) is int and value >= 0
+                          for value in usages) else None),
+            "allocated_bytes": (sum(quotas) if quotas and all(type(value) is int and value >= 0
+                               for value in quotas) else None),
+            "state": "active" if item.get("client_id") else "unassigned",
+            "remote_state": ("active" if remote_domain_state.get(domain) is True else
+                             "suspended" if remote_domain_state.get(domain) is False else
+                             "not_determined"),
+            "server": "stalwart",
+        })
+        for mailbox in observed:
+            address = mailbox.get("address") or mailbox.get("name")
+            if not isinstance(address, str):
+                continue
+            legacy_mailboxes.append({
+                "domain": domain, "address": address,
+                "remote_id": str(mailbox.get("principal_id") or mailbox.get("id") or ""),
+                "state": mailbox.get("state") or "not_determined",
+                "used_bytes": mailbox.get("used", mailbox.get("usedQuota")),
+                "quota_bytes": mailbox.get("quota"), "account_id": "",
+                "service_id": "", "client_name": None,
+                "association_state": "unassigned", "server": "stalwart",
+            })
+    legacy_view = request.args.get("view", "domains").strip().lower()
+    legacy_view, legacy_admin_rows = filter_admin_lists(
+        view=legacy_view, clients=[], domains=legacy_domains,
+        mailboxes=legacy_mailboxes, query=q, domain=domain_filter,
+        server=server_filter, state=state_filter)
     from maily.adapters import stalwart_write
     write_enabled=bool(status=='available' and stalwart_write.all_jmap_operations_enabled())
-    return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled(),write_enabled=write_enabled,new_domain_key=secrets.token_hex(16))
+    return render_template(
+        'maily/email.html', domains=list(local_rows.values()), customers=customer_rows,
+        q=q, owner=owner, csrf=core.identity.csrf_token(), configured=status=='available',
+        sync_status=status, synced_at=live['synced_at'] if live else None,
+        creation_domains=[C7_ALLOWED_DOMAIN], lab_ui_enabled=_lab_ui_enabled(),
+        write_enabled=write_enabled, new_domain_key=secrets.token_hex(16),
+        admin_view=legacy_view, admin_rows=legacy_admin_rows,
+        admin_domains=legacy_domains, admin_filters={"domain": domain_filter,
+            "state": state_filter, "server": server_filter},
+        service_choices=[], selected_account_id="", selected_service_id="",
+        selected_domains=[], selected_mailboxes=[], customer_storage_ready=False,
+    )
 
 
 def measure_customer_storage():
@@ -1066,7 +1136,9 @@ def lab_domain_preflight():
                                status='unavailable', counts=None), 503
 
 
-def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
+def _core_admin_list(query, owner_filter, account_filter="", service_filter="",
+                     view="clients", domain_filter="", state_filter="all",
+                     server_filter="all"):
     """Core-native inventory, optionally scoped to a Core account and service."""
     stage = "configuration"
     try:
@@ -1117,10 +1189,15 @@ def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
                     })
         stage = "maily_private_storage"
         with core.plugin_storage.transaction() as db:
-            links = {row["domain"].casefold(): dict(row) for row in db.execute(
+            domain_link_rows = [dict(row) for row in db.execute(
                 "SELECT domain,account_id,service_id,resource_id,created_at,"
-                "association_id,resource_revision,state "
-                "FROM maily_domain_service_links")}
+                "association_id,resource_revision,state,registry_state "
+                "FROM maily_domain_service_links")]
+            mailbox_link_rows = [dict(row) for row in db.execute(
+                "SELECT domain,account_id,service_id,association_id,remote_id,address,"
+                "resource_id,resource_revision,state,registry_state "
+                "FROM maily_mailbox_service_links WHERE state='active'")]
+        links = {row["domain"].casefold(): row for row in domain_link_rows}
         names = {account["id"]: account["name"] for account in accounts}
         services_by_domain = {choice["service_id"]: choice for choice in service_choices}
         account_services = [choice for choice in service_choices
@@ -1236,6 +1313,27 @@ def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
                 "limits_configured": (type(selected_service["mailbox_limit"]) is int
                                       and type(storage_limit) is int),
             }
+        from maily.services.admin_inventory import build_admin_lists, filter_admin_lists
+        all_client_rows, all_domain_rows, all_mailbox_rows = build_admin_lists(
+            accounts=accounts, services=service_choices,
+            domain_links=domain_link_rows, mailbox_links=mailbox_link_rows,
+            remote_domains=snapshot["domains"], remote_mailboxes=snapshot["accounts"])
+        scoped_service_filter = (service_filter or
+                                 (selected_service["service_id"]
+                                  if selected_service is not None else ""))
+        selected_view, visible_rows = filter_admin_lists(
+            view=view, clients=all_client_rows, domains=all_domain_rows,
+            mailboxes=all_mailbox_rows, query=query, account_id=account_filter,
+            service_id=scoped_service_filter, domain=domain_filter,
+            server=server_filter, state=state_filter)
+        _domain_view, scoped_admin_domains = filter_admin_lists(
+            view="domains", clients=all_client_rows, domains=all_domain_rows,
+            mailboxes=all_mailbox_rows, account_id=account_filter,
+            service_id=scoped_service_filter)
+        _mailbox_view, selected_mailboxes = filter_admin_lists(
+            view="mailboxes", clients=all_client_rows, domains=all_domain_rows,
+            mailboxes=all_mailbox_rows, account_id=account_filter,
+            service_id=scoped_service_filter)
         domain_create_target = _core_domain_create_target(snapshot)
         return render_template(
             'maily/email.html', domains=rows, customers=[], service_choices=service_choices,
@@ -1249,6 +1347,13 @@ def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
             selected_service_name=(selected_service["service_name"] if selected_service else None),
             selected_service_choices=account_services,
             selected_summary=selected_summary,
+            selected_domains=scoped_admin_domains,
+            selected_mailboxes=selected_mailboxes,
+            admin_view=selected_view, admin_rows=visible_rows,
+            admin_filters={"domain": domain_filter, "state": state_filter,
+                           "server": server_filter, "service_id": scoped_service_filter},
+            admin_domains=scoped_admin_domains,
+            core_storage_summary_available=False,
             customer_storage_ready=callable(getattr(core, "customer_storage", None)
                                             and getattr(core.customer_storage, "record", None)),
             selected_has_domains=bool(account_filter and selected_service and rows),

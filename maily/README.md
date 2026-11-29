@@ -1,5 +1,18 @@
 # 47Flare Maily
 
+## Maily 1.8.0 — administração por cliente
+
+A administração Superadmin apresenta listas filtráveis de clientes, domínios e
+caixas, com navegação explícita entre os recursos associados. Utilização medida
+no Stalwart, quotas atribuídas, limites de email contratados e armazenamento
+global Core são apresentados separadamente. Associações e limites acima do
+contrato são assinalados; leituras incompletas permanecem desconhecidas.
+
+Idioma PT-PT/EN usa a preferência global request-bound do Core. Tema e controlos
+de preferência continuam a pertencer ao Dashboard Shell; Maily não implementa
+seletor nem armazenamento próprios. Operações das caixas ficam recolhidas até
+serem abertas e mantêm os contratos de autorização existentes.
+
 ## Core customer storage (1.7.7)
 
 An authenticated Superadmin can explicitly publish read-only Stalwart mailbox

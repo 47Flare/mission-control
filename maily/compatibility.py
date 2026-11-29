@@ -29,9 +29,9 @@ def stalwart_write_module():
     return import_module("maily.adapters.stalwart_write")
 
 
-def create_email_blueprints():
-    return email_manager_module().create_plugin_blueprints()
+def create_email_blueprints(preferences_provider=None):
+    return email_manager_module().create_plugin_blueprints(preferences_provider)
 
 
-def create_settings_blueprints():
-    return settings_module().create_plugin_blueprints()
+def create_settings_blueprints(preferences_provider=None):
+    return settings_module().create_plugin_blueprints(preferences_provider)

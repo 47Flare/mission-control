@@ -1,7 +1,7 @@
 """Template filters owned by the Maily presentation layer."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from flask import request
+from flask import g, request
 
 
 def local_time(value):
@@ -16,22 +16,29 @@ def local_time(value):
         return value
 
 
-def resolve_language():
-    requested = request.args.get("lang", "").lower()
-    if requested in {"pt", "en"}:
-        return requested
-    saved = request.cookies.get("47flare_lang", "").lower()
-    if saved in {"pt", "en"}:
-        return saved
+def resolve_language(preferences_provider=None):
+    provider = (preferences_provider if preferences_provider is not None else
+                getattr(g, "maily_user_preferences", None))
+    current = getattr(provider, "current", None)
+    if callable(current):
+        try:
+            language = getattr(current(), "language", None)
+            if language in {"pt-PT", "en"}:
+                return "en" if language == "en" else "pt"
+        except Exception:
+            pass
     return request.accept_languages.best_match(["pt", "en"]) or "pt"
 
 
-def translate_text(portuguese, english):
-    return english if resolve_language() == "en" else portuguese
+def translate_text(portuguese, english, preferences_provider=None):
+    return english if resolve_language(preferences_provider) == "en" else portuguese
 
 
 _STATUS_TRANSLATIONS = {
     "active": ("Ativa", "Active"), "suspended": ("Suspensa", "Suspended"),
+    "associated": ("Associado", "Assigned"), "unassigned": ("Sem associação", "Unassigned"),
+    "association_unavailable": ("Associação indisponível", "Association unavailable"),
+    "ambiguous": ("Associação ambígua", "Ambiguous assignment"),
     "pending_delete": ("Eliminação pendente", "Pending deletion"),
     "pending": ("Pendente", "Pending"), "uncertain": ("Incerto", "Uncertain"),
     "confirmed": ("Confirmado", "Confirmed"), "failed": ("Falhou", "Failed"),
@@ -71,16 +78,16 @@ _STATUS_TRANSLATIONS = {
 }
 
 
-def translate_status(value):
+def translate_status(value, preferences_provider=None):
     if not isinstance(value, str):
         return value
     translations = _STATUS_TRANSLATIONS.get(value.lower())
-    return translations[1 if resolve_language() == "en" else 0] if translations else value
+    return translations[1 if resolve_language(preferences_provider) == "en" else 0] if translations else value
 
 
-def format_binary_bytes(value):
+def format_binary_bytes(value, preferences_provider=None):
     from maily.services.quota_units import format_binary_bytes as _format
-    return _format(value, decimal_separator="," if resolve_language() == "pt" else ".")
+    return _format(value, decimal_separator="," if resolve_language(preferences_provider) == "pt" else ".")
 
 
 _MESSAGE_TRANSLATIONS = {
@@ -148,34 +155,29 @@ _MESSAGE_TRANSLATIONS = {
 }
 
 
-def translate_message(value):
-    if resolve_language() != "en" or not isinstance(value, str):
+def translate_message(value, preferences_provider=None):
+    if resolve_language(preferences_provider) != "en" or not isinstance(value, str):
         return value
     return _MESSAGE_TRANSLATIONS.get(value, value)
 
 
-def install_template_filters(blueprint):
+def install_template_filters(blueprint, preferences_provider=None):
     blueprint.add_app_template_filter(local_time, "maily_local_time")
     @blueprint.app_template_global("maily_language")
     def maily_language():
-        return resolve_language()
+        return resolve_language(preferences_provider)
 
-    blueprint.add_app_template_global(translate_text, "maily_text")
-    blueprint.add_app_template_global(translate_status, "maily_status")
-    blueprint.add_app_template_global(translate_message, "maily_message")
-    blueprint.add_app_template_filter(format_binary_bytes, "maily_bytes")
+    blueprint.add_app_template_global(
+        lambda portuguese, english: translate_text(portuguese, english, preferences_provider),
+        "maily_text")
+    blueprint.add_app_template_global(
+        lambda value: translate_status(value, preferences_provider), "maily_status")
+    blueprint.add_app_template_global(
+        lambda value: translate_message(value, preferences_provider), "maily_message")
+    blueprint.add_app_template_filter(
+        lambda value: format_binary_bytes(value, preferences_provider), "maily_bytes")
 
-    @blueprint.app_template_global("maily_language_url")
-    def maily_language_url(language):
-        from urllib.parse import urlencode
-        values = request.args.to_dict(flat=True)
-        values["lang"] = language
-        return request.path + ("?" + urlencode(values) if values else "")
-
-    @blueprint.after_app_request
-    def remember_maily_language(response):
-        language = request.args.get("lang", "").lower()
-        if language in {"pt", "en"}:
-            response.set_cookie("47flare_lang", language, max_age=31536000,
-                                secure=request.is_secure, httponly=True, samesite="Lax", path="/")
-        return response
+    @blueprint.before_app_request
+    def bind_maily_preferences():
+        if preferences_provider is not None:
+            g.maily_user_preferences = preferences_provider

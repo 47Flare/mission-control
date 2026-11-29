@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.7.7",
+  "version": "1.8.0",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -8,6 +8,11 @@
   "entry_point_group": "47flare.core.plugins",
   "entry_point": "maily.plugin:create_plugin",
   "included": [
+    "Compact customer, domain and mailbox administration lists with search and scope filters",
+    "Explicit customer-to-domain-to-mailbox navigation using only active Core Registry associations",
+    "Core global language preference bridge for server rendering; theme and preference controls remain in the Dashboard Shell",
+    "Contract and measured email usage are clearly separated, with alerts for exceeded package limits and incomplete measurements",
+    "Responsive mobile layout with mailbox operations collapsed until explicitly opened",
     "Core-native Superadmin customer and email-service selector on the existing /dashboard/email route",
     "Customer inventory limited to explicitly active domain and mailbox associations",
     "Explicit read-only Stalwart mailbox usage measurement published to Core customer storage by canonical Resource Registry ID",

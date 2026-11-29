@@ -344,8 +344,9 @@ class CoreMailyPlugin:
 
         # Import feature code only after Core decided to activate us and after
         # the complete service contract passed validation.
-        email_read, email_manage = create_email_blueprints()
-        settings_read, settings_manage = create_settings_blueprints()
+        preferences_provider = getattr(context, "preferences", None)
+        email_read, email_manage = create_email_blueprints(preferences_provider)
+        settings_read, settings_manage = create_settings_blueprints(preferences_provider)
         for blueprint, permission in (
             (email_read, "email:view"),
             (email_manage, "email:manage"),

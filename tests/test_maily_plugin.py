@@ -359,7 +359,12 @@ class MailyPluginTests(unittest.TestCase):
 
     def test_maily_language_preference_negotiation_cookie_and_theme_controls(self):
         from maily.handlers.email_manager import create_plugin_blueprints
-        read, _manage = create_plugin_blueprints()
+        from types import SimpleNamespace
+        selected = {"language": "en"}
+        preferences = SimpleNamespace(current=lambda: SimpleNamespace(
+            language_preference=selected["language"], language=selected["language"],
+            theme="system"))
+        read, _manage = create_plugin_blueprints(preferences)
         app = Flask("maily_preferences")
         app.register_blueprint(read)
 
@@ -371,21 +376,27 @@ class MailyPluginTests(unittest.TestCase):
                 '<button data-theme-toggle>Theme</button></html>')
 
         client = app.test_client()
-        english = client.get("/__maily_preferences_fixture?lang=en")
+        english = client.get("/__maily_preferences_fixture?lang=pt",
+                             headers={"Accept-Language": "pt-PT"})
         self.assertIn(b'<html lang="en">', english.data)
         self.assertIn(b'data-theme-toggle', english.data)
-        self.assertIn("47flare_lang=en", english.headers.get("Set-Cookie", ""))
-        persisted = client.get("/__maily_preferences_fixture", headers={"Accept-Language": "pt-PT,pt;q=0.9"})
-        self.assertIn(b'<html lang="en">', persisted.data)
-        portuguese = app.test_client().get("/__maily_preferences_fixture", headers={"Accept-Language": "pt-PT,pt;q=0.9"})
+        self.assertNotIn("47flare_lang=", english.headers.get("Set-Cookie", ""))
+        selected["language"] = "pt-PT"
+        portuguese = client.get("/__maily_preferences_fixture?lang=en",
+                                headers={"Accept-Language": "en"})
         self.assertIn(b'<html lang="pt-PT">', portuguese.data)
         self.assertNotIn("47flare_lang=", portuguese.headers.get("Set-Cookie", ""))
 
     def test_maily_admin_client_and_settings_views_render_in_both_languages(self):
         from maily.handlers.email_manager import create_plugin_blueprints
         from maily.handlers.settings import create_plugin_blueprints as settings_blueprints
-        email_read, _ = create_plugin_blueprints()
-        settings_read, _ = settings_blueprints()
+        from types import SimpleNamespace
+        selected = {"language": "en"}
+        preferences = SimpleNamespace(current=lambda: SimpleNamespace(
+            language_preference=selected["language"], language=selected["language"],
+            theme="system"))
+        email_read, _ = create_plugin_blueprints(preferences)
+        settings_read, _ = settings_blueprints(preferences)
         app = Flask("maily_localized_views")
         app.testing = True
         from jinja2 import ChoiceLoader, FileSystemLoader
@@ -401,7 +412,8 @@ class MailyPluginTests(unittest.TestCase):
             from flask import render_template, request
             if view == "admin":
                 return render_template("maily/email.html", sync_status="available", synced_at=None,
-                    q="", owner="", lab_ui_enabled=False, csrf="fixture", creation_domains=[], domains=[])
+                    q="", owner="", lab_ui_enabled=False, csrf="fixture", creation_domains=[],
+                    domains=[], admin_filters={})
             if view == "client":
                 return render_template("maily/client_email.html", sync_status="unavailable", synced_at=None,
                     lab_ui_enabled=False, domains=[], observed_accounts=[], accounts=[], dns_by_domain={},
@@ -433,11 +445,11 @@ class MailyPluginTests(unittest.TestCase):
                     allocated=1000,reserved=0,available=4000,
                     message="A quota pretendida é inferior à utilização conhecida.",
                     csrf="fixture",new_idempotency_key=lambda _size:"a"*32,
-                    lang="en" if request.args.get("lang")=="en" else "pt")
+                    lang="en" if preferences.current().language=="en" else "pt")
             return render_template("maily/email_error.html", message="O serviço de email está indisponível.")
 
         client = app.test_client()
-        cases = (("admin", "Email manager", "Gestor de email"),
+        cases = (("admin", "Email management", "Gestão de email"),
                  ("client", "Inventory assigned to your organisation.", "Inventário associado à tua organização."),
                  ("domain", "Accounts observed in Stalwart", "Contas observadas no Stalwart"),
                  ("settings", "Mail server", "Servidor de email"),
@@ -445,11 +457,13 @@ class MailyPluginTests(unittest.TestCase):
                  ("error", "The email service is unavailable.", "O serviço de email está indisponível."))
         for view, english, portuguese in cases:
             with self.subTest(view=view):
-                response = client.get(f"/__maily_localized_fixture/{view}?lang=en")
+                selected["language"] = "en"
+                response = client.get(f"/__maily_localized_fixture/{view}?lang=pt")
                 self.assertIn(b'document.documentElement.lang="en"', response.data)
                 self.assertIn(b'<nav class="dock"', response.data)
                 self.assertIn(english.encode(), response.data)
-                response = app.test_client().get(f"/__maily_localized_fixture/{view}?lang=pt")
+                selected["language"] = "pt-PT"
+                response = app.test_client().get(f"/__maily_localized_fixture/{view}?lang=en")
                 self.assertIn(b'document.documentElement.lang="pt-PT"', response.data)
                 self.assertIn(b'<nav class="dock"', response.data)
                 self.assertIn(portuguese.encode(), response.data)
@@ -459,6 +473,7 @@ class MailyPluginTests(unittest.TestCase):
                     self.assertIn("Criação de caixa".encode(), response.data)
                     self.assertIn("A quota pretendida é inferior à utilização conhecida".encode(), response.data)
                 if view == "lab":
+                    selected["language"] = "en"
                     response = client.get(f"/__maily_localized_fixture/{view}?lang=en")
                     self.assertIn(b"New password", response.data)
                     self.assertIn(b"Active", response.data)

@@ -15,14 +15,14 @@ install_template_filters(bp)
 MAIL_CONNECTION_TEST_ENABLED = False
 
 
-def create_plugin_blueprints():
+def create_plugin_blueprints(preferences_provider=None):
     """Return Settings routes split by Core v1 authorization policy."""
     read = Blueprint('maily_settings_read', __name__, template_folder=_TEMPLATE_FOLDER,
                      root_path=_BLUEPRINT_ROOT)
     manage = Blueprint('maily_settings_manage', __name__, template_folder=_TEMPLATE_FOLDER,
                        root_path=_BLUEPRINT_ROOT)
-    install_template_filters(read)
-    install_template_filters(manage)
+    install_template_filters(read, preferences_provider)
+    install_template_filters(manage, preferences_provider)
     read.add_url_rule('/dashboard/settings', 'index', index, methods=['GET'])
     read.add_url_rule('/dashboard/settings/infrastructure/mail', 'mail_server',
                       mail_server, methods=['GET'])

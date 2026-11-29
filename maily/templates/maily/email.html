@@ -1,137 +1,127 @@
 {% extends 'client_base.html' %}
-{% block title %}{{ maily_text('Email', 'Email') }}{% endblock %}
-{% block content %}{% include 'maily/_language.html' %}
+{% block title %}{{ maily_text('Gestão de email', 'Email management') }}{% endblock %}
+{% block content %}{% include 'maily/_language.html' %}{% set admin_filters = admin_filters|default({}) %}
 <style>
-.maily-customer-admin,.maily-customer-admin *{min-width:0}
-.maily-customer-admin{max-width:100%}
-.maily-customer-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
-.maily-customer-summary article{border:1px solid var(--line);border-radius:12px;padding:12px;overflow-wrap:anywhere}
-.maily-customer-summary h3{font-size:.92rem;margin:0 0 5px}
-.maily-customer-summary p{margin:0;color:var(--text);font-weight:650}
-.maily-domain-addresses{overflow-wrap:anywhere;word-break:break-word}
-@media(max-width:700px){.maily-customer-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:420px){.maily-customer-summary{grid-template-columns:minmax(0,1fr)}}
+.maily-admin{max-width:100%;min-width:0}.maily-admin *{min-width:0}.maily-admin h1{margin:22px 0 8px}
+.maily-status-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--muted);margin:10px 0 18px}
+.maily-status-pill{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;padding:4px 10px;color:var(--text);font-size:.9rem}
+.maily-admin-tabs{display:flex;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--line);padding:0 0 10px;margin:18px 0}
+.maily-admin-tabs a{padding:8px 12px;border-radius:10px;color:var(--text);text-decoration:none;border:1px solid transparent}
+.maily-admin-tabs a[aria-current=page]{border-color:var(--line);background:var(--panel);color:var(--accent);font-weight:650}
+.maily-selected{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:14px;margin:14px 0}
+.maily-selected-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.maily-selected h2{margin:0 0 4px}
+.maily-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}
+.maily-summary article{border:1px solid var(--line);border-radius:10px;padding:10px;overflow-wrap:anywhere}
+.maily-summary small{display:block;color:var(--muted)}.maily-summary strong{display:block;color:var(--text);margin-top:3px}
+.maily-filter-grid{display:grid;grid-template-columns:minmax(180px,2fr) repeat(4,minmax(130px,1fr));gap:10px;align-items:end}
+.maily-filter-grid label{display:block}.maily-filter-grid input,.maily-filter-grid select{width:100%;max-width:100%}
+.maily-table-wrap{width:100%;max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:12px;-webkit-overflow-scrolling:touch}
+.maily-table{width:100%;min-width:760px;border-collapse:collapse;background:var(--panel);color:var(--text)}
+.maily-table th,.maily-table td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.maily-table th{font-size:.82rem;color:var(--muted);font-weight:650;white-space:nowrap}.maily-table tr:last-child td{border-bottom:0}
+.maily-table td:first-child{font-weight:650}.maily-table small{display:block;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+.maily-table a{overflow-wrap:anywhere}.maily-inline-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.maily-inline-form select{min-width:140px;max-width:220px}
+.maily-global-link{display:inline-block;margin-top:4px}.maily-muted{color:var(--muted)}.maily-section-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.maily-measure{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px}.maily-measure p{margin-top:0}
+@media(max-width:800px){.maily-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.maily-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.maily-admin-tabs{gap:4px}.maily-admin-tabs a{padding:7px 9px}.maily-filter-grid{grid-template-columns:minmax(0,1fr)}.maily-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.maily-table{min-width:700px}}
 </style>
-<section class="maily-page">
-<h1>{{ maily_text('Gestor de email', 'Email manager') }}</h1>
-<p>{{ maily_text('As escritas remotas só aparecem quando o âmbito, as associações, os limites contratuais e os gates do Core as autorizam.', 'Remote writes are shown only when Core scope, associations, contract limits and operational gates authorize them.') }}</p>
-{% if account_choices is defined %}
-<section class="group maily-customer-admin" aria-labelledby="maily-customer-title">
-  <h2 id="maily-customer-title">{{ maily_text('Gestão por cliente', 'Customer email management') }}</h2>
-  <p>{{ maily_text('Seleciona uma conta Core para ver apenas os domínios e as caixas explicitamente associados ao serviço de email. A seleção não cria associações.', 'Select a Core account to see only domains and mailboxes explicitly associated with its email service. Selecting an account never creates associations.') }}</p>
-  <form method="get" action="/dashboard/email">
-    <label>{{ maily_text('Cliente', 'Customer') }}
-      <select name="account_id">
-        <option value="">{{ maily_text('Todos os clientes · inventário completo', 'All customers · full inventory') }}</option>
-        {% for account in account_choices %}<option value="{{ account.id }}" {% if account.id == selected_account_id %}selected{% endif %}>{{ account.name }}</option>{% endfor %}
-      </select>
-    </label>
-    <button type="submit">{{ maily_text('Abrir cliente', 'Open customer') }}</button>
-  </form>
-  {% if selected_account_id %}
-    <p role="status"><strong>{{ selected_account_name }}</strong></p>
-    {% if not selected_service_choices %}
-      <p role="status">{{ maily_text('Esta conta não tem um serviço maily.email ativo no Core. O Maily não cria nem associa serviços automaticamente.', 'This account has no active maily.email service in Core. Maily does not create or assign services automatically.') }}</p>
-    {% elif service_selection_required %}
-      <form method="get" action="/dashboard/email">
-        <input type="hidden" name="account_id" value="{{ selected_account_id }}">
-        <label>{{ maily_text('Serviço de email', 'Email service') }}
-          <select name="service_id" required><option value="">{{ maily_text('Selecionar serviço', 'Select service') }}</option>
-          {% for service in selected_service_choices %}<option value="{{ service.service_id }}">{{ service.service_name }} · {{ service.mailbox_limit if service.mailbox_limit is not none else maily_text('limite de caixas desconhecido', 'mailbox limit unknown') }} {{ maily_text('caixas', 'mailboxes') }} · {{ (service.storage_limit|maily_bytes) if service.storage_limit is not none else maily_text('armazenamento desconhecido', 'storage unknown') }}</option>{% endfor %}</select>
-        </label>
-        <button type="submit">{{ maily_text('Abrir serviço', 'Open service') }}</button>
-      </form>
-    {% elif selected_has_service %}
-      <p>{{ maily_text('Serviço ativo:', 'Active service:') }} <strong>{{ selected_service_name }}</strong></p>
-      {% if selected_summary %}
-      <div class="maily-customer-summary" aria-label="{{ maily_text('Limites e utilização do cliente', 'Customer limits and usage') }}">
-        <article><h3>{{ maily_text('Domínios associados', 'Assigned domains') }}</h3><p>{{ selected_summary.domain_count }}</p></article>
-        <article><h3>{{ maily_text('Caixas / limite contratado', 'Mailboxes / contracted limit') }}</h3><p>{{ selected_summary.mailbox_count }} / {{ selected_summary.mailbox_limit if selected_summary.mailbox_limit is not none else '—' }}</p></article>
-        <article><h3>{{ maily_text('Quota atribuída / armazenamento contratado', 'Allocated quota / contracted storage') }}</h3><p>{{ selected_summary.allocated_bytes|maily_bytes }} / {{ selected_summary.storage_limit|maily_bytes }}</p></article>
-        <article><h3>{{ maily_text('Utilizado / disponível', 'Used / available') }}</h3><p>{{ selected_summary.used_bytes|maily_bytes }} / {{ selected_summary.available_bytes|maily_bytes }}</p></article>
-      </div>
-      {% if customer_storage_ready %}
-        <form class="group" method="post" action="/dashboard/email/storage/measure">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="account_id" value="{{ selected_account_id }}">
-          <input type="hidden" name="service_id" value="{{ selected_service_id }}">
-          <p>{{ maily_text('A medição consulta a utilização atual no Stalwart e envia ao Core apenas valores por caixa, quota remota atribuída e IDs canónicos. Se um ID Registry antigo já não for válido, revalida apenas a associação explícita existente. Não altera caixas nem quotas.', 'This reads current Stalwart usage and sends only per-mailbox usage, assigned remote quota and canonical IDs to Core. If a stored Registry ID is stale, it revalidates only that existing explicit association. It does not change mailboxes or quotas.') }}</p>
-          <button type="submit">{{ maily_text('Medir armazenamento agora', 'Measure storage now') }}</button>
-        </form>
-      {% else %}
-        <p role="status">{{ maily_text('A medição de armazenamento do Core não está disponível nesta release.', 'Core storage measurement is unavailable in this release.') }}</p>
-      {% endif %}
-      {% if storage_measurement_notice %}
-        {% if storage_measurement_notice.status == 'measured' %}
-          <p role="status">{{ maily_text('O Core aceitou a medição real de', 'Core accepted a real measurement for') }} {{ storage_measurement_notice.recorded }} {{ maily_text('caixas. Um valor de 0 B é uma medição válida.', 'mailboxes. A value of 0 B is a valid measurement.') }}{% if storage_measurement_notice.registry_refreshed %} {{ storage_measurement_notice.registry_refreshed }} {{ maily_text('associações existentes foram revalidadas no Registry.', 'existing associations were revalidated in the Registry.') }}{% endif %}</p>
-        {% elif storage_measurement_notice.status == 'unknown' %}
-          <p role="status">{{ maily_text('O Core aceitou a atualização, mas uma ou mais utilizações permanecem desconhecidas.', 'Core accepted the update, but one or more usage values remain unknown.') }}</p>
-        {% elif storage_measurement_notice.status == 'partial' %}
-          <p role="status">{{ maily_text('A medição foi apenas parcialmente aceite pelo Core. Consulta a Central de Logs antes de repetir.', 'Core accepted only part of the measurement. Check Central Logs before repeating.') }} {{ storage_measurement_notice.recorded }}/{{ storage_measurement_notice.recorded + storage_measurement_notice.rejected }}</p>
-        {% elif storage_measurement_notice.status == 'no_resources' %}
-          <p role="status">{{ maily_text('Não existem caixas com associação ativa e recurso canónico elegível para medir.', 'No mailbox with an active association and eligible canonical resource is available to measure.') }}</p>
-        {% elif storage_measurement_notice.status == 'provider_not_remote' %}
-          <p role="status">{{ maily_text('A fonte atual não é o Stalwart remoto; nenhuma medição foi publicada.', 'The current source is not remote Stalwart; no measurement was published.') }}</p>
-        {% else %}
-          <p role="status">{{ maily_text('O Core não confirmou a medição. A utilização permanece desconhecida; consulta a Central de Logs antes de repetir.', 'Core did not confirm the measurement. Usage remains unknown; check Central Logs before retrying.') }}</p>
-        {% endif %}
-      {% endif %}
-      {% if not selected_summary.limits_configured %}<p role="status">{{ maily_text('Os limites do pacote estão incompletos ou indisponíveis. O Maily não altera contratos Core.', 'Package limits are incomplete or unavailable. Maily does not modify Core contracts.') }}</p>{% endif %}
-      {% if selected_summary.observed_mailbox_count != selected_summary.mailbox_count %}<p role="status">{{ maily_text('Uma ou mais caixas associadas não foram confirmadas no inventário atual; as métricas de armazenamento são apresentadas como desconhecidas.', 'One or more assigned mailboxes were not confirmed in the current inventory; storage metrics are shown as unknown.') }}</p>{% endif %}
-      {% endif %}
-      {% if selected_summary and selected_summary.domain_count == 0 %}<p role="status">{{ maily_text('Ainda não há domínios associados a este serviço. Nenhuma associação foi criada.', 'No domains are assigned to this service yet. No associations were created.') }} <a href="/dashboard/email?owner=unassigned">{{ maily_text('Abrir inventário para associar explicitamente', 'Open inventory to create an explicit assignment') }}</a></p>{% endif %}
-    {% endif %}
-  {% endif %}
-</section>
-{% endif %}
-{% if not selected_account_id|default('') %}<section class="group"><h2>{{ maily_text('Visão geral Stalwart', 'Stalwart overview') }}</h2><p>{{ maily_text('Estado do servidor:', 'Server status:') }} {{ maily_status(sync_status) }}</p><p>{{ observed_domain_count|default(0) }} {{ maily_text('domínios', 'domains') }} · {{ observed_mailbox_count|default(0) }} {{ maily_text('caixas observadas', 'observed mailboxes') }}</p><p>{{ (observed_allocated_bytes|maily_bytes) if observed_allocated_bytes|default(none) is not none else maily_text('desconhecido', 'unknown') }} {{ maily_text('de quotas atribuídas', 'of allocated quotas') }} · {{ (observed_used_bytes|maily_bytes) if observed_used_bytes|default(none) is not none else maily_text('desconhecido', 'unknown') }} {{ maily_text('utilizados', 'used') }}</p></section>{% endif %}
-{% if association_missing %}<p role="status">{{ maily_text('Não existe um serviço de email ativo associado no Core. Os domínios remotos permanecem sem associação; nenhuma associação foi criada.', 'There is no active email service associated in Core. Remote domains remain unassigned; no association was created.') }}</p>{% endif %}
-<section class="group">
-  <p><span>{{ maily_text('Fonte de dados:', 'Data source:') }}</span> <span>{{ maily_status(sync_status) }}</span>{% if synced_at %} · <span>{{ maily_text('Consultado em', 'Queried at') }}</span> {{ synced_at|maily_local_time }}{% endif %}</p>
-  {% if provider_notice %}<p role="status">{{ maily_text(provider_notice, 'The endpoint returned JMAP discovery, but did not advertise the management capability required to read the inventory with this credential. Check this credential authorization for the management API in Stalwart. No association was created and no remote write was sent.') }}</p>{% endif %}
-  <p>{{ maily_text('As associações de clientes vêm do catálogo local e das permissões do BO; os recursos remotos sem associação não são atribuídos automaticamente.', 'Client assignments come from the local catalogue and Core permissions; unassigned remote resources are never assigned automatically.') }}</p>
-</section>
-{% if request.args.get('operation') == 'domain_created' %}<p role="status">{{ maily_text('Domínio criado e ainda sem cliente associado. Associe-o ao cliente através da gestão de atribuições do Core.', 'Domain created with no client assigned. Assign it to a client through Core assignment management.') }}</p>{% endif %}
-{% if request.args.get('operation') == 'domain_deleted' %}<p role="status">{{ maily_text('O domínio foi removido e a ausência foi confirmada por leitura.', 'The domain was deleted and its absence was confirmed by readback.') }}</p>{% endif %}
-{% if request.args.get('operation') == 'association_saved' %}<p role="status">{{ maily_text('Associação guardada. A autorização é revalidada em cada consulta.', 'Association saved. Authorization is revalidated on every query.') }}</p>{% endif %}
-{% if request.args.get('operation') == 'association_revoked' %}<p role="status">{{ maily_text('Associação de domínio revogada. As caixas associadas também deixaram de estar autorizadas.', 'Domain association revoked. Its mailbox links are no longer authorised.') }}</p>{% endif %}
-{% if request.args.get('operation') == 'association_revoked_registry_pending' %}<p role="status">{{ maily_text('O acesso Maily foi revogado localmente, mas o Resource Registry não confirmou a invalidação. Reabra o domínio para reconciliar.', 'Maily access was revoked locally, but Resource Registry invalidation is pending. Reopen the domain to reconcile.') }}</p>{% endif %}
-{% if lab_ui_enabled %}<p><a href="/dashboard/email/lab">{{ maily_text('Abrir demonstração sintética de gestão de email', 'Open synthetic email management lab') }}</a></p>{% endif %}
-{% if write_enabled or domain_create_enabled|default(false) %}<section class="group" aria-labelledby="create-domain-title"><h2 id="create-domain-title">{{ maily_text('Criar domínio de email', 'Create email domain') }}</h2><p>{{ maily_text('A criação está autorizada apenas para o âmbito laboratorial configurado. A associação usa o serviço ativo selecionado no Core.', 'Creation is authorized only for the configured laboratory scope. Association uses the active Core service selected for that scope.') }}</p><form method="post" action="/dashboard/email/domains"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="idempotency_key" value="{{ new_domain_key }}"><label>{{ maily_text('Domínio', 'Domain') }}<input name="domain" type="text" value="{{ domain_create_target|default('' ) }}" {% if domain_create_enabled|default(false) %}readonly{% endif %} required maxlength="253" autocomplete="off" placeholder="example.pt"></label><button type="submit">{{ maily_text('Criar domínio', 'Create domain') }}</button></form></section>{% endif %}
-<form class="group" method="get">
-  {% if selected_account_id|default('') %}<input type="hidden" name="account_id" value="{{ selected_account_id }}">{% if selected_service_id|default('') %}<input type="hidden" name="service_id" value="{{ selected_service_id }}">{% endif %}{% endif %}
-  <div class="form-grid">
-    <label>{{ maily_text('Pesquisar', 'Search') }}<input name="q" value="{{ q }}" maxlength="100"></label>
-    {% if not selected_account_id|default('') %}<label>{{ maily_text('Associação', 'Assignment') }}<select name="owner"><option value="">{{ maily_text('Todas', 'All') }}</option><option value="assigned" {% if owner=='assigned' %}selected{% endif %}>{{ maily_text('Com cliente', 'Assigned') }}</option><option value="unassigned" {% if owner=='unassigned' %}selected{% endif %}>{{ maily_text('Sem cliente', 'Unassigned') }}</option></select></label>{% endif %}
+<main class="maily-admin">
+  <h1>{{ maily_text('Gestão de email', 'Email management') }}</h1>
+  <p>{{ maily_text('Localiza clientes, domínios e caixas. As associações e operações continuam protegidas pelos contratos e permissões do Core.', 'Find customers, domains and mailboxes. Assignments and operations remain protected by Core contracts and permissions.') }}</p>
+  <div class="maily-status-line" role="status">
+    <span>{{ maily_text('Ligação Stalwart', 'Stalwart connection') }}:</span>
+    <strong class="maily-status-pill">{{ maily_status(sync_status) }}</strong>
+    {% if synced_at %}<span>· {{ maily_text('inventário consultado', 'inventory checked') }} {{ synced_at|maily_local_time }}</span>{% endif %}
+    {% if not configured %}<span>· {{ maily_text('As funções de leitura remota estão indisponíveis enquanto a ligação não estiver configurada.', 'Remote inventory is unavailable until the connection is configured.') }}</span>{% endif %}
+    {% if lab_ui_enabled|default(false) %}<a href="/dashboard/email/lab">{{ maily_text('Laboratório de email →', 'Email laboratory →') }}</a>{% endif %}
   </div>
-  <button>{{ maily_text('Aplicar filtros', 'Apply filters') }}</button>
-</form>
-<div class="list">
-{% for row in domains %}
-  <a class="client-row" href="/dashboard/email/{{ row.domain }}{% if selected_account_id|default('') %}?account_id={{ selected_account_id }}{% if selected_service_id|default('') %}&amp;service_id={{ selected_service_id }}{% endif %}{% endif %}"><span><strong>{{ row.domain }}</strong><small>{{ row.client_name or maily_text('Sem cliente associado', 'No client assigned') }} · {{ row.accounts }} {{ maily_text('caixas observadas', 'mailboxes observed') }}{% if row.mailbox_associations is defined %} · {{ row.mailbox_associations }} {{ maily_text('associações de caixas', 'mailbox links') }}{% endif %}</small>
-  {% if row.observed %}{% for account in row.observed %}<small class="maily-domain-addresses">{{ account.address }} · {{ maily_text('quota', 'quota') }}: {{ account.quota|maily_bytes if account.quota is not none else maily_text('desconhecida', 'unknown') }} · {{ maily_text('utilização', 'usage') }}: {{ account.used|maily_bytes if account.used is not none else maily_text('desconhecida', 'unknown') }}{% if account.alias_candidate %} · {{ maily_text('endereços adicionais no principal', 'additional addresses on principal') }}{% endif %}</small>{% endfor %}{% endif %}</span>
-  <span>{% if row.remote %}{{ maily_text('Gerir domínio, caixas, DKIM e DNS →', 'Manage domain, mailboxes, DKIM and DNS →') }}{% else %}{{ maily_text('Só no catálogo local →', 'Local catalogue only →') }}{% endif %}</span></a>
-  {% if service_choices is defined and not selected_account_id|default('') and row.remote and row.association_state == 'active' %}
-  <form class="group" method="post" action="/dashboard/email/associations/revoke">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}">
-    <p>{{ row.client_name or maily_text('Associação desatualizada', 'Stale association') }} · {{ row.mailbox_associations }} {{ maily_text('caixas associadas', 'mailboxes linked') }}</p>
-    <button type="submit">{{ maily_text('Revogar associação', 'Revoke association') }}</button>
-  </form>
-  {% elif service_choices is defined and not selected_account_id|default('') and row.remote %}
-  <form class="group" method="post" action="/dashboard/email/associations">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}">
-    <label>{{ maily_text('Conta Atlas', 'Atlas account') }}
-      <select name="account_id" required><option value="">{{ maily_text('Selecionar conta', 'Select account') }}</option>
-      {% for service in service_choices %}<option value="{{ service.account_id }}">{{ service.account_name }}</option>{% endfor %}</select>
-    </label>
-    <label>{{ maily_text('Associar ao serviço', 'Associate with service') }}
-      <select name="service_id" required><option value="">{{ maily_text('Selecionar serviço', 'Select service') }}</option>
-      {% for service in service_choices %}<option value="{{ service.service_id }}">{{ service.account_name }} · {{ service.service_name }} · {{ service.mailbox_limit if service.mailbox_limit is not none else maily_text('limite de caixas desconhecido', 'mailbox limit unknown') }} {{ maily_text('caixas', 'mailboxes') }} · {{ (service.storage_limit|maily_bytes) if service.storage_limit is not none else maily_text('armazenamento desconhecido', 'storage unknown') }}</option>{% endfor %}</select>
-    </label><button type="submit">{{ maily_text('Guardar associação explícita', 'Save explicit association') }}</button>
-    {% if row.association_stale %}<small>{{ maily_text('Associação anterior revogada ou desatualizada; escolha novamente.', 'Previous association was revoked or is stale; select again.') }}</small>{% endif %}
-  </form>
+
+  <nav class="maily-admin-tabs" aria-label="{{ maily_text('Vistas de email', 'Email views') }}">
+    <a href="/dashboard/email?view=clients{% if selected_account_id|default('') %}&amp;account_id={{ selected_account_id }}{% endif %}{% if selected_service_id|default('') %}&amp;service_id={{ selected_service_id }}{% endif %}" {% if admin_view|default('clients')=='clients' %}aria-current="page"{% endif %}>{{ maily_text('Clientes', 'Customers') }}</a>
+    <a href="/dashboard/email?view=domains{% if selected_account_id|default('') %}&amp;account_id={{ selected_account_id }}{% endif %}{% if selected_service_id|default('') %}&amp;service_id={{ selected_service_id }}{% endif %}" {% if admin_view|default('clients')=='domains' %}aria-current="page"{% endif %}>{{ maily_text('Domínios', 'Domains') }}</a>
+    <a href="/dashboard/email?view=mailboxes{% if selected_account_id|default('') %}&amp;account_id={{ selected_account_id }}{% endif %}{% if selected_service_id|default('') %}&amp;service_id={{ selected_service_id }}{% endif %}" {% if admin_view|default('clients')=='mailboxes' %}aria-current="page"{% endif %}>{{ maily_text('Caixas', 'Mailboxes') }}</a>
+  </nav>
+
+  {% if account_choices is defined %}
+  <section class="maily-selected" aria-label="{{ maily_text('Contexto do cliente', 'Customer context') }}">
+    <div class="maily-selected-head">
+      <div>
+        <h2>{{ maily_text('Cliente', 'Customer') }}</h2>
+        <p class="maily-muted">{{ maily_text('Escolhe uma conta Core. A seleção não cria associações.', 'Choose a Core account. Selection does not create assignments.') }}</p>
+      </div>
+      {% if selected_account_id and selected_summary %}<a class="maily-global-link" href="/dashboard/admin/core/accounts/{{ selected_account_id }}/infrastructure#customer-storage">{{ maily_text('Quota global e medição Core →', 'Core global quota and usage →') }}</a>{% endif %}
+    </div>
+    <form method="get" action="/dashboard/email" class="maily-inline-form">
+      <input type="hidden" name="view" value="{{ admin_view|default('clients') }}">
+      <label>{{ maily_text('Cliente', 'Customer') }}
+        <select name="account_id"><option value="">{{ maily_text('Todos os clientes', 'All customers') }}</option>
+        {% for account in account_choices %}<option value="{{ account.id }}" {% if account.id==selected_account_id %}selected{% endif %}>{{ account.name }}</option>{% endfor %}</select>
+      </label>
+      <button type="submit">{{ maily_text('Abrir', 'Open') }}</button>
+    </form>
+    {% if selected_account_id %}
+      <p role="status"><strong>{{ selected_account_name }}</strong>{% if selected_has_service %} · {{ selected_service_name }}{% endif %}</p>
+      {% if not selected_service_choices %}<p role="status">{{ maily_text('Esta conta não tem um serviço maily.email ativo. Nenhuma associação foi criada.', 'This account has no active maily.email service. No assignment was created.') }}</p>
+      {% elif service_selection_required %}
+        <form method="get" action="/dashboard/email" class="maily-inline-form"><input type="hidden" name="view" value="{{ admin_view|default('clients') }}"><input type="hidden" name="account_id" value="{{ selected_account_id }}">
+          <label>{{ maily_text('Serviço de email', 'Email service') }}<select name="service_id" required><option value="">{{ maily_text('Selecionar serviço', 'Select service') }}</option>
+            {% for service in selected_service_choices %}<option value="{{ service.service_id }}">{{ service.service_name }} · {{ service.mailbox_limit if service.mailbox_limit is not none else '—' }} {{ maily_text('caixas', 'mailboxes') }}</option>{% endfor %}</select></label>
+          <button type="submit">{{ maily_text('Abrir serviço', 'Open service') }}</button>
+        </form>
+      {% elif selected_summary %}
+        <div class="maily-summary">
+          <article><small>{{ maily_text('Domínios associados', 'Assigned domains') }}</small><strong>{{ selected_summary.domain_count }}</strong></article>
+          <article><small>{{ maily_text('Caixas / limite contratado', 'Mailboxes / contracted limit') }}</small><strong>{{ selected_summary.mailbox_count }} / {{ selected_summary.mailbox_limit if selected_summary.mailbox_limit is not none else '—' }}</strong></article>
+          <article><small>{{ maily_text('Quota atribuída / limite email', 'Assigned quota / email limit') }}</small><strong>{{ selected_summary.allocated_bytes|maily_bytes if selected_summary.allocated_bytes is not none else maily_text('Desconhecido', 'Unknown') }} / {{ selected_summary.storage_limit|maily_bytes if selected_summary.storage_limit is not none else maily_text('Não definido', 'Not configured') }}</strong></article>
+          <article><small>{{ maily_text('Utilização email / disponível no pacote', 'Email usage / package remaining') }}</small><strong>{{ selected_summary.used_bytes|maily_bytes if selected_summary.used_bytes is not none else maily_text('Desconhecida', 'Unknown') }} / {{ selected_summary.available_bytes|maily_bytes if selected_summary.available_bytes is not none else '—' }}</strong></article>
+        </div>
+        <p class="maily-muted">{{ maily_text('A utilização de email é medida no Stalwart. As métricas de armazenamento são apresentadas como desconhecidas nesta vista; consulta a quota e o consumo globais na ficha Core do cliente.', 'Email usage is measured by Stalwart. Storage metrics are shown as unknown in this view; check the customer’s Core record for global quota and consumption.') }}</p>
+        {% if selected_domains or selected_mailboxes %}<details><summary>{{ maily_text('Domínios e caixas associadas', 'Assigned domains and mailboxes') }}</summary><ul>{% for domain_row in selected_domains %}<li><a href="/dashboard/email/{{ domain_row.domain }}?account_id={{ domain_row.account_id }}{% if domain_row.service_id %}&amp;service_id={{ domain_row.service_id }}{% endif %}">{{ domain_row.domain }}</a> · {{ maily_text('estado:', 'status:') }} {{ maily_status(domain_row.state) }}</li>{% endfor %}{% for mailbox_row in selected_mailboxes %}<li>{{ mailbox_row.address }} · <a href="/dashboard/email/{{ mailbox_row.domain }}?account_id={{ mailbox_row.account_id }}{% if mailbox_row.service_id %}&amp;service_id={{ mailbox_row.service_id }}{% endif %}#mailboxes">{{ maily_text('gerir caixa', 'manage mailbox') }}</a></li>{% endfor %}</ul></details>{% endif %}
+        {% if customer_storage_ready %}
+        <form class="maily-measure" method="post" action="/dashboard/email/storage/measure">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="account_id" value="{{ selected_account_id }}"><input type="hidden" name="service_id" value="{{ selected_service_id }}">
+          <p>{{ maily_text('Publica no Core a medição atual por caixa, incluindo 0 B quando confirmado. Não altera caixas nem quotas.', 'Publish the current per-mailbox measurement to Core, including confirmed 0 B. This does not change mailboxes or quotas.') }}</p>
+          <button type="submit">{{ maily_text('Medir utilização agora', 'Measure usage now') }}</button>
+        </form>
+        {% endif %}
+        {% if storage_measurement_notice %}<p role="status">{% if storage_measurement_notice.status=='measured' %}{{ maily_text('O Core aceitou a medição de', 'Core accepted the measurement for') }} {{ storage_measurement_notice.recorded }} {{ maily_text('caixas.', 'mailboxes.') }}{% elif storage_measurement_notice.status=='partial' %}{{ maily_text('A medição foi parcialmente aceite. Consulta os Logs Core antes de repetir.', 'Measurement was partially accepted. Check Core Logs before retrying.') }}{% elif storage_measurement_notice.status=='unknown' %}{{ maily_text('A medição foi registada, mas alguns valores permanecem desconhecidos.', 'Measurement was recorded, but some values remain unknown.') }}{% else %}{{ maily_text('A medição não foi confirmada pelo Core.', 'Core did not confirm the measurement.') }}{% endif %}</p>{% endif %}
+      {% endif %}
+    {% endif %}
+  </section>
   {% endif %}
-{% else %}{% if not selected_account_id|default('') %}<p role="status">{% if q %}{{ maily_text('Não foram encontrados domínios de email que correspondam à pesquisa.', 'No email domains matched the search.') }}{% else %}{{ maily_text('Não há domínios de email para apresentar.', 'There are no email domains to display.') }}{% endif %}</p>{% elif selected_has_service and q %}<p role="status">{{ maily_text('Não foram encontrados domínios associados que correspondam à pesquisa.', 'No assigned domains matched the search.') }}</p>{% elif selected_has_service and selected_summary and selected_summary.domain_count > 0 %}<p role="status">{{ maily_text('Existem associações de domínio, mas nenhuma foi devolvida no inventário remoto atual.', 'Domain assignments exist, but none were returned by the current remote inventory.') }}</p>{% endif %}{% endfor %}
-</div>
-</section>
+
+  <section class="maily-selected">
+    <div class="maily-section-title"><h2>{% if admin_view|default('clients')=='clients' %}{{ maily_text('Clientes com recursos de email', 'Customers with email resources') }}{% elif admin_view=='domains' %}{{ maily_text('Domínios de email', 'Email domains') }}{% else %}{{ maily_text('Caixas de email', 'Email mailboxes') }}{% endif %}</h2><span class="maily-muted">{{ admin_rows|default([])|length }} {{ maily_text('resultados', 'results') }}</span></div>
+    <form method="get" action="/dashboard/email" class="maily-filter-grid">
+      <input type="hidden" name="view" value="{{ admin_view|default('clients') }}">{% if selected_account_id|default('') %}<input type="hidden" name="account_id" value="{{ selected_account_id }}"/>{% endif %}{% if selected_service_id|default('') %}<input type="hidden" name="service_id" value="{{ selected_service_id }}">{% endif %}
+      <label>{{ maily_text('Pesquisar cliente, domínio ou caixa', 'Search customer, domain or mailbox') }}<input name="q" value="{{ q|default('') }}" maxlength="100" type="search"></label>
+      <label>{{ maily_text('Domínio', 'Domain') }}<select name="domain"><option value="">{{ maily_text('Todos', 'All') }}</option>{% for item in admin_domains|default([]) %}<option value="{{ item.domain }}" {% if admin_filters.domain|default('')==item.domain %}selected{% endif %}>{{ item.domain }}</option>{% endfor %}</select></label>
+      <label>{{ maily_text('Servidor', 'Server') }}<select name="server"><option value="all" {% if admin_filters.server|default('all')=='all' %}selected{% endif %}>{{ maily_text('Todos', 'All') }}</option><option value="stalwart" {% if admin_filters.server|default('all')=='stalwart' %}selected{% endif %}>Stalwart</option></select></label>
+      <label>{{ maily_text('Estado', 'Status') }}<select name="state"><option value="all">{{ maily_text('Todos', 'All') }}</option>
+        {% if admin_view|default('clients')=='domains' %}<option value="associated" {% if admin_filters.state|default('all')=='associated' %}selected{% endif %}>{{ maily_text('Associado', 'Assigned') }}</option><option value="unassigned" {% if admin_filters.state|default('all')=='unassigned' %}selected{% endif %}>{{ maily_text('Sem cliente', 'Unassigned') }}</option><option value="association_unavailable" {% if admin_filters.state|default('all')=='association_unavailable' %}selected{% endif %}>{{ maily_text('Associação indisponível', 'Assignment unavailable') }}</option><option value="unavailable" {% if admin_filters.state|default('all')=='unavailable' %}selected{% endif %}>{{ maily_text('Inventário indisponível', 'Inventory unavailable') }}</option>
+        {% elif admin_view=='mailboxes' %}<option value="active" {% if admin_filters.state|default('all')=='active' %}selected{% endif %}>{{ maily_text('Ativa', 'Active') }}</option><option value="suspended" {% if admin_filters.state|default('all')=='suspended' %}selected{% endif %}>{{ maily_text('Suspensa', 'Suspended') }}</option><option value="not_determined" {% if admin_filters.state|default('all')=='not_determined' %}selected{% endif %}>{{ maily_text('Não determinado', 'Not determined') }}</option><option value="unassigned" {% if admin_filters.state|default('all')=='unassigned' %}selected{% endif %}>{{ maily_text('Sem cliente', 'Unassigned') }}</option><option value="ambiguous" {% if admin_filters.state|default('all')=='ambiguous' %}selected{% endif %}>{{ maily_text('Associação ambígua', 'Ambiguous assignment') }}</option>
+        {% endif %}</select></label>
+      <button type="submit">{{ maily_text('Aplicar filtros', 'Apply filters') }}</button>
+    </form>
+
+    {% if admin_view|default('clients')=='clients' %}
+    <div class="maily-table-wrap"><table class="maily-table"><thead><tr><th>{{ maily_text('Cliente', 'Customer') }}</th><th>{{ maily_text('Domínios', 'Domains') }}</th><th>{{ maily_text('Caixas', 'Mailboxes') }}</th><th>{{ maily_text('Utilização email', 'Email usage') }}</th><th>{{ maily_text('Quota email atribuída / contratada', 'Assigned / contracted email quota') }}</th><th>{{ maily_text('Armazenamento global Core', 'Core global storage') }}</th><th>{{ maily_text('Alertas', 'Alerts') }}</th></tr></thead><tbody>
+      {% for row in admin_rows|default([]) %}<tr><td><a href="/dashboard/email?view=domains&amp;account_id={{ row.account_id }}&amp;service_id={{ row.service_id }}">{{ row.client_name }}</a><small>{{ row.service_name }}</small></td><td>{{ row.domain_count }}</td><td>{{ row.mailbox_count }} / {{ row.mailbox_limit if row.mailbox_limit is not none else '—' }}</td><td>{{ row.used_bytes|maily_bytes if row.used_bytes is not none else maily_text('Desconhecida', 'Unknown') }}</td><td>{{ row.allocated_bytes|maily_bytes if row.allocated_bytes is not none else maily_text('Desconhecida', 'Unknown') }} / {{ row.storage_limit|maily_bytes if row.storage_limit is not none else '—' }}</td><td><a href="{{ row.core_storage_url }}">{{ maily_text('Consultar ficha Core', 'Open Core customer record') }}</a></td><td>{% for alert in row.alerts %}{% if alert=='mailboxes_over_limit' %}{{ maily_text('Caixas acima do limite', 'Mailbox limit exceeded') }}{% elif alert=='storage_over_limit' %}{{ maily_text('Quota atribuída acima do contratado', 'Assigned quota exceeds contract') }}{% else %}{{ maily_text('Medição incompleta', 'Incomplete measurement') }}{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td></tr>
+      {% else %}<tr><td colspan="7" role="status">{{ maily_text('Não foram encontrados clientes com recursos de email para estes filtros.', 'No customers with email resources matched these filters.') }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% elif admin_view=='domains' %}
+    <div class="maily-table-wrap"><table class="maily-table"><thead><tr><th>{{ maily_text('Domínio', 'Domain') }}</th><th>{{ maily_text('Cliente / serviço', 'Customer / service') }}</th><th>{{ maily_text('Caixas', 'Mailboxes') }}</th><th>{{ maily_text('Utilização email', 'Email usage') }}</th><th>{{ maily_text('Quota atribuída', 'Assigned quota') }}</th><th>{{ maily_text('Estado', 'Status') }}</th><th>{{ maily_text('Ações', 'Actions') }}</th></tr></thead><tbody>
+      {% for row in admin_rows|default([]) %}<tr><td><a href="/dashboard/email/{{ row.domain }}{% if row.account_id %}?account_id={{ row.account_id }}{% if row.service_id %}&amp;service_id={{ row.service_id }}{% endif %}{% endif %}">{{ row.domain }}</a></td><td>{{ row.client_name or maily_text('Sem cliente', 'Unassigned') }}{% if row.service_name %}<small>{{ row.service_name }}</small>{% endif %}</td><td>{{ row.associated_mailbox_count }} / {{ row.mailbox_count }}</td><td>{{ row.used_bytes|maily_bytes if row.used_bytes is not none else maily_text('Desconhecida', 'Unknown') }}</td><td>{{ row.allocated_bytes|maily_bytes if row.allocated_bytes is not none else maily_text('Desconhecida', 'Unknown') }}</td><td>{{ maily_status(row.remote_state) }}<small>{{ maily_text('Associação:', 'Assignment:') }} {{ maily_status(row.state) }}</small></td><td><a href="/dashboard/email/{{ row.domain }}{% if row.account_id %}?account_id={{ row.account_id }}{% if row.service_id %}&amp;service_id={{ row.service_id }}{% endif %}{% endif %}">{{ maily_text('Gerir domínio →', 'Manage domain →') }}</a>
+        {% if row.state=='unassigned' and service_choices %}<details><summary>{{ maily_text('Associar domínio', 'Assign domain') }}</summary>{% for service in service_choices %}<form class="maily-inline-form" method="post" action="/dashboard/email/associations"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}"><input type="hidden" name="account_id" value="{{ service.account_id }}"><input type="hidden" name="service_id" value="{{ service.service_id }}"><button type="submit">{{ service.account_name }} · {{ service.service_name }}</button></form>{% endfor %}</details>{% elif row.state=='active' and not selected_account_id %}<form method="post" action="/dashboard/email/associations/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}"><button class="secondary" type="submit">{{ maily_text('Revogar', 'Revoke') }}</button></form>{% endif %}</td></tr>
+      {% else %}<tr><td colspan="7" role="status">{{ maily_text('Não foram encontrados domínios para estes filtros.', 'No domains matched these filters.') }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% else %}
+    <div class="maily-table-wrap"><table class="maily-table"><thead><tr><th>{{ maily_text('Endereço', 'Address') }}</th><th>{{ maily_text('Estado', 'Status') }}</th><th>{{ maily_text('Utilização real', 'Actual usage') }}</th><th>{{ maily_text('Quota atribuída', 'Assigned quota') }}</th><th>{{ maily_text('Domínio', 'Domain') }}</th><th>{{ maily_text('Cliente', 'Customer') }}</th><th>{{ maily_text('Ações', 'Actions') }}</th></tr></thead><tbody>
+      {% for row in admin_rows|default([]) %}<tr><td>{{ row.address }}</td><td>{{ maily_status(row.state) }}{% if row.association_state!='active' %}<small>{{ maily_status(row.association_state) }}</small>{% endif %}</td><td>{{ row.used_bytes|maily_bytes if row.used_bytes is not none else maily_text('Desconhecida', 'Unknown') }}</td><td>{{ row.quota_bytes|maily_bytes if row.quota_bytes is not none else maily_text('Desconhecida', 'Unknown') }}</td><td><a href="/dashboard/email/{{ row.domain }}{% if row.account_id %}?account_id={{ row.account_id }}{% if row.service_id %}&amp;service_id={{ row.service_id }}{% endif %}{% endif %}#mailboxes">{{ row.domain }}</a></td><td>{{ row.client_name or maily_text('Sem cliente', 'Unassigned') }}</td><td><a href="/dashboard/email/{{ row.domain }}{% if row.account_id %}?account_id={{ row.account_id }}{% if row.service_id %}&amp;service_id={{ row.service_id }}{% endif %}{% endif %}#mailboxes">{{ maily_text('Gerir caixa →', 'Manage mailbox →') }}</a></td></tr>
+      {% else %}<tr><td colspan="7" role="status">{{ maily_text('Não foram encontradas caixas para estes filtros.', 'No mailboxes matched these filters.') }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% endif %}
+  </section>
+</main>
 {% endblock %}
