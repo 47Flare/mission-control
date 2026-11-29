@@ -828,6 +828,66 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def link_google_identity_for_account(self, actor, account_id, user_id,
+                                         google_subject, verified_email):
+        """Link a verified Google identity to an active client in one account.
+
+        The caller must have performed Superadmin reauthentication and OAuth
+        state validation. This method independently checks the actor, target
+        membership, email binding and subject uniqueness before auditing.
+        """
+        actor, account_id, user_id = (_text(actor, 200), _text(account_id, 64),
+                                      _text(user_id, 64))
+        verified_email = _email(verified_email)
+        if (not isinstance(google_subject, str) or not 1 <= len(google_subject) <= 255
+                or any(ord(ch) < 33 for ch in google_subject)):
+            raise ValueError("google_subject_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            admin = db.execute("SELECT 1 FROM standalone_admins WHERE admin_id=? "
+                               "AND active=1 AND role='superadmin'", (actor,)).fetchone()
+            if admin is None:
+                raise ValueError("superadmin_required")
+            target = db.execute("""SELECT u.email,u.role,u.status FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND m.account_id=? AND a.status='active'""",
+                (user_id, account_id)).fetchone()
+            if target is None or target["role"] != "client" or target["status"] != "active":
+                raise ValueError("membership_required")
+            if _email(target["email"] or "", required=False) != verified_email:
+                raise ValueError("google_email_must_match_authenticated_user")
+            subject_owner = db.execute("SELECT user_id FROM core_authentication_methods "
+                                       "WHERE provider='google' AND provider_subject=?",
+                                       (google_subject,)).fetchone()
+            if subject_owner is not None:
+                if subject_owner["user_id"] == user_id:
+                    db.commit()
+                    return True
+                raise ValueError("google_identity_already_linked")
+            if db.execute("SELECT 1 FROM core_authentication_methods WHERE provider='google' "
+                          "AND user_id=?", (user_id,)).fetchone():
+                raise ValueError("google_identity_already_linked")
+            db.execute("INSERT INTO core_authentication_methods"
+                       "(id,user_id,provider,provider_subject,created_at) "
+                       "VALUES(?,?,'google',?,?)",
+                       ("google_" + uuid4().hex, user_id, google_subject, now))
+            db.execute("INSERT INTO core_admin_audit"
+                       "(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'auth.google_linked','user',?)",
+                       (now, actor, user_id))
+            db.commit()
+            return True
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            raise ValueError("google_identity_already_linked") from exc
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def authentication_history(self, user_id):
         """Sanitized history of Google association changes for one identity."""
         user_id = _text(user_id, 64)

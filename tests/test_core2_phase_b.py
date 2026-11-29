@@ -523,6 +523,109 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(self.store.resolve_google_subject("synthetic-google-only-subject")["user_id"],
                          google_only)
 
+    def test_superadmin_google_link_requires_reauthentication_and_verified_target_email(self):
+        import json
+        from urllib.parse import urlencode
+        from unittest.mock import patch
+        from core.oauth import VerifiedOAuthIdentity
+
+        (self.root / "google-oauth.json").write_text(json.dumps({
+            "client_id": "synthetic-client-id.apps.googleusercontent.com",
+            "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2032!",
+            "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+        }), encoding="utf-8")
+        account = self.store.mutate(self.actor, "account_create", {
+            "name": "Google Admin Link Synthetic Account"})
+
+        def make_active_user(email, name):
+            user_id = self.store.mutate(self.actor, "user_create", {
+                "display_name": name, "email": email})
+            self.store.mutate(self.actor, "membership_add_by_email", {
+                "account_id": account, "email": email, "role": "member"})
+            invite = self.store.issue_activation(user_id, self.actor)
+            self.assertTrue(self.store.activate_client(
+                invite, "Synthetic-Client-Activation-Passphrase-2032!"))
+            return user_id
+
+        target = make_active_user("google.target@example.test", "Google Target")
+        mismatch_target = make_active_user(
+            "google.other-target@example.test", "Google Other Target")
+        app = create_standalone_app(self.root)
+        app.config.update(TESTING=True, SESSION_COOKIE_SECURE=True)
+        browser = app.test_client()
+        csrf = self.csrf(browser, "/dashboard/login")
+        login = browser.post("/dashboard/login", data={
+            "username": "owner@example.test",
+            "password": "Synthetic-Phase-B-Superadmin-Passphrase-2032!",
+            "csrf": csrf,
+        })
+        self.assertEqual(login.status_code, 303)
+        flow = app.extensions["47flare.identity.google_oidc"]
+        start_state = "a" * 43
+        verified = VerifiedOAuthIdentity(
+            "https://accounts.google.com", "synthetic-target-google-subject",
+            "n" * 43, True, ("synthetic-client-id.apps.googleusercontent.com",),
+            "google.target@example.test")
+        start_path = "/dashboard/admin/core/accounts/google/link"
+
+        with patch.object(flow, "start", return_value=(
+                "https://accounts.google.com/auth?state=" + start_state)):
+            rejected = browser.post(start_path, data={
+                "csrf": self.csrf(browser, "/dashboard/"),
+                "account_id": account, "user_id": target,
+                "current_password": "incorrect",
+            })
+        self.assertEqual(rejected.status_code, 303)
+        self.assertIn("error=reauth_failed", rejected.location)
+        self.assertIsNone(self.store.resolve_google_subject(
+            "synthetic-target-google-subject"))
+
+        csrf = self.csrf(browser, "/dashboard/")
+        with patch.object(flow, "start", return_value=(
+                "https://accounts.google.com/auth?state=" + start_state)), \
+                patch.object(flow, "verify_callback", return_value=verified):
+            start = browser.post(start_path, data={
+                "csrf": csrf, "account_id": account, "user_id": target,
+                "current_password": "Synthetic-Phase-B-Superadmin-Passphrase-2032!",
+            })
+            self.assertEqual(start.status_code, 302)
+            self.assertEqual(start.headers.get("Cache-Control"), "no-store")
+            callback = browser.get("/auth/google/callback?" + urlencode({
+                "state": start_state, "code": "synthetic-admin-link-code"}))
+        self.assertEqual(callback.status_code, 303)
+        self.assertIn("success=google_linked", callback.location)
+        self.assertEqual(self.store.resolve_google_subject(
+            "synthetic-target-google-subject"), {"user_id": target, "role": "client"})
+        db = sqlite3.connect(self.db)
+        try:
+            audit = db.execute("SELECT actor_id,event,entity_id FROM core_admin_audit "
+                               "WHERE event='auth.google_linked' AND entity_id=?",
+                               (target,)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(audit, (self.actor, "auth.google_linked", target))
+
+        mismatch_state = "b" * 43
+        wrong_email = VerifiedOAuthIdentity(
+            "https://accounts.google.com", "synthetic-wrong-email-subject", "m" * 43,
+            True, ("synthetic-client-id.apps.googleusercontent.com",),
+            "wrong@example.test")
+        csrf = self.csrf(browser, "/dashboard/")
+        with patch.object(flow, "start", return_value=(
+                "https://accounts.google.com/auth?state=" + mismatch_state)), \
+                patch.object(flow, "verify_callback", return_value=wrong_email):
+            start = browser.post(start_path, data={
+                "csrf": csrf, "account_id": account, "user_id": mismatch_target,
+                "current_password": "Synthetic-Phase-B-Superadmin-Passphrase-2032!",
+            })
+            self.assertEqual(start.status_code, 302)
+            callback = browser.get("/auth/google/callback?" + urlencode({
+                "state": mismatch_state, "code": "synthetic-wrong-email-code"}))
+        self.assertEqual(callback.status_code, 303)
+        self.assertIn("google_email_must_match_authenticated_user", callback.location)
+        self.assertIsNone(self.store.resolve_google_subject(
+            "synthetic-wrong-email-subject"))
+
     def test_sftp_parent_registry_id_is_resolved_through_scoped_resource_view(self):
         account_a = self.store.create_customer_operation(
             self.actor, secrets.token_urlsafe(32),
