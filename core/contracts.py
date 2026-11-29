@@ -5,6 +5,7 @@ from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 CORE_API_VERSION = "1.1.0"
 RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.0.0"
 PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
+DOMAIN_OWNERSHIP_CONTRACT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,17 @@ class ServiceEntitlementsView(Protocol):
                            context: ClientContext | None = None) -> Mapping[str, Mapping[str, Any]]: ...
 
 
+class DomainOwnershipView(Protocol):
+    """Read-only Core-owned domain associations in an authorized account scope."""
+    def list_domains(self, *, context: ClientContext | None = None,
+                     limit: int = 50) -> Sequence[Mapping[str, Any]]: ...
+
+
+class DomainOwnershipProvider(Protocol):
+    """Host provider that binds the domain directory to one approved plugin."""
+    def for_plugin(self, plugin_id: str) -> DomainOwnershipView: ...
+
+
 class HostingContextResolver(Protocol):
     def __call__(self, hosting_id: str) -> HostingContext | None: ...
 
@@ -187,6 +199,23 @@ class DashboardPreferencesStore(Protocol):
     def update(self, scope: DashboardPreferenceScope, path: str,
                action: Literal["pin", "unpin"], visible_paths: Sequence[str],
                default_paths: Sequence[str]) -> DashboardPreferenceState: ...
+
+
+@dataclass(frozen=True)
+class UserPreferencesSnapshot:
+    """Language and theme preferences for the authenticated principal."""
+
+    language_preference: Literal["auto", "pt-PT", "en"]
+    language: Literal["pt-PT", "en"]
+    theme: Literal["system", "light", "dark"]
+
+
+class UserPreferencesProvider(Protocol):
+    """Request-bound preferences. Callers cannot select another principal."""
+
+    def current(self) -> UserPreferencesSnapshot: ...
+    def update_current(self, *, language: str | None = None,
+                       theme: str | None = None) -> UserPreferencesSnapshot: ...
 
 
 class AuditSink(Protocol):
@@ -289,6 +318,8 @@ class CoreServices:
     # Optional generic cross-plugin resource index. PluginManager exposes only
     # a provider-scoped view to explicitly approved sources.
     resource_registry: Any | None = None
+    # Optional request-bound preferences for authenticated Core/plugin views.
+    user_preferences: UserPreferencesProvider | None = None
 
 
 @dataclass(frozen=True)
