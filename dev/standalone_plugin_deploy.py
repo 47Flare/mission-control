@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sqlite3
+import ssl
 import stat
 import subprocess
 import sys
@@ -40,6 +41,9 @@ SERVICES = (
 REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.service",)
 HEALTH = "https://mc.47flare.com/core/health"
 GATEWAY_HEALTH = "https://core.47flare.com/application-gateway/demo/health"
+GATEWAY_PROXY_CONFIG = Path("/etc/47flare-application-gateway/application-gateway-proxy.json")
+GATEWAY_HOST_PRIVATE_HEALTH = (
+    "https://10.50.0.100:18771/application-gateway/v1/authorize")
 MAX_WHEEL = 25 * 1024 * 1024
 SFTP_030_WHEEL_SHA256 = (
     "7613cec9daae96f9ffa88c36d330e1d70f76d5662ea4884baa37cc04df3cba42"
@@ -250,6 +254,8 @@ def healthy() -> bool:
             return False
     except (sqlite3.Error, TypeError, ValueError, OSError):
         return False
+    if not gateway_host_healthy():
+        return False
     for url in (HEALTH, GATEWAY_HEALTH):
         try:
             with urllib.request.urlopen(url, timeout=8) as response:
@@ -258,6 +264,35 @@ def healthy() -> bool:
         except (OSError, urllib.error.URLError):
             return False
     return True
+
+
+def gateway_host_healthy() -> bool:
+    """Probe the private Host API directly over its configured mTLS identity.
+
+    The empty JSON object is intentionally invalid. HTTP 400 is expected only
+    after the Host accepts the client certificate and reaches its authorize
+    route; no authorization, handoff, or state change is requested.
+    """
+    try:
+        document = json.loads(GATEWAY_PROXY_CONFIG.read_text(encoding="utf-8"))
+        certificate, private_key, host_ca = (
+            document["certificate"], document["private_key"], document["host_ca"])
+        if not all(isinstance(value, str) and value.startswith("/")
+                   for value in (certificate, private_key, host_ca)):
+            return False
+        context = ssl.create_default_context(cafile=host_ca)
+        context.load_cert_chain(certfile=certificate, keyfile=private_key)
+        request = urllib.request.Request(
+            GATEWAY_HOST_PRIVATE_HEALTH, data=b"{}", method="POST",
+            headers={"Content-Type": "application/json", "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(request, context=context, timeout=5) as response:
+                return response.status == 400
+        except urllib.error.HTTPError as response:
+            return response.code == 400
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError,
+            ssl.SSLError, urllib.error.URLError):
+        return False
 
 
 def wait_healthy() -> bool:
@@ -287,15 +322,23 @@ def lock(path: Path, *, create: bool = True):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--plugin", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--sha256", required=True)
-    parser.add_argument("--wheel", required=True)
-    parser.add_argument("--predecessor", required=True)
+    parser.add_argument("--plugin")
+    parser.add_argument("--version")
+    parser.add_argument("--sha256")
+    parser.add_argument("--wheel")
+    parser.add_argument("--predecessor")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--health-only", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0 or not all(path.is_dir() for path in (ROOT, INSTANCE, VENV, STAGING)):
         fail("host_environment_invalid")
+    if args.health_only:
+        if not gateway_host_healthy():
+            fail("gateway_host_unhealthy")
+        print("GATEWAY_HOST_MTLS_HEALTH 400_EXPECTED")
+        return 0
+    if not all((args.plugin, args.version, args.sha256, args.wheel, args.predecessor)):
+        parser.error("plugin deployment arguments are required")
     if not (len(args.sha256) == 64 and all(c in "0123456789abcdef" for c in args.sha256)):
         fail("sha256_invalid")
     wheel = Path(args.wheel)

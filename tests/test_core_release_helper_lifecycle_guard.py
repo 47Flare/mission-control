@@ -34,17 +34,20 @@ REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.servic
     def test_candidate_must_keep_the_installer_guard_version(self):
         current = MODULE.read_bytes()
         candidate = current.replace(
+            b"PROMOTER_INSTALL_GUARD_VERSION = 2",
             b"PROMOTER_INSTALL_GUARD_VERSION = 1",
-            b"PROMOTER_INSTALL_GUARD_VERSION = 0",
         )
         with self.assertRaises(PROMOTER.DeployError) as raised:
             PROMOTER._validate_helper_source(candidate, current_body=current)
-        self.assertEqual(str(raised.exception), "helper_install_guard_required")
+        self.assertEqual(str(raised.exception), "helper_install_guard_downgrade")
 
     def test_candidate_cannot_drop_installed_gateway_capability(self):
         current = MODULE.read_bytes()
         candidate = current.replace(
-            b'PROMOTER_CAPABILITIES = ("gateway-host-lifecycle-v1",)',
+            b'PROMOTER_CAPABILITIES = (\n'
+            b'    "gateway-host-lifecycle-v1",\n'
+            b'    "gateway-host-mtls-health-v1",\n'
+            b')',
             b'PROMOTER_CAPABILITIES = ("plugin-composition-stability-v1",)',
         )
         with self.assertRaises(PROMOTER.DeployError) as raised:
@@ -62,6 +65,17 @@ REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.servic
         with self.assertRaises(PROMOTER.DeployError) as raised:
             PROMOTER._validate_helper_source(candidate)
         self.assertEqual(str(raised.exception), "helper_gateway_lifecycle_health_invalid")
+
+    def test_candidate_must_run_private_host_health_during_promotion(self):
+        current = MODULE.read_bytes()
+        candidate = current.replace(
+            b"_services_active() and _gateway_host_healthy()",
+            b"_services_active() and True",
+            1,
+        )
+        with self.assertRaises(PROMOTER.DeployError) as raised:
+            PROMOTER._validate_helper_source(candidate)
+        self.assertEqual(str(raised.exception), "helper_gateway_host_probe_required")
 
 
 if __name__ == "__main__":

@@ -87,12 +87,26 @@ inclui o Host na mesma transação. O promotor e o executor de plugins continuam
 a gerir explicitamente o Host e a verificar a unidade, separadamente do Proxy
 e dos endpoints HTTPS.
 
-O instalador do promotor valida estaticamente as constantes do candidato antes
-de substituir o helper instalado. Exige `PROMOTER_CAPABILITIES` com
-`gateway-host-lifecycle-v1`, o Host em `SERVICES` e o Host e Proxy em
-`REQUIRED_HEALTH_SERVICES`, mais `PROMOTER_INSTALL_GUARD_VERSION`. Um helper
+O health operacional do Host é verificado diretamente pelo listener privado
+mTLS em `10.50.0.100:18771`, usando a identidade já configurada do Proxy e a
+CA do Host. A sondagem envia `{}` ao endpoint existente de autorização e exige
+HTTP 400: esse resultado só ocorre depois da autenticação do cliente e da
+execução da rota; a forma inválida não cria handoff, sessão ou autorização.
+401, falha TLS/conectividade ou outro status falham fechadamente. O health
+público do Proxy permanece uma verificação distinta. Promotor Core e executor
+de plugins aplicam ambos estes checks. O comando oficial `plugin-dev.ps1 status`
+também chama `47flare-plugin-deploy.py --health-only`, apresentando o resultado
+privado separadamente do health público.
+
+O instalador do promotor valida estaticamente as constantes e a estrutura do
+candidato antes de substituir o helper instalado. Exige
+`PROMOTER_CAPABILITIES` com `gateway-host-lifecycle-v1` e
+`gateway-host-mtls-health-v1`, o Host em `SERVICES`, Host e Proxy em
+`REQUIRED_HEALTH_SERVICES` e a chamada ao probe privado em
+`_promotion_healthy`, além de `PROMOTER_INSTALL_GUARD_VERSION`. Um helper
 antigo sem esse contrato é recusado; capacidades e versão do guard já
-instaladas não podem regredir. A validação usa AST e não executa o candidato.
+instaladas não podem regredir. A versão atual do guard é 2. A validação usa
+AST e não executa o candidato.
 O rollback de release Core continua a utilizar o mesmo conjunto explícito de
 serviços.
 

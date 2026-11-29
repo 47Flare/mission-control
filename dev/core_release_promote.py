@@ -20,13 +20,15 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sqlite3
+import ssl
 import stat
 import subprocess
 import sys
 import tarfile
 import time
 from datetime import datetime, timezone
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 
 
 ROOT = Path("/opt/47flare-core-standalone")
@@ -48,11 +50,20 @@ REQUIRED_HEALTH_SERVICES = (
     "47flare-application-gateway-host.service",
     "47flare-application-gateway-proxy.service",
 )
-PROMOTER_CAPABILITIES = ("gateway-host-lifecycle-v1",)
-REQUIRED_PROMOTER_CAPABILITIES = frozenset({"gateway-host-lifecycle-v1"})
-PROMOTER_INSTALL_GUARD_VERSION = 1
+PROMOTER_CAPABILITIES = (
+    "gateway-host-lifecycle-v1",
+    "gateway-host-mtls-health-v1",
+)
+REQUIRED_PROMOTER_CAPABILITIES = frozenset({
+    "gateway-host-lifecycle-v1",
+    "gateway-host-mtls-health-v1",
+})
+PROMOTER_INSTALL_GUARD_VERSION = 2
 GATEWAY_HOST_UNIT = "47flare-application-gateway-host.service"
 GATEWAY_PROXY_UNIT = "47flare-application-gateway-proxy.service"
+GATEWAY_PROXY_CONFIG = Path("/etc/47flare-application-gateway/application-gateway-proxy.json")
+GATEWAY_HOST_PRIVATE_HEALTH = (
+    "https://10.50.0.100:18771/application-gateway/v1/authorize")
 CORE_HEALTH = "https://mc.47flare.com/core/health"
 GATEWAY_HEALTH = "https://core.47flare.com/application-gateway/demo/health"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
@@ -123,6 +134,14 @@ def _validate_helper_source(body: bytes, *, current_body: bytes | None = None) -
             or GATEWAY_HOST_UNIT not in health_services \
             or GATEWAY_PROXY_UNIT not in health_services:
         _fail("helper_gateway_lifecycle_health_invalid")
+    promotion_health = next((node for node in candidate.body
+                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and node.name == "_promotion_healthy"), None)
+    if (promotion_health is None or not any(
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "_gateway_host_healthy"
+            for node in ast.walk(promotion_health))):
+        _fail("helper_gateway_host_probe_required")
 
     if current_body is None:
         return
@@ -275,10 +294,43 @@ def _healthy(url: str) -> bool:
 
 def _wait_health() -> bool:
     for _ in range(30):
-        if all(_healthy(url) for url in (CORE_HEALTH, GATEWAY_HEALTH)):
+        if (_gateway_host_healthy()
+                and all(_healthy(url) for url in (CORE_HEALTH, GATEWAY_HEALTH))):
             return True
         time.sleep(2)
     return False
+
+
+def _gateway_host_healthy() -> bool:
+    """Probe the private Host API directly using its configured mTLS identity.
+
+    An empty JSON object is intentionally rejected by the existing authorize
+    endpoint after TLS and certificate allowlist validation. HTTP 400 is the
+    expected application response; 401, transport/TLS failures, or any other
+    status mean the Host is not operational. No authorization is issued and
+    the probe does not create a handoff or mutate state.
+    """
+    try:
+        document = json.loads(GATEWAY_PROXY_CONFIG.read_text(encoding="utf-8"))
+        certificate = document["certificate"]
+        private_key = document["private_key"]
+        host_ca = document["host_ca"]
+        if not all(isinstance(value, str) and value.startswith("/")
+                   for value in (certificate, private_key, host_ca)):
+            return False
+        context = ssl.create_default_context(cafile=host_ca)
+        context.load_cert_chain(certfile=certificate, keyfile=private_key)
+        request = Request(GATEWAY_HOST_PRIVATE_HEALTH, data=b"{}", method="POST",
+                          headers={"Content-Type": "application/json",
+                                   "Accept": "application/json"})
+        try:
+            with urlopen(request, context=context, timeout=5) as response:
+                return response.status == 400
+        except HTTPError as response:
+            return response.code == 400
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError,
+            ssl.SSLError, URLError):
+        return False
 
 
 def _backup_sqlite(backup: Path) -> list[dict[str, str]]:
@@ -466,7 +518,8 @@ def _services_active() -> bool:
 
 def _promotion_healthy(started_after: float) -> bool:
     for _ in range(60):
-        if _services_active() and all(_healthy(url) for url in (CORE_HEALTH, GATEWAY_HEALTH)):
+        if (_services_active() and _gateway_host_healthy()
+                and all(_healthy(url) for url in (CORE_HEALTH, GATEWAY_HEALTH))):
             path = INSTANCE / "plugin-events.sqlite3"
             try:
                 with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5) as db:

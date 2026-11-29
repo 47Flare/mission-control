@@ -43,6 +43,11 @@ if ($Action -eq 'status') {
     $gatewayHealth = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' --connect-timeout 5 --max-time 15 https://core.47flare.com/application-gateway/demo/health
     if ($LASTEXITCODE -ne 0 -or $gatewayHealth -ne '200') { throw 'plugin_dev_gateway_health_failed' }
     Write-Output ('GATEWAY_HEALTH ' + $gatewayHealth)
+    $hostHealth = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-deploy.py --health-only'
+    if ($LASTEXITCODE -ne 0 -or @($hostHealth | Where-Object { $_ -ne 'GATEWAY_HOST_MTLS_HEALTH 400_EXPECTED' }).Count -gt 0) {
+        throw 'plugin_dev_gateway_host_health_failed'
+    }
+    Write-Output ($hostHealth | Select-Object -First 1)
     & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-status.py'
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_composition_status_failed' }
     exit 0
@@ -85,11 +90,11 @@ if ($Action -in @('install-helper', 'rollback-helper')) {
     $remoteScript = '/usr/local/sbin/47flare-plugin-deploy.py'
     $remoteHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $remoteScript") -split '\s+' | Select-Object -First 1
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_host_executor_status_failed' }
-    $expectedOld = '4fd44e2c76aedf7e15989a07b4fd054676ec29c6787d4951ced2ceda7fef49dc'
+    $expectedOld = '0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b'
     $candidateScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
     $updaterScript = Join-Path $PSScriptRoot 'plugin_executor_update.py'
     $candidateSha = (Get-FileHash -LiteralPath $candidateScript -Algorithm SHA256).Hash.ToLowerInvariant()
-    $expectedCandidate = '0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b'
+    $expectedCandidate = '16222b8dc9a6217dfe5aea7a10611bc77b215403739ee924960fd26091144ead'
     if ($Action -eq 'install-helper') {
         if ($remoteHash -ne $expectedOld) { throw 'plugin_dev_host_executor_predecessor_mismatch' }
         if ($candidateSha -ne $expectedCandidate) { throw 'plugin_dev_executor_candidate_hash_mismatch' }

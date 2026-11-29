@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -23,6 +24,39 @@ SPEC.loader.exec_module(PROMOTER)
 
 
 class CoreReleaseServiceLifecycleTests(unittest.TestCase):
+    def test_private_host_probe_accepts_expected_mtls_authenticated_400(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "proxy.json"
+            config.write_text(json.dumps({"certificate": "/cert.pem",
+                                          "private_key": "/key.pem",
+                                          "host_ca": "/ca.pem"}), encoding="utf-8")
+            context = Mock()
+            error = PROMOTER.HTTPError(PROMOTER.GATEWAY_HOST_PRIVATE_HEALTH,
+                                       400, "expected invalid probe body", {}, None)
+            with patch.object(PROMOTER, "GATEWAY_PROXY_CONFIG", config), \
+                    patch.object(PROMOTER.ssl, "create_default_context", return_value=context), \
+                    patch.object(PROMOTER, "urlopen", side_effect=error) as open_url:
+                self.assertTrue(PROMOTER._gateway_host_healthy())
+            context.load_cert_chain.assert_called_once_with(
+                certfile="/cert.pem", keyfile="/key.pem")
+            self.assertEqual(open_url.call_args.kwargs["context"], context)
+            self.assertEqual(open_url.call_args.kwargs["timeout"], 5)
+            self.assertEqual(open_url.call_args.args[0].data, b"{}")
+
+    def test_private_host_probe_rejects_non_expected_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "proxy.json"
+            config.write_text(json.dumps({"certificate": "/cert.pem",
+                                          "private_key": "/key.pem",
+                                          "host_ca": "/ca.pem"}), encoding="utf-8")
+            context = Mock()
+            error = PROMOTER.HTTPError(PROMOTER.GATEWAY_HOST_PRIVATE_HEALTH,
+                                       401, "client cert rejected", {}, None)
+            with patch.object(PROMOTER, "GATEWAY_PROXY_CONFIG", config), \
+                    patch.object(PROMOTER.ssl, "create_default_context", return_value=context), \
+                    patch.object(PROMOTER, "urlopen", side_effect=error):
+                self.assertFalse(PROMOTER._gateway_host_healthy())
+
     def test_stop_order_stops_gateway_before_core(self):
         calls = []
         with patch.object(PROMOTER, "_run", side_effect=lambda *args: calls.append(args) or ""):
@@ -52,6 +86,7 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
         db.execute.return_value.fetchone.return_value = ("ok", time.time())
         with patch.object(PROMOTER, "_run", side_effect=lambda *args: statuses.append(args) or "active"), \
                 patch.object(PROMOTER, "_healthy", side_effect=lambda url: urls.append(url) or True), \
+                patch.object(PROMOTER, "_gateway_host_healthy", return_value=True) as host_health, \
                 patch.object(PROMOTER.sqlite3, "connect", return_value=db), \
                 patch.object(PROMOTER.time, "sleep"):
             self.assertTrue(PROMOTER._promotion_healthy(time.time() - 1))
@@ -59,6 +94,14 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
                          list(PROMOTER.REQUIRED_HEALTH_SERVICES))
         self.assertIn("47flare-application-gateway-host.service", [item[2] for item in statuses])
         self.assertEqual(urls, [PROMOTER.CORE_HEALTH, PROMOTER.GATEWAY_HEALTH])
+        host_health.assert_called()
+
+    def test_health_gate_rejects_host_api_failure_even_if_proxy_health_passes(self):
+        with patch.object(PROMOTER, "_run", return_value="active"), \
+                patch.object(PROMOTER, "_gateway_host_healthy", return_value=False), \
+                patch.object(PROMOTER, "_healthy", return_value=True), \
+                patch.object(PROMOTER.time, "sleep"):
+            self.assertFalse(PROMOTER._promotion_healthy(time.time() - 1))
 
     def test_health_gate_rejects_inactive_gateway_host(self):
         statuses = {service: "active" for service in PROMOTER.SERVICES}
