@@ -38,6 +38,13 @@ Ao criar uma conta com package, a operação transacional fixa a versão, associ
 os serviços incluídos e regista a auditoria. O caminho existente de criação de
 conta permanece idempotente pela chave de operação.
 
+O esquema administrativo v10 inclui `core_package_service_bindings`. O arranque
+reconhece v7, v8 e v9 e aplica a inicialização aditiva suportada sob o lock de
+composição do Core. Em particular, v9 pode existir em instalações cuja migração
+anterior não tenha criado esta tabela; o marcador passa para v10 apenas depois
+da criação transacional. O arranque não altera diretamente a SQLite por fora do
+store oficial nem cria associações de serviços físicas.
+
 ## Permissões e ajustes individuais
 
 A capacidade do package define o teto. As predefinições são avaliadas com o
