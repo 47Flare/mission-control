@@ -84,6 +84,17 @@ const document = {
 };
 
 const source = fs.readFileSync("static/core_customers.js", "utf8");
+const template = fs.readFileSync("templates/core_customers.html", "utf8");
+assert.match(
+  template,
+  /<\/section>\s*<\/div>\s*<h2[^>]*data-pt="3\. Serviços da conta"/,
+  "the prepared-package form fields must be outside the hidden custom-package panel",
+);
+assert.match(
+  template,
+  /<\/div><script src="\/dashboard\/core-customers\.js/,
+  "the custom-package panel must close before the form and submit control close",
+);
 vm.runInNewContext(source, {document, localStorage: {getItem: () => null, setItem() {}}});
 
 assert.equal(custom.hidden, true, "a package should replace the custom form");
