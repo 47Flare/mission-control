@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import warnings
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 from flask import Flask
 
@@ -311,7 +312,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
             with self.assertLogs(level="WARNING") as captured:
                 response = self.client.get("/oauth/authorize", query_string=query)
         self.assertEqual(response.status_code, 400)
-        output = "\\n".join(captured.output)
+        output = "\n".join(captured.output)
         self.assertIn("exception_type=ValueError", output)
         self.assertNotIn("never-log-this-secret", output)
         self.assertNotIn("sanitized-state", output)
@@ -914,3 +915,4 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
