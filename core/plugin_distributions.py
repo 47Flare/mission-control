@@ -164,6 +164,12 @@ class _VerifiedPluginImporter(importlib.abc.MetaPathFinder, importlib.abc.Loader
         spec = importlib.machinery.ModuleSpec(
             fullname, self, origin=str(source_path), is_package=is_package
         )
+        # ModuleSpec does not infer ``has_location`` from ``origin`` when it is
+        # constructed directly.  Mark this verified source as a file-backed
+        # module so importlib sets ``__file__`` and frameworks such as Flask
+        # can resolve a Blueprint's root path.  The origin is already bounded
+        # to the RECORD-verified package root above.
+        spec.has_location = True
         if is_package:
             spec.submodule_search_locations = [str(source_path.parent)]
         return spec
