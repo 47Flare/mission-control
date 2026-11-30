@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -21,8 +22,8 @@ import time
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from flask import (Blueprint, abort, current_app, jsonify, redirect,
-                   render_template_string, request, session)
+from flask import (Blueprint, abort, current_app, g, has_request_context, jsonify,
+                   redirect, render_template_string, request, session)
 
 from .contracts import AuthorizationDecision, AuthorizationRequest, ClientContext, Identity
 
@@ -82,6 +83,7 @@ class OAuthStore:
         self.clock = clock or time.time
         self.refresh_reuse_audit = None
         self.authorization_code_reuse_audit = None
+        self.client_lookup_diagnostic = None
 
     def _connect(self):
         if not self.path.exists() or self.path.is_symlink():
@@ -301,9 +303,19 @@ class OAuthStore:
         db = self._connect()
         try:
             row = db.execute("SELECT * FROM oauth_clients WHERE client_id=? AND active=1",
-                             (client_id,)).fetchone()
+                             (client_id,)).fetchone() if isinstance(client_id, str) else None
+            if row is None:
+                inactive = (db.execute("SELECT active FROM oauth_clients WHERE client_id=?",
+                                      (client_id,)).fetchone()
+                            if isinstance(client_id, str) and client_id else None)
+                reason = ("oauth_client_revoked" if inactive is not None
+                          else "oauth_client_id_invalid" if not isinstance(client_id, str)
+                          or not client_id else "oauth_client_not_registered")
+                self._report_client_lookup_failure(client_id, reason)
+                return None
             if row and row["last_used_at"] < int(self.clock()) - 90 * 86400:
                 db.execute("UPDATE oauth_clients SET active=0 WHERE client_id=?", (client_id,))
+                self._report_client_lookup_failure(client_id, "oauth_client_expired")
                 return None
             if row:
                 db.execute("UPDATE oauth_clients SET last_used_at=? WHERE client_id=? AND active=1",
@@ -312,6 +324,11 @@ class OAuthStore:
                                tuple(json.loads(row["redirect_uris"]))) if row else None
         finally:
             db.close()
+
+    def _report_client_lookup_failure(self, client_id, reason_code):
+        reporter = self.client_lookup_diagnostic
+        if callable(reporter):
+            reporter(client_id, reason_code)
 
     def client_is_active(self, client_id):
         return self.client(client_id) is not None
@@ -1077,15 +1094,32 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     server.register_grant(RefreshGrant)
     bp = Blueprint("core_external_oauth", __name__)
 
+    @bp.before_request
+    def oauth_request_correlation():
+        g.external_oauth_correlation_id = secrets.token_hex(16)
+
+    @bp.after_request
+    def attach_oauth_correlation(response):
+        correlation_id = getattr(g, "external_oauth_correlation_id", None)
+        if isinstance(correlation_id, str):
+            response.headers["X-47Flare-Correlation-ID"] = correlation_id
+        return response
+
     def audit_oauth(event, result, *, client_id=None, account_id=None, category="oauth",
-                    reason_code=None):
+                    reason_code=None, correlation_id=None):
         allowed_reasons = {
             "rate_limited", "csrf_missing", "csrf_mismatch",
             "account_selection_empty", "account_selection_unavailable",
-            "authorization_request_invalid",
+            "authorization_request_invalid", "oauth_client_not_registered",
+            "oauth_client_revoked", "oauth_client_expired",
+            "oauth_client_id_invalid", "oauth_client_authentication_failed",
         }
         if reason_code not in allowed_reasons:
             reason_code = "rate_limited" if result == "throttled" else None
+        if correlation_id is None and has_request_context():
+            correlation_id = getattr(g, "external_oauth_correlation_id", None)
+        if not isinstance(correlation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", correlation_id):
+            correlation_id = secrets.token_hex(16)
         emit_structured = getattr(auth_store, "emit_plugin_event", None)
         if callable(emit_structured):
             emit_structured(occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1094,16 +1128,39 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                 severity="warning" if result == "denied" else "info",
                 account_ref=hashlib.sha256(account_id.encode()).hexdigest()
                     if isinstance(account_id, str) else None,
-                correlation_id=secrets.token_hex(16),
+                correlation_id=correlation_id,
                 reason_code=reason_code,
                 metadata_json=json.dumps({"client_ref": hashlib.sha256(
                     client_id.encode()).hexdigest()} if isinstance(client_id, str) else {},
                     separators=(",", ":")))
         else:
-            fields = {"actor_hash": "anonymous", "result": result}
+            fields = {"actor_hash": "anonymous", "result": result,
+                      "correlation_id": correlation_id}
             if reason_code is not None:
                 fields["reason_code"] = reason_code
+            if isinstance(client_id, str):
+                fields["client_ref"] = hashlib.sha256(client_id.encode()).hexdigest()
             audit.emit(event, fields)
+
+    def report_client_lookup_failure(client_id, reason_code):
+        correlation_id = getattr(g, "external_oauth_correlation_id", None) \
+            if has_request_context() else None
+        if not isinstance(correlation_id, str):
+            correlation_id = secrets.token_hex(16)
+        client_ref = (hashlib.sha256(client_id.encode("utf-8", "strict")).hexdigest()
+                      if isinstance(client_id, str) and client_id else "unavailable")
+        logger = current_app.logger if has_request_context() else logging.getLogger(
+            "47flare.external_oauth")
+        logger.warning(
+            "mcp_oauth_client_lookup_denied correlation_id=%s reason_code=%s client_ref=%s",
+            correlation_id, reason_code, client_ref)
+        if has_request_context():
+            g.external_oauth_client_lookup_reason = reason_code
+        audit_oauth("auth.oauth_client_lookup", "denied", client_id=client_id,
+                    category="authentication", reason_code=reason_code,
+                    correlation_id=correlation_id)
+
+    oauth_store.client_lookup_diagnostic = report_client_lookup_failure
 
     def rate(action, limit):
         source = (request.remote_addr or "unknown")[:128]
@@ -1286,12 +1343,26 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             exception_type = type(exc).__name__
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", exception_type):
                 exception_type = "UnknownError"
+            oauth_error = getattr(exc, "error", None)
+            if oauth_error not in {"invalid_client", "invalid_request", "invalid_scope",
+                                   "unsupported_response_type", "temporarily_unavailable"}:
+                oauth_error = "unavailable"
+            correlation_id = getattr(g, "external_oauth_correlation_id", None)
+            lookup_reason = getattr(g, "external_oauth_client_lookup_reason", None)
+            reason_code = lookup_reason if lookup_reason in {
+                "oauth_client_not_registered", "oauth_client_revoked",
+                "oauth_client_expired", "oauth_client_id_invalid"} else \
+                "oauth_client_authentication_failed" if oauth_error == "invalid_client" else \
+                "authorization_request_invalid"
             current_app.logger.warning(
-                "mcp_oauth_consent_request_rejected exception_type=%s",
-                exception_type,
+                "mcp_oauth_consent_request_rejected correlation_id=%s "
+                "exception_type=%s oauth_error=%s reason_code=%s",
+                correlation_id, exception_type, oauth_error, reason_code,
             )
-            audit_oauth("oauth.consent_request", "denied", category="consent",
-                        reason_code="authorization_request_invalid")
+            audit_oauth("auth.oauth_consent_request", "denied",
+                        client_id=request.values.get("client_id"),
+                        category="authentication", reason_code=reason_code,
+                        correlation_id=correlation_id)
             return "Pedido OAuth inválido.", 400
         client = grant.request.client
         accounts = allowed_accounts(identity)
@@ -1361,8 +1432,16 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         if not rate("token", 30):
             return jsonify({"error": "temporarily_unavailable"}), 429
         response = server.create_token_response()
+        token_error = response.get_json(silent=True) or {}
+        error_code = token_error.get("error")
+        lookup_reason = getattr(g, "external_oauth_client_lookup_reason", None)
+        reason_code = (lookup_reason if lookup_reason in {
+            "oauth_client_not_registered", "oauth_client_revoked",
+            "oauth_client_expired", "oauth_client_id_invalid"}
+            else "oauth_client_authentication_failed") if error_code == "invalid_client" else None
         audit_oauth("oauth.token_exchange", "allowed" if response.status_code == 200 else "denied",
-                    client_id=request.form.get("client_id"), category="token")
+                    client_id=request.form.get("client_id"), category="token",
+                    reason_code=reason_code)
         return response
 
     @bp.post("/oauth/revoke")

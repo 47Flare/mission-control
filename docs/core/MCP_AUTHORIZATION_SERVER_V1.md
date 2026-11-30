@@ -22,6 +22,14 @@ A revisão MCP da especificação de 2026-07-28 prefere Client ID Metadata Docum
 
 O endpoint de autorização exige sessão Core autenticada e CSRF no consentimento. A interface mostra o nome e os URIs de callback registados pelo cliente, MCP server, operações read-only, contas pretendidas e duração. Utilizadores multi-account escolhem contas; cada pedido posterior resolve a conta selecionada de novo. Superadmin vê apenas contas com `admin:accounts:view` efetivo por conta, confirmado pelo Core antes do consentimento e revalidado em cada chamada `available_accounts`; escolhe explicitamente o contexto, sem impersonation. A auditoria fallback do adapter guarda SHA-256 do subject, nunca o subject bruto.
 
+### Lifecycle de clientes DCR e diagnóstico de `invalid_client`
+
+Cada resposta de uma rota OAuth recebe `X-47Flare-Correlation-ID` (hex aleatório gerado pelo Core). Quando Authlib não encontra um cliente DCR ativo, a consulta de cliente regista `auth.oauth_client_lookup` e uma linha operacional `mcp_oauth_client_lookup_denied`, ambos com o mesmo correlation ID, um reason-code allowlisted e apenas SHA-256 de referência do client id. O handler de autorização regista também a classe segura da exceção Authlib e o OAuth error padronizado, nunca o client id, parâmetros, state, redirect URI, cookies ou texto da exceção.
+
+Reason-codes de lookup: `oauth_client_not_registered`, `oauth_client_revoked`, `oauth_client_expired` e `oauth_client_id_invalid`. Um `invalid_client` sem lookup classificável fica `oauth_client_authentication_failed`; falhas OAuth restantes ficam `authorization_request_invalid`. Um client revogado/inativo é rejeitado por desenho e nunca é reativado. Depois de limpar a configuração local DCR, o cliente externo deve fazer novo POST RFC 7591 a `/oauth/register`, guardar o novo registo devolvido e iniciar Authorization Code + PKCE com esse novo client id. Não reutilizar client ids de testes revogados, nem alterar diretamente a store OAuth.
+
+Operadores correlacionam falhas pelos timestamps UTC e `X-47Flare-Correlation-ID`, procurando `auth.oauth_client_lookup` e `auth.oauth_consent_request` na Central de Logs. A página administrativa de limpeza continua a revogar grants/tokens/codes de clientes de validação; as linhas são retidas para auditoria e replay prevention.
+
 ## Tokens e revogação
 
 - Authorization codes de curta duração, uso único, bound a client, redirect URI, sessão/identidade e PKCE S256 obrigatório. Depois da validação do client, redirect e PKCE, o Core reclama o code atomicamente antes da geração/gravação de tokens. Replay é negado e revoga tokens/família já emitidos pelo code, incluindo depois da expiração do registo do code.

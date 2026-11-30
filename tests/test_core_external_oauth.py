@@ -426,6 +426,80 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(refused.status_code, 404)
         self.assertIsNotNone(store.client(ordinary_id))
 
+    def test_revoked_dcr_client_reuse_is_diagnosed_and_fresh_registration_works(self):
+        redirect_uri = "http://127.0.0.1/callback"
+        registration = self.client.post("/oauth/register", json={
+            "client_name": "47Flare MCP DEV validation stale lifecycle test",
+            "redirect_uris": [redirect_uri], "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(registration.status_code, 201)
+        stale_client_id = registration.json["client_id"]
+
+        # A fresh Core worker uses a new OAuthStore object over the same private
+        # persistent store; a successfully registered DCR client remains known.
+        from pathlib import Path
+        reopened = OAuthStore(Path(self.root) / "external-oauth.sqlite3",
+                              rate_key=b"r" * 32)
+        self.assertEqual(reopened.client(stale_client_id).client_id, stale_client_id)
+
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        revoked = self.client.post(
+            f"/dashboard/admin/core/mcp-oauth-test-clients/{stale_client_id}/revoke",
+            data={"csrf": "synthetic-csrf-token"})
+        self.assertEqual(revoked.status_code, 303)
+
+        self.identity_service.identity = Identity("user-1", None, "client", True)
+        verifier = "r" * 48
+        stale_query = {"response_type": "code", "client_id": stale_client_id,
+            "redirect_uri": redirect_uri, "scope": "mcp:read", "state": "stale-state",
+            "code_challenge": self._challenge(verifier), "code_challenge_method": "S256",
+            "resource": "https://core.test/mcp"}
+        with self.assertLogs(level="WARNING") as captured:
+            rejected = self.client.get("/oauth/authorize", query_string=stale_query)
+        self.assertEqual(rejected.status_code, 400)
+        correlation_id = rejected.headers.get("X-47Flare-Correlation-ID")
+        self.assertRegex(correlation_id or "", r"^[0-9a-f]{32}$")
+        diagnostics = "\n".join(captured.output)
+        self.assertIn("mcp_oauth_client_lookup_denied", diagnostics)
+        self.assertIn("reason_code=oauth_client_revoked", diagnostics)
+        self.assertIn("exception_type=InvalidClientError", diagnostics)
+        self.assertIn("oauth_error=invalid_client", diagnostics)
+        self.assertIn("correlation_id=" + correlation_id, diagnostics)
+        self.assertNotIn(stale_client_id, diagnostics)
+        self.assertNotIn("stale-state", diagnostics)
+        lookup_event = next(fields for event, fields in reversed(self.audit.events)
+                            if event == "auth.oauth_client_lookup")
+        self.assertEqual(lookup_event["reason_code"], "oauth_client_revoked")
+        self.assertEqual(lookup_event["correlation_id"], correlation_id)
+        self.assertNotIn(stale_client_id, repr(lookup_event))
+
+        # Revoked client identifiers are never revived. A new DCR registration
+        # creates a new active identity and completes Authorization Code + PKCE.
+        fresh_registration = self.client.post("/oauth/register", json={
+            "client_name": "47Flare MCP DEV validation fresh lifecycle test",
+            "redirect_uris": [redirect_uri], "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(fresh_registration.status_code, 201)
+        fresh_client_id = fresh_registration.json["client_id"]
+        self.assertNotEqual(fresh_client_id, stale_client_id)
+        fresh_query = dict(stale_query, client_id=fresh_client_id,
+                           state="fresh-state",
+                           code_challenge=self._challenge(verifier))
+        page = self.client.get("/oauth/authorize", query_string=fresh_query)
+        self.assertEqual(page.status_code, 200)
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        consent = self.client.post("/oauth/authorize", data=dict(
+            fresh_query, csrf=csrf, decision="allow", account_id=["account-a"]))
+        self.assertEqual(consent.status_code, 302)
+        callback = parse_qs(urlsplit(consent.headers["Location"]).query)
+        self.assertEqual(callback.get("iss"), ["https://core.test"])
+        self.assertEqual(callback.get("state"), ["fresh-state"])
+        token = self._token(fresh_client_id, callback["code"][0], verifier)
+        self.assertTrue(token["access_token"])
+
     def test_invalid_browser_authorization_logs_only_exception_type(self):
         client = self.client.post("/oauth/register", json={
             "client_name": "Sanitized Diagnostic Test",

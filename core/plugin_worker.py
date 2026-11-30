@@ -55,11 +55,16 @@ def _assert_applied_composition(store, catalog_ids, manager_states):
         desired = snapshot.desired.get(plugin_id)
         applied = store.applied(plugin_id)
         actual = manager_states.get(plugin_id, "missing")
+        # The serving Core records every non-enabled composition result
+        # (including untrusted/incompatible/failed) as disabled. Mirror that
+        # exact normalization here: inactive failed plugins must not prevent
+        # unrelated approved worker tasks from starting, while a desired
+        # enabled plugin still fails closed unless its code is enabled.
+        actual_enabled = actual == "enabled"
         if (applied is None or desired is None
                 or applied["revision"] != store.get(plugin_id).revision
                 or applied["enabled"] != desired
-                or applied["enabled"] != (actual == "enabled")
-                or actual not in {"enabled", "disabled", "missing"}):
+                or applied["enabled"] != actual_enabled):
             raise RuntimeError("worker_composition_not_applied")
         composition_ids.add(applied["composition_id"])
     if store.snapshot(tuple(catalog_ids)).revision != snapshot.revision:

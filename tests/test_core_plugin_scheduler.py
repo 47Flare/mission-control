@@ -50,6 +50,32 @@ class PeriodicTaskTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "worker_composition_not_applied"):
                     _assert_applied_composition(store, ("domain-watcher",), states)
 
+    def test_worker_accepts_inactive_failed_plugin_with_applied_disabled_state(self):
+        class MultiPluginStore:
+            def snapshot(self, catalog_ids):
+                from types import SimpleNamespace
+                return SimpleNamespace(desired={
+                    "domain-watcher": True, "accounting-manager": False}, revision=3)
+            def get(self, plugin_id):
+                from types import SimpleNamespace
+                return SimpleNamespace(revision=3)
+            def applied(self, plugin_id):
+                return {"enabled": plugin_id == "domain-watcher", "revision": 3,
+                        "composition_id": "composition-a"}
+
+        # The web host persists every non-enabled terminal state as disabled;
+        # the worker must make the same decision for an optional inactive plugin.
+        self.assertEqual(_assert_applied_composition(
+            MultiPluginStore(), ("domain-watcher", "accounting-manager"),
+            {"domain-watcher": "enabled", "accounting-manager": "failed"}),
+            "composition-a")
+
+    def test_worker_still_rejects_desired_plugin_that_failed_activation(self):
+        store = self.StateStore(enabled=True)
+        with self.assertRaisesRegex(RuntimeError, "worker_composition_not_applied"):
+            _assert_applied_composition(store, ("domain-watcher",),
+                                        {"domain-watcher": "failed"})
+
     def test_worker_rejects_mixed_composition_ids(self):
         class MixedStore(self.StateStore):
             def applied(self, plugin_id):

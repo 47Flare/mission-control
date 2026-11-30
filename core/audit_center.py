@@ -73,6 +73,9 @@ _SAFE_REASONS = frozenset({
     "authorization_revalidation_denied",
     "resource_not_found", "resource_inactive", "provider_unavailable",
     "integration_not_configured", "upstream_unavailable",
+    "authorization_request_invalid", "oauth_client_not_registered",
+    "oauth_client_revoked", "oauth_client_expired", "oauth_client_id_invalid",
+    "oauth_client_authentication_failed",
 })
 _CATEGORIES = (
     "authentication", "invitations", "authorization", "registry",
