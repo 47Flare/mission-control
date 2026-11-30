@@ -154,7 +154,9 @@ artefacto e manifesto registam exatamente esses paths e respetivos hashes.
 O promotor aceita plugins opcionais desativados quando `Desired=Applied=false`;
 continua a recusar qualquer divergência, composição mista ou plugin duplicado.
 Para uma recuperação do worker existe o modo explícito
-`-WorkerCompositionRecovery`, limitado ao único overlay `core/plugin_worker.py`.
+`-WorkerCompositionRecovery`, fixo ao commit de recuperação aprovado
+`be17ca51b1701c0c7971ff6217559624278f1ca0` e limitado ao único overlay
+`core/plugin_worker.py`.
 Esse modo só aceita Core, Gateway Host e Proxy ativos, health público e probe
 mTLS privados válidos, worker `failed` por `worker_composition_not_applied`,
 confirmado no journal associado à `InvocationID` atual do serviço, e uma

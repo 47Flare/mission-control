@@ -104,10 +104,16 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
                 PROMOTER._worker_recovery_preflight()
 
     def test_worker_recovery_scope_accepts_only_worker_guard_file(self):
-        PROMOTER._validate_worker_recovery_overlay({"core/plugin_worker.py": b"safe"})
+        overlay = {"core/plugin_worker.py": b"safe"}
+        manifest = {"source_commit": PROMOTER.WORKER_RECOVERY_SOURCE_COMMIT}
+        PROMOTER._validate_worker_recovery_source(manifest, overlay)
+        with self.assertRaisesRegex(PROMOTER.DeployError,
+                                    "worker_recovery_source_commit_invalid"):
+            PROMOTER._validate_worker_recovery_source(
+                {"source_commit": "0" * 40}, overlay)
         with self.assertRaisesRegex(PROMOTER.DeployError,
                                     "worker_recovery_overlay_scope_invalid"):
-            PROMOTER._validate_worker_recovery_overlay({
+            PROMOTER._validate_worker_recovery_source(manifest, {
                 "core/plugin_worker.py": b"safe", "core/external_oauth.py": b"other"})
 
     def test_private_host_probe_accepts_expected_mtls_authenticated_400(self):

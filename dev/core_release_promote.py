@@ -61,6 +61,7 @@ REQUIRED_PROMOTER_CAPABILITIES = frozenset({
     "worker-composition-recovery-v1",
 })
 PROMOTER_INSTALL_GUARD_VERSION = 3
+WORKER_RECOVERY_SOURCE_COMMIT = "be17ca51b1701c0c7971ff6217559624278f1ca0"
 GATEWAY_HOST_UNIT = "47flare-application-gateway-host.service"
 GATEWAY_PROXY_UNIT = "47flare-application-gateway-proxy.service"
 GATEWAY_PROXY_CONFIG = Path("/etc/47flare-application-gateway/application-gateway-proxy.json")
@@ -516,6 +517,12 @@ def _validate_worker_recovery_overlay(overlay: dict[str, bytes]) -> None:
         _fail("worker_recovery_overlay_scope_invalid")
 
 
+def _validate_worker_recovery_source(manifest: dict, overlay: dict[str, bytes]) -> None:
+    if manifest.get("source_commit") != WORKER_RECOVERY_SOURCE_COMMIT:
+        _fail("worker_recovery_source_commit_invalid")
+    _validate_worker_recovery_overlay(overlay)
+
+
 def _same_plugin_set(left: dict[str, object], right: dict[str, object]) -> bool:
     """Compare stable plugin state while allowing a new runtime composition ID."""
     return left.get("plugins") == right.get("plugins")
@@ -604,7 +611,7 @@ def promote(archive: Path, archive_sha: str, expected_current: str, *,
             _fail("release_name_invalid")
         manifest, overlay = _read_archive(archive, archive_sha, release_hint)
         if worker_recovery:
-            _validate_worker_recovery_overlay(overlay)
+            _validate_worker_recovery_source(manifest, overlay)
         candidate = RELEASES / release_hint
         if candidate.exists() or candidate.is_symlink():
             _fail("release_already_exists")
