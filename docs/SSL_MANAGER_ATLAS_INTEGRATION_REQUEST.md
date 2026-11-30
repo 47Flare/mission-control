@@ -34,11 +34,11 @@ Evento mínimo sugerido `domain.hosting_attached` (e `domain.hosting_changed`, `
 
 Sem `account_id` autoritativo, tokens, credenciais, endereço de servidor ou dados pessoais. Requer consumer durável com ack só após persistência idempotente, replay, backoff, dead-letter sanitizada e deduplicação por `event_id`. Eventos só iniciam a resolução; serviço/conta/entitlement/servidor são revalidados antes de enfileirar e novamente antes do efeito.
 
-## Snapshot DNS host-owned necessário
+## Snapshot DNS host-owned candidato — opcional ao SSL Manager
 
-A verificação com Domain Watcher confirmou que o seu resolver privado não é uma porta reutilizável: executa A/AAAA e TXT internamente, não expõe CAA, validação DNSSEC ou classificação CDN/proxy. A porta opcional atual `core.dns_resolver` também é insuficiente: cobre MX/TXT/CNAME, sem A/AAAA/CAA ou resultado DNSSEC. O SSL Manager não deve chamar os módulos privados do Domain Watcher nem criar um resolver concorrente permanente.
+O resolver privado do Domain Watcher não é uma porta partilhada. O Core candidate `core.domain_dns_snapshot` (`atlas/ssl-dns-snapshot-integration`, commit `5001a6f`) reutiliza o resolver do Core e recebe apenas `domain_ref`; deriva o nome canonical no Registry e revalida a autorização/revisão após a consulta. O contrato cobre A/AAAA/CNAME/CAA e também MX/TXT, respostas `answer/no_data`, CAA `found/not_found/incomplete`, TTL e DNSSEC qualificado. DNSSEC só é `secure` com confiança AD configurada pelo host; proxy/CDN é `indeterminate` sem fonte host-owned explícita. O consumidor SSL candidate chama a capacidade apenas com `ssl-manager:diagnose`, por Domain ref e com revalidação Domain→Hosting antes/depois.
 
-Propõe-se uma capability Core host-owned, read-only, que devolva por nome/tipo a resposta limitada e TTL, chain CNAME, CAA efetivo (considerando herança) e estado DNSSEC explícito (`secure`, `insecure`, `bogus`, `indeterminate`, `unsupported`). A classificação CDN/proxy deve vir com fonte/evidência e confiança; um IP ou CNAME isolado não confirma proxy. O host controla timeout, limites de nomes/tipos, cache/batch e auditoria. A porta não altera DNS. Até existir, `AuthorizedDnsProvider` do plugin falha fechado sem ativação; resultados `AD=false` sem estado qualificado não geram diagnóstico DNSSEC inválido.
+Esta capability continua local candidate: requer aprovação de schema/port/catalog e composição host-owned. Está explicitamente fora da allowlist M2.5 e não é dependência do reconciler de inventário. O SSL Manager não chama módulos privados do Domain Watcher nem a port `core.dns_resolver` que aceita hostname livre; sem a capability aprovada, o diagnóstico DNS SSL fica indisponível/fail-closed.
 
 ## Worker e storage
 
