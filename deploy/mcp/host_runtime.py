@@ -270,7 +270,7 @@ def configure() -> str:
                 raise OperationError("core_health_after_oauth_config_failed")
             status = _http_status(PUBLIC_OAUTH_DISCOVERY)
             if status != 200:
-                raise OperationError("oauth_discovery_after_config_failed")
+                raise OperationError("oauth_discovery_after_config_http_" + str(status))
         except Exception:
             _restore_config(backup_id)
             _run("systemctl", "daemon-reload")
@@ -346,8 +346,9 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         raise OperationError("mcp_install_arguments_invalid")
     bundle = Path(bundle_path)
     with _lock():
-        if _http_status(PUBLIC_OAUTH_DISCOVERY) != 200:
-            raise OperationError("core_oauth_discovery_unavailable")
+        discovery_status = _http_status(PUBLIC_OAUTH_DISCOVERY)
+        if discovery_status != 200:
+            raise OperationError("core_oauth_discovery_http_" + str(discovery_status))
         _validate_runtime_config()
         unit_data = None
         manifest, files = _manifest_and_files(bundle, expected_sha)
@@ -505,7 +506,14 @@ def main(argv=None) -> int:
             rollback_install(args.backup_id, args.release)
             print("MCP_RUNTIME_ROLLED_BACK release=" + args.release + " backup=" + args.backup_id)
         return 0
-    except (OperationError, OSError, ValueError, json.JSONDecodeError,
+    except OperationError as exc:
+        code = str(exc)
+        if re.fullmatch(r"[a-z0-9_]{1,96}", code):
+            print("MCP_HOST_OPERATION_FAILED code=" + code, file=sys.stderr)
+        else:
+            print("MCP_HOST_OPERATION_FAILED", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, json.JSONDecodeError,
             tarfile.TarError, subprocess.SubprocessError):
         print("MCP_HOST_OPERATION_FAILED", file=sys.stderr)
         return 1

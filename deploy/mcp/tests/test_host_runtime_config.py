@@ -24,6 +24,22 @@ class HostRuntimeConfigTests(unittest.TestCase):
             call(host_runtime.PUBLIC_OAUTH_DISCOVERY),
         ])
 
+    def test_configure_rolls_back_and_reports_only_sanitized_discovery_status(self):
+        with patch("deploy.mcp.host_runtime._require_root"), \
+                patch("deploy.mcp.host_runtime._lock", return_value=nullcontext()), \
+                patch("deploy.mcp.host_runtime._http_status", side_effect=[200, 200, 404]), \
+                patch("deploy.mcp.host_runtime._regular_or_absent", return_value=False), \
+                patch("deploy.mcp.host_runtime._state_backup",
+                      return_value="mcp-host-20261130T000000Z-0123abcd"), \
+                patch("deploy.mcp.host_runtime._atomic_write"), \
+                patch("deploy.mcp.host_runtime._restore_config") as restore, \
+                patch("deploy.mcp.host_runtime._run"):
+            with self.assertRaisesRegex(
+                    host_runtime.OperationError, "oauth_discovery_after_config_http_404"):
+                host_runtime.configure()
+
+        restore.assert_called_once_with("mcp-host-20261130T000000Z-0123abcd")
+
 
 if __name__ == "__main__":
     unittest.main()
