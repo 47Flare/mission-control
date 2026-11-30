@@ -194,3 +194,5 @@ Validei o schema `domain-dns-snapshot-v1.schema.json` do commit Core candidate `
 ## Fecho da revisão Draft 2020-12 — 30-11-2026
 
 O Core corrigiu o schema candidate em `5001a6f404efbd45ef84ca48997dd740a63650f2`: o tipo dos RR agora está vinculado ao `record_type` por condicionais Draft 2020-12 e há teste para a incompatibilidade detectada. Validação cruzada com `jsonschema 4.26.0`: schema estrutural válido e `tests/test_domain_dns_snapshot.py` passou 11/11, incluindo os testes de schema (antes skipped); `git diff --check HEAD^ HEAD` passou e a branch candidata permaneceu limpa. O validador foi instalado numa pasta temporária da worktree SSL e removido depois. A capability DNS continua candidate sem catálogo ou publicação.
+
+A suite SSL completa foi repetida após a regressão do schema: 77 testes passaram; `py_compile` e `git diff --check HEAD~3..HEAD` passaram. A worktree SSL ficou limpa antes da atualização deste registo.
