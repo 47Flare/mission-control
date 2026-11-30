@@ -39,7 +39,7 @@ Guardar o wheel e digest fora do Git. Antes da janela, verificar o wheel num tar
 ## Ordem de promoção proposta (a executar apenas pelo procedimento Atlas)
 
 1. Guardar estado atual e obter backup pela ferramenta oficial. Verificar commit predecessor, release Core, services/worker ativos e health antes da mudança.
-2. Promover o Core candidato com o mecanismo Core oficial, sem instalar a wheel MCP no runtime Core. A composição inicializa a base OAuth privada e aplica upgrades SQLite transacionais até `user_version=3`.
+2. Promover o Core candidato com o mecanismo Core oficial, sem instalar a wheel MCP no runtime Core. A composição inicializa a base OAuth privada e aplica upgrades SQLite transacionais até `user_version=4`.
 3. Manter o endpoint MCP fora do ingress público enquanto a verificação Core não estiver pronta. Com configuração OAuth ainda desligada, confirmar health Core e ausência de impacto nos plugins/clientes existentes.
 4. Configurar o segredo e issuer por secret manager; reiniciar/promover Core pelo procedimento oficial e validar metadata `/.well-known/oauth-authorization-server`, metadata resource `/.well-known/oauth-protected-resource/mcp` e os limites HTTP.
 5. Construir/instalar o package MCP num ambiente virtual dedicado e reprodutível, usando a dependência exata `mcp==2.3.0`, hash do artefacto e procedimento de serviço confirmado pelo Atlas. Não o instalar na venv compartilhada do Core.
@@ -51,7 +51,7 @@ Guardar o wheel e digest fora do Git. Antes da janela, verificar o wheel num tar
 | Área | Passo/resultado esperado |
 |---|---|
 | Descoberta | Cliente sem bearer recebe 401 e segue RFC 9728 → issuer → RFC 8414; resource e issuer são exatos. |
-| Login/consentimento | Login Google reutiliza identidade Core existente; state e PKCE S256 são aceites; recusa/CSRF/state/verifier incorretos não emitem tokens. Consentimento mostra cliente, scope read-only e cada conta selecionada. |
+| Login/consentimento | Login Google reutiliza identidade Core existente; state e PKCE S256 são aceites; recusa/CSRF/state/verifier incorretos não emitem tokens. Consentimento mostra cliente, todos os URIs de callback registados, scope read-only e apenas contas autorizadas; callback não registado é recusado. |
 | Cliente normal | `tools/list` mostra só as cinco ferramentas. Conta A acessível; conta B fora do consentimento recebe 403. |
 | Multi-account | Consentir A+B lista somente A+B; remover membership de B durante a sessão torna B indisponível no pedido seguinte. |
 | Superadmin | Sem contexto não obtém acesso implícito; cada conta requer consentimento explícito e autorização administrativa atual. |
