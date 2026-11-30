@@ -35,6 +35,8 @@ LOCK = Path("/run/lock/47flare-mcp-host.lock")
 BACKUP_RE = re.compile(r"mcp-host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
 RELEASE_RE = re.compile(r"mcp-[0-9a-f]{7,40}\Z")
 MAX_BUNDLE = 100 * 1024 * 1024
+PUBLIC_CORE_HEALTH = "https://mc.47flare.com/core/health"
+PUBLIC_OAUTH_DISCOVERY = "https://mc.47flare.com/.well-known/oauth-authorization-server"
 
 
 class OperationError(RuntimeError):
@@ -70,15 +72,9 @@ def _run(*args: str) -> None:
         raise OperationError("mcp_host_operation_failed")
 
 
-def _http_status(url: str, *, host: str | None = None) -> int:
+def _http_status(url: str) -> int:
     try:
-        if host:
-            from urllib.request import Request
-            request = Request(url, headers={"Host": host})
-            response_context = urlopen(request, timeout=12)
-        else:
-            response_context = urlopen(url, timeout=12)
-        with response_context as response:
+        with urlopen(url, timeout=12) as response:
             return response.status
     except Exception:
         return 0
@@ -249,7 +245,7 @@ def _validate_backup(backup_id: str):
 def configure() -> str:
     _require_root()
     with _lock():
-        if _http_status("http://192.168.1.100:18770/core/health") != 200:
+        if _http_status(PUBLIC_CORE_HEALTH) != 200:
             raise OperationError("core_health_precondition_failed")
         if any(_regular_or_absent(p) for p in (CORE_ENV, MCP_ENV, CORE_DROPIN, MCP_UNIT)):
             raise OperationError("mcp_host_configuration_already_present")
@@ -270,11 +266,9 @@ def configure() -> str:
             _atomic_write(CORE_DROPIN, dropin, 0o644)
             _run("systemctl", "daemon-reload")
             _run("systemctl", "restart", "47flare-core-standalone.service")
-            if _http_status("http://192.168.1.100:18770/core/health") != 200:
+            if _http_status(PUBLIC_CORE_HEALTH) != 200:
                 raise OperationError("core_health_after_oauth_config_failed")
-            status = _http_status(
-                "http://192.168.1.100:18770/.well-known/oauth-authorization-server",
-                host="mc.47flare.com")
+            status = _http_status(PUBLIC_OAUTH_DISCOVERY)
             if status != 200:
                 raise OperationError("oauth_discovery_after_config_failed")
         except Exception:
@@ -297,7 +291,7 @@ def rollback_config(backup_id: str):
         _restore_config(backup_id)
         _run("systemctl", "daemon-reload")
         _run("systemctl", "restart", "47flare-core-standalone.service")
-        if _http_status("http://192.168.1.100:18770/core/health") != 200:
+        if _http_status(PUBLIC_CORE_HEALTH) != 200:
             raise OperationError("core_health_after_config_rollback_failed")
 
 
@@ -352,9 +346,7 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         raise OperationError("mcp_install_arguments_invalid")
     bundle = Path(bundle_path)
     with _lock():
-        if _http_status(
-                "http://192.168.1.100:18770/.well-known/oauth-authorization-server",
-                host="mc.47flare.com") != 200:
+        if _http_status(PUBLIC_OAUTH_DISCOVERY) != 200:
             raise OperationError("core_oauth_discovery_unavailable")
         _validate_runtime_config()
         unit_data = None
