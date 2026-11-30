@@ -56,6 +56,7 @@ allowed = port.revalidate(
 Não é necessário adicionar scheduler ao Core para um plugin periódico. O mecanismo genérico exige que cada tarefa conste do manifesto da distribuição aprovada, seja registada exatamente uma vez durante o lifecycle do plugin e pertença à composição ativa. O worker separado executa callbacks sequencialmente com claim SQLite atómico, lock de scheduler exclusivo, leitura partilhada do lock de operações, timeout em processo filho, recuperação de tarefas interrompidas e backoff limitado ao intervalo declarado. A publicação de eventos pelo worker só está disponível no processo worker e revalida conta, serviço, evento e permissões pelo port `core.events`.
 
 Esta alteração de autorização não aprova tarefas, eventos nem capabilities de um plugin. Para Accounting Manager ainda é necessária revisão host-owned da distribuição/manifesto, aprovação de `core.events`, dos IDs de evento e permissões, e confirmação operacional do worker DEV antes de ativar a tarefa periódica. Não instalar/ativar o plugin apenas porque o mecanismo genérico existe.
+
 O manifesto aprovado pelo host deve declarar `core.resource_authorization` em `port_keys`, as permissões de operação necessárias, o serviço e o tipo de recurso. Plugin Manager só injeta uma facade vinculada ao ID do plugin e às declarações do manifesto. A facade não expõe identidade, contexto, store Core, IDs de serviço resolvidos, nem métodos para conceder scopes fora da política host.
 
 ```python
@@ -116,7 +117,7 @@ Exemplos de códigos de recusa: `superadmin_session_required`, `admin_authorizat
 
 ## Ativação e compatibilidade
 
-A capability não é ativada só por existir no Core. São ainda necessários: port key na allowlist privada e no manifesto verificado da distribuição, composição ativa, política Gateway com `admin_operation` e `required_permissions`, e uma versão do plugin que usa a facade. Não alterar a composição/allowlist SQL Manager nem autorizar um target real sem rever a wheel, configurar a política privada e executar testes sintéticos A/B. O host mantém todas as decisões de política e o plugin não pode selecionar upstream ou permissões.
+A capability não é ativada só por existir no Core. São ainda necessários: port key na allowlist privada e no manifesto verificado da distribuição, composição ativa, política Gateway com `admin_operation` e `required_permissions`, e uma versão do plugin que usa a facade. A extensão 1.1 é aditiva: chamadas antigas continuam válidas para políticas com um único serviço; manifestos e distribuições dos plugins existentes não mudam. Um plugin multi-service tem de incluir `service_key` e `resource_type` em cada revalidação, e o host tem de aprovar separadamente cada política e cada associação Gateway pretendida. Não alterar a composição/allowlist SQL Manager nem autorizar um target real sem rever a wheel, configurar a política privada e executar testes sintéticos A/B. O host mantém todas as decisões de política e o plugin não pode selecionar upstream ou permissões.
 
 ## Testes desta branch
 

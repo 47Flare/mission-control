@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 CORE_API_VERSION = "1.1.0"
-RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.0.0"
+RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.1.0"
 PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
 DOMAIN_OWNERSHIP_CONTRACT_VERSION = "1.0.0"
 

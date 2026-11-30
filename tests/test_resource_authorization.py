@@ -351,6 +351,179 @@ class ResourceAuthorizationTests(unittest.TestCase):
             admin_operation="sql-write")
         self.assertFalse(self.provider.validate_gateway_policy(write_policy))
 
+    def test_plugin_facade_resolves_multiple_services_without_cross_service_reuse(self):
+        tenant_policy = PluginResourceAuthorizationPolicy(
+            "accounting-manager", "accounting-manager.tenant-books",
+            "financial-ledger", {
+                "accounting.read": ResourceOperationPolicy(
+                    "accounting:read", ("accounting:read",), ("POST",),
+                    gateway_methods=("GET", "HEAD"),
+                    gateway_targets=("accounting.tenant-books",)),
+            })
+        platform_policy = PluginResourceAuthorizationPolicy(
+            "accounting-manager", "accounting-manager.platform-billing",
+            "financial-ledger", {
+                "accounting.read": ResourceOperationPolicy(
+                    "accounting:read", ("accounting:read",), ("POST",),
+                    gateway_methods=("GET", "HEAD"),
+                    gateway_targets=("accounting.platform-billing",)),
+            })
+        policy_by_service = {
+            tenant_policy.service_key: tenant_policy,
+            platform_policy.service_key: platform_policy,
+        }
+        service_live = {tenant_policy.service_key: True,
+                        platform_policy.service_key: True}
+        resource_scope = {
+            "tenant_books_a": (tenant_policy.service_key, "acct-a"),
+            "tenant_books_b": (tenant_policy.service_key, "acct-b"),
+            "platform_internal": (platform_policy.service_key, "acct-a"),
+        }
+        authorization_calls = []
+        provider = SQLiteResourceAuthorizationProvider(
+            Path(self.temp.name) / "multi-service.sqlite3",
+            policies={"accounting-manager": (tenant_policy, platform_policy)},
+            identity=_Identity(),
+            account_context_resolver=lambda account: ClientContext(account, account),
+            account_is_active=lambda _account: True,
+            services_for_account=lambda account: [
+                {"id": f"{key}:{account}", "plugin_id": "accounting-manager",
+                 "service_key": key, "status": "active", "catalog_status": "active"}
+                for key in policy_by_service],
+            service_is_active=lambda account, service_id, plugin: (
+                plugin == "accounting-manager"
+                and service_id.endswith(":" + account)
+                and service_live[service_id.rsplit(":", 1)[0]]),
+            plugin_is_active=lambda plugin: plugin == "accounting-manager",
+            resource_is_active=lambda **values: (
+                values["plugin_id"] == "accounting-manager"
+                and values["resource_type"] == "financial-ledger"
+                and values["resource_id"] in resource_scope
+                and values["service_id"].startswith(
+                    resource_scope[values["resource_id"]][0] + ":")
+                and values["account_id"] == resource_scope[values["resource_id"]][1]),
+            admin_authorize=lambda identity, context, policy, _op, _resource: (
+                authorization_calls.append(policy.service_key) is None
+                and identity.role == "superadmin"),
+            admin_authorization_is_live=lambda **values: (
+                values["actor_id"] == "admin-1"
+                and values["session_version"] == 7
+                and values["account_id"] in {"acct-a", "acct-b"}
+                and values["plugin_policy"].service_key
+                    == resource_scope.get(values["resource_id"], (None,))[0]
+                and resource_scope.get(values["resource_id"], (None, None))[1]
+                    == values["account_id"]),
+            plugin_permission_is_declared=lambda plugin, permission: (
+                plugin == "accounting-manager" and permission == "accounting:read"),
+            audit=lambda event, fields: self.audit_events.append((event, dict(fields))),
+            clock=lambda: self.now)
+        port = provider.for_plugin(
+            "accounting-manager", permissions=("accounting:read",),
+            services=tuple(policy_by_service), resource_types=("financial-ledger",))
+
+        from core.application_gateway import GatewayTargetPolicy
+        def gateway_policy(policy, target):
+            return GatewayTargetPolicy(
+                gateway_id="gateway-accounting", target_id=target,
+                plugin_id="accounting-manager", service_key=policy.service_key,
+                permission="accounting:read", resource_type="financial-ledger",
+                allowed_origins=("https://accounting.example.test",),
+                launch_origins=("https://core.example.test",),
+                methods=("GET", "HEAD"), admin_operation="accounting.read")
+        tenant_gateway = gateway_policy(tenant_policy, "accounting.tenant-books")
+        platform_gateway = gateway_policy(platform_policy, "accounting.platform-billing")
+        self.assertTrue(provider.validate_gateway_policy(tenant_gateway))
+        self.assertTrue(provider.validate_gateway_policy(platform_gateway))
+        self.assertFalse(provider.validate_gateway_policy(
+            gateway_policy(tenant_policy, "accounting.platform-billing")))
+
+        with self.app.test_request_context("/accounting-manager", method="POST"):
+            self._admin_session()
+            tenant = port.authorize(
+                account_id="acct-a", service_key=tenant_policy.service_key,
+                resource_type="financial-ledger", resource_id="tenant_books_a",
+                operation="accounting.read")
+            tenant_gateway_grant = provider.issue_gateway(
+                context={"subject_id": "admin-1", "account_id": "acct-a",
+                         "resource_id": "tenant_books_a", "role": "superadmin"},
+                policy=tenant_gateway, operation="accounting.read",
+                session_binding="synthetic-binding", session_version=7,
+                request_method="POST")
+            platform = port.authorize(
+                account_id="acct-a", service_key=platform_policy.service_key,
+                resource_type="financial-ledger", resource_id="platform_internal",
+                operation="accounting.read")
+            platform_gateway_grant = provider.issue_gateway(
+                context={"subject_id": "admin-1", "account_id": "acct-a",
+                         "resource_id": "platform_internal", "role": "superadmin"},
+                policy=platform_gateway, operation="accounting.read",
+                session_binding="synthetic-binding", session_version=7,
+                request_method="POST")
+            tenant_b = port.authorize(
+                account_id="acct-b", service_key=tenant_policy.service_key,
+                resource_type="financial-ledger", resource_id="tenant_books_b",
+                operation="accounting.read")
+
+            with self.assertRaises(ResourceAuthorizationDenied):
+                port.authorize(
+                    account_id="acct-a", service_key=tenant_policy.service_key,
+                    resource_type="financial-ledger", resource_id="tenant_books_b",
+                    operation="accounting.read")
+
+            # Multi-service facades require the caller to identify the same
+            # service/resource type on revalidation; ambiguity fails closed.
+            self.assertFalse(port.revalidate(
+                tenant.authorization_ref, operation="accounting.read",
+                resource_id="tenant_books_a"))
+            self.assertTrue(port.revalidate(
+                tenant.authorization_ref, operation="accounting.read",
+                resource_id="tenant_books_a", service_key=tenant_policy.service_key,
+                resource_type="financial-ledger"))
+            gateway_context = {"subject_id": "admin-1", "account_id": "acct-a",
+                               "resource_id": "tenant_books_a", "role": "superadmin",
+                               "session_binding": "synthetic-binding",
+                               "session_version": 7}
+            self.assertTrue(provider.revalidate_gateway(
+                authorization_ref=tenant_gateway_grant.authorization_ref,
+                context=gateway_context, policy=tenant_gateway, request_method="GET"))
+            self.assertFalse(provider.revalidate_gateway(
+                authorization_ref=tenant_gateway_grant.authorization_ref,
+                context=gateway_context, policy=platform_gateway, request_method="GET"))
+            platform_gateway_context = {**gateway_context,
+                                        "resource_id": "platform_internal"}
+            self.assertTrue(provider.revalidate_gateway(
+                authorization_ref=platform_gateway_grant.authorization_ref,
+                context=platform_gateway_context, policy=platform_gateway,
+                request_method="GET"))
+            self.assertTrue(port.revalidate(
+                platform.authorization_ref, operation="accounting.read",
+                resource_id="platform_internal", service_key=platform_policy.service_key,
+                resource_type="financial-ledger"))
+            self.assertTrue(port.revalidate(
+                tenant_b.authorization_ref, operation="accounting.read",
+                resource_id="tenant_books_b", service_key=tenant_policy.service_key,
+                resource_type="financial-ledger"))
+            self.assertFalse(port.revalidate(
+                tenant.authorization_ref, operation="accounting.read",
+                resource_id="tenant_books_a", service_key=platform_policy.service_key,
+                resource_type="financial-ledger"))
+            self.assertFalse(port.revalidate(
+                platform.authorization_ref, operation="accounting.read",
+                resource_id="platform_internal", service_key="accounting-manager.unknown",
+                resource_type="financial-ledger"))
+            self.assertEqual(authorization_calls[:4], [
+                tenant_policy.service_key, tenant_policy.service_key,
+                platform_policy.service_key, platform_policy.service_key])
+            self.assertEqual(self.audit_events[-1][1]["service"],
+                             platform_policy.service_key)
+
+            service_live[platform_policy.service_key] = False
+            self.assertFalse(port.revalidate(
+                platform.authorization_ref, operation="accounting.read",
+                resource_id="platform_internal", service_key=platform_policy.service_key,
+                resource_type="financial-ledger"))
+            self.assertEqual(self.audit_events[-1][1]["reason"], "service_inactive")
+
     def test_gateway_handoff_revalidation_does_not_confuse_control_post_with_upstream_method(self):
         from core.application_gateway import GatewayTargetPolicy
 
