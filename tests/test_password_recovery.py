@@ -29,9 +29,11 @@ class FakeMailer:
     def __init__(self, state="sent"):
         self.state = state
         self.submissions = []
+        self.languages = []
 
-    def send_password_reset(self, *, recipient, reset_url):
+    def send_password_reset(self, *, recipient, reset_url, language="pt"):
         self.submissions.append((recipient, reset_url))
+        self.languages.append(language)
         return type("Submission", (), {"state": self.state})()
 
 
@@ -214,6 +216,7 @@ class PasswordRecoveryTests(unittest.TestCase):
         self.assertEqual(known.json, unknown.json)
         self.assertEqual(known.headers["Cache-Control"], "no-store")
         self.assertEqual(len(mailer.submissions), 1)
+        self.assertEqual(mailer.languages, ["pt"])
         self.assertIn("#token=", mailer.submissions[0][1])
         reset_token = mailer.submissions[0][1].split("#token=", 1)[1]
         reset = client.post("/auth/password-reset", json={
@@ -243,6 +246,7 @@ class PasswordRecoveryTests(unittest.TestCase):
         response = client.post("/auth/password-recovery", json={"email": "client@example.invalid"},
                                headers={"X-CSRF-Token": token})
         self.assertEqual(response.status_code, 202)
+        self.assertEqual(mailer.languages, ["pt"])
         sent_token = mailer.submissions[0][1].split("#token=", 1)[1]
         self.assertFalse(self.store.consume(sent_token, "new-synthetic-password-0001"))
         self.assertEqual(configured_public_origin({"FLAREBO_PASSWORD_RESET_BASE_URL":
