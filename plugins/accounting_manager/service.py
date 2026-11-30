@@ -1,0 +1,323 @@
+"""Operational finance service with scoped transactions and immutable entries."""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from contextlib import closing
+import hashlib
+import json
+import uuid
+
+from .models import ForecastPoint
+from .money import Money
+from .scope import FinancialScope
+from .store import AccountingStore
+
+
+class IdempotencyConflict(ValueError):
+    pass
+
+
+class AccountingService:
+    def __init__(self, store: AccountingStore):
+        self.store = store
+
+    @staticmethod
+    def _identifier(prefix: str) -> str:
+        return f"{prefix}-{uuid.uuid4().hex}"
+
+    @staticmethod
+    def _audit(db, scope, actor_ref, action, record_ref, detail):
+        if not actor_ref or len(actor_ref) > 200:
+            raise ValueError("a bounded actor reference is required")
+        db.execute("""INSERT INTO accounting_audit
+            (tenant_account_id,ledger_scope,actor_ref,action,record_ref,detail_json)
+            VALUES(?,?,?,?,?,?)""", (*AccountingStore.validate_scope(scope), actor_ref,
+                                           action, record_ref, json.dumps(detail, sort_keys=True)))
+
+    def add_party(self, scope: FinancialScope, *, kind: str, name: str,
+                  actor_ref: str, external_ref: str | None = None, party_id: str | None = None) -> str:
+        if kind not in {"customer", "supplier"} or not name.strip() or len(name) > 240:
+            raise ValueError("invalid party")
+        if external_ref is not None and (not external_ref.strip() or len(external_ref) > 240):
+            raise ValueError("invalid external reference")
+        party_id = party_id or self._identifier("party")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO accounting_parties
+                (tenant_account_id,ledger_scope,party_id,kind,name,external_ref)
+                VALUES(?,?,?,?,?,?)""", (tenant, ledger, party_id, kind, name.strip(), external_ref))
+            self._audit(db, scope, actor_ref, "party.created", party_id, {"kind": kind})
+        return party_id
+
+    def add_category(self, scope: FinancialScope, *, name: str, kind: str,
+                     actor_ref: str, category_id: str | None = None) -> str:
+        if kind not in {"revenue", "expense", "both"} or not name.strip() or len(name) > 120:
+            raise ValueError("invalid category")
+        category_id = category_id or self._identifier("category")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO accounting_categories
+                (tenant_account_id,ledger_scope,category_id,name,kind) VALUES(?,?,?,?,?)""",
+                       (tenant, ledger, category_id, name.strip(), kind))
+            self._audit(db, scope, actor_ref, "category.created", category_id, {"kind": kind})
+        return category_id
+
+    @staticmethod
+    def _entry_digest(scope, *, kind, amount, effective_date, description,
+                      party_id, category_id, service_ref, resource_ref, due_date,
+                      recurring_key):
+        request = {
+            "scope": [scope.tenant_account_id, scope.ledger_scope.value], "kind": kind,
+            "amount": [amount.minor_units, amount.currency], "effective_date": effective_date.isoformat(),
+            "description": description, "party_id": party_id, "category_id": category_id,
+            "service_ref": service_ref, "resource_ref": resource_ref,
+            "due_date": due_date.isoformat() if due_date else None, "recurring_key": recurring_key,
+        }
+        return hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def post_entry(self, scope: FinancialScope, *, kind: str, amount: Money,
+                   effective_date: date, description: str, actor_ref: str,
+                   idempotency_key: str, party_id: str | None = None,
+                   category_id: str | None = None, service_ref: str | None = None,
+                   resource_ref: str | None = None, due_date: date | None = None,
+                   recurring_key: str | None = None) -> str:
+        if kind not in {"revenue", "expense", "payment", "refund", "adjustment"}:
+            raise ValueError("invalid entry kind")
+        if not isinstance(amount, Money) or amount.minor_units <= 0:
+            raise ValueError("entry amount must be a positive Money value")
+        if not isinstance(effective_date, date) or not description.strip() or len(description) > 500:
+            raise ValueError("invalid entry details")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
+            raise ValueError("a bounded idempotency key is required")
+        tenant, ledger = self.store.validate_scope(scope)
+        digest = self._entry_digest(scope, kind=kind, amount=amount,
+            effective_date=effective_date, description=description.strip(), party_id=party_id,
+            category_id=category_id, service_ref=service_ref, resource_ref=resource_ref,
+            due_date=due_date, recurring_key=recurring_key)
+        with self.store.transaction() as db:
+            prior = db.execute("""SELECT request_digest,entry_id FROM accounting_idempotency
+                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                               (tenant, ledger, idempotency_key)).fetchone()
+            if prior:
+                if prior["request_digest"] != digest:
+                    raise IdempotencyConflict("idempotency key was used for another request")
+                return prior["entry_id"]
+            entry_id = self._identifier("entry")
+            db.execute("""INSERT INTO accounting_entries
+                (tenant_account_id,ledger_scope,entry_id,kind,amount_minor,currency,
+                 effective_date,description,party_id,category_id,service_ref,resource_ref,
+                 due_date,recurring_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (tenant, ledger, entry_id, kind,
+                amount.minor_units, amount.currency, effective_date.isoformat(), description.strip(),
+                party_id, category_id, service_ref, resource_ref,
+                due_date.isoformat() if due_date else None, recurring_key))
+            db.execute("""INSERT INTO accounting_idempotency
+                (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
+                VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, entry_id))
+            self._audit(db, scope, actor_ref, "entry.posted", entry_id,
+                        {"kind": kind, "amount_minor": amount.minor_units, "currency": amount.currency})
+            return entry_id
+
+    def reverse_entry(self, scope: FinancialScope, entry_id: str, *, actor_ref: str,
+                      idempotency_key: str, effective_date: date | None = None) -> str:
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            already_reversed = db.execute("""SELECT entry_id FROM accounting_entries
+                WHERE tenant_account_id=? AND ledger_scope=? AND reverses_entry_id=?""",
+                (tenant, ledger, entry_id)).fetchone()
+            if already_reversed:
+                return already_reversed["entry_id"]
+            original = db.execute("""SELECT * FROM accounting_entries
+                WHERE tenant_account_id=? AND ledger_scope=? AND entry_id=? AND status='posted'""",
+                                  (tenant, ledger, entry_id)).fetchone()
+            if original is None:
+                raise KeyError("financial entry not found")
+            return_kind = "refund" if original["kind"] in {"revenue", "payment"} else "adjustment"
+            reversal_date = effective_date or date.today()
+            amount = Money(original["amount_minor"], original["currency"])
+            digest = self._entry_digest(scope, kind=return_kind, amount=amount,
+                effective_date=reversal_date, description=f"Reversal of {entry_id}",
+                party_id=original["party_id"], category_id=original["category_id"],
+                service_ref=original["service_ref"], resource_ref=original["resource_ref"],
+                due_date=None, recurring_key=None)
+            prior = db.execute("""SELECT request_digest,entry_id FROM accounting_idempotency
+                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                               (tenant, ledger, idempotency_key)).fetchone()
+            if prior:
+                if prior["request_digest"] != digest:
+                    raise IdempotencyConflict("idempotency key was used for another request")
+                return prior["entry_id"]
+            return_id = self._identifier("entry")
+            db.execute("""INSERT INTO accounting_entries
+                (tenant_account_id,ledger_scope,entry_id,kind,amount_minor,currency,effective_date,
+                 description,party_id,category_id,service_ref,resource_ref,reverses_entry_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (tenant, ledger, return_id, return_kind,
+                amount.minor_units, amount.currency, reversal_date.isoformat(),
+                f"Reversal of {entry_id}", original["party_id"], original["category_id"],
+                original["service_ref"], original["resource_ref"], entry_id))
+            db.execute("""INSERT INTO accounting_idempotency
+                (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
+                VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, return_id))
+            db.execute("UPDATE accounting_entries SET status='voided' WHERE tenant_account_id=? AND ledger_scope=? AND entry_id=?",
+                       (tenant, ledger, entry_id))
+            self._audit(db, scope, actor_ref, "entry.reversed", entry_id, {"compensating_entry_id": return_id})
+            return return_id
+
+    def list_entries(self, scope: FinancialScope, *, start: date | None = None,
+                     end: date | None = None, party_id: str | None = None,
+                     service_ref: str | None = None, resource_ref: str | None = None,
+                     status: str = "posted") -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        where = ["tenant_account_id=?", "ledger_scope=?", "status=?"]
+        args: list[object] = [tenant, ledger, status]
+        for column, value in (("effective_date >=", start.isoformat() if start else None),
+                              ("effective_date <=", end.isoformat() if end else None),
+                              ("party_id =", party_id), ("service_ref =", service_ref),
+                              ("resource_ref =", resource_ref)):
+            if value is not None:
+                where.append(column.replace(" =", "=") + "?")
+                args.append(value)
+        sql = "SELECT * FROM accounting_entries WHERE " + " AND ".join(where) + " ORDER BY effective_date,entry_id"
+        with closing(self.store._connect()) as db:
+            return [dict(row) for row in db.execute(sql, args).fetchall()]
+
+    def summary(self, scope: FinancialScope, *, start: date, end: date) -> dict:
+        entries = self.list_entries(scope, start=start, end=end)
+        by_currency: dict[str, dict[str, int]] = {}
+        for row in entries:
+            bucket = by_currency.setdefault(row["currency"], {"revenue_minor": 0, "expense_minor": 0})
+            if row["kind"] in {"revenue", "refund"}:
+                bucket["revenue_minor"] += row["amount_minor"] * (-1 if row["kind"] == "refund" else 1)
+            elif row["kind"] in {"expense", "adjustment"}:
+                bucket["expense_minor"] += row["amount_minor"]
+        for bucket in by_currency.values():
+            bucket["net_minor"] = bucket["revenue_minor"] - bucket["expense_minor"]
+        return {"scope": scope, "period_start": start, "period_end": end,
+                "by_currency": by_currency, "entry_count": len(entries)}
+
+    def outstanding(self, scope: FinancialScope, *, as_of: date) -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_entries WHERE tenant_account_id=?
+                AND ledger_scope=? AND kind='revenue' AND status='posted' AND due_date IS NOT NULL
+                AND due_date<=? ORDER BY due_date,entry_id""", (tenant, ledger, as_of.isoformat())).fetchall()
+            return [dict(row) for row in rows]
+
+    def upcoming(self, scope: FinancialScope, *, start: date, end: date) -> list[dict]:
+        if end < start:
+            raise ValueError("end date precedes start date")
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_entries WHERE tenant_account_id=?
+                AND ledger_scope=? AND status='posted' AND due_date BETWEEN ? AND ?
+                ORDER BY due_date,kind,entry_id""", (tenant, ledger, start.isoformat(), end.isoformat())).fetchall()
+            return [dict(row) for row in rows]
+
+    def account_balance(self, scope: FinancialScope, party_id: str) -> dict[str, int]:
+        tenant, ledger = self.store.validate_scope(scope)
+        rows = self.list_entries(scope, party_id=party_id)
+        balance: dict[str, int] = {}
+        for row in rows:
+            currency = row["currency"]
+            balance.setdefault(currency, 0)
+            if row["kind"] == "revenue":
+                balance[currency] += row["amount_minor"]
+            elif row["kind"] in {"payment", "refund"}:
+                balance[currency] -= row["amount_minor"]
+            elif row["kind"] in {"expense", "adjustment"}:
+                balance[currency] -= row["amount_minor"]
+        return balance
+
+    def recent_entries(self, scope: FinancialScope, *, limit: int = 20) -> list[dict]:
+        if isinstance(limit, bool) or not 1 <= limit <= 200:
+            raise ValueError("limit must be between 1 and 200")
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_entries WHERE tenant_account_id=?
+                AND ledger_scope=? ORDER BY created_at DESC,entry_id DESC LIMIT ?""",
+                              (tenant, ledger, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def profitability(self, scope: FinancialScope, *, start: date, end: date,
+                      dimension: str = "party") -> dict[str, dict[str, int]]:
+        if dimension not in {"party", "service", "resource"}:
+            raise ValueError("unsupported profitability dimension")
+        totals: dict[str, dict[str, int]] = {}
+        for row in self.list_entries(scope, start=start, end=end):
+            key = row[{"party": "party_id", "service": "service_ref", "resource": "resource_ref"}[dimension]]
+            if not key:
+                continue
+            bucket = totals.setdefault(key, {"revenue_minor": 0, "cost_minor": 0})
+            if row["kind"] == "revenue":
+                bucket["revenue_minor"] += row["amount_minor"]
+            elif row["kind"] == "expense":
+                bucket["cost_minor"] += row["amount_minor"]
+        for bucket in totals.values():
+            bucket["margin_minor"] = bucket["revenue_minor"] - bucket["cost_minor"]
+        return totals
+
+    def forecast(self, scope: FinancialScope, *, through_months: int,
+                 from_date: date | None = None) -> list[ForecastPoint]:
+        if not 1 <= through_months <= 36:
+            raise ValueError("forecast horizon must be between 1 and 36 months")
+        start = from_date or date.today()
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_entries WHERE tenant_account_id=?
+                AND ledger_scope=? AND status='posted' AND due_date IS NOT NULL AND due_date>=?""",
+                              (tenant, ledger, start.isoformat())).fetchall()
+        totals: dict[str, dict[str, dict[str, int]]] = {}
+        for row in rows:
+            due = date.fromisoformat(row["due_date"])
+            delta = (due.year - start.year) * 12 + due.month - start.month
+            if not (0 <= delta < through_months):
+                continue
+            month = f"{due.year:04d}-{due.month:02d}"
+            currency = row["currency"]
+            bucket = totals.setdefault(month, {}).setdefault(currency, {"revenue": 0, "expenses": 0})
+            if row["kind"] == "revenue":
+                bucket["revenue"] += row["amount_minor"]
+            elif row["kind"] == "expense":
+                bucket["expenses"] += row["amount_minor"]
+        result = []
+        for delta in range(through_months):
+            serial = start.year * 12 + start.month - 1 + delta
+            year, month_num = divmod(serial, 12)
+            period = f"{year:04d}-{month_num + 1:02d}"
+            currencies = set(totals.get(period, {}))
+            if not currencies:
+                currencies = {"EUR"}
+            for currency in sorted(currencies):
+                bucket = totals.get(period, {}).get(currency, {"revenue": 0, "expenses": 0})
+                revenue, expenses = Money(bucket["revenue"], currency), Money(bucket["expenses"], currency)
+                result.append(ForecastPoint(period, revenue, expenses, revenue - expenses))
+        return result
+
+    def generate_recurring_occurrences(self, scope: FinancialScope, *, recurring_key: str,
+                                       kind: str, amount: Money, description: str,
+                                       first_due: date, through: date, cadence_months: int,
+                                       actor_ref: str, party_id: str | None = None,
+                                       category_id: str | None = None,
+                                       service_ref: str | None = None,
+                                       resource_ref: str | None = None) -> list[str]:
+        """Materialize a previewable recurring schedule as idempotent due entries.
+
+        This records planned receivables/payables only; it never initiates payment.
+        """
+        if cadence_months not in {1, 3, 6, 12} or through < first_due:
+            raise ValueError("invalid recurring schedule")
+        generated = []
+        serial = first_due.year * 12 + first_due.month - 1
+        limit = through.year * 12 + through.month - 1
+        while serial <= limit:
+            year, month0 = divmod(serial, 12)
+            month = month0 + 1
+            due = date(year, month, min(first_due.day, __import__("calendar").monthrange(year, month)[1]))
+            occurrence_key = f"recurring:{recurring_key}:{due.isoformat()}"
+            generated.append(self.post_entry(scope, kind=kind, amount=amount,
+                effective_date=due, description=description, actor_ref=actor_ref,
+                idempotency_key=occurrence_key, party_id=party_id, category_id=category_id,
+                service_ref=service_ref, resource_ref=resource_ref, due_date=due,
+                recurring_key=recurring_key))
+            serial += cadence_months
+        return generated
