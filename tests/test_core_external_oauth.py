@@ -292,6 +292,30 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(consent.headers["Location"]).query).get("state"),
                          ["browser-state"])
 
+    def test_invalid_browser_authorization_logs_only_exception_type(self):
+        client = self.client.post("/oauth/register", json={
+            "client_name": "Sanitized Diagnostic Test",
+            "redirect_uris": ["http://127.0.0.1/callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(client.status_code, 201)
+        query = {"response_type": "code", "client_id": client.json["client_id"],
+                 "redirect_uri": "http://127.0.0.1/callback", "scope": "mcp:read",
+                 "state": "sanitized-state", "code_challenge": self._challenge("v" * 48),
+                 "code_challenge_method": "S256",
+                 "resource": "https://core.test/mcp"}
+        server = self.app.extensions["47flare.external_oauth.server"]
+        with patch.object(server, "get_consent_grant",
+                          side_effect=ValueError("never-log-this-secret")):
+            with self.assertLogs(level="WARNING") as captured:
+                response = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(response.status_code, 400)
+        output = "\\n".join(captured.output)
+        self.assertIn("exception_type=ValueError", output)
+        self.assertNotIn("never-log-this-secret", output)
+        self.assertNotIn("sanitized-state", output)
+
     def _token(self, client_id, code, verifier):
         response = self.client.post("/oauth/token", data={
             "grant_type": "authorization_code", "client_id": client_id,
