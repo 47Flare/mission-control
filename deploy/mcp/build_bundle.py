@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import email
+import gzip
 import hashlib
 import io
 import json
@@ -94,16 +95,18 @@ def build(wheel_dir: Path, output: Path, release: str,
     }
     manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT) as archive:
-        for name, data in [("manifest.json", manifest_bytes), *sorted(files.items())]:
-            path = PurePosixPath(name)
-            if path.is_absolute() or ".." in path.parts or "\\" in name:
-                raise BundleError("bundle_path_invalid")
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            info.mode = 0o600 if name == "manifest.json" else 0o644
-            info.mtime = 0
-            archive.addfile(info, io.BytesIO(data))
+    with output.open("wb") as raw:
+        with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                for name, data in [("manifest.json", manifest_bytes), *sorted(files.items())]:
+                    path = PurePosixPath(name)
+                    if path.is_absolute() or ".." in path.parts or "\\" in name:
+                        raise BundleError("bundle_path_invalid")
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = 0o600 if name == "manifest.json" else 0o644
+                    info.mtime = 0
+                    archive.addfile(info, io.BytesIO(data))
     return manifest
 
 
