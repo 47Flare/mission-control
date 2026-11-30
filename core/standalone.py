@@ -987,7 +987,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         store=administration, auth_store=auth.store,
         local_authorization=services.authorization, plugin_manager=manager,
         resource_registry=resource_registry, account_directory=account_directory,
-        account_context=account_context, audit=services.audit)
+        account_context=account_context, audit=services.audit, csrf=auth.csrf)
 
     @app.context_processor
     def standalone_template_identity():

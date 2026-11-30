@@ -12,7 +12,7 @@ import warnings
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from flask import Flask
+from flask import Flask, request
 
 from core.contracts import AuthorizationDecision, Identity
 from core.external_oauth import MCPReadAdapter, OAuthStore, register_external_oauth
@@ -66,6 +66,22 @@ class _AuthStore:
         return ({"admin_id": subject, "role": "superadmin",
                  "session_version": self.admin_version}
                 if subject == "admin-1" and self.admin_version else None)
+
+
+class _AdminCoreAuthorization:
+    def __init__(self, auth_store): self.auth_store = auth_store
+    def authorize(self, request_):
+        identity = request_.identity
+        allowed = (request_.permission == "admin:core" and identity.role == "superadmin"
+                   and identity.authenticated is True
+                   and self.auth_store.get_active_admin(identity.subject_id) is not None)
+        return AuthorizationDecision(allowed, "admin_only")
+
+
+class _TestCsrf:
+    def token(self): return "synthetic-csrf-token"
+    def validate_current_request(self):
+        return request.form.get("csrf") == self.token()
 
 
 class _LocalAuthorization:
@@ -143,14 +159,20 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.app.secret_key = "test-only-cookie-secret"
         self.app.testing = True
+        manager = type("Manager", (), {"sources": {}, "states": {},
+            "permissions": {"servers:view"}})()
+        manager.services = type("Services", (), {
+            "identity": self.identity_service,
+            "authorization": _AdminCoreAuthorization(self.auth_store)})()
+        self.app.extensions["47flare.plugin_manager"] = manager
         self.adapter = register_external_oauth(
             self.app, root=self.root, issuer="https://core.test",
             rate_key=b"r" * 32, introspection_secret="i" * 40,
             identity_service=self.identity_service, sessions=object(), store=self.store,
             auth_store=self.auth_store, local_authorization=self.local_authorization,
-            plugin_manager=type("Manager", (), {"sources": {}, "states": {},
-                "permissions": {"servers:view"}})(), resource_registry=_Registry(),
-            account_directory=self.account_directory, account_context=object(), audit=self.audit)
+            plugin_manager=manager, resource_registry=_Registry(),
+            account_directory=self.account_directory, account_context=object(), audit=self.audit,
+            csrf=_TestCsrf())
         self.client = self.app.test_client()
         with self.client.session_transaction() as session:
             session["standalone_client_version"] = 4
@@ -290,8 +312,119 @@ class CoreExternalOAuthTests(unittest.TestCase):
         form["csrf"] = csrf
         consent = self.client.post(action.group(1).decode(), data=form)
         self.assertEqual(consent.status_code, 302)
-        self.assertEqual(parse_qs(urlsplit(consent.headers["Location"]).query).get("state"),
-                         ["browser-state"])
+        callback = parse_qs(urlsplit(consent.headers["Location"]).query)
+        self.assertEqual(callback.get("state"), ["browser-state"])
+        self.assertEqual(callback.get("iss"), ["https://core.test"])
+
+    def test_authorization_metadata_and_denial_redirect_advertise_issuer(self):
+        metadata = self.client.get("/.well-known/oauth-authorization-server")
+        self.assertEqual(metadata.status_code, 200)
+        self.assertIs(metadata.json["authorization_response_iss_parameter_supported"], True)
+
+        client = self.client.post("/oauth/register", json={
+            "client_name": "Issuer Error Response Test",
+            "redirect_uris": ["http://127.0.0.1/callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(client.status_code, 201)
+        query = {"response_type": "code", "client_id": client.json["client_id"],
+                 "redirect_uri": "http://127.0.0.1/callback", "scope": "mcp:read",
+                 "state": "denied-state", "code_challenge": self._challenge("d" * 48),
+                 "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
+        page = self.client.get("/oauth/authorize", query_string=query)
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        denied = self.client.post("/oauth/authorize", data=dict(query, csrf=csrf,
+                                                                  decision="deny"))
+        self.assertEqual(denied.status_code, 302)
+        callback = parse_qs(urlsplit(denied.headers["Location"]).query)
+        self.assertEqual(callback.get("error"), ["access_denied"])
+        self.assertEqual(callback.get("state"), ["denied-state"])
+        self.assertEqual(callback.get("iss"), ["https://core.test"])
+
+    def test_consent_csrf_rejection_audits_only_allowlisted_reason(self):
+        client = self.client.post("/oauth/register", json={
+            "client_name": "Consent CSRF Diagnostic Test",
+            "redirect_uris": ["http://127.0.0.1/callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        query = {"response_type": "code", "client_id": client.json["client_id"],
+                 "redirect_uri": "http://127.0.0.1/callback", "scope": "mcp:read",
+                 "state": "csrf-state", "code_challenge": self._challenge("c" * 48),
+                 "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
+        page = self.client.get("/oauth/authorize", query_string=query)
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        response = self.client.post("/oauth/authorize", data=dict(
+            query, csrf=csrf + "x", decision="allow", account_id=["account-a"]))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.audit.events[-1][0], "oauth.consent")
+        self.assertEqual(self.audit.events[-1][1]["reason_code"], "csrf_mismatch")
+        self.assertNotIn(csrf, repr(self.audit.events[-1]))
+
+    def test_admin_test_client_cleanup_revokes_grants_and_preserves_other_clients(self):
+        verifier = "t" * 48
+        redirect_uri = "http://127.0.0.1/callback"
+        registration = self.client.post("/oauth/register", json={
+            "client_name": "47Flare MCP DEV validation cleanup test",
+            "redirect_uris": [redirect_uri], "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(registration.status_code, 201)
+        client_id = registration.json["client_id"]
+        query = {"response_type": "code", "client_id": client_id,
+                 "redirect_uri": redirect_uri, "scope": "mcp:read",
+                 "state": "cleanup-state", "code_challenge": self._challenge(verifier),
+                 "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
+        page = self.client.get("/oauth/authorize", query_string=query)
+        csrf_value = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        consent = self.client.post("/oauth/authorize", data=dict(
+            query, csrf=csrf_value, decision="allow", account_id=["account-a"]))
+        code = parse_qs(urlsplit(consent.headers["Location"]).query)["code"][0]
+        tokens = self._token(client_id, code, verifier)
+
+        self.assertEqual(self.client.get(
+            "/dashboard/admin/core/mcp-oauth-test-clients").status_code, 403)
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        cleanup_page = self.client.get("/dashboard/admin/core/mcp-oauth-test-clients")
+        self.assertEqual(cleanup_page.status_code, 200)
+        self.assertIn("47Flare MCP DEV validation cleanup test",
+                      cleanup_page.get_data(as_text=True))
+        self.assertNotIn(tokens["access_token"], cleanup_page.get_data(as_text=True))
+
+        revoked = self.client.post(
+            f"/dashboard/admin/core/mcp-oauth-test-clients/{client_id}/revoke",
+            data={"csrf": "synthetic-csrf-token"})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertEqual(revoked.headers["Location"],
+                         "/dashboard/admin/core/mcp-oauth-test-clients?revoked=1")
+        store = self.app.extensions["47flare.external_oauth.store"]
+        self.assertIsNone(store.client(client_id))
+        self.assertTrue(store.token(tokens["access_token"], "access").revoked)
+        self.assertTrue(store.token(tokens["refresh_token"], "refresh").revoked)
+        db = store._connect()
+        try:
+            self.assertTrue(db.execute(
+                "SELECT consumed FROM oauth_codes WHERE client_id=?", (client_id,)
+            ).fetchone()[0])
+        finally:
+            db.close()
+        unauthorized = self.client.post("/oauth/mcp/v1/tools/current_identity",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(unauthorized.status_code, 401)
+
+        ordinary = self.client.post("/oauth/register", json={
+            "client_name": "Ordinary MCP client",
+            "redirect_uris": [redirect_uri], "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        ordinary_id = ordinary.json["client_id"]
+        refused = self.client.post(
+            f"/dashboard/admin/core/mcp-oauth-test-clients/{ordinary_id}/revoke",
+            data={"csrf": "synthetic-csrf-token"})
+        self.assertEqual(refused.status_code, 404)
+        self.assertIsNotNone(store.client(ordinary_id))
 
     def test_invalid_browser_authorization_logs_only_exception_type(self):
         client = self.client.post("/oauth/register", json={
@@ -457,9 +590,10 @@ class CoreExternalOAuthTests(unittest.TestCase):
         denied = self.client.post("/oauth/authorize", data=dict(query, csrf=csrf,
             decision="allow", account_id=["account-b"]))
         self.assertEqual(denied.status_code, 403)
-        self.assertFalse(self.audit.events and any(
-            "code" in str(fields).lower() or "client.example/callback" in str(fields)
-            for _, fields in self.audit.events))
+        audit_text = repr(self.audit.events)
+        self.assertNotIn("client.example/callback", audit_text)
+        self.assertNotIn("safe-state", audit_text)
+        self.assertNotIn("account-b", audit_text)
 
     def test_fallback_adapter_audit_hashes_actor_and_omits_raw_subject(self):
         from types import SimpleNamespace

@@ -19,13 +19,15 @@ import secrets
 import sqlite3
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from flask import Blueprint, abort, current_app, jsonify, redirect, request, session
+from flask import (Blueprint, abort, current_app, jsonify, redirect,
+                   render_template_string, request, session)
 
-from .contracts import AuthorizationRequest, ClientContext, Identity
+from .contracts import AuthorizationDecision, AuthorizationRequest, ClientContext, Identity
 
 _SCOPES = frozenset({"mcp:read"})
+_TEST_CLIENT_NAME_PREFIX = "47Flare MCP DEV validation"
 _RESOURCE = "https://mc.47flare.com/mcp"
 _READ_ONLY_TOOL_NAMES = frozenset({
     "current_identity", "available_accounts", "available_services",
@@ -253,6 +255,47 @@ class OAuthStore:
         finally:
             db.close()
         return OAuthClient(client_id, name.strip(), tuple(redirect_uris))
+
+    def test_clients(self):
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT client_id,client_name,created_at,last_used_at FROM oauth_clients "
+                "WHERE active=1 AND client_name LIKE ? ORDER BY created_at DESC",
+                (_TEST_CLIENT_NAME_PREFIX + "%",)).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            db.close()
+
+    def revoke_test_client(self, client_id: str):
+        if (not isinstance(client_id, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{20,64}", client_id) is None):
+            return False, False
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT client_name,active FROM oauth_clients "
+                             "WHERE client_id=?", (client_id,)).fetchone()
+            if row is None or not row["client_name"].startswith(_TEST_CLIENT_NAME_PREFIX):
+                db.rollback()
+                return False, False
+            changed = False
+            changed |= db.execute(
+                "UPDATE oauth_clients SET active=0 WHERE client_id=? AND active=1",
+                (client_id,)).rowcount > 0
+            changed |= db.execute(
+                "UPDATE oauth_tokens SET revoked=1 WHERE client_id=? AND revoked=0",
+                (client_id,)).rowcount > 0
+            changed |= db.execute(
+                "UPDATE oauth_codes SET consumed=1 WHERE client_id=? AND consumed=0",
+                (client_id,)).rowcount > 0
+            db.commit()
+            return True, changed
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def client(self, client_id):
         db = self._connect()
@@ -924,7 +967,7 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                             identity_service, sessions, store, auth_store,
                             local_authorization, plugin_manager, resource_registry,
                             account_directory, account_context, audit,
-                            resource_uri=None):
+                            resource_uri=None, csrf=None):
     """Install Core AS and the authenticated MCP adapter if explicitly configured."""
     if not issuer:
         return None
@@ -1034,7 +1077,15 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     server.register_grant(RefreshGrant)
     bp = Blueprint("core_external_oauth", __name__)
 
-    def audit_oauth(event, result, *, client_id=None, account_id=None, category="oauth"):
+    def audit_oauth(event, result, *, client_id=None, account_id=None, category="oauth",
+                    reason_code=None):
+        allowed_reasons = {
+            "rate_limited", "csrf_missing", "csrf_mismatch",
+            "account_selection_empty", "account_selection_unavailable",
+            "authorization_request_invalid",
+        }
+        if reason_code not in allowed_reasons:
+            reason_code = "rate_limited" if result == "throttled" else None
         emit_structured = getattr(auth_store, "emit_plugin_event", None)
         if callable(emit_structured):
             emit_structured(occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1044,12 +1095,15 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                 account_ref=hashlib.sha256(account_id.encode()).hexdigest()
                     if isinstance(account_id, str) else None,
                 correlation_id=secrets.token_hex(16),
-                reason_code="rate_limited" if result == "throttled" else None,
+                reason_code=reason_code,
                 metadata_json=json.dumps({"client_ref": hashlib.sha256(
                     client_id.encode()).hexdigest()} if isinstance(client_id, str) else {},
                     separators=(",", ":")))
         else:
-            audit.emit(event, {"actor_hash": "anonymous", "result": result})
+            fields = {"actor_hash": "anonymous", "result": result}
+            if reason_code is not None:
+                fields["reason_code"] = reason_code
+            audit.emit(event, fields)
 
     def rate(action, limit):
         source = (request.remote_addr or "unknown")[:128]
@@ -1075,6 +1129,24 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                                 category=action)
                     return False
         return True
+
+    def with_authorization_issuer(response, state=None):
+        """Add RFC 9207 issuer identification to registered-client redirects."""
+        location = response.headers.get("Location")
+        if not isinstance(location, str) or not location:
+            return response
+        parsed = urlsplit(location)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return response
+        query = [(key, value) for key, value in parse_qsl(
+            parsed.query, keep_blank_values=True) if key != "iss"]
+        if isinstance(state, str) and state:
+            query = [(key, value) for key, value in query if key != "state"]
+            query.append(("state", state))
+        query.append(("iss", issuer.rstrip("/")))
+        response.headers["Location"] = urlunsplit((
+            parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+        return response
 
     oauth_store.refresh_reuse_audit = lambda client_id: audit_oauth(
         "oauth.refresh_reuse", "denied", client_id=client_id, category="token")
@@ -1146,6 +1218,7 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": True,
             "token_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": sorted(_SCOPES), "client_id_metadata_document_supported": False})
 
@@ -1217,7 +1290,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                 "mcp_oauth_consent_request_rejected exception_type=%s",
                 exception_type,
             )
-            audit_oauth("oauth.consent_request", "denied", category="consent")
+            audit_oauth("oauth.consent_request", "denied", category="consent",
+                        reason_code="authorization_request_invalid")
             return "Pedido OAuth inválido.", 400
         client = grant.request.client
         accounts = allowed_accounts(identity)
@@ -1247,6 +1321,9 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         supplied_csrf = request.form.get("csrf", "")
         expected_csrf = session.pop("external_oauth_csrf", "")
         if not expected_csrf or not hmac.compare_digest(expected_csrf, supplied_csrf):
+            reason = "csrf_missing" if not expected_csrf or not supplied_csrf else "csrf_mismatch"
+            audit_oauth("oauth.consent", "denied", category="consent",
+                        reason_code=reason)
             abort(400)
         if request.form.get("decision") != "allow":
             from authlib.oauth2.rfc6749 import AccessDeniedError
@@ -1255,14 +1332,23 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             try:
                 grant.create_authorization_response(grant.redirect_uri, None)
             except AccessDeniedError as exc:
-                return server.handle_error_response(grant.request, exc)
+                return with_authorization_issuer(
+                    server.handle_error_response(grant.request, exc),
+                    state=grant.request.payload.state)
         chosen = tuple(sorted(set(request.form.getlist("account_id"))))
-        if not chosen or not set(chosen) <= account_ids:
+        if not chosen:
+            audit_oauth("oauth.consent", "denied", client_id=client.client_id,
+                        category="consent", reason_code="account_selection_empty")
+            abort(403)
+        if not set(chosen) <= account_ids:
+            audit_oauth("oauth.consent", "denied", client_id=client.client_id,
+                        category="consent", reason_code="account_selection_unavailable")
             abort(403)
         grant_user = OAuthPrincipal(identity.subject_id, identity.role, version,
                                      session_hash, chosen)
-        response = server.handle_response(*grant.create_authorization_response(
-            grant.redirect_uri, grant_user))
+        response = with_authorization_issuer(server.handle_response(
+            *grant.create_authorization_response(grant.redirect_uri, grant_user)),
+            state=grant.request.payload.state)
         for selected_account in chosen:
             audit_oauth("oauth.consent", "allowed", client_id=client.client_id,
                         account_id=selected_account, category="consent")
@@ -1294,6 +1380,59 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                     client_id=client.client_id if client else request.form.get("client_id"),
                     category="revocation")
         return "", 200, {"Cache-Control": "no-store"}
+
+    def require_oauth_admin():
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        if manager is None:
+            abort(503)
+        identity = manager.services.identity.current_identity()
+        if identity is None or identity.authenticated is not True:
+            abort(401)
+        if identity.role != "superadmin":
+            abort(403)
+        try:
+            decision = manager.services.authorization.authorize(
+                AuthorizationRequest(identity=identity, permission="admin:core"))
+        except Exception:
+            abort(403)
+        if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
+            abort(403)
+        return identity
+
+    @bp.get("/dashboard/admin/core/mcp-oauth-test-clients")
+    def oauth_test_clients_page():
+        require_oauth_admin()
+        if csrf is None:
+            abort(503)
+        clients = oauth_store.test_clients()
+        response = current_app.make_response(render_template_string("""<!doctype html>
+<html lang="pt-PT"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clientes OAuth MCP de teste</title><main><h1>Clientes OAuth MCP de teste</h1>
+<p>Esta página lista apenas registos DCR com o prefixo de validação DEV. Revogar invalida os tokens e códigos ainda pendentes e desativa o registo.</p>
+{% if request.args.get('revoked') == '1' %}<p role="status">Registo de teste revogado.</p>{% endif %}
+{% for client in clients %}<section><h2>{{ client.client_name }}</h2>
+<p>Criado (Unix UTC): {{ client.created_at }} · Última utilização (Unix UTC): {{ client.last_used_at }}</p>
+<form method="post" action="/dashboard/admin/core/mcp-oauth-test-clients/{{ client.client_id }}/revoke">
+<input type="hidden" name="csrf" value="{{ csrf_token }}"><button type="submit">Revogar este cliente de teste</button></form></section>
+{% else %}<p>Não existem clientes OAuth de teste ativos.</p>{% endfor %}</main></html>""",
+            clients=clients, csrf_token=csrf.token()))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @bp.post("/dashboard/admin/core/mcp-oauth-test-clients/<client_id>/revoke")
+    def revoke_test_client(client_id):
+        require_oauth_admin()
+        if csrf is None or csrf.validate_current_request() is not True:
+            abort(400)
+        found, changed = oauth_store.revoke_test_client(client_id)
+        if not found:
+            abort(404)
+        if changed:
+            audit_oauth("oauth.test_client_cleanup", "revoked",
+                        client_id=client_id, category="revocation")
+        return redirect("/dashboard/admin/core/mcp-oauth-test-clients?revoked=1", code=303)
 
     @bp.post("/oauth/introspect")
     def introspect():

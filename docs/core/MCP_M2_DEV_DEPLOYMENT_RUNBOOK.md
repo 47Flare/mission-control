@@ -80,6 +80,14 @@ Configurar no cliente um servidor remoto **Streamable HTTP** em `https://mc.47fl
 
 As únicas ferramentas publicadas são `current_identity`, `available_accounts`, `available_services`, `effective_permissions` e `authorized_resources`. Todas são read-only. OAuth client e tokens persistem no estado privado do Core; revogação ocorre pelo endpoint OAuth de revogação ou pela revogação de sessão/grant no Core.
 
+### RFC 9207 e limpeza dos clientes de validação DEV
+
+O Authorization Server anuncia `authorization_response_iss_parameter_supported: true` e acrescenta `iss` igual ao issuer canónico configurado em todas as respostas OAuth de autorização redirecionadas ao cliente, incluindo `access_denied`. O `state` validado é preservado. Os clientes devem comparar `iss` com o issuer descoberto antes de trocar o código.
+
+Para rever e limpar um cliente MCP de validação, um Superadmin autenticado com autorização `admin:core` abre `/dashboard/admin/core/mcp-oauth-test-clients`. A página lista apenas clientes DCR cujo nome começa por `47Flare MCP DEV validation`; a ação POST exige CSRF e revoga o cliente, todos os access/refresh tokens e códigos de autorização associados. Os grants ficam imediatamente inutilizáveis (a introspection/ferramentas devem responder 401). Os registos revogados/consumidos e hashes são retidos para auditoria e prevenção de replay; não se apagam linhas da base OAuth nem se altera a SQLite operacional manualmente. Clientes normais que não tenham esse prefixo não podem ser revogados por esta rota.
+
+Interoperabilidade: usar Streamable HTTP para `https://mc.47flare.com/mcp`. O servidor anuncia Authorization Code + PKCE S256, DCR RFC 7591 e scope `mcp:read`; o fluxo não requer segredo inserido manualmente pelo utilizador. No ChatGPT, adicionar um servidor MCP remoto com esse URL, escolher OAuth e concluir o login/consentimento no Mission Control; a disponibilidade da opção de ligação MCP remota depende do plano/workspace e das capacidades de conector MCP ativadas. Outros clientes devem suportar MCP Streamable HTTP, descoberta RFC 9728/RFC 8414, OAuth Authorization Code + PKCE S256, `resource` RFC 8707, validação RFC 9207 e DCR. Não exigir uma implementação proprietária de fornecedor.
+
 ## Limites da prova
 
 Testes sintéticos e health 200 não comprovam login Google/consentimento/isolamento real. Registar esses resultados separadamente após cliente externo real; não declarar missão concluída até a prova ponta-a-ponta estar feita.
