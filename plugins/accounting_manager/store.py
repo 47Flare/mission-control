@@ -13,7 +13,7 @@ import sqlite3
 from .scope import FinancialScope, LedgerScope
 
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 4
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -89,6 +89,25 @@ class AccountingStore:
                         REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id),
                     FOREIGN KEY(tenant_account_id,ledger_scope,invoice_entry_id)
                         REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id)
+                );
+                CREATE TABLE IF NOT EXISTS accounting_recurring_schedules (
+                    tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+                    recurring_key TEXT NOT NULL, kind TEXT NOT NULL,
+                    amount_minor INTEGER NOT NULL, currency TEXT NOT NULL,
+                    description TEXT NOT NULL, cadence_months INTEGER NOT NULL,
+                    next_due TEXT NOT NULL, party_id TEXT, category_id TEXT,
+                    service_ref TEXT, resource_ref TEXT, active INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY(tenant_account_id,ledger_scope,recurring_key),
+                    FOREIGN KEY(tenant_account_id,ledger_scope,party_id)
+                        REFERENCES accounting_parties(tenant_account_id,ledger_scope,party_id),
+                    FOREIGN KEY(tenant_account_id,ledger_scope,category_id)
+                        REFERENCES accounting_categories(tenant_account_id,ledger_scope,category_id)
+                );
+                CREATE TABLE IF NOT EXISTS accounting_preferences (
+                    tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+                    preference_key TEXT NOT NULL, preference_value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(tenant_account_id,ledger_scope,preference_key)
                 );
                 CREATE TABLE IF NOT EXISTS accounting_audit (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,

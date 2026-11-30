@@ -1,0 +1,62 @@
+{
+  "name": "accounting-manager",
+  "version": "0.1.0",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "entrypoint": "accounting_manager:create_plugin",
+  "dependencies": [],
+  "features": [
+    "operational-ledger",
+    "manual-revenue-expenses",
+    "partial-payment-allocation",
+    "recurring-schedules",
+    "management-reports",
+    "synthetic-local-storage"
+  ],
+  "permissions": [
+    "accounting:read",
+    "accounting:manage",
+    "accounting:payments_manage",
+    "accounting:reports_read"
+  ],
+  "services": ["accounting_manager"],
+  "service_entitlements": {
+    "accounting_manager": [
+      {"capability": "accounting:read", "resource_type": "*"}
+    ]
+  },
+  "navigation": [
+    {
+      "key": "accounting-manager.home",
+      "path": "/dashboard/accounting",
+      "label": {"pt": "Financeiro", "en": "Accounting"},
+      "permission": "accounting:read"
+    }
+  ],
+  "configuration": ["database_path", "platform_account_id", "ledger_scope"],
+  "configuration_schema_version": 1,
+  "configuration_schema": {
+    "version": 1,
+    "fields": [
+      {"key": "database_path", "type": "text", "scopes": ["plugin"], "required": true,
+       "label": {"pt": "Caminho do storage privado do plugin", "en": "Private plugin storage path"}},
+      {"key": "platform_account_id", "type": "text", "scopes": ["plugin"], "required": false,
+       "label": {"pt": "Conta da plataforma", "en": "Platform account"}},
+      {"key": "ledger_scope", "type": "select", "scopes": ["plugin"], "required": true,
+       "default": "platform_customer", "options": ["platform_customer", "tenant_books"],
+       "label": {"pt": "Âmbito financeiro", "en": "Financial scope"}}
+    ]
+  },
+  "event_types": [
+    "accounting-manager.invoice.created",
+    "accounting-manager.invoice.due",
+    "accounting-manager.invoice.overdue",
+    "accounting-manager.payment.received",
+    "accounting-manager.payment.failed",
+    "accounting-manager.subscription.renewal_due",
+    "accounting-manager.expense.recorded"
+  ],
+  "event_subscriptions": [],
+  "lifecycle": ["register", "initialize", "shutdown"],
+  "runtime_disable": "new host composition without plugin; data retained"
+}

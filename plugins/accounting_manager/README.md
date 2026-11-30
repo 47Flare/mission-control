@@ -1,6 +1,6 @@
 # Accounting Manager — serviço operacional local
 
-Este pacote contém uma fundação de domínio e um store SQLite opt-in para desenvolvimento sintético. Ainda não contém manifest/factory de distribuição Atlas, UI, autorização de runtime ou integração a serviços externos; não o instales no Mission Control nem o uses para registos financeiros reais.
+Este pacote contém factory e manifesto Atlas Core 1.1, interface responsiva PT/EN no Dashboard, e store SQLite opt-in para desenvolvimento sintético. A wheel está preparada para revisão do host; ainda não foi aprovada nem instalada pelo Atlas. O host tem de aprovar explicitamente o artefacto, associar storage/configuração privada, conceder permissões e montar uma nova composição. Não usar para registos financeiros reais.
 
 ## Exemplo de uso em laboratório
 
@@ -35,7 +35,7 @@ report = ManagementReports(service).management_overview(
 )
 ```
 
-Cada entrada exige uma `FinancialScope` explícita e uma chave idempotente. Uma cobrança é um movimento `revenue` com `due_date`; pagamento entra através de `record_payment` e alocações explícitas. `generate_recurring_occurrences` materializa previsões com chaves determinísticas e não inicia cobranças. `reverse_entry` cria um movimento compensatório e marca a entrada original anulada para relatórios operacionais; a tabela conserva ambas as linhas.
+Cada entrada exige uma `FinancialScope` explícita e uma chave idempotente. Uma cobrança é um movimento `revenue` com `due_date`; pagamento entra através de `record_payment` e alocações explícitas. `generate_recurring_occurrences` materializa previsões com chaves determinísticas e não inicia cobranças. `reverse_entry` cria um movimento compensatório ligado ao original, preservando o histórico.
 
 ## O que os relatórios significam
 
@@ -44,6 +44,7 @@ Cada entrada exige uma `FinancialScope` explícita e uma chave idempotente. Uma 
 - Forecast usa apenas movimentos com `due_date` dentro do horizonte; não infere renovações não materializadas nem churn/MRR/ARR.
 - Relatórios são indicadores de gestão operacional. Não são contas estatutárias, livro fiscal, faturas certificadas, extratos bancários ou aconselhamento fiscal.
 - SQLite é o adapter sintético desta fase; backup, diretório host persistente, instalação, migrações em produção e retenção após uninstall aguardam contrato host-owned.
+- O histórico append-only permanece no storage do plugin. A integração com `AuditSink` do host e publicação pelo outbox/event publisher scoped continuam pendentes da composição host-owned.
 
 ## Validação
 

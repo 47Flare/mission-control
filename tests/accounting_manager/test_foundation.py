@@ -110,14 +110,27 @@ class OperationalLedgerTests(unittest.TestCase):
     def test_reversal_is_compensating_and_audited(self):
         original = self.post()
         reversal = self.service.reverse_entry(self.scope, original, actor_ref=self.actor,
-                                              idempotency_key="reverse-1")
+                                              idempotency_key="reverse-1",
+                                              effective_date=date(2026, 12, 3))
         self.assertNotEqual(original, reversal)
         self.assertEqual(self.service.reverse_entry(self.scope, original, actor_ref=self.actor,
                          idempotency_key="reverse-again"), reversal)
         self.assertEqual(self.store.counts(self.scope)["entries"], 2)
-        self.assertEqual(self.service.list_entries(self.scope), [
-            row for row in self.service.list_entries(self.scope) if row["entry_id"] == reversal
-        ])
+        entries = self.service.list_entries(self.scope)
+        self.assertEqual({row["entry_id"] for row in entries}, {original, reversal})
+        self.assertEqual({row["status"] for row in entries}, {"posted"})
+        summary = self.service.summary(self.scope, start=date(2026, 12, 1), end=date(2026, 12, 31))
+        self.assertEqual(summary["by_currency"]["EUR"]["net_minor"], 0)
+
+    def test_expense_correction_offsets_cost_without_mutating_original(self):
+        original = self.service.post_entry(self.scope, kind="expense", amount=Money(4000),
+            effective_date=date(2026, 12, 4), description="Compute cost", actor_ref=self.actor,
+            idempotency_key="expense-1", service_ref="hosting-basic", resource_ref="server-01")
+        self.service.reverse_entry(self.scope, original, actor_ref=self.actor,
+            idempotency_key="expense-reversal-1", effective_date=date(2026, 12, 5))
+        summary = self.service.summary(self.scope, start=date(2026, 12, 1), end=date(2026, 12, 31))
+        self.assertEqual(summary["by_currency"]["EUR"]["expense_minor"], 0)
+        self.assertEqual(len(self.service.list_entries(self.scope)), 2)
 
     def test_recurring_plans_are_deterministic_and_forecastable(self):
         first = self.service.generate_recurring_occurrences(self.scope, recurring_key="rent",

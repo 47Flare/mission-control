@@ -62,6 +62,127 @@ class AccountingService:
             self._audit(db, scope, actor_ref, "category.created", category_id, {"kind": kind})
         return category_id
 
+    def list_parties(self, scope: FinancialScope, *, kind: str | None = None) -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        if kind is not None and kind not in {"customer", "supplier"}:
+            raise ValueError("invalid party kind")
+        with closing(self.store._connect()) as db:
+            if kind:
+                rows = db.execute("""SELECT * FROM accounting_parties
+                    WHERE tenant_account_id=? AND ledger_scope=? AND kind=? ORDER BY name""",
+                    (tenant, ledger, kind)).fetchall()
+            else:
+                rows = db.execute("""SELECT * FROM accounting_parties
+                    WHERE tenant_account_id=? AND ledger_scope=? ORDER BY kind,name""",
+                    (tenant, ledger)).fetchall()
+            return [dict(row) for row in rows]
+
+    def list_categories(self, scope: FinancialScope) -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_categories
+                WHERE tenant_account_id=? AND ledger_scope=? ORDER BY kind,name""",
+                (tenant, ledger)).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_category(self, scope: FinancialScope, category_id: str, *, name: str,
+                        kind: str, actor_ref: str) -> None:
+        if kind not in {"revenue", "expense", "both"} or not name.strip() or len(name) > 120:
+            raise ValueError("invalid category")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            cursor = db.execute("""UPDATE accounting_categories SET name=?,kind=?
+                WHERE tenant_account_id=? AND ledger_scope=? AND category_id=?""",
+                (name.strip(), kind, tenant, ledger, category_id))
+            if cursor.rowcount != 1:
+                raise KeyError("category not found")
+            self._audit(db, scope, actor_ref, "category.updated", category_id, {"kind": kind})
+
+    def audit_history(self, scope: FinancialScope, *, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("invalid audit history limit")
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_audit
+                WHERE tenant_account_id=? AND ledger_scope=? ORDER BY sequence DESC LIMIT ?""",
+                (tenant, ledger, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def _reversal_origin_kinds(self, scope: FinancialScope, rows: list[dict]) -> dict[str, str]:
+        identifiers = sorted({row.get("reverses_entry_id") for row in rows
+                              if row.get("kind") == "refund" and row.get("reverses_entry_id")})
+        if not identifiers:
+            return {}
+        tenant, ledger = self.store.validate_scope(scope)
+        placeholders = ",".join("?" for _ in identifiers)
+        with closing(self.store._connect()) as db:
+            found = db.execute(f"""SELECT entry_id,kind FROM accounting_entries
+                WHERE tenant_account_id=? AND ledger_scope=? AND entry_id IN ({placeholders})""",
+                [tenant, ledger, *identifiers]).fetchall()
+        return {row["entry_id"]: row["kind"] for row in found}
+
+    def recurring_schedules(self, scope: FinancialScope) -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_recurring_schedules
+                WHERE tenant_account_id=? AND ledger_scope=? ORDER BY next_due,recurring_key""",
+                (tenant, ledger)).fetchall()
+            return [dict(row) for row in rows]
+
+    def preferences(self, scope: FinancialScope) -> dict[str, str]:
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT preference_key,preference_value FROM accounting_preferences
+                WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchall()
+            result = {row["preference_key"]: row["preference_value"] for row in rows}
+        return {"base_currency": result.get("base_currency", "EUR"),
+                "locale": result.get("locale", "pt")}
+
+    def update_preferences(self, scope: FinancialScope, *, base_currency: str,
+                           locale: str, actor_ref: str) -> dict[str, str]:
+        if (not isinstance(base_currency, str) or len(base_currency) != 3
+                or not base_currency.isascii() or not base_currency.isalpha()):
+            raise ValueError("currency must be a three-letter code")
+        if locale not in {"pt", "en"}:
+            raise ValueError("locale must be pt or en")
+        values = {"base_currency": base_currency.upper(), "locale": locale}
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            for key, value in values.items():
+                db.execute("""INSERT INTO accounting_preferences
+                    (tenant_account_id,ledger_scope,preference_key,preference_value)
+                    VALUES(?,?,?,?) ON CONFLICT(tenant_account_id,ledger_scope,preference_key)
+                    DO UPDATE SET preference_value=excluded.preference_value,updated_at=CURRENT_TIMESTAMP""",
+                    (tenant, ledger, key, value))
+            self._audit(db, scope, actor_ref, "settings.updated", "accounting",
+                        {"base_currency": values["base_currency"], "locale": locale})
+        return values
+
+    def monthly_report(self, scope: FinancialScope, *, start: date, end: date,
+                       party_id: str | None = None, service_ref: str | None = None,
+                       category_id: str | None = None) -> list[dict]:
+        entries = self.list_entries(scope, start=start, end=end, party_id=party_id,
+                                    service_ref=service_ref, category_id=category_id)
+        reversal_origins = self._reversal_origin_kinds(scope, entries)
+        months: dict[tuple[str, str], dict] = {}
+        for row in entries:
+            period, currency = row["effective_date"][:7], row["currency"]
+            bucket = months.setdefault((period, currency), {"period": period, "currency": currency,
+                "revenue_minor": 0, "expense_minor": 0, "entry_count": 0})
+            bucket["entry_count"] += 1
+            if row["kind"] == "revenue":
+                bucket["revenue_minor"] += row["amount_minor"]
+            elif row["kind"] in {"expense", "adjustment"}:
+                bucket["expense_minor"] += row["amount_minor"]
+            elif row["kind"] == "refund":
+                if reversal_origins.get(row.get("reverses_entry_id")) == "expense":
+                    bucket["expense_minor"] -= row["amount_minor"]
+                else:
+                    bucket["revenue_minor"] -= row["amount_minor"]
+        for bucket in months.values():
+            bucket["net_minor"] = bucket["revenue_minor"] - bucket["expense_minor"]
+        return [months[key] for key in sorted(months)]
+
     @staticmethod
     def _entry_digest(scope, *, kind, amount, effective_date, description,
                       party_id, category_id, service_ref, resource_ref, due_date,
@@ -132,7 +253,9 @@ class AccountingService:
                                   (tenant, ledger, entry_id)).fetchone()
             if original is None:
                 raise KeyError("financial entry not found")
-            return_kind = "refund" if original["kind"] in {"revenue", "payment"} else "adjustment"
+            if original["kind"] not in {"revenue", "expense"}:
+                raise ValueError("only revenue or expense entries can be corrected here")
+            return_kind = "refund"
             reversal_date = effective_date or date.today()
             amount = Money(original["amount_minor"], original["currency"])
             digest = self._entry_digest(scope, kind=return_kind, amount=amount,
@@ -158,38 +281,49 @@ class AccountingService:
             db.execute("""INSERT INTO accounting_idempotency
                 (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
                 VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, return_id))
-            db.execute("UPDATE accounting_entries SET status='voided' WHERE tenant_account_id=? AND ledger_scope=? AND entry_id=?",
-                       (tenant, ledger, entry_id))
             self._audit(db, scope, actor_ref, "entry.reversed", entry_id, {"compensating_entry_id": return_id})
             return return_id
 
     def list_entries(self, scope: FinancialScope, *, start: date | None = None,
                      end: date | None = None, party_id: str | None = None,
                      service_ref: str | None = None, resource_ref: str | None = None,
-                     status: str = "posted") -> list[dict]:
+                     category_id: str | None = None, kind: str | None = None,
+                     party_kind: str | None = None, status: str = "posted") -> list[dict]:
         tenant, ledger = self.store.validate_scope(scope)
         where = ["tenant_account_id=?", "ledger_scope=?", "status=?"]
         args: list[object] = [tenant, ledger, status]
         for column, value in (("effective_date >=", start.isoformat() if start else None),
                               ("effective_date <=", end.isoformat() if end else None),
                               ("party_id =", party_id), ("service_ref =", service_ref),
-                              ("resource_ref =", resource_ref)):
+                              ("resource_ref =", resource_ref), ("category_id =", category_id),
+                              ("kind =", kind)):
             if value is not None:
                 where.append(column.replace(" =", "=") + "?")
                 args.append(value)
         sql = "SELECT * FROM accounting_entries WHERE " + " AND ".join(where) + " ORDER BY effective_date,entry_id"
         with closing(self.store._connect()) as db:
+            if party_kind:
+                if party_kind not in {"customer", "supplier"}:
+                    raise ValueError("invalid party kind")
+                sql = "SELECT accounting_entries.* FROM accounting_entries LEFT JOIN accounting_parties ON accounting_parties.tenant_account_id=accounting_entries.tenant_account_id AND accounting_parties.ledger_scope=accounting_entries.ledger_scope AND accounting_parties.party_id=accounting_entries.party_id WHERE " + " AND ".join("accounting_entries." + item for item in where) + " AND accounting_parties.kind=? ORDER BY accounting_entries.effective_date,accounting_entries.entry_id"
+                args.append(party_kind)
             return [dict(row) for row in db.execute(sql, args).fetchall()]
 
     def summary(self, scope: FinancialScope, *, start: date, end: date) -> dict:
         entries = self.list_entries(scope, start=start, end=end)
+        reversal_origins = self._reversal_origin_kinds(scope, entries)
         by_currency: dict[str, dict[str, int]] = {}
         for row in entries:
             bucket = by_currency.setdefault(row["currency"], {"revenue_minor": 0, "expense_minor": 0})
-            if row["kind"] in {"revenue", "refund"}:
-                bucket["revenue_minor"] += row["amount_minor"] * (-1 if row["kind"] == "refund" else 1)
+            if row["kind"] == "revenue":
+                bucket["revenue_minor"] += row["amount_minor"]
             elif row["kind"] in {"expense", "adjustment"}:
                 bucket["expense_minor"] += row["amount_minor"]
+            elif row["kind"] == "refund":
+                if reversal_origins.get(row.get("reverses_entry_id")) == "expense":
+                    bucket["expense_minor"] -= row["amount_minor"]
+                else:
+                    bucket["revenue_minor"] -= row["amount_minor"]
         for bucket in by_currency.values():
             bucket["net_minor"] = bucket["revenue_minor"] - bucket["expense_minor"]
         return {"scope": scope, "period_start": start, "period_end": end,
@@ -201,10 +335,13 @@ class AccountingService:
             rows = db.execute("""SELECT e.*,
                 e.amount_minor-COALESCE((SELECT SUM(a.amount_minor) FROM accounting_payment_allocations a
                     WHERE a.tenant_account_id=e.tenant_account_id AND a.ledger_scope=e.ledger_scope
-                      AND a.invoice_entry_id=e.entry_id),0) AS outstanding_minor
+                      AND a.invoice_entry_id=e.entry_id),0)-COALESCE((SELECT SUM(r.amount_minor)
+                    FROM accounting_entries r WHERE r.tenant_account_id=e.tenant_account_id
+                      AND r.ledger_scope=e.ledger_scope AND r.reverses_entry_id=e.entry_id
+                      AND r.kind='refund' AND r.status='posted'),0) AS outstanding_minor
                 FROM accounting_entries e WHERE e.tenant_account_id=?
                 AND ledger_scope=? AND kind='revenue' AND status='posted' AND due_date IS NOT NULL
-                AND due_date<=? ORDER BY due_date,entry_id""", (tenant, ledger, as_of.isoformat())).fetchall()
+                ORDER BY due_date,entry_id""", (tenant, ledger)).fetchall()
             return [dict(row) for row in rows if row["outstanding_minor"] > 0]
 
     def record_payment(self, scope: FinancialScope, *, party_id: str, amount: Money,
@@ -235,7 +372,10 @@ class AccountingService:
                 raise KeyError("customer not found in this financial scope")
             for invoice_id, allocated in allocations.items():
                 invoice = db.execute("""SELECT e.amount_minor,e.currency,e.party_id,e.kind,
-                    e.amount_minor-COALESCE(SUM(a.amount_minor),0) AS outstanding_minor
+                    e.amount_minor-COALESCE(SUM(a.amount_minor),0)-COALESCE((SELECT SUM(r.amount_minor)
+                        FROM accounting_entries r WHERE r.tenant_account_id=e.tenant_account_id
+                          AND r.ledger_scope=e.ledger_scope AND r.reverses_entry_id=e.entry_id
+                          AND r.kind='refund' AND r.status='posted'),0) AS outstanding_minor
                     FROM accounting_entries e LEFT JOIN accounting_payment_allocations a
                     ON a.tenant_account_id=e.tenant_account_id AND a.ledger_scope=e.ledger_scope
                        AND a.invoice_entry_id=e.entry_id
@@ -275,6 +415,7 @@ class AccountingService:
     def account_balance(self, scope: FinancialScope, party_id: str) -> dict[str, int]:
         tenant, ledger = self.store.validate_scope(scope)
         rows = self.list_entries(scope, party_id=party_id)
+        reversal_origins = self._reversal_origin_kinds(scope, rows)
         balance: dict[str, int] = {}
         for row in rows:
             currency = row["currency"]
@@ -282,10 +423,31 @@ class AccountingService:
             if row["kind"] == "revenue":
                 balance[currency] += row["amount_minor"]
             elif row["kind"] in {"payment", "refund"}:
-                balance[currency] -= row["amount_minor"]
+                if row["kind"] == "refund" and reversal_origins.get(row.get("reverses_entry_id")) == "expense":
+                    balance[currency] += row["amount_minor"]
+                else:
+                    balance[currency] -= row["amount_minor"]
             elif row["kind"] in {"expense", "adjustment"}:
                 balance[currency] -= row["amount_minor"]
         return balance
+
+    def payment_allocations(self, scope: FinancialScope, *, payment_entry_id: str | None = None) -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        sql = """SELECT a.payment_entry_id,a.invoice_entry_id,a.amount_minor,
+            p.currency,p.effective_date AS payment_date,i.due_date,i.description
+            FROM accounting_payment_allocations a
+            JOIN accounting_entries p ON p.tenant_account_id=a.tenant_account_id
+              AND p.ledger_scope=a.ledger_scope AND p.entry_id=a.payment_entry_id
+            JOIN accounting_entries i ON i.tenant_account_id=a.tenant_account_id
+              AND i.ledger_scope=a.ledger_scope AND i.entry_id=a.invoice_entry_id
+            WHERE a.tenant_account_id=? AND a.ledger_scope=?"""
+        args: list[object] = [tenant, ledger]
+        if payment_entry_id:
+            sql += " AND a.payment_entry_id=?"
+            args.append(payment_entry_id)
+        sql += " ORDER BY p.effective_date,p.entry_id,i.entry_id"
+        with closing(self.store._connect()) as db:
+            return [dict(row) for row in db.execute(sql, args).fetchall()]
 
     def recent_entries(self, scope: FinancialScope, *, limit: int = 20) -> list[dict]:
         if isinstance(limit, bool) or not 1 <= limit <= 200:
@@ -298,11 +460,16 @@ class AccountingService:
             return [dict(row) for row in rows]
 
     def profitability(self, scope: FinancialScope, *, start: date, end: date,
-                      dimension: str = "party") -> dict[str, dict[str, int]]:
+                      dimension: str = "party", party_id: str | None = None,
+                      service_ref: str | None = None,
+                      category_id: str | None = None) -> dict[str, dict[str, int]]:
         if dimension not in {"party", "service", "resource"}:
             raise ValueError("unsupported profitability dimension")
         totals: dict[str, dict[str, int]] = {}
-        for row in self.list_entries(scope, start=start, end=end):
+        entries = self.list_entries(scope, start=start, end=end, party_id=party_id,
+                                    service_ref=service_ref, category_id=category_id)
+        reversal_origins = self._reversal_origin_kinds(scope, entries)
+        for row in entries:
             key = row[{"party": "party_id", "service": "service_ref", "resource": "resource_ref"}[dimension]]
             if not key:
                 continue
@@ -311,6 +478,10 @@ class AccountingService:
                 bucket["revenue_minor"] += row["amount_minor"]
             elif row["kind"] == "expense":
                 bucket["cost_minor"] += row["amount_minor"]
+            elif row["kind"] == "refund" and reversal_origins.get(row.get("reverses_entry_id")) == "expense":
+                bucket["cost_minor"] -= row["amount_minor"]
+            elif row["kind"] == "refund":
+                bucket["revenue_minor"] -= row["amount_minor"]
         for bucket in totals.values():
             bucket["margin_minor"] = bucket["revenue_minor"] - bucket["cost_minor"]
         return totals
@@ -365,6 +536,20 @@ class AccountingService:
         """
         if cadence_months not in {1, 3, 6, 12} or through < first_due:
             raise ValueError("invalid recurring schedule")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO accounting_recurring_schedules
+                (tenant_account_id,ledger_scope,recurring_key,kind,amount_minor,currency,
+                 description,cadence_months,next_due,party_id,service_ref,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_account_id,ledger_scope,recurring_key)
+                DO UPDATE SET kind=excluded.kind,amount_minor=excluded.amount_minor,currency=excluded.currency,
+                    description=excluded.description,cadence_months=excluded.cadence_months,
+                    next_due=excluded.next_due,party_id=excluded.party_id,
+                    service_ref=excluded.service_ref,resource_ref=excluded.resource_ref""",
+                (tenant, ledger, recurring_key, kind, amount.minor_units, amount.currency,
+                 description, cadence_months, first_due.isoformat(), party_id, service_ref, resource_ref))
+            self._audit(db, scope, actor_ref, "recurring.schedule_saved", recurring_key,
+                        {"kind": kind, "cadence_months": cadence_months})
         generated = []
         serial = first_due.year * 12 + first_due.month - 1
         limit = through.year * 12 + through.month - 1

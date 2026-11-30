@@ -28,7 +28,7 @@ class ManagementReports:
         month_end = date(as_of.year, as_of.month, monthrange(as_of.year, as_of.month)[1])
         return {
             "month_to_date": self.accounting.summary(scope, start=month_start, end=as_of),
-            "overdue": self.accounting.outstanding(scope, as_of=as_of),
+            "outstanding": self.accounting.outstanding(scope, as_of=as_of),
             "due_soon": self.accounting.upcoming(scope, start=as_of, end=month_end),
             "recent_entries": self.accounting.recent_entries(scope),
             "forecast": self.accounting.forecast(scope, through_months=forecast_months,
