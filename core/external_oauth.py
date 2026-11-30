@@ -684,18 +684,28 @@ class MCPReadAdapter:
                    if self.plugin_manager.states.get(key) == "enabled"]
         types_by_id, relations_by_id, readable_types, readable_relations, permissions = {}, {}, set(), set(), set()
         for source in sources:
+            source_read_types = frozenset(source.resource_read_types)
+            source_read_relations = frozenset(source.resource_read_relations)
             for item in source.manifest.resource_types:
+                # The MCP projection is a reader, not another provider. Only
+                # host-approved discovery declarations participate in its
+                # merged registry view; unrelated provider schemas may reuse a
+                # canonical type ID with provider-specific metadata.
+                if item["id"] not in source_read_types:
+                    continue
                 previous = types_by_id.get(item["id"])
                 if previous is not None and previous != item:
                     raise RuntimeError("mcp_resource_type_conflict")
                 types_by_id[item["id"]] = item
             for item in source.manifest.resource_relations:
+                if item["id"] not in source_read_relations:
+                    continue
                 previous = relations_by_id.get(item["id"])
                 if previous is not None and previous != item:
                     raise RuntimeError("mcp_resource_relation_conflict")
                 relations_by_id[item["id"]] = item
-            readable_types.update(source.resource_read_types)
-            readable_relations.update(source.resource_read_relations)
+            readable_types.update(source_read_types)
+            readable_relations.update(source_read_relations)
             permissions.update(source.manifest.permissions)
         if not readable_types:
             # The Core server inventory is declared by the host registry and

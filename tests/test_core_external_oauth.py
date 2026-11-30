@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from flask import Flask
 
 from core.contracts import AuthorizationDecision, Identity
-from core.external_oauth import OAuthStore, register_external_oauth
+from core.external_oauth import MCPReadAdapter, OAuthStore, register_external_oauth
 
 
 class _IdentityService:
@@ -157,6 +157,71 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    @staticmethod
+    def _resource_source(name, resource_types, readable_types=(),
+                         resource_relations=(), readable_relations=()):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            manifest=SimpleNamespace(
+                name=name, resource_types=tuple(resource_types),
+                resource_relations=tuple(resource_relations),
+                permissions=(name + ":view",), services=()),
+            resource_read_types=tuple(readable_types),
+            resource_read_relations=tuple(readable_relations))
+
+    def test_mcp_registry_ignores_unapproved_provider_type_declarations(self):
+        from types import SimpleNamespace
+
+        class Registry:
+            def for_plugin(self, plugin_id, manifest, **kwargs):
+                self.manifest = manifest
+                self.kwargs = kwargs
+                return object()
+
+        registry = Registry()
+        manager = SimpleNamespace(
+            sources={
+                "servers-manager": self._resource_source("servers-manager", ({
+                    "id": "database", "version": "1.0.0",
+                    "metadata": {"name": "string"}},)),
+                "sql-manager": self._resource_source("sql-manager", ({
+                    "id": "database", "version": "1.0.0",
+                    "metadata": {"database_name": "string", "server_id": "string"}},),
+                    readable_types=("database",)),
+            },
+            states={"servers-manager": "enabled", "sql-manager": "enabled"})
+        adapter = MCPReadAdapter.__new__(MCPReadAdapter)
+        adapter.plugin_manager = manager
+        adapter.resource_registry = registry
+        adapter.identity_service = object()
+        adapter.client_context = object()
+        adapter.authorization = object()
+        adapter._resolve_admin_context = lambda _account_id: None
+
+        adapter._resource_view()
+
+        self.assertEqual(registry.kwargs["readable_types"], ("database",))
+        self.assertEqual(len(registry.manifest.resource_types), 1)
+        self.assertEqual(registry.manifest.resource_types[0]["metadata"], {
+            "database_name": "string", "server_id": "string"})
+
+    def test_mcp_registry_keeps_rejecting_conflicting_readable_types(self):
+        from types import SimpleNamespace
+
+        manager = SimpleNamespace(sources={
+            "provider-a": self._resource_source("provider-a", ({
+                "id": "shared.resource", "version": "1.0.0",
+                "metadata": {"name": "string"}},), readable_types=("shared.resource",)),
+            "provider-b": self._resource_source("provider-b", ({
+                "id": "shared.resource", "version": "1.0.0",
+                "metadata": {"label": "string"}},), readable_types=("shared.resource",)),
+        }, states={"provider-a": "enabled", "provider-b": "enabled"})
+        adapter = MCPReadAdapter.__new__(MCPReadAdapter)
+        adapter.plugin_manager = manager
+
+        with self.assertRaisesRegex(RuntimeError, "mcp_resource_type_conflict"):
+            adapter._resource_view()
 
     @staticmethod
     def _challenge(verifier):
