@@ -374,6 +374,16 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 operation="accounting.read", resource_id="platform_internal"))
         self.identity.role = "client"
 
+    def test_superadmin_platform_billing_fails_closed_under_single_service_core_policy(self):
+        self.identity.role = "superadmin"
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+        response = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertEqual(response.status_code, 403)
+        self.identity.role = "client"
+
     def test_superadmin_account_context_permission_deny_fails_closed(self):
         self.identity.role = "superadmin"
         self.authorization.denied.add("admin:accounts:view")
