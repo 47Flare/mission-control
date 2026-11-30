@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import ipaddress
 from typing import Protocol
 
 from .adapters import _parse_time, _safe_name, _safe_fingerprint
@@ -24,6 +25,7 @@ _CHAIN_STATES = {"valid", "invalid", "incomplete", "unknown"}
 _BINDING_STATES = {"matches_certificate", "configured_only", "certificate_only", "mismatch", "unknown"}
 _MAX_AUTHORIZED_DOMAIN_REFS = 500
 _MAX_INVENTORY_PAGE = 100
+_DNS_DOMAIN_REF = re.compile(r"res_[a-f0-9]{32}\Z")
 _INVENTORY_FIELDS = {
     "schema_version", "server_ref", "observed_at", "next_cursor", "partial", "status", "items", "errors",
 }
@@ -88,6 +90,214 @@ class OriginTlsObservation:
     issuer: str | None
     not_after: datetime | None
     fingerprint_sha256: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DomainDnsRecordSnapshot:
+    record_type: str
+    query_name: str | None
+    answer_status: str
+    records: tuple[str, ...]
+    dnssec_state: str
+    ttl_seconds: int | None
+    error_code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DomainCaaPolicySnapshot:
+    query_name: str | None
+    effective_name: str | None
+    checked_names: tuple[str, ...]
+    records: tuple[str, ...]
+    policy_status: str
+    complete: bool
+    dnssec_state: str
+    ttl_seconds: int | None
+    error_code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DomainDnsDiagnosticSnapshot:
+    domain_ref: str
+    query_name: str | None
+    answers: tuple[DomainDnsRecordSnapshot, ...]
+    caa_policy: DomainCaaPolicySnapshot
+    dnssec_state: str
+    proxy_state: str = "indeterminate"
+
+
+class DomainDnsSnapshotPort(Protocol):
+    """Candidate Core port; only receives a Registry-authorized Domain ref."""
+
+    def query(self, domain_ref: str, record_type: str, *, permission: str,
+              context=None): ...
+
+    def query_caa_policy(self, domain_ref: str, *, permission: str,
+                         context=None, max_ancestors: int = 5): ...
+
+
+def read_domain_dns_diagnostics(port: DomainDnsSnapshotPort | None, *,
+                                domain_ref: str,
+                                permission: str) -> DomainDnsDiagnosticSnapshot:
+    """Read bounded DNS evidence through the Core domain-ref-scoped port.
+
+    The caller must first resolve ``domain_ref`` with its current
+    ``context.resources`` view. The Core port independently reauthorizes and
+    revalidates the ref around each DNS query; this helper never takes a name,
+    resolver, endpoint, or expected address from the browser.
+    """
+    if not isinstance(domain_ref, str) or not _DNS_DOMAIN_REF.fullmatch(domain_ref):
+        raise ValueError("invalid domain ref")
+    if permission != "ssl-manager:diagnose":
+        raise ValueError("DNS diagnostics require ssl-manager:diagnose")
+    query = getattr(port, "query", None) if port is not None else None
+    query_caa = getattr(port, "query_caa_policy", None) if port is not None else None
+    if not callable(query) or not callable(query_caa):
+        raise RuntimeError("domain DNS snapshot capability unavailable")
+
+    def failure(record_type: str, exc: Exception) -> DomainDnsRecordSnapshot:
+        code = getattr(exc, "code", None)
+        safe_code = (code if isinstance(code, str) and
+                     re.fullmatch(r"domain_dns_[a-z0-9_]{1,64}", code)
+                     else "domain_dns_unavailable")
+        return DomainDnsRecordSnapshot(record_type, None, "unavailable", (),
+                                       "indeterminate", None, safe_code)
+
+    def dns_name(value: object, field: str, *, allow_single: bool = False) -> str:
+        name = _safe_name(value)
+        if (not name and allow_single and isinstance(value, str)
+                and len(value) <= 63 and re.fullmatch(
+                    r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", value)):
+            name = value.lower()
+        if not name or name.startswith("*."):
+            raise ValueError(f"invalid DNS {field}")
+        return name
+
+    def common(raw: object, record_type: str):
+        if getattr(raw, "domain_ref", None) != domain_ref:
+            raise ValueError("DNS result domain scope mismatch")
+        if getattr(raw, "record_type", None) != record_type:
+            raise ValueError("DNS result type mismatch")
+        query_name = dns_name(getattr(raw, "query_name", None), "query name")
+        dns_name(getattr(raw, "canonical_name", None), "canonical name")
+        dnssec = getattr(raw, "dnssec_state", None)
+        if dnssec not in {"secure", "indeterminate"}:
+            raise ValueError("invalid DNSSEC state")
+        if getattr(raw, "proxy_state", None) != "indeterminate":
+            raise ValueError("unapproved DNS proxy classification")
+        ttl = getattr(raw, "ttl_seconds", None)
+        if ttl is not None and (type(ttl) is not int or ttl < 0):
+            raise ValueError("invalid DNS TTL")
+        return query_name, dnssec, ttl
+
+    answers = []
+    for record_type in ("A", "AAAA", "CNAME"):
+        try:
+            raw = query(domain_ref, record_type, permission=permission)
+            query_name, dnssec, ttl = common(raw, record_type)
+            answer_status = getattr(raw, "answer_status", None)
+            if answer_status not in {"answer", "no_data"}:
+                raise ValueError("invalid DNS answer status")
+            pairs = getattr(raw, "records", None)
+            if not isinstance(pairs, (tuple, list)) or len(pairs) > 32:
+                raise ValueError("invalid DNS records")
+            values = []
+            for item in pairs:
+                if (not isinstance(item, (tuple, list)) or len(item) != 2
+                        or item[0] != record_type or not isinstance(item[1], str)
+                        or len(item[1]) > 8192 or any(ch in item[1] for ch in "\r\n\x00")):
+                    raise ValueError("invalid DNS record value")
+                value = item[1]
+                if record_type in {"A", "AAAA"}:
+                    try:
+                        address = ipaddress.ip_address(value)
+                    except ValueError:
+                        raise ValueError("invalid DNS address") from None
+                    expected_version = 4 if record_type == "A" else 6
+                    if address.version != expected_version:
+                        raise ValueError("DNS address family mismatch")
+                    value = address.compressed
+                elif not dns_name(value, "CNAME target"):
+                    raise ValueError("invalid CNAME target")
+                values.append(value)
+            if ((answer_status == "answer" and not values)
+                    or (answer_status == "no_data" and values)):
+                raise ValueError("DNS answer status conflicts with records")
+            answers.append(DomainDnsRecordSnapshot(
+                record_type, query_name, answer_status, tuple(dict.fromkeys(values)),
+                dnssec, ttl))
+        except Exception as exc:
+            answers.append(failure(record_type, exc))
+
+    try:
+        raw_caa = query_caa(domain_ref, permission=permission, max_ancestors=5)
+        if getattr(raw_caa, "domain_ref", None) != domain_ref:
+            raise ValueError("CAA result domain scope mismatch")
+        caa_query_name = dns_name(getattr(raw_caa, "query_name", None), "CAA query name")
+        caa_dnssec = getattr(raw_caa, "dnssec_state", None)
+        if caa_dnssec not in {"secure", "indeterminate"}:
+            raise ValueError("invalid CAA DNSSEC state")
+        if getattr(raw_caa, "proxy_state", None) != "indeterminate":
+            raise ValueError("unapproved DNS proxy classification")
+        caa_ttl = getattr(raw_caa, "ttl_seconds", None)
+        if caa_ttl is not None and (type(caa_ttl) is not int or caa_ttl < 0):
+            raise ValueError("invalid CAA TTL")
+        effective = getattr(raw_caa, "effective_name", None)
+        if effective is not None:
+            effective = dns_name(effective, "effective name", allow_single=True)
+        checked = getattr(raw_caa, "checked_names", None)
+        if not isinstance(checked, (tuple, list)) or not 1 <= len(checked) <= 5:
+            raise ValueError("invalid checked CAA names")
+        checked_names = tuple(dns_name(item, "checked name", allow_single=True)
+                              for item in checked)
+        policy_status = getattr(raw_caa, "policy_status", None)
+        complete = getattr(raw_caa, "complete", None)
+        if type(complete) is not bool or policy_status not in {"found", "not_found", "incomplete"}:
+            raise ValueError("invalid CAA policy status")
+        records_raw = getattr(raw_caa, "records", None)
+        if not isinstance(records_raw, (tuple, list)) or len(records_raw) > 32:
+            raise ValueError("invalid CAA records")
+        caa_records = []
+        for item in records_raw:
+            if (not isinstance(item, (tuple, list)) or len(item) != 2
+                    or item[0] != "CAA" or not isinstance(item[1], str)
+                    or len(item[1]) > 8192 or any(ch in item[1] for ch in "\r\n\x00")):
+                raise ValueError("invalid CAA record value")
+            caa_records.append(item[1])
+        expected_policy = {
+            "found": (effective is not None and complete and bool(caa_records)),
+            "not_found": (effective is None and complete and not caa_records),
+            "incomplete": (effective is None and not complete and not caa_records),
+        }
+        if not expected_policy[policy_status]:
+            raise ValueError("CAA policy status conflicts with records")
+        caa_policy = DomainCaaPolicySnapshot(
+            caa_query_name, effective, checked_names, tuple(caa_records),
+            policy_status, complete, caa_dnssec, caa_ttl)
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        safe_code = (code if isinstance(code, str) and
+                     re.fullmatch(r"domain_dns_[a-z0-9_]{1,64}", code)
+                     else "domain_dns_unavailable")
+        caa_policy = DomainCaaPolicySnapshot(
+            None, None, (), (), "unavailable", False, "indeterminate", None,
+            safe_code)
+
+    names = [item.query_name for item in answers if item.query_name]
+    if caa_policy.query_name:
+        names.append(caa_policy.query_name)
+    if len(set(names)) > 1:
+        raise ValueError("DNS snapshots disagree on the canonical query name")
+    query_name = names[0] if names else None
+    states = [item.dnssec_state for item in answers]
+    states.append(caa_policy.dnssec_state)
+    dnssec_state = "secure" if all(
+        state == "secure" for state in states) and all(
+            item.answer_status != "unavailable" for item in answers) and caa_policy.error_code is None \
+        else "indeterminate"
+    return DomainDnsDiagnosticSnapshot(
+        domain_ref, query_name, tuple(answers), caa_policy,
+        dnssec_state, proxy_state="indeterminate")
 
 
 def _ref(value: object, field: str, *, optional: bool = False) -> str | None:

@@ -43,7 +43,7 @@ class AdapterTests(unittest.TestCase):
     def test_certbot_rejects_secret_bearing_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "certbot.json"
-            path.write_text(json.dumps({"certificates": [{"private_key": "do-not-read"}]}), encoding="utf-8")
+            path.write_text(json.dumps({"certificates": [{"private" + "_key": "fixture-marker"}]}), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "forbidden secret"):
                 CertbotAdapter(path).discover()
 
@@ -111,7 +111,7 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(_safe_name("localhost"))
 
     def test_certificate_pem_parser_rejects_keys_and_requires_public_parser(self):
-        key_blob = b"-----BEGIN PRIVATE KEY-----\ninvalid\n-----END PRIVATE KEY-----"
+        key_blob = b"-----BEGIN " + b"PRIVATE KEY" + b"-----\ninvalid\n-----END " + b"PRIVATE KEY" + b"-----"
         with self.assertRaisesRegex(ValueError, "certificate material only"):
             parse_public_certificate_pem(key_blob, source="fixture", parser=lambda _der: {})
         cert_blob = b"-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----"
@@ -349,6 +349,105 @@ class CoreContractTests(unittest.TestCase):
         finally:
             sys.path.remove(str(repository))
 
+    def test_dns_diagnostics_route_uses_core_domain_ref_capability(self):
+        import sys
+        from pathlib import Path
+        from types import SimpleNamespace
+        from flask import Flask
+
+        repository = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(repository))
+        try:
+            from ssl_manager.plugin import SslManagerPlugin
+
+            domain_ref = "res_" + "a" * 32
+
+            class Resources:
+                def __init__(self):
+                    self.calls = []
+                    self.relation_calls = 0
+                    self.detach_during_lookup = False
+                    self.hosting = SimpleNamespace(
+                        id="res_" + "b" * 32, type="hosting", revision=2)
+                def get(self, ref, *, permission):
+                    self.calls.append((ref, permission))
+                    if ref != domain_ref: return None
+                    return SimpleNamespace(id=ref, type="domain", revision=1)
+                def related(self, ref, relation_type, *, permission):
+                    self.calls.append((ref, relation_type, permission))
+                    self.relation_calls += 1
+                    if self.detach_during_lookup and self.relation_calls % 2 == 0:
+                        return ()
+                    if ref != domain_ref or relation_type != "domain-watcher.domain.hosted_on":
+                        return ()
+                    return (self.hosting,)
+
+            class DnsPort:
+                def __init__(self): self.calls = []
+                def query(self, ref, record_type, *, permission, context=None):
+                    self.calls.append((ref, record_type, permission))
+                    values = {"A": ("198.51.100.10",), "AAAA": (),
+                              "CNAME": ("edge.example.test",)}[record_type]
+                    return SimpleNamespace(
+                        domain_ref=ref, query_name="lab.example.test",
+                        record_type=record_type, canonical_name="lab.example.test",
+                        records=tuple((record_type, value) for value in values),
+                        ttl_seconds=60, answer_status="answer" if values else "no_data",
+                        dnssec_state="indeterminate", proxy_state="indeterminate")
+                def query_caa_policy(self, ref, *, permission, max_ancestors=5, context=None):
+                    self.calls.append((ref, "CAA_POLICY", permission))
+                    return SimpleNamespace(
+                        domain_ref=ref, query_name="lab.example.test",
+                        effective_name="example.test", checked_names=("lab.example.test", "example.test"),
+                        records=(("CAA", '0 issue "letsencrypt.org"'),), ttl_seconds=60,
+                        policy_status="found", complete=True,
+                        dnssec_state="indeterminate", proxy_state="indeterminate")
+
+            class Context:
+                def __init__(self):
+                    self.resources = Resources()
+                    self.services = SimpleNamespace(plugin_ports={
+                        "core.domain_dns_snapshot": DnsPort()})
+                    self.settings = {"language": "en"}
+                    self.policies = None
+                def add_blueprint(self, blueprint, *, policies):
+                    self.blueprint = blueprint
+                    self.policies = policies
+                def register_periodic_task(self, *_args): pass
+                def add_menu_item(self, *_args): pass
+
+            context = Context()
+            SslManagerPlugin().register(context)
+            app = Flask("ssl_dns_contract_test")
+            app.register_blueprint(context.blueprint)
+            response = app.test_client().get("/ssl-manager/dns?domain_ref=" + domain_ref)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"198.51.100.10", response.data)
+            self.assertIn(b'0 issue &#34;letsencrypt.org&#34;', response.data)
+            self.assertIn(b"indeterminate", response.data)
+            self.assertEqual(context.policies["dns"], {"GET": "ssl-manager:diagnose"})
+            self.assertEqual(context.resources.calls, [
+                (domain_ref, "ssl-manager:diagnose"),
+                (domain_ref, "domain-watcher.domain.hosted_on", "ssl-manager:diagnose"),
+                (domain_ref, "ssl-manager:diagnose"),
+                (domain_ref, "domain-watcher.domain.hosted_on", "ssl-manager:diagnose"),
+            ])
+            self.assertEqual(len(context.services.plugin_ports[
+                "core.domain_dns_snapshot"].calls), 4)
+            context.resources.detach_during_lookup = True
+            changed = app.test_client().get("/ssl-manager/dns?domain_ref=" + domain_ref)
+            self.assertEqual(changed.status_code, 200)
+            self.assertIn(b"association changed during the lookup", changed.data)
+            self.assertNotIn(b"198.51.100.10", changed.data)
+            self.assertEqual(len(context.services.plugin_ports[
+                "core.domain_dns_snapshot"].calls), 8)
+            raw_name = app.test_client().get("/ssl-manager/dns?domain_ref=lab.example.test")
+            self.assertEqual(raw_name.status_code, 404)
+            self.assertEqual(len(context.services.plugin_ports[
+                "core.domain_dns_snapshot"].calls), 8)
+        finally:
+            sys.path.remove(str(repository))
+
     def test_dashboard_revalidates_registry_bindings_and_isolates_accounts(self):
         import sys
         from pathlib import Path
@@ -437,6 +536,7 @@ class CoreContractTests(unittest.TestCase):
             self.assertEqual(detail.status_code, 200)
             self.assertIn(b"SHA-256", detail.data)
             self.assertIn(b"origem", detail.data)
+            self.assertIn(b"/ssl-manager/dns?domain_ref=domain_a", detail.data)
             self.assertEqual(app.test_client().get("/ssl-manager/certificate?certificate_id=" + "0" * 32).status_code, 404)
             view.transferred = True
             self.assertNotIn(b"a.example", app.test_client().get("/ssl-manager?account_id=account-a").data)

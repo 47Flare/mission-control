@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from ssl_manager.host_contracts import (
     parse_inventory_page,
     parse_origin_observation,
     probe_authorized_domain_origin,
     read_authorized_inventory,
+    read_domain_dns_diagnostics,
 )
 
 
@@ -63,6 +65,7 @@ class InventoryContractTests(unittest.TestCase):
                 port, server_ref="srv_opaque_from_registry",
                 authorized_domain_refs=("dom_a",), limit=101)
         self.assertEqual(len(port.calls), 1)
+
 
     def test_inventory_port_is_fail_closed_when_capability_missing(self):
         with self.assertRaisesRegex(RuntimeError, "capability unavailable"):
@@ -206,6 +209,68 @@ class InventoryContractTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "capability unavailable"):
             probe_authorized_domain_origin(None, server_ref="srv_opaque_from_registry",
                                            domain_ref="dom_opaque_from_registry")
+
+
+class DomainDnsContractTests(unittest.TestCase):
+    DOMAIN_REF = "res_" + "a" * 32
+
+    @staticmethod
+    def _answer(domain_ref, record_type, values, *, status=None, dnssec="indeterminate"):
+        return SimpleNamespace(
+            domain_ref=domain_ref, query_name="lab.example.test",
+            record_type=record_type, canonical_name="lab.example.test",
+            records=tuple((record_type, value) for value in values), ttl_seconds=60,
+            answer_status=status or ("answer" if values else "no_data"),
+            dnssec_state=dnssec, proxy_state="indeterminate")
+
+    class Port:
+        def __init__(self, domain_ref):
+            self.domain_ref = domain_ref
+            self.calls = []
+
+        def query(self, domain_ref, record_type, *, permission, context=None):
+            self.calls.append((domain_ref, record_type, permission, context))
+            values = {"A": ("198.51.100.10",), "AAAA": (),
+                      "CNAME": ("edge.example.test",)}[record_type]
+            return DomainDnsContractTests._answer(self.domain_ref, record_type, values)
+
+        def query_caa_policy(self, domain_ref, *, permission, context=None, max_ancestors=5):
+            self.calls.append((domain_ref, "CAA_POLICY", permission, max_ancestors))
+            return SimpleNamespace(
+                domain_ref=self.domain_ref, query_name="lab.example.test",
+                effective_name="example.test",
+                checked_names=("lab.example.test", "example.test", "test"),
+                records=(("CAA", '0 issue "letsencrypt.org"'),), ttl_seconds=60,
+                policy_status="found", complete=True, dnssec_state="indeterminate",
+                proxy_state="indeterminate")
+
+    def test_dns_diagnostics_use_only_authorized_domain_ref_contract(self):
+        port = self.Port(self.DOMAIN_REF)
+        result = read_domain_dns_diagnostics(
+            port, domain_ref=self.DOMAIN_REF, permission="ssl-manager:diagnose")
+        self.assertEqual(len(port.calls), 4)
+        self.assertEqual({call[0] for call in port.calls}, {self.DOMAIN_REF})
+        self.assertEqual({call[2] for call in port.calls}, {"ssl-manager:diagnose"})
+        self.assertEqual([item.record_type for item in result.answers], ["A", "AAAA", "CNAME"])
+        self.assertEqual(result.answers[0].records, ("198.51.100.10",))
+        self.assertEqual(result.caa_policy.policy_status, "found")
+        self.assertEqual(result.caa_policy.checked_names[-1], "test")
+        self.assertEqual(result.dnssec_state, "indeterminate")
+        self.assertEqual(result.proxy_state, "indeterminate")
+
+    def test_dns_diagnostics_fail_closed_for_raw_name_wrong_permission_and_bad_scope(self):
+        port = self.Port(self.DOMAIN_REF)
+        with self.assertRaisesRegex(ValueError, "invalid domain ref"):
+            read_domain_dns_diagnostics(
+                port, domain_ref="lab.example.test", permission="ssl-manager:diagnose")
+        with self.assertRaisesRegex(ValueError, "require ssl-manager:diagnose"):
+            read_domain_dns_diagnostics(
+                port, domain_ref=self.DOMAIN_REF, permission="ssl-manager:view")
+        wrong_scope = self.Port("res_" + "b" * 32)
+        result = read_domain_dns_diagnostics(
+            wrong_scope, domain_ref=self.DOMAIN_REF, permission="ssl-manager:diagnose")
+        self.assertTrue(all(item.answer_status == "unavailable" for item in result.answers))
+        self.assertEqual(result.answers[0].error_code, "domain_dns_unavailable")
 
 
 if __name__ == "__main__":

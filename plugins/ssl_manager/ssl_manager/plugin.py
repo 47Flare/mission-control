@@ -9,7 +9,7 @@ from flask import Blueprint, abort, current_app, render_template_string, request
 from jinja2 import TemplateNotFound
 
 from .diagnostics import certificate_diagnostics
-from .host_contracts import read_authorized_inventory
+from .host_contracts import read_authorized_inventory, read_domain_dns_diagnostics
 from .models import ManagerKind, OperationalState, filter_inventory
 from .repository import CertificateRepository
 
@@ -18,6 +18,7 @@ from .repository import CertificateRepository
 class _InventoryViewRecord:
     certificate_id: str
     record: object
+    domain_refs: tuple[str, ...] = ()
 
     def __getattr__(self, name):
         return getattr(self.record, name)
@@ -34,9 +35,11 @@ class SslManagerPlugin:
         blueprint = Blueprint("ssl_manager", __name__)
         blueprint.add_url_rule("/ssl-manager", "index", self.index, methods=["GET"])
         blueprint.add_url_rule("/ssl-manager/certificate", "detail", self.detail, methods=["GET"])
+        blueprint.add_url_rule("/ssl-manager/dns", "dns", self.dns_diagnostics, methods=["GET"])
         context.add_blueprint(blueprint, policies={
             "index": {"GET": "ssl-manager:view"},
             "detail": {"GET": "ssl-manager:view"},
+            "dns": {"GET": "ssl-manager:diagnose"},
         })
         task_registry = getattr(context, "register_periodic_task", None)
         if callable(task_registry):
@@ -406,7 +409,73 @@ class SslManagerPlugin:
         return _render_native_shell(
             _PAGE_SHELL + _DETAIL_TEMPLATE,
             lang="en" if english else "pt-PT", english=english, record=record,
+            domain_refs=entry.domain_refs,
             title=("Certificate details" if english else "Detalhe do certificado"),
+        )
+
+    def dns_diagnostics(self):
+        """Show DNS evidence only for a Domain ref reauthorized by the Core."""
+        domain_ref = request.args.get("domain_ref", "")[:80]
+        resources = getattr(self.context, "resources", None)
+        get = getattr(resources, "get", None) if resources is not None else None
+        if not re.fullmatch(r"res_[a-f0-9]{32}", domain_ref) or not callable(get):
+            abort(404)
+        domain = get(domain_ref, permission="ssl-manager:diagnose")
+        if domain is None or getattr(domain, "type", None) != "domain":
+            abort(404)
+        related = getattr(resources, "related", None)
+        if not callable(related):
+            abort(404)
+
+        def current_hostings():
+            values = related(domain_ref, self._DOMAIN_HOSTED_ON,
+                             permission="ssl-manager:diagnose")
+            refs = []
+            for hosting in values:
+                if getattr(hosting, "type", None) != "hosting":
+                    continue
+                refs.append((self._resource_ref(hosting, "hosting"),
+                             self._resource_revision(hosting)))
+            return tuple(sorted(set(refs)))
+
+        try:
+            hosting_bindings = current_hostings()
+            domain_revision = self._resource_revision(domain)
+        except Exception:
+            abort(404)
+        if not hosting_bindings:
+            abort(404)
+        services = getattr(self.context, "services", None)
+        ports = getattr(services, "plugin_ports", {}) if services else {}
+        provider = ports.get("core.domain_dns_snapshot") if hasattr(ports, "get") else None
+        report = None
+        state = "unavailable"
+        if provider is not None:
+            try:
+                report = read_domain_dns_diagnostics(
+                    provider, domain_ref=domain_ref, permission="ssl-manager:diagnose")
+                state = "partial" if any(
+                    item.answer_status == "unavailable" for item in report.answers
+                ) or report.caa_policy.error_code else "ok"
+                current_domain = get(domain_ref, permission="ssl-manager:diagnose")
+                if (current_domain is None
+                        or self._resource_revision(current_domain) != domain_revision
+                        or current_hostings() != hosting_bindings):
+                    report = None
+                    state = "changed"
+            except Exception:
+                # The capability is candidate/optional; never render provider
+                # exception text or fall back to a hostname-based resolver.
+                report = None
+                state = "invalid"
+        settings = getattr(self.context, "settings", None)
+        language = settings.get("language", "pt") if settings and hasattr(settings, "get") else "pt"
+        english = str(language).lower().startswith("en")
+        return _render_native_shell(
+            _PAGE_SHELL + _DNS_TEMPLATE,
+            lang="en" if english else "pt-PT", english=english,
+            title=("Domain DNS diagnostics" if english else "Diagnóstico DNS do domínio"),
+            report=report, state=state,
         )
 
     def _current_resource_bindings(self):
@@ -473,16 +542,16 @@ class SslManagerPlugin:
         try:
             repository = CertificateRepository(connection)
             rows = repository.list_authorized_domain_observations(bindings)
-            entries = []
-            seen = set()
+            grouped = {}
             for row in rows:
                 certificate_id = row["certificate_id"]
-                if certificate_id in seen:
-                    continue
+                grouped.setdefault(certificate_id, set()).add(row["domain_ref"])
+            entries = []
+            for certificate_id, domain_refs in grouped.items():
                 record = repository.get(certificate_id)
                 if record is not None:
-                    entries.append(_InventoryViewRecord(certificate_id, record))
-                    seen.add(certificate_id)
+                    entries.append(_InventoryViewRecord(
+                        certificate_id, record, tuple(sorted(domain_refs))))
             return tuple(entries)
         finally:
             connection.close()
@@ -551,5 +620,21 @@ _DETAIL_TEMPLATE = """
 <dt>{{ 'Observation source' if english else 'Origem da observação' }}</dt><dd>{{ record.source }}</dd>
 <dt>{{ 'Last checked' if english else 'Última verificação' }}</dt><dd>{{ record.last_checked_at or '—' }}</dd>
 </dl></section>
+{% if domain_refs %}<section class="card"><h2>{{ 'DNS diagnostics' if english else 'Diagnóstico DNS' }}</h2><ul>{% for domain_ref in domain_refs %}<li><a href="/ssl-manager/dns?domain_ref={{ domain_ref|urlencode }}">{{ ('Inspect authorized Domain ' if english else 'Consultar domínio autorizado ') }}{{ loop.index }}</a></li>{% endfor %}</ul></section>{% endif %}
 <p class="muted">{{ 'The installed origin certificate and the public endpoint certificate are separate observations; neither is inferred from this inventory record.' if english else 'O certificado instalado na origem e o certificado do endpoint público são observações distintas; este registo de inventário não infere nenhum deles.' }}</p>
+{% endautoescape %}</main></body></html>"""
+
+_DNS_TEMPLATE = """
+<nav><a href="/ssl-manager">{{ 'Back to inventory' if english else 'Voltar ao inventário' }}</a></nav>
+<header><h1>{{ 'Domain DNS diagnostics' if english else 'Diagnóstico DNS do domínio' }}</h1>
+<p class="muted">{% if state=='unavailable' %}{{ 'The approved Core DNS capability is unavailable.' if english else 'A capability DNS aprovada do Core não está disponível.' }}{% elif state=='invalid' %}{{ 'DNS evidence could not be validated.' if english else 'Não foi possível validar a resposta DNS.' }}{% elif state=='changed' %}{{ 'Domain or hosting association changed during the lookup; results were discarded.' if english else 'O domínio ou alojamento mudou durante a consulta; os resultados foram descartados.' }}{% elif state=='partial' %}{{ 'Some DNS observations are unavailable.' if english else 'Algumas observações DNS estão indisponíveis.' }}{% else %}{{ 'Read-only observations from the approved DNS resolver.' if english else 'Observações read-only do resolver DNS aprovado.' }}{% endif %}</p></header>
+{% if report %}<section class="card"><dl>
+<dt>{{ 'Domain' if english else 'Domínio' }}</dt><dd>{{ report.query_name or '—' }}</dd>
+<dt>DNSSEC</dt><dd>{{ report.dnssec_state }}</dd>
+<dt>{{ 'CDN / proxy' if english else 'CDN / proxy' }}</dt><dd>{{ report.proxy_state }}</dd>
+</dl></section>
+<section class="card"><h2>{{ 'Records' if english else 'Registos' }}</h2><div class="table-wrap"><table><thead><tr><th>{{ 'Type' if english else 'Tipo' }}</th><th>{{ 'Result' if english else 'Resultado' }}</th><th>DNSSEC</th><th>{{ 'Values' if english else 'Valores' }}</th></tr></thead><tbody>
+{% for item in report.answers %}<tr><td>{{ item.record_type }}</td><td>{{ item.answer_status }}{% if item.error_code %} ({{ item.error_code }}){% endif %}</td><td>{{ item.dnssec_state }}</td><td>{{ item.records|join(', ') or '—' }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+<section class="card"><h2>CAA</h2><dl><dt>{{ 'Policy status' if english else 'Estado da política' }}</dt><dd>{{ report.caa_policy.policy_status }}{% if report.caa_policy.error_code %} ({{ report.caa_policy.error_code }}){% endif %}</dd><dt>{{ 'Effective name' if english else 'Nome efetivo' }}</dt><dd>{{ report.caa_policy.effective_name or '—' }}</dd><dt>{{ 'Records' if english else 'Registos' }}</dt><dd>{{ report.caa_policy.records|join(', ') or '—' }}</dd><dt>{{ 'Complete' if english else 'Completa' }}</dt><dd>{{ report.caa_policy.complete }}</dd></dl></section>{% endif %}
 {% endautoescape %}</main></body></html>"""
