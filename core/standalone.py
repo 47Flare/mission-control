@@ -976,6 +976,18 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         database_path=database_path, store=administration, services=manager.services,
         client_access=getattr(auth, "client_access", None), csrf=auth.csrf, auth_store=auth.store)
     app.extensions["47flare.google_oidc.enabled"] = google_enabled
+    from .external_oauth import register_external_oauth
+    register_external_oauth(
+        app, root=root,
+        issuer=os.environ.get("CORE_EXTERNAL_OAUTH_ISSUER", ""),
+        rate_key=rate_limit_key,
+        introspection_secret=os.environ.get("CORE_MCP_INTROSPECTION_SECRET", ""),
+        resource_uri=os.environ.get("CORE_MCP_RESOURCE_URI", "") or None,
+        identity_service=services.identity, sessions=services.sessions,
+        store=administration, auth_store=auth.store,
+        local_authorization=services.authorization, plugin_manager=manager,
+        resource_registry=resource_registry, account_directory=account_directory,
+        account_context=account_context, audit=services.audit)
 
     @app.context_processor
     def standalone_template_identity():

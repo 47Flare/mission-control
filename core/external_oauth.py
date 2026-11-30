@@ -1,0 +1,1321 @@
+"""Core-owned OAuth authorization for external, read-only integrations.
+
+OAuth protocol parsing, PKCE and token endpoint validation are delegated to
+Authlib. Core owns client/grant persistence, the human consent boundary and
+live authorization against existing identity and account stores.
+"""
+from __future__ import annotations
+
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import time
+from typing import Any
+from urllib.parse import urlsplit
+
+from flask import Blueprint, abort, current_app, jsonify, redirect, request, session
+
+from .contracts import AuthorizationRequest, ClientContext, Identity
+
+_SCOPES = frozenset({"mcp:read"})
+_RESOURCE = "https://mc.47flare.com/mcp"
+_READ_ONLY_TOOL_NAMES = frozenset({
+    "current_identity", "available_accounts", "available_services",
+    "effective_permissions", "authorized_resources",
+})
+_OAUTH_PRINCIPAL: ContextVar["OAuthPrincipal | None"] = ContextVar(
+    "47flare_external_oauth_principal", default=None)
+
+
+class _RefreshReplay(Exception):
+    """Raised internally after committing family revocation for a replay."""
+
+
+class _AuthorizationCodeReplay(Exception):
+    """Raised when an authorization code has already been claimed."""
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "strict")).hexdigest()
+
+
+def _safe_redirect_uri(value: Any) -> bool:
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        return False
+    try:
+        parsed = urlsplit(value)
+        if (parsed.username is not None or parsed.password is not None
+                or parsed.fragment or not parsed.hostname):
+            return False
+        if parsed.scheme == "https":
+            return True
+        return (parsed.scheme == "http" and parsed.hostname in {
+            "localhost", "127.0.0.1", "::1", "[::1]"})
+    except (TypeError, ValueError):
+        return False
+
+
+class OAuthStore:
+    """Private OAuth persistence; bearer credentials are never stored raw."""
+
+    def __init__(self, path: str | Path, *, rate_key: bytes, clock=None):
+        self.path = Path(path)
+        if not self.path.is_absolute() or self.path.is_symlink():
+            raise ValueError("external_oauth_database_path_invalid")
+        if not isinstance(rate_key, bytes) or len(rate_key) < 32:
+            raise ValueError("external_oauth_rate_key_invalid")
+        self.rate_key = rate_key
+        self.clock = clock or time.time
+        self.refresh_reuse_audit = None
+        self.authorization_code_reuse_audit = None
+
+    def _connect(self):
+        if not self.path.exists() or self.path.is_symlink():
+            raise RuntimeError("external_oauth_store_unavailable")
+        db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=5000")
+        return db
+
+    def initialize_schema(self):
+        if not self.path.parent.is_dir() or self.path.is_symlink():
+            raise RuntimeError("external_oauth_store_parent_invalid")
+        old_umask = os.umask(0o077)
+        try:
+            db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+        finally:
+            os.umask(old_umask)
+        try:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > 4:
+                raise RuntimeError("external_oauth_schema_newer_than_code")
+            if version == 0:
+                statements = [
+                    """CREATE TABLE oauth_clients(
+                      client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL,
+                      redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL,
+                      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)))""",
+                    """CREATE TABLE oauth_codes(
+                      code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,
+                      subject_id TEXT NOT NULL, role TEXT NOT NULL,
+                      session_version INTEGER NOT NULL, session_hash TEXT NOT NULL,
+                      account_ids TEXT NOT NULL,
+                      scope TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+                      code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL,
+                      expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
+                      FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id))""",
+                    """CREATE TABLE oauth_tokens(
+                      token_hash TEXT PRIMARY KEY, token_kind TEXT NOT NULL
+                        CHECK(token_kind IN ('access','refresh')),
+                      family_id TEXT NOT NULL, client_id TEXT NOT NULL,
+                      subject_id TEXT NOT NULL, role TEXT NOT NULL,
+                      session_version INTEGER NOT NULL, session_hash TEXT NOT NULL,
+                      account_ids TEXT NOT NULL,
+                      scope TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                      revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+                      replaced_by TEXT, created_at INTEGER NOT NULL,
+                      FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id))""",
+                    """CREATE TABLE oauth_limits(
+                      bucket_hash TEXT PRIMARY KEY, window_started INTEGER NOT NULL,
+                      hits INTEGER NOT NULL CHECK(hits >= 0))""",
+                    "CREATE INDEX oauth_tokens_family ON oauth_tokens(family_id,token_kind)",
+                    "CREATE INDEX oauth_tokens_expiry ON oauth_tokens(expires_at)",
+                    "CREATE INDEX oauth_codes_expiry ON oauth_codes(expires_at)",
+                    "CREATE INDEX oauth_limits_window ON oauth_limits(window_started)",
+                ]
+                for statement in statements:
+                    db.execute(statement)
+                db.execute("PRAGMA user_version=1")
+                version = 1
+            if version < 2:
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_tokens_expiry ON oauth_tokens(expires_at)")
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_codes_expiry ON oauth_codes(expires_at)")
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_limits_window ON oauth_limits(window_started)")
+                db.execute("PRAGMA user_version=2")
+                version = 2
+            if version < 3:
+                db.execute("ALTER TABLE oauth_clients ADD COLUMN last_used_at "
+                           "INTEGER NOT NULL DEFAULT 0")
+                db.execute("UPDATE oauth_clients SET last_used_at=created_at "
+                           "WHERE last_used_at=0")
+                db.execute("CREATE INDEX IF NOT EXISTS oauth_clients_last_used "
+                           "ON oauth_clients(last_used_at)")
+                db.execute("PRAGMA user_version=3")
+                version = 3
+            if version < 4:
+                db.execute("ALTER TABLE oauth_tokens ADD COLUMN authorization_code_hash TEXT")
+                db.execute("CREATE INDEX oauth_tokens_authorization_code "
+                           "ON oauth_tokens(authorization_code_hash)")
+                db.execute("PRAGMA user_version=4")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+
+    def allow(self, action: str, source: str, *, limit=30, window=60) -> bool:
+        if (not isinstance(action, str) or not action or len(action) > 80
+                or not isinstance(source, str) or not source or len(source) > 512
+                or type(limit) is not int or limit < 1
+                or type(window) is not int or window < 1):
+            raise ValueError("oauth_rate_limit_arguments_invalid")
+        bucket = hmac.new(self.rate_key, (action + ":" + source).encode(),
+                          hashlib.sha256).hexdigest()
+        now = int(self.clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._cleanup_in_transaction(db, now)
+            row = db.execute("SELECT window_started,hits FROM oauth_limits WHERE bucket_hash=?",
+                             (bucket,)).fetchone()
+            if row is None or now - row["window_started"] >= window:
+                db.execute("INSERT INTO oauth_limits VALUES(?,?,1) ON CONFLICT(bucket_hash) "
+                           "DO UPDATE SET window_started=excluded.window_started,hits=1",
+                           (bucket, now))
+                admitted = True
+            elif row["hits"] >= limit:
+                admitted = False
+            else:
+                db.execute("UPDATE oauth_limits SET hits=hits+1 WHERE bucket_hash=?", (bucket,))
+                admitted = True
+            db.commit()
+            return admitted
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _cleanup_in_transaction(self, db, now):
+        # Keep codes one day after expiry, token digests 30 days after expiry,
+        # and rate buckets for up to 24 hours after the longest allowed window.
+        db.execute("DELETE FROM oauth_tokens WHERE expires_at < ? AND "
+                   "(revoked=0 OR created_at < ?)",
+                   (now - 30 * 86400, now - 30 * 86400))
+        db.execute("DELETE FROM oauth_codes WHERE expires_at < ? AND NOT EXISTS "
+                   "(SELECT 1 FROM oauth_tokens t WHERE "
+                   "t.authorization_code_hash=oauth_codes.code_hash)", (now - 86400,))
+        db.execute("DELETE FROM oauth_limits WHERE window_started < ?", (now - 86400,))
+        db.execute("UPDATE oauth_clients SET active=0 WHERE active=1 AND last_used_at < ?",
+                   (now - 90 * 86400,))
+        db.execute("DELETE FROM oauth_clients WHERE active=0 AND last_used_at < ? "
+                   "AND NOT EXISTS (SELECT 1 FROM oauth_tokens t "
+                   "WHERE t.client_id=oauth_clients.client_id) "
+                   "AND NOT EXISTS (SELECT 1 FROM oauth_codes c "
+                   "WHERE c.client_id=oauth_clients.client_id)", (now - 90 * 86400,))
+
+    def cleanup(self, *, now=None):
+        now = int(self.clock() if now is None else now)
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._cleanup_in_transaction(db, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def create_client(self, name: str, redirect_uris: list[str]):
+        if (not isinstance(name, str) or not name.strip() or len(name) > 120
+                or not isinstance(redirect_uris, list) or not 1 <= len(redirect_uris) <= 20
+                or any(not _safe_redirect_uri(uri) for uri in redirect_uris)
+                or len(set(redirect_uris)) != len(redirect_uris)):
+            raise ValueError("client_registration_invalid")
+        client_id = secrets.token_urlsafe(24)
+        db = self._connect()
+        try:
+            now = int(self.clock())
+            db.execute("INSERT INTO oauth_clients(client_id,client_name,redirect_uris,created_at,"
+                       "active,last_used_at) VALUES(?,?,?,?,1,?)",
+                       (client_id, name.strip(), json.dumps(redirect_uris), now, now))
+        finally:
+            db.close()
+        return OAuthClient(client_id, name.strip(), tuple(redirect_uris))
+
+    def client(self, client_id):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM oauth_clients WHERE client_id=? AND active=1",
+                             (client_id,)).fetchone()
+            if row and row["last_used_at"] < int(self.clock()) - 90 * 86400:
+                db.execute("UPDATE oauth_clients SET active=0 WHERE client_id=?", (client_id,))
+                return None
+            if row:
+                db.execute("UPDATE oauth_clients SET last_used_at=? WHERE client_id=? AND active=1",
+                           (int(self.clock()), client_id))
+            return OAuthClient(row["client_id"], row["client_name"],
+                               tuple(json.loads(row["redirect_uris"]))) if row else None
+        finally:
+            db.close()
+
+    def client_is_active(self, client_id):
+        return self.client(client_id) is not None
+
+    def save_code(self, raw_code, request_, principal):
+        params = request_.payload.data
+        challenge, method = params.get("code_challenge"), params.get("code_challenge_method")
+        if not isinstance(challenge, str) or method != "S256":
+            raise ValueError("pkce_s256_required")
+        account_ids = principal.account_ids
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO oauth_codes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)", (
+                _digest(raw_code), request_.client.client_id, principal.subject_id,
+                principal.role, principal.session_version, principal.session_hash,
+                json.dumps(account_ids),
+                request_.scope, request_.payload.redirect_uri, challenge, method,
+                int(self.clock()) + 300))
+        finally:
+            db.close()
+
+    def code(self, raw_code, client_id):
+        if not isinstance(raw_code, str) or not 1 <= len(raw_code) <= 8192:
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM oauth_codes WHERE code_hash=? AND client_id=? "
+                             "AND consumed=0 AND expires_at>?",
+                             (_digest(raw_code), client_id, int(self.clock()))).fetchone()
+            item = OAuthCode(row) if row else None
+            if item is not None:
+                item._raw_code = raw_code
+            else:
+                self._revoke_code_replay_in_transaction(db, _digest(raw_code), client_id)
+            return item
+        finally:
+            db.close()
+
+    def consume_code(self, raw_code):
+        db = self._connect()
+        try:
+            db.execute("UPDATE oauth_codes SET consumed=1 WHERE code_hash=? AND consumed=0",
+                       (_digest(raw_code),))
+        finally:
+            db.close()
+
+    def _revoke_code_replay_in_transaction(self, db, code_hash, client_id):
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT consumed FROM oauth_codes WHERE code_hash=? AND client_id=?",
+                         (code_hash, client_id)).fetchone()
+        if row is not None and not row["consumed"]:
+            db.commit()
+            return False
+        if row is not None:
+            db.execute("UPDATE oauth_codes SET consumed=2 WHERE code_hash=? AND client_id=?",
+                       (code_hash, client_id))
+        revoked = db.execute("UPDATE oauth_tokens SET revoked=1 "
+                             "WHERE authorization_code_hash=?", (code_hash,)).rowcount
+        replay = bool(row and row["consumed"]) or revoked > 0
+        db.commit()
+        if replay and callable(self.authorization_code_reuse_audit):
+            self.authorization_code_reuse_audit(client_id)
+        return replay
+
+    def claim_authorization_code(self, raw_code, client_id):
+        if (not isinstance(raw_code, str) or not 1 <= len(raw_code) <= 8192
+                or not isinstance(client_id, str) or not client_id):
+            return None
+        code_hash = _digest(raw_code)
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE oauth_codes SET consumed=1 WHERE code_hash=? "
+                "AND client_id=? AND consumed=0 AND expires_at>?",
+                (code_hash, client_id, int(self.clock()))).rowcount
+            if changed == 1:
+                db.commit()
+                return code_hash
+            row = db.execute("SELECT consumed FROM oauth_codes WHERE code_hash=? AND client_id=?",
+                             (code_hash, client_id)).fetchone()
+            replay = bool(row and row["consumed"])
+            if row is None:
+                replay = db.execute("UPDATE oauth_tokens SET revoked=1 "
+                    "WHERE authorization_code_hash=?", (code_hash,)).rowcount > 0
+            elif replay:
+                db.execute("UPDATE oauth_codes SET consumed=2 WHERE code_hash=? AND client_id=?",
+                           (code_hash, client_id))
+                db.execute("UPDATE oauth_tokens SET revoked=1 WHERE authorization_code_hash=?",
+                           (code_hash,))
+            db.commit()
+            if replay and callable(self.authorization_code_reuse_audit):
+                self.authorization_code_reuse_audit(client_id)
+            return None
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def save_token(self, token: dict, client, principal, old_refresh=None,
+                   authorization_code_hash=None):
+        now = int(self.clock())
+        if old_refresh is not None and not isinstance(token.get("refresh_token"), str):
+            raise RuntimeError("external_oauth_refresh_rotation_missing_replacement")
+        family = principal.family_id or secrets.token_urlsafe(24)
+        if token.get("refresh_token"):
+            family = principal.family_id or family
+        expires = now + int(token.get("expires_in", 600))
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if authorization_code_hash is not None:
+                code = db.execute("SELECT consumed FROM oauth_codes WHERE code_hash=?",
+                                  (authorization_code_hash,)).fetchone()
+                if code is None or code["consumed"] != 1:
+                    db.execute("UPDATE oauth_tokens SET revoked=1 "
+                               "WHERE authorization_code_hash=?", (authorization_code_hash,))
+                    db.commit()
+                    raise _AuthorizationCodeReplay()
+            if old_refresh is not None:
+                current = db.execute("SELECT revoked,family_id,expires_at,authorization_code_hash "
+                    "FROM oauth_tokens "
+                    "WHERE token_hash=? AND token_kind='refresh'",
+                    (old_refresh.token_hash,)).fetchone()
+                if (current is None or current["revoked"]
+                        or current["expires_at"] <= now):
+                    if current is not None:
+                        db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                                   (current["family_id"],))
+                    else:
+                        db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                                   (old_refresh.family_id,))
+                    db.commit()
+                    raise _RefreshReplay()
+                if authorization_code_hash is None:
+                    authorization_code_hash = current["authorization_code_hash"]
+            if token.get("access_token"):
+                db.execute("INSERT INTO oauth_tokens(token_hash,token_kind,family_id,client_id,"
+                    "subject_id,role,session_version,session_hash,account_ids,scope,expires_at,"
+                    "revoked,replaced_by,created_at,authorization_code_hash) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,?,?)", (
+                    _digest(token["access_token"]), "access", family, client.client_id,
+                    principal.subject_id, principal.role, principal.session_version,
+                    principal.session_hash, json.dumps(principal.account_ids),
+                    token.get("scope", ""), expires, now, authorization_code_hash))
+            if token.get("refresh_token"):
+                db.execute("INSERT INTO oauth_tokens(token_hash,token_kind,family_id,client_id,"
+                    "subject_id,role,session_version,session_hash,account_ids,scope,expires_at,"
+                    "revoked,replaced_by,created_at,authorization_code_hash) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,?,?)", (
+                    _digest(token["refresh_token"]), "refresh", family, client.client_id,
+                    principal.subject_id, principal.role, principal.session_version,
+                    principal.session_hash, json.dumps(principal.account_ids),
+                    token.get("scope", ""),
+                    now + 30 * 86400, now, authorization_code_hash))
+            if old_refresh is not None:
+                changed = db.execute("UPDATE oauth_tokens SET revoked=1,replaced_by=? "
+                    "WHERE token_hash=? AND token_kind='refresh' AND revoked=0 "
+                    "AND expires_at>?",
+                    (_digest(token["refresh_token"]), old_refresh.token_hash, now)).rowcount
+                if changed != 1:
+                    db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                               (family,))
+                    db.commit()
+                    raise _RefreshReplay()
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        if getattr(principal, "family_id", None) is None:
+            principal.family_id = family
+
+    def token(self, raw_token, kind=None):
+        if not isinstance(raw_token, str) or not 1 <= len(raw_token) <= 8192:
+            return None
+        db = self._connect()
+        try:
+            sql = "SELECT * FROM oauth_tokens WHERE token_hash=?"
+            args: tuple[Any, ...] = (_digest(raw_token),)
+            if kind:
+                sql += " AND token_kind=?"
+                args += (kind,)
+            row = db.execute(sql, args).fetchone()
+            return OAuthToken(row) if row else None
+        finally:
+            db.close()
+
+    def refresh_token(self, raw_token):
+        item = self.token(raw_token, "refresh")
+        if item and item.revoked:
+            self.revoke_family(item.family_id, "refresh_reuse")
+        return item
+
+    def revoke_family(self, family_id, reason="revoked"):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT client_id FROM oauth_tokens WHERE family_id=? LIMIT 1",
+                             (family_id,)).fetchone()
+            db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?", (family_id,))
+        finally:
+            db.close()
+        if reason == "refresh_reuse" and callable(self.refresh_reuse_audit):
+            self.refresh_reuse_audit(row["client_id"] if row else None)
+
+    def revoke_token(self, raw_token):
+        item = self.token(raw_token)
+        if item:
+            self.revoke_family(item.family_id)
+        return item
+
+    def rotate_refresh(self, item, new_refresh):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT revoked FROM oauth_tokens WHERE token_hash=?",
+                                 (item.token_hash,)).fetchone()
+            if current is None or current["revoked"]:
+                db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?",
+                           (item.family_id,))
+                db.commit()
+                return False
+            db.execute("UPDATE oauth_tokens SET revoked=1,replaced_by=? WHERE token_hash=?",
+                       (_digest(new_refresh), item.token_hash))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+
+@dataclass
+class OAuthPrincipal:
+    subject_id: str
+    role: str
+    session_version: int
+    session_hash: str
+    account_ids: tuple[str, ...]
+    family_id: str | None = None
+    user_id: str = ""
+
+    def __post_init__(self):
+        self.user_id = self.subject_id
+
+
+class OAuthClient:
+    token_endpoint_auth_method = "none"
+    response_types = ("code",)
+    grant_types = ("authorization_code", "refresh_token")
+    client_secret = None
+
+    def __init__(self, client_id, name, redirect_uris):
+        self.client_id, self.name, self.redirect_uris = client_id, name, redirect_uris
+
+    def get_client_id(self): return self.client_id
+    def get_default_redirect_uri(self): return self.redirect_uris[0] if len(self.redirect_uris) == 1 else None
+    def get_allowed_scope(self, scope):
+        requested = set((scope or "mcp:read").split())
+        return " ".join(sorted(requested & _SCOPES)) if requested <= _SCOPES else None
+    def check_redirect_uri(self, uri): return uri in self.redirect_uris
+    def check_client_secret(self, secret): return False
+    def check_endpoint_auth_method(self, method, endpoint): return method == "none"
+    def check_response_type(self, value): return value == "code"
+    def check_grant_type(self, value): return value in self.grant_types
+
+
+class OAuthCode:
+    def __init__(self, row):
+        self.row = dict(row)
+        self.code_challenge = self.row["code_challenge"]
+        self.code_challenge_method = self.row["code_challenge_method"]
+    def get_scope(self): return self.row["scope"]
+    def get_redirect_uri(self): return self.row["redirect_uri"]
+    def get_client_id(self): return self.row["client_id"]
+    def check_client(self, client): return self.row["client_id"] == client.client_id
+    def is_expired(self): return self.row["expires_at"] <= _now()
+    @property
+    def principal(self):
+        return OAuthPrincipal(self.row["subject_id"], self.row["role"],
+                              self.row["session_version"], self.row["session_hash"],
+                              tuple(json.loads(self.row["account_ids"])))
+
+
+class OAuthToken:
+    def __init__(self, row):
+        self.row = dict(row)
+        self.token_hash = self.row["token_hash"]
+        self.family_id = self.row["family_id"]
+        self.revoked = bool(self.row["revoked"])
+        self.client_id = self.row["client_id"]
+    def get_scope(self): return self.row["scope"]
+    def check_client(self, client): return self.client_id == client.client_id
+    def is_expired(self): return self.row["expires_at"] <= _now()
+    @property
+    def principal(self):
+        return OAuthPrincipal(self.row["subject_id"], self.row["role"],
+                              self.row["session_version"], self.row["session_hash"],
+                              tuple(json.loads(self.row["account_ids"])), self.family_id)
+
+
+class CodeGrantMixin:
+    TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+
+    def save_authorization_code(self, code, request_):
+        self.oauth_store.save_code(code, request_, request_.user)
+
+    def query_authorization_code(self, code, client):
+        return self.oauth_store.code(code, client.client_id)
+
+    def delete_authorization_code(self, authorization_code):
+        self.oauth_store.consume_code(authorization_code._raw_code)
+
+    def authenticate_user(self, authorization_code):
+        return authorization_code.principal
+
+
+@dataclass(frozen=True)
+class _RequestPrincipal:
+    identity: Identity
+    session_version: int
+    session_hash: str
+    account_ids: tuple[str, ...]
+    client_id: str
+    scope: str
+    expires_at: int
+    family_id: str
+
+    @property
+    def subject_id(self): return self.identity.subject_id
+    @property
+    def role(self): return self.identity.role
+
+
+class _ExternalIdentityService:
+    def current_identity(self):
+        current = _OAUTH_PRINCIPAL.get()
+        return current.identity if current else None
+
+
+class _ExternalClientContext:
+    def __call__(self):
+        identity = _ExternalIdentityService().current_identity()
+        if identity is None or identity.role != "client" or not identity.account_id:
+            return None
+        return ClientContext(identity.account_id, identity.account_id)
+
+
+class _ExternalAuthorization:
+    """Revalidate external identities through the canonical Core policy/store."""
+
+    def __init__(self, administration, local_authorization, plugin_manager):
+        self.administration = administration
+        self.local_authorization = local_authorization
+        self.plugin_manager = plugin_manager
+
+    def authorize(self, request_):
+        principal = _OAUTH_PRINCIPAL.get()
+        if (principal is None or request_.identity != principal.identity
+                or request_.identity.authenticated is not True):
+            from .contracts import AuthorizationDecision
+            return AuthorizationDecision(False, "identity_not_current")
+        identity = principal.identity
+        context_account = (request_.client.access_account_id
+                           if request_.client is not None else identity.account_id)
+        if context_account not in principal.account_ids:
+            from .contracts import AuthorizationDecision
+            return AuthorizationDecision(False, "account_not_consented")
+        if identity.role == "superadmin":
+            method = getattr(self.local_authorization, "authorize_admin_subject", None)
+            if not callable(method):
+                from .contracts import AuthorizationDecision
+                return AuthorizationDecision(False, "admin_authorization_unavailable")
+            return method(identity.subject_id, principal.session_version, request_)
+        if identity.role != "client" or not identity.account_id:
+            from .contracts import AuthorizationDecision
+            return AuthorizationDecision(False, "permission_denied")
+        manager = self.plugin_manager
+        if (request_.permission not in getattr(manager, "permissions", ())
+                and request_.permission != "core:authenticated"):
+            from .contracts import AuthorizationDecision
+            return AuthorizationDecision(False, "plugin_permission_unavailable")
+        try:
+            allowed = self.administration.has_permission(
+                identity.subject_id, identity.account_id,
+                request_.permission, request_.resource_id)
+        except Exception:
+            allowed = False
+        from .contracts import AuthorizationDecision
+        return AuthorizationDecision(bool(allowed), "granted" if allowed else "permission_denied")
+
+
+class MCPReadAdapter:
+    """Five read-only operations over the composed Core services."""
+
+    def __init__(self, *, oauth_store, store, auth_store, local_authorization, plugin_manager,
+                 resource_registry, account_directory, account_context, audit):
+        self.oauth_store = oauth_store
+        self.store, self.auth_store = store, auth_store
+        self.local_authorization, self.plugin_manager = local_authorization, plugin_manager
+        self.resource_registry, self.account_directory = resource_registry, account_directory
+        self.account_context, self.audit = account_context, audit
+        self.identity_service = _ExternalIdentityService()
+        self.client_context = _ExternalClientContext()
+        self.authorization = _ExternalAuthorization(store, local_authorization,
+                                                     plugin_manager)
+        self.resource_view = self._resource_view()
+
+    def _resource_view(self):
+        from types import SimpleNamespace
+        sources = [source for key, source in self.plugin_manager.sources.items()
+                   if self.plugin_manager.states.get(key) == "enabled"]
+        types_by_id, relations_by_id, readable_types, readable_relations, permissions = {}, {}, set(), set(), set()
+        for source in sources:
+            for item in source.manifest.resource_types:
+                previous = types_by_id.get(item["id"])
+                if previous is not None and previous != item:
+                    raise RuntimeError("mcp_resource_type_conflict")
+                types_by_id[item["id"]] = item
+            for item in source.manifest.resource_relations:
+                previous = relations_by_id.get(item["id"])
+                if previous is not None and previous != item:
+                    raise RuntimeError("mcp_resource_relation_conflict")
+                relations_by_id[item["id"]] = item
+            readable_types.update(source.resource_read_types)
+            readable_relations.update(source.resource_read_relations)
+            permissions.update(source.manifest.permissions)
+        if not readable_types:
+            # The Core server inventory is declared by the host registry and
+            # remains protected by the same `servers:view` authorization.
+            types_by_id["core.server"] = {"id": "core.server", "version": "1.0.0",
+                                           "metadata": {}}
+            readable_types.add("core.server")
+            permissions.add("servers:view")
+        manifest = SimpleNamespace(name="core", permissions=tuple(sorted(permissions)),
+                                   resource_types=tuple(types_by_id.values()),
+                                   resource_relations=tuple(relations_by_id.values()),
+                                   services=())
+        return self.resource_registry.for_plugin(
+            "core", manifest, readable_types=tuple(sorted(readable_types)),
+            readable_relations=tuple(sorted(readable_relations)),
+            identity=self.identity_service, client_context=self.client_context,
+            authorization=self.authorization,
+            active_plugin=lambda plugin_id: plugin_id == "core" or
+                self.plugin_manager.states.get(plugin_id) == "enabled",
+            account_context_resolver=self._resolve_admin_context)
+
+    def _resolve_admin_context(self, account_id):
+        principal = _OAUTH_PRINCIPAL.get()
+        if (principal is None or principal.identity.role != "superadmin"
+                or account_id not in principal.account_ids
+                or self.store.account_is_active(account_id) is not True):
+            return None
+        from .contracts import AuthorizationRequest, AuthorizationDecision
+        request_ = AuthorizationRequest(principal.identity, "admin:accounts:view",
+                                        client=ClientContext(account_id, account_id, True),
+                                        resource_id=account_id, resource_type="account")
+        result = self.local_authorization.authorize_admin_subject(
+            principal.identity.subject_id, principal.session_version, request_)
+        if getattr(result, "allowed", False) is not True:
+            return None
+        return ClientContext(account_id, account_id, True)
+
+    def _live_principal(self, token_row):
+        if (token_row is None or token_row.revoked or token_row.is_expired()
+                or not self.oauth_store.client_is_active(token_row.client_id)):
+            return None
+        subject_id, role = token_row.row["subject_id"], token_row.row["role"]
+        version = token_row.row["session_version"]
+        if role == "superadmin":
+            admin = self.auth_store.get_active_admin(subject_id)
+            if not admin or admin["session_version"] != version:
+                return None
+            return _RequestPrincipal(Identity(subject_id, None, role, True), version,
+                                     token_row.row["session_hash"],
+                                     tuple(json.loads(token_row.row["account_ids"])),
+                                     token_row.client_id, token_row.row["scope"],
+                                     token_row.row["expires_at"], token_row.family_id)
+        if role != "client":
+            return None
+        if (self.store.client_identity(subject_id, version) is None
+                or not self.store.validate_client_session_hash(
+                    subject_id, version, token_row.row["session_hash"],
+                    max_age_seconds=4 * 60 * 60)):
+            return None
+        return _RequestPrincipal(Identity(subject_id, None, role, True), version,
+                                 token_row.row["session_hash"],
+                                 tuple(json.loads(token_row.row["account_ids"])),
+                                 token_row.client_id, token_row.row["scope"],
+                                 token_row.row["expires_at"], token_row.family_id)
+
+    def call(self, token_row, tool: str, arguments: dict):
+        principal = self._live_principal(token_row)
+        if (principal is None or "mcp:read" not in principal.scope.split()
+                or tool not in _READ_ONLY_TOOL_NAMES or not isinstance(arguments, dict)):
+            raise PermissionError("mcp_access_denied")
+        context_token = _OAUTH_PRINCIPAL.set(principal)
+        result = "denied"
+        account_id = None
+        try:
+            if tool == "current_identity":
+                result = "allowed"
+                return {"subject_id": principal.identity.subject_id,
+                        "role": principal.identity.role,
+                        "account_ids": list(principal.account_ids)}
+            account_id = arguments.get("account_id")
+            if tool == "available_accounts":
+                rows = self._accounts(principal)
+                result = "allowed"
+                return rows
+            if not isinstance(account_id, str) or account_id not in principal.account_ids:
+                raise PermissionError("mcp_account_not_consented")
+            if self.store.account_is_active(account_id) is not True:
+                raise PermissionError("mcp_account_unavailable")
+            identity = (Identity(principal.identity.subject_id, account_id,
+                                 principal.identity.role, True)
+                        if principal.identity.role == "client" else principal.identity)
+            active = _OAUTH_PRINCIPAL.set(_RequestPrincipal(
+                identity, principal.session_version, principal.session_hash,
+                principal.account_ids,
+                principal.client_id, principal.scope, principal.expires_at,
+                principal.family_id))
+            try:
+                if tool == "available_services":
+                    output = self._services(identity, account_id)
+                elif tool == "effective_permissions":
+                    output = self._permissions(identity, account_id)
+                else:
+                    output = self._resources(identity, account_id, arguments)
+            finally:
+                _OAUTH_PRINCIPAL.reset(active)
+            result = "allowed"
+            return output
+        finally:
+            _OAUTH_PRINCIPAL.reset(context_token)
+            self._audit(principal, tool, account_id, result)
+
+    def _accounts(self, principal):
+        if principal.identity.role == "client":
+            rows = self.store.client_contexts(principal.identity.subject_id)
+        else:
+            rows = self.account_directory.for_plugin("core").list_active()
+        allowed = set(principal.account_ids)
+        result = []
+        for row in rows:
+            account_id = row.get("account_id", row.get("id"))
+            if account_id not in allowed:
+                continue
+            if principal.identity.role == "superadmin":
+                if self.store.account_is_active(account_id) is not True:
+                    continue
+                account_identity = Identity(principal.identity.subject_id, account_id,
+                                            "superadmin", True)
+                if not self._admin_allowed(account_identity, account_id,
+                                           "admin:accounts:view", account_id):
+                    continue
+            result.append({"account_id": account_id, "name": row["name"]})
+        return result
+
+    def _services(self, identity, account_id):
+        rows = self.store.resource_services_for_account(account_id)
+        output = []
+        for row in rows:
+            service_id = row.get("id")
+            if (row.get("status") != "active" or row.get("catalog_status") != "active"
+                    or not isinstance(service_id, str)):
+                continue
+            if identity.role == "client":
+                allowed = self.store.has_permission(identity.subject_id, account_id,
+                                                     "servers:view", service_id)
+            else:
+                allowed = self._admin_allowed(identity, account_id, "admin:accounts:view", service_id)
+            if allowed:
+                output.append({key: row[key] for key in
+                               ("id", "name", "service_type", "plugin_id") if key in row})
+        return output
+
+    def _permissions(self, identity, account_id):
+        if identity.role == "client":
+            caps = tuple(sorted(self.plugin_manager.permissions | {"servers:view"}))
+            rows = self.store.permission_details_for_user(account_id, identity.subject_id, caps)
+            return [{"permission": row["capability"], "effective": True}
+                    for row in rows if row["effective"] is True]
+        candidates = sorted(set(self.plugin_manager.permissions) | {"admin:accounts:view"})
+        return [{"permission": cap, "effective": True} for cap in candidates
+                if self._admin_allowed(identity, account_id, cap, account_id)]
+
+    def _resources(self, identity, account_id, arguments):
+        resource_type = arguments.get("resource_type")
+        permission = arguments.get("permission")
+        if (not isinstance(resource_type, str) or resource_type not in self.resource_view._readable_types
+                or not isinstance(permission, str) or permission not in self.resource_view._permissions):
+            raise PermissionError("mcp_resource_scope_invalid")
+        context = ClientContext(account_id, account_id, identity.role == "superadmin")
+        resources = self.resource_view.discover(resource_type, permission=permission,
+                                                context=context)
+        return [{"id": item.id, "type": item.type, "account_id": item.account_id,
+                 "provider_id": item.provider_id, "service_id": item.service_id,
+                 "status": item.status, "metadata": dict(item.metadata),
+                 "revision": item.revision} for item in resources]
+
+    def _admin_allowed(self, identity, account_id, permission, resource_id=None):
+        from .contracts import AuthorizationRequest
+        principal = _OAUTH_PRINCIPAL.get()
+        if principal is None:
+            return False
+        context = ClientContext(account_id, account_id, True)
+        decision = self.local_authorization.authorize_admin_subject(
+            identity.subject_id, principal.session_version,
+            AuthorizationRequest(identity, permission, client=context,
+                                 resource_id=resource_id))
+        return getattr(decision, "allowed", False) is True
+
+    def _audit(self, principal, tool, account_id, result):
+        if self.audit is None:
+            raise RuntimeError("mcp_audit_unavailable")
+        try:
+            emit_structured = getattr(self.audit, "emit_plugin_event", None)
+            if callable(emit_structured):
+                occurred = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                emit_structured(occurred_at=occurred, event="mcp.tool." + tool,
+                    actor_ref=hashlib.sha256(principal.identity.subject_id.encode()).hexdigest(),
+                    result=result, stream="audit", source_plugin="mission-control-mcp",
+                    category="authorization", severity="info",
+                    account_ref=(hashlib.sha256(account_id.encode()).hexdigest()
+                                 if account_id else None),
+                    correlation_id=secrets.token_hex(16), reason_code=None,
+                    metadata_json=json.dumps({"client_ref": hashlib.sha256(
+                        principal.client_id.encode()).hexdigest(), "tool": tool},
+                        separators=(",", ":")))
+            else:
+                self.audit.emit("mcp.tool." + tool, {
+                    "actor_hash": hashlib.sha256(
+                        principal.identity.subject_id.encode("utf-8", "strict")
+                    ).hexdigest(), "result": result})
+        except Exception as exc:
+            raise RuntimeError("mcp_audit_unavailable") from exc
+
+
+def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret,
+                            identity_service, sessions, store, auth_store,
+                            local_authorization, plugin_manager, resource_registry,
+                            account_directory, account_context, audit,
+                            resource_uri=None):
+    """Install Core AS and the authenticated MCP adapter if explicitly configured."""
+    if not issuer:
+        return None
+    parsed_issuer = urlsplit(issuer)
+    if (parsed_issuer.scheme != "https" or not parsed_issuer.netloc
+            or parsed_issuer.path not in ("", "/") or parsed_issuer.query
+            or parsed_issuer.fragment or parsed_issuer.username or parsed_issuer.password):
+        raise ValueError("external_oauth_issuer_must_be_https_origin")
+    if not isinstance(introspection_secret, str) or len(introspection_secret) < 32:
+        raise ValueError("external_oauth_introspection_secret_required")
+    resource_uri = resource_uri or issuer.rstrip("/") + "/mcp"
+    parsed_resource = urlsplit(resource_uri)
+    if (parsed_resource.scheme != "https" or not parsed_resource.netloc
+            or parsed_resource.username or parsed_resource.password
+            or parsed_resource.query or parsed_resource.fragment):
+        raise ValueError("external_oauth_resource_uri_must_be_https")
+    try:
+        from authlib.integrations.flask_oauth2 import AuthorizationServer
+        from authlib.oauth2.rfc6749 import grants
+        from authlib.oauth2.rfc6749.errors import InvalidRequestError
+        from authlib.oauth2.rfc7636 import CodeChallenge
+    except ImportError as exc:
+        raise RuntimeError("external_oauth_authlib_unavailable") from exc
+
+    oauth_store = OAuthStore(Path(root) / "external-oauth.sqlite3", rate_key=rate_key)
+    oauth_store.initialize_schema()
+    adapter = MCPReadAdapter(oauth_store=oauth_store, store=store, auth_store=auth_store,
+        local_authorization=local_authorization, plugin_manager=plugin_manager,
+        resource_registry=resource_registry, account_directory=account_directory,
+        account_context=account_context, audit=audit)
+    app.config.update(OAUTH2_ACCESS_TOKEN_GENERATOR=True,
+        OAUTH2_REFRESH_TOKEN_GENERATOR=True,
+        OAUTH2_TOKEN_EXPIRES_IN={"authorization_code": 600, "refresh_token": 600},
+        OAUTH2_SCOPES_SUPPORTED=sorted(_SCOPES))
+
+    def save_token(token, req):
+        old_refresh = getattr(req, "refresh_token", None)
+        try:
+            oauth_store.save_token(token, req.client, req.user, old_refresh=old_refresh,
+                authorization_code_hash=getattr(req, "authorization_code_hash", None))
+        except _RefreshReplay:
+            audit_oauth("oauth.refresh_reuse", "denied",
+                        client_id=getattr(old_refresh, "client_id", None), category="token")
+            from authlib.oauth2.rfc6749.errors import InvalidGrantError
+            raise InvalidGrantError() from None
+        except _AuthorizationCodeReplay:
+            audit_oauth("oauth.authorization_code_reuse", "denied",
+                        client_id=getattr(req.client, "client_id", None), category="token")
+            from authlib.oauth2.rfc6749.errors import InvalidGrantError
+            raise InvalidGrantError() from None
+
+    server = AuthorizationServer(app, query_client=oauth_store.client,
+        save_token=save_token)
+
+    store_instance = oauth_store
+    adapter_instance = adapter
+
+    class AuthorizationCodeGrant(CodeGrantMixin, grants.AuthorizationCodeGrant):
+        oauth_store = store_instance
+        def validate_token_request(self):
+            # Authlib runs extension hooks from a set, so do the claim only
+            # after its full validator (including PKCE/resource hooks) returns.
+            super().validate_token_request()
+            authorization_code = self.request.authorization_code
+            code_hash = self.oauth_store.claim_authorization_code(
+                authorization_code._raw_code, self.request.client.client_id)
+            if code_hash is None:
+                from authlib.oauth2.rfc6749.errors import InvalidGrantError
+                raise InvalidGrantError(description="Authorization code was already used.")
+            self.request.authorization_code_hash = code_hash
+
+    class RefreshGrant(grants.RefreshTokenGrant):
+        oauth_store = store_instance
+        INCLUDE_NEW_REFRESH_TOKEN = True
+        TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+        def authenticate_refresh_token(self, raw):
+            item = self.oauth_store.refresh_token(raw)
+            return item if item and not item.revoked and not item.is_expired() else None
+        def authenticate_user(self, credential):
+            return adapter_instance._live_principal(credential)
+        def revoke_old_credential(self, credential):
+            # The prior refresh token is invalidated only after the replacement
+            # has been durably stored. A failed rotation leaves no usable result.
+            db = self.oauth_store._connect()
+            try:
+                db.execute("UPDATE oauth_tokens SET revoked=1 WHERE token_hash=?",
+                           (credential.token_hash,))
+            finally:
+                db.close()
+
+    class S256CodeChallenge(CodeChallenge):
+        SUPPORTED_CODE_CHALLENGE_METHOD = ["S256"]
+
+    class MCPResourceIndicator:
+        def __init__(self, expected): self.expected = expected
+        def __call__(self, grant):
+            grant.register_hook("after_validate_authorization_request_payload",
+                                self.validate_resource)
+            grant.register_hook("after_validate_token_request", self.validate_resource)
+        def validate_resource(self, grant, *args):
+            requested = grant.request.payload.data.get("resource")
+            if requested is not None and requested != self.expected:
+                raise InvalidRequestError("Invalid resource indicator.")
+
+    server.register_grant(AuthorizationCodeGrant, [
+        S256CodeChallenge(required=True), MCPResourceIndicator(resource_uri)])
+    server.register_grant(RefreshGrant)
+    bp = Blueprint("core_external_oauth", __name__)
+
+    def audit_oauth(event, result, *, client_id=None, account_id=None, category="oauth"):
+        emit_structured = getattr(auth_store, "emit_plugin_event", None)
+        if callable(emit_structured):
+            emit_structured(occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                event=event, actor_ref="anonymous", result=result, stream="audit",
+                source_plugin="mission-control-mcp", category=category,
+                severity="warning" if result == "denied" else "info",
+                account_ref=hashlib.sha256(account_id.encode()).hexdigest()
+                    if isinstance(account_id, str) else None,
+                correlation_id=secrets.token_hex(16),
+                reason_code="rate_limited" if result == "throttled" else None,
+                metadata_json=json.dumps({"client_ref": hashlib.sha256(
+                    client_id.encode()).hexdigest()} if isinstance(client_id, str) else {},
+                    separators=(",", ":")))
+        else:
+            audit.emit(event, {"actor_hash": "anonymous", "result": result})
+
+    def rate(action, limit):
+        source = (request.remote_addr or "unknown")[:128]
+        minute_ok = oauth_store.allow(action + ":minute", source, limit=limit)
+        hour_ok = oauth_store.allow(action + ":hour", source,
+                                    limit=limit * 4, window=3600)
+        if not minute_ok or not hour_ok:
+            audit_oauth("oauth.rate_limited", "throttled", category=action)
+            return False
+        client_id = request.values.get("client_id")
+        if not client_id and action == "mcp_tool":
+            authorization = request.headers.get("Authorization", "")
+            raw_token = authorization[7:] if authorization.startswith("Bearer ") else ""
+            item = oauth_store.token(raw_token, "access") if 0 < len(raw_token) <= 8192 else None
+            client_id = item.client_id if item is not None else None
+        if isinstance(client_id, str) and len(client_id) <= 256:
+            scoped = source + ":" + client_id
+            for suffix, bucket_limit, window in ((":minute", limit, 60),
+                                                  (":hour", limit * 4, 3600)):
+                if not oauth_store.allow(action + suffix, scoped,
+                                         limit=bucket_limit, window=window):
+                    audit_oauth("oauth.rate_limited", "throttled", client_id=client_id,
+                                category=action)
+                    return False
+        return True
+
+    oauth_store.refresh_reuse_audit = lambda client_id: audit_oauth(
+        "oauth.refresh_reuse", "denied", client_id=client_id, category="token")
+    oauth_store.authorization_code_reuse_audit = lambda client_id: audit_oauth(
+        "oauth.authorization_code_reuse", "denied", client_id=client_id,
+        category="token")
+
+    def live_session_version(identity):
+        if identity.role == "superadmin":
+            row = auth_store.get_active_admin(identity.subject_id)
+            return row["session_version"] if row else None
+        if identity.role == "client":
+            version = session.get("standalone_client_version")
+            if (type(version) is int
+                    and store.client_identity(identity.subject_id, version) is not None):
+                return version
+            return None
+        return None
+
+    def allowed_accounts(identity):
+        if identity.role == "client":
+            return [{"account_id": row["account_id"], "name": row["name"]}
+                    for row in store.client_contexts(identity.subject_id)]
+        if identity.role == "superadmin":
+            try:
+                rows = account_directory.for_plugin("core").list_active()
+            except Exception:
+                return []
+            version = live_session_version(identity)
+            if version is None:
+                return []
+            eligible = []
+            for row in rows:
+                account_id = row.get("account_id", row.get("id"))
+                if not isinstance(account_id, str) or store.account_is_active(account_id) is not True:
+                    continue
+                from .contracts import AuthorizationRequest
+                context = ClientContext(account_id, account_id, True)
+                request_ = AuthorizationRequest(identity, "admin:accounts:view",
+                    client=context, resource_id=account_id, resource_type="account")
+                decision = local_authorization.authorize_admin_subject(
+                    identity.subject_id, version, request_)
+                if getattr(decision, "allowed", False) is True:
+                    eligible.append({"id": account_id, "account_id": account_id,
+                                     "name": row["name"]})
+            return eligible
+        return []
+
+    def browser_session_hash(identity):
+        if identity.role == "client":
+            session_id = session.get("standalone_client_session_id")
+            if not isinstance(session_id, str):
+                return None
+            digest = _digest(session_id)
+            if not store.validate_client_session_hash(
+                    identity.subject_id, live_session_version(identity), digest,
+                    max_age_seconds=4 * 60 * 60):
+                return None
+            return digest
+        # Superadmin sign-out and password changes advance this session epoch.
+        return _digest(identity.subject_id + ":" + str(live_session_version(identity)))
+
+    @bp.get("/.well-known/oauth-authorization-server")
+    def authorization_metadata():
+        base = issuer.rstrip("/")
+        return jsonify({"issuer": base, "authorization_endpoint": base + "/oauth/authorize",
+            "token_endpoint": base + "/oauth/token", "registration_endpoint": base + "/oauth/register",
+            "revocation_endpoint": base + "/oauth/revoke", "introspection_endpoint": base + "/oauth/introspect",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": sorted(_SCOPES), "client_id_metadata_document_supported": False})
+
+    @bp.get("/.well-known/oauth-protected-resource")
+    @bp.get("/.well-known/oauth-protected-resource/mcp")
+    def resource_metadata():
+        return jsonify({"resource": resource_uri,
+            "authorization_servers": [issuer.rstrip("/")],
+            "bearer_methods_supported": ["header"], "scopes_supported": sorted(_SCOPES)})
+
+    @bp.post("/oauth/register")
+    def register_client():
+        if request.content_length is not None and request.content_length > 16384:
+            return jsonify({"error": "invalid_client_metadata"}), 413
+        if not rate("register", 8):
+            return jsonify({"error": "temporarily_unavailable"}), 429
+        data = request.get_json(silent=True) or {}
+        try:
+            if (data.get("token_endpoint_auth_method", "none") != "none"
+                    or data.get("grant_types", ["authorization_code", "refresh_token"])
+                       != ["authorization_code", "refresh_token"]
+                    or data.get("response_types", ["code"]) != ["code"]):
+                raise ValueError("client_registration_invalid")
+            client = oauth_store.create_client(data.get("client_name", "MCP Client"),
+                                               data.get("redirect_uris"))
+        except (ValueError, TypeError):
+            audit_oauth("oauth.client_registration", "denied")
+            return jsonify({"error": "invalid_client_metadata"}), 400
+        audit_oauth("oauth.client_registration", "allowed", client_id=client.client_id)
+        return jsonify({"client_id": client.client_id,
+            "client_id_issued_at": int(time.time()), "client_name": client.name,
+            "redirect_uris": list(client.redirect_uris), "token_endpoint_auth_method": "none",
+            "grant_types": list(client.grant_types), "response_types": list(client.response_types)}), 201
+
+    @bp.get("/oauth/authorize")
+    @bp.post("/oauth/authorize")
+    def authorize():
+        if (len(request.query_string) > 8192
+                or request.method == "POST" and request.content_length is not None
+                and request.content_length > 16384):
+            return "", 413
+        if not rate("authorize", 20):
+            abort(429)
+        identity = identity_service.current_identity()
+        if identity is None or identity.authenticated is not True:
+            target = request.full_path
+            if not target.startswith("/oauth/authorize?") or target.startswith("//"):
+                abort(400)
+            session["external_oauth_return"] = target
+            if current_app.extensions.get("47flare.google_oidc.enabled"):
+                return redirect("/dashboard/login/google", code=303)
+            return redirect("/dashboard/login", code=303)
+        session.pop("external_oauth_return", None)
+        version = live_session_version(identity)
+        session_hash = browser_session_hash(identity)
+        if version is None or session_hash is None:
+            abort(401)
+        try:
+            grant = server.get_consent_grant(end_user=OAuthPrincipal(
+                identity.subject_id, identity.role, version, session_hash, ()))
+        except Exception:
+            return "Pedido OAuth inválido.", 400
+        client = grant.request.client
+        accounts = allowed_accounts(identity)
+        account_ids = {row.get("account_id", row.get("id")) for row in accounts}
+        if request.method == "GET":
+            token = secrets.token_urlsafe(32)
+            session["external_oauth_csrf"] = token
+            requested = set((grant.request.scope or "").split())
+            if not requested or not requested <= _SCOPES or not accounts:
+                abort(403)
+            from flask import render_template_string
+            return render_template_string("""<!doctype html><html lang=\"pt-PT\"><meta charset=\"utf-8\">
+<title>Autorizar integração MCP</title><main><h1>Autorizar {{ client.name }}</h1>
+<p>Destinos de redirecionamento registados para este cliente:</p>
+<ul>{% for uri in client.redirect_uris %}<li><code>{{ uri }}</code></li>{% endfor %}</ul>
+<p>A integração poderá consultar a identidade, contas, serviços, permissões e recursos selecionados.</p>
+<form method=post><input type=hidden name=csrf value=\"{{ csrf }}\">
+{% for key, value in oauth_params %}<input type=hidden name=\"{{ key }}\" value=\"{{ value }}\">{% endfor %}
+{% for account in accounts %}<label><input type=checkbox name=account_id value=\"{{ account.id }}\">{{ account.name }}</label><br>{% endfor %}
+<button name=decision value=allow>Autorizar leitura</button><button name=decision value=deny>Recusar</button></form></main></html>""",
+                client=client, csrf=token,
+                oauth_params=[(key, value) for key, value in request.args.items(multi=True)
+                              if key not in {"account_id", "decision", "csrf"}],
+                accounts=[{"id": row.get("account_id", row.get("id")), "name": row["name"]}
+                          for row in accounts if row.get("account_id", row.get("id"))])
+        supplied_csrf = request.form.get("csrf", "")
+        expected_csrf = session.pop("external_oauth_csrf", "")
+        if not expected_csrf or not hmac.compare_digest(expected_csrf, supplied_csrf):
+            abort(400)
+        if request.form.get("decision") != "allow":
+            from authlib.oauth2.rfc6749 import AccessDeniedError
+            audit_oauth("oauth.consent", "denied",
+                        client_id=grant.request.client.client_id, category="consent")
+            try:
+                grant.create_authorization_response(grant.redirect_uri, None)
+            except AccessDeniedError as exc:
+                return server.handle_error_response(grant.request, exc)
+        chosen = tuple(sorted(set(request.form.getlist("account_id"))))
+        if not chosen or not set(chosen) <= account_ids:
+            abort(403)
+        grant_user = OAuthPrincipal(identity.subject_id, identity.role, version,
+                                     session_hash, chosen)
+        response = server.handle_response(*grant.create_authorization_response(
+            grant.redirect_uri, grant_user))
+        for selected_account in chosen:
+            audit_oauth("oauth.consent", "allowed", client_id=client.client_id,
+                        account_id=selected_account, category="consent")
+        return response
+
+    @bp.post("/oauth/token")
+    def token():
+        if request.content_length is not None and request.content_length > 16384:
+            return jsonify({"error": "invalid_request"}), 413
+        if not rate("token", 30):
+            return jsonify({"error": "temporarily_unavailable"}), 429
+        response = server.create_token_response()
+        audit_oauth("oauth.token_exchange", "allowed" if response.status_code == 200 else "denied",
+                    client_id=request.form.get("client_id"), category="token")
+        return response
+
+    @bp.post("/oauth/revoke")
+    def revoke():
+        if request.content_length is not None and request.content_length > 8192:
+            return "", 413
+        if not rate("revoke", 30):
+            return jsonify({"error": "temporarily_unavailable"}), 429
+        raw = request.form.get("token", "")
+        client = oauth_store.client(request.form.get("client_id", ""))
+        item = oauth_store.token(raw) if raw else None
+        if item and client and item.client_id == client.client_id:
+            oauth_store.revoke_family(item.family_id)
+        audit_oauth("oauth.token_revoke", "allowed",
+                    client_id=client.client_id if client else request.form.get("client_id"),
+                    category="revocation")
+        return "", 200, {"Cache-Control": "no-store"}
+
+    @bp.post("/oauth/introspect")
+    def introspect():
+        if request.content_length is not None and request.content_length > 8192:
+            return jsonify({"error": "invalid_request"}), 413
+        if not rate("introspect", 120):
+            return jsonify({"error": "temporarily_unavailable"}), 429
+        supplied = request.headers.get("Authorization", "")
+        expected = "Bearer " + introspection_secret
+        if not hmac.compare_digest(supplied, expected):
+            return jsonify({"error": "unauthorized"}), 401
+        item = oauth_store.token(request.form.get("token", ""), "access")
+        principal = adapter._live_principal(item)
+        if principal is None:
+            return jsonify({"active": False}), 200, {"Cache-Control": "no-store"}
+        return jsonify({"active": True, "sub": principal.identity.subject_id,
+            "client_id": principal.client_id, "iss": issuer.rstrip("/"),
+            "token_type": "Bearer",
+            "exp": principal.expires_at, "scope": principal.scope,
+            "aud": resource_uri,
+            "role": principal.identity.role, "account_ids": list(principal.account_ids)}), 200, {
+                "Cache-Control": "no-store"}
+
+    @bp.post("/oauth/mcp/v1/tools/<tool_name>")
+    def mcp_tool_call(tool_name):
+        if not rate("mcp_tool", 120):
+            return jsonify({"error": "temporarily_unavailable"}), 429
+        authorization = request.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            return jsonify({"error": "unauthorized"}), 401
+        item = oauth_store.token(authorization[7:], "access")
+        principal = adapter._live_principal(item)
+        if principal is None or request.content_length and request.content_length > 32768:
+            return jsonify({"error": "unauthorized"}), 401
+        try:
+            output = adapter.call(item, tool_name, request.get_json(silent=True) or {})
+        except PermissionError:
+            return jsonify({"error": "forbidden"}), 403
+        except Exception:
+            current_app.logger.error("mcp_core_read_failed")
+            return jsonify({"error": "unavailable"}), 503
+        return jsonify(output), 200, {"Cache-Control": "no-store"}
+
+    app.register_blueprint(bp)
+    app.extensions["47flare.external_oauth.store"] = oauth_store
+    app.extensions["47flare.external_oauth.server"] = server
+    app.extensions["47flare.external_oauth.mcp_read_adapter"] = adapter
+    return adapter

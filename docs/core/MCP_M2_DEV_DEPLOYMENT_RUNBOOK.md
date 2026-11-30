@@ -1,0 +1,83 @@
+# Mission Control MCP M2 — preparação de deployment e rollback DEV
+
+**Estado:** integração DEV autorizada pelo proprietário. O Core deve ser promovido apenas pelo MC-DEVOPS-CORE-01; o processo MCP, segredo e rotas Caddy usam os helpers host-owned limitados descritos abaixo. Não publicar em produção.
+
+## Limite do procedimento existente
+
+O comando `dev/plugin-dev.ps1 deploy` instala wheels de plugins e não é usado para publicar alterações Core. A integração M2 usa o promotor Core oficial para overlay seletivo; `deploy/mcp/host_runtime.py` instala somente o serviço MCP separado, numa venv dedicada e offline, com lock SHA-256; `deploy/mcp/caddy_routes.py` só altera os vhosts allowlisted `mc.47flare.com` e `core.47flare.com`. Os helpers recusam concorrência e preservam backups/rollback. Não instalar dependências na venv partilhada do Core.
+
+## Pré-condições para abrir uma janela DEV
+
+1. Confirmar branch/commit final, worktree limpa e push normal; manter a branch original `integration/mission-control-mcp-m2-core-auth` sem reescrita.
+2. Executar `dev/core-release.ps1 -Action status`; passar à publicação somente se release esperada, health Core/Gateway e os oito Desired=Applied continuarem iguais ao preflight.
+3. Promover as cinco alterações `core/` por overlay seletivo, usando o commit de integração e `ExpectedCurrent` lido imediatamente antes da operação.
+4. Registar estado de saúde e composição atual pelo status oficial. Confirmar backups/rollback do release Core e disponibilidade da release MCP anterior; não guardar dados OAuth numa SQLite Core existente nem restaurar backup antigo sobre dados mais recentes.
+5. `host_runtime.py configure` gera segredo aleatório no CT 47000 e grava-o em dois EnvironmentFiles root:root, mode 0600. O segredo não é argumento, output, artefacto ou conteúdo Git. O Core recebe um drop-in dedicado; o MCP recebe uma unit dedicada e bind privado em `192.168.1.100:18771`. A configuração é validada por igualdade sem revelar valores.
+   - Core: `CORE_EXTERNAL_OAUTH_ISSUER`, `CORE_MCP_INTROSPECTION_SECRET`; opcional `CORE_MCP_RESOURCE_URI`.
+   - MCP: `MCP_PUBLIC_URL`, `MCP_CORE_URL`, `MCP_OAUTH_ISSUER`, `MCP_INTROSPECTION_SECRET`; opcional `MCP_BIND_HOST`, `MCP_BIND_PORT`, `MCP_ALLOWED_ORIGINS`.
+   - Os dois segredos de introspection têm de ser o mesmo valor e ter pelo menos 32 caracteres. `MCP_PUBLIC_URL` tem de ser HTTPS e apontar para o resource URI anunciado pelo Core. Permitir apenas o Host público correto; configurar origens adicionais apenas para clientes browser aprovados.
+6. Manter as cinco ferramentas read-only. Não ativar configuração ou distribuição que introduza ferramentas de escrita.
+
+## Construir e verificar o package MCP
+
+O wheel tem build reprodutível em ambiente isolado; a dependência MCP fica exatamente fixada em `mcp==2.3.0`. Na raiz da worktree, com os build requirements aprovados já instalados:
+
+```powershell
+$pythonExe = Join-Path (Get-Location) '.venv\Scripts\python.exe'
+& $pythonExe -c "import importlib.metadata as m; assert m.version('setuptools') == '84.2.1'; assert m.version('wheel') == '0.48.0'"
+$env:SOURCE_DATE_EPOCH = '1704067200'
+$wheelOut = Join-Path $env:TEMP 'mission-control-mcp-wheel'
+New-Item -ItemType Directory -Force $wheelOut | Out-Null
+Push-Location plugins\mission_control_mcp
+& $pythonExe -m pip wheel --no-index --no-deps --no-build-isolation --no-cache-dir --wheel-dir $wheelOut .
+Pop-Location
+Get-FileHash -Algorithm SHA256 (Get-ChildItem $wheelOut -Filter '*.whl').FullName
+```
+
+Guardar o wheel e digest no staging privado ignorado pelo Git. `deploy/mcp/build_bundle.py` confirma commit/branch limpos, wheelhouse completa e cada SHA-256 de lock antes de produzir o bundle determinístico. A instalação cria uma venv versionada, instala offline com `--require-hashes`, executa `pip check` e o healthcheck privado, e só então troca `mcp/current` atomicamente.
+
+## Ordem de promoção proposta (a executar apenas pelo procedimento Atlas)
+
+1. Guardar estado atual e obter backup pelo promotor oficial; verificar lock/concorrência, release Core, serviços/worker ativos, health e composição.
+2. Promover apenas os cinco ficheiros Core M2 por MC-DEVOPS-CORE-01, sem substituir a release por checkout completo; confirmar rollback e que a composição não mudou.
+3. Executar `host_runtime.py configure`, que guarda configuração+backup e reinicia Core uma vez; confirmar health e discovery OAuth publicamente.
+4. Construir o bundle com `build_bundle.py`, transferi-lo por SCP autenticado ao staging CT47000, verificar o hash no node e CT, instalar via `host_runtime.py install`; serviço fica privado em `192.168.1.100:18771`.
+5. Enviar e executar `caddy_routes.py apply` somente no CT47001; cria backup dos dois vhosts allowlisted, valida Caddy, faz reload e confirma Core/Gateway e 401 MCP com metadata.
+6. Verificar health, TLS, Host, metadados, service/worker/composição e logs sanitizados. Confirmar cliente externo independente com Authorization Code + PKCE S256 + DCR.
+7. Interromper antes de afirmar E2E até haver login Google real, consentimento, cinco ferramentas, permissão Superadmin/cliente, isolamento A/B, revogação e cliente MCP independente. Requer interação humana apenas se o navegador Google pedir autenticação/consentimento.
+
+## Matriz E2E para DEV
+
+| Área | Passo/resultado esperado |
+|---|---|
+| Descoberta | Cliente sem bearer recebe 401 e segue RFC 9728 → issuer → RFC 8414; resource e issuer são exatos. |
+| Login/consentimento | Login Google reutiliza identidade Core existente; state e PKCE S256 são aceites; recusa/CSRF/state/verifier incorretos não emitem tokens. Consentimento mostra cliente, todos os URIs de callback registados, scope read-only e apenas contas autorizadas; callback não registado é recusado. |
+| Cliente normal | `tools/list` mostra só as cinco ferramentas. Conta A acessível; conta B fora do consentimento recebe 403. |
+| Multi-account | Consentir A+B lista somente A+B; remover membership de B durante a sessão torna B indisponível no pedido seguinte. |
+| Superadmin | Sem contexto não obtém acesso implícito; cada conta requer consentimento explícito e autorização administrativa atual. |
+| Revogação | Logout/invalidação de sessão, remoção de grant, revogação de access token e reutilização de refresh impedem a chamada seguinte sem desconectar/reiniciar o cliente MCP. |
+| Refresh concorrente | Uma renovação pode concluir; o replay concorrente revoga a família inteira e todos os novos tokens falham na introspection seguinte. |
+| Abuso | DCR/token/authorize/revoke/introspection/tools recebem 429 nos limites documentados; payloads acima de 8/16/32 KiB são recusados; IP/client distinto tem bucket independente. |
+| Read-only | `tools/list` não inclui operações mutáveis; chamada inventada é negada e nenhuma escrita é observada nas stores Core/plugins. |
+| Dados/observabilidade | Logs e eventos não contêm bearer, refresh, code, verifier, cookies, state, email ou conteúdo de recurso; auditoria contém evento e referências pseudónimas. |
+| Compatibilidade | Executar em pelo menos um cliente externo MCP aprovado pelo Atlas além do teste MCP Python SDK. Registar versão do cliente, versão do protocolo, discovery, login, renovação, revogação e erros observados. |
+
+Usar identidades/contas DEV designadas para teste e dados não sensíveis. Não usar fixtures locais como prova do Core real. Guardar os resultados e SHA/release no relatório central após a revisão e a janela autorizada.
+
+## Rollback preparado
+
+1. Pelo procedimento host-owned confirmado, retirar primeiro a rota pública e parar o serviço MCP. Não fazer stop/restart direto por shell.
+2. Desativar `CORE_EXTERNAL_OAUTH_ISSUER` (issuer vazio) e reverter o Core para a release predecessora via promoter oficial; manter a base OAuth privada intacta e fora da rota. Confirmar health, plugins/composição e login normal.
+3. Não repor a SQLite de OAuth/Core de um backup antigo sobre atividade mais recente. A base OAuth usa schema aditivo; a release antiga não deve carregá-la nem abrir rotas OAuth quando o issuer estiver vazio.
+4. Revogar/rodar o segredo Core–MCP no secret manager segundo a resposta a incidente do Atlas. Se for necessário invalidar todos os grants após reativação futura, exigir um mecanismo de revogação em massa auditado antes da primeira promoção; não editar SQLite manualmente.
+5. Confirmar que o endpoint público MCP não responde, que OAuth Core está ausente/desativado, e que Core health/autenticação normal estão restaurados. Registar release anterior, causa, evidência e decisão sobre dados OAuth retidos.
+
+## Ligação de cliente externo
+
+Configurar no cliente um servidor remoto **Streamable HTTP** em `https://mc.47flare.com/mcp`. O cliente tem de implementar OAuth 2.1 Authorization Code, PKCE S256, Protected Resource Metadata, Authorization Server Metadata e DCR RFC 7591. O cliente abre a página do Mission Control para Google login e consentimento explícito; o utilizador seleciona apenas as contas que pretende autorizar. Não inserir tokens nem segredos manualmente. O scope concedido é `mcp:read`; o Core revalida identidade, sessão, permissões e conta em cada ferramenta.
+
+As únicas ferramentas publicadas são `current_identity`, `available_accounts`, `available_services`, `effective_permissions` e `authorized_resources`. Todas são read-only. OAuth client e tokens persistem no estado privado do Core; revogação ocorre pelo endpoint OAuth de revogação ou pela revogação de sessão/grant no Core.
+
+## Limites da prova
+
+Testes sintéticos e health 200 não comprovam login Google/consentimento/isolamento real. Registar esses resultados separadamente após cliente externo real; não declarar missão concluída até a prova ponta-a-ponta estar feita.

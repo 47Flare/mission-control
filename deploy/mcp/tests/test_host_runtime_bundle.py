@@ -1,0 +1,53 @@
+import hashlib
+import io
+import json
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from deploy.mcp.host_runtime import OperationError, _manifest_and_files
+
+
+class HostBundleValidationTests(unittest.TestCase):
+    def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
+        payload = b"locked==1.0 --hash=sha256:00\n"
+        manifest = {"format": 1, "source_commit": "1" * 40, "release": "mcp-1234567",
+                    "files": {name: hashlib.sha256(payload).hexdigest()}}
+        path = Path(directory) / "bundle.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            raw = json.dumps(manifest).encode()
+            item = tarfile.TarInfo("manifest.json")
+            item.size = len(raw)
+            archive.addfile(item, io.BytesIO(raw))
+            item = tarfile.TarInfo(name)
+            item.type = kind
+            item.size = len(payload)
+            archive.addfile(item, io.BytesIO(payload))
+        return path
+
+    def test_accepts_regular_allowlisted_bundle_with_matching_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            bundle = self.make_bundle(stage)
+            with patch("deploy.mcp.host_runtime.STAGING", stage):
+                manifest, files = _manifest_and_files(bundle, hashlib.sha256(bundle.read_bytes()).hexdigest())
+            self.assertEqual(manifest["release"], "mcp-1234567")
+            self.assertEqual(files["requirements.lock"], b"locked==1.0 --hash=sha256:00\n")
+
+    def test_rejects_path_traversal_and_non_regular_tar_members(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            bad = self.make_bundle(stage, "../escape")
+            with patch("deploy.mcp.host_runtime.STAGING", stage):
+                with self.assertRaises(OperationError):
+                    _manifest_and_files(bad, hashlib.sha256(bad.read_bytes()).hexdigest())
+            link = self.make_bundle(stage, "requirements.lock", tarfile.SYMTYPE)
+            with patch("deploy.mcp.host_runtime.STAGING", stage):
+                with self.assertRaises(OperationError):
+                    _manifest_and_files(link, hashlib.sha256(link.read_bytes()).hexdigest())
+
+
+if __name__ == "__main__":
+    unittest.main()

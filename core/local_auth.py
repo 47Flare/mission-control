@@ -931,6 +931,11 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
     def _submit_login():
         if csrf.validate_current_request() is not True:
             abort(400)
+        external_oauth_return = session.get("external_oauth_return")
+        if (not isinstance(external_oauth_return, str)
+                or not external_oauth_return.startswith("/oauth/authorize?")
+                or external_oauth_return.startswith("//")):
+            external_oauth_return = None
         username = request.form.get("username", request.form.get("email", ""))
         password = request.form.get("password", "")
         if len(username) > 254 or len(password) > _PASSWORD_MAX:
@@ -969,6 +974,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
                     gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
                 session.clear()
                 abort(403)
+            if external_oauth_return:
+                session["external_oauth_return"] = external_oauth_return
+                return redirect(external_oauth_return, code=303)
             if len(contexts) == 1:
                 client_access.select(contexts[0]["account_id"])
                 return redirect("/dashboard/client/", code=303)
@@ -976,6 +984,8 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
         identity_value = authenticated.identity
         try:
             sessions.establish(identity_value)
+            if external_oauth_return:
+                session["external_oauth_return"] = external_oauth_return
             _activate_gateway_binding(session, identity_value.subject_id,
                                       identity_value.role,
                                       session.get("standalone_session_version"))
@@ -985,6 +995,8 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
             sessions.invalidate()
             current_app.logger.error("standalone session establishment failed")
             return "O serviço de autenticação está indisponível.", 503
+        if external_oauth_return:
+            return redirect(external_oauth_return, code=303)
         return redirect("/dashboard/", code=303)
 
     @bp.post("/dashboard/logout")

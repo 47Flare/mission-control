@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "47flare-mission-control-mcp"
+version = "0.2.0"
+description = "Vendor-neutral, read-only MCP resource server for 47Flare Mission Control"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp==2.3.0",
+]
+
+[project.scripts]
+mission-control-mcp = "mission_control_mcp.server:main"
+mission-control-mcp-check = "mission_control_mcp.server:check_main"
+mission-control-mcp-healthcheck = "mission_control_mcp.healthcheck:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

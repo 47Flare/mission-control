@@ -1,0 +1,789 @@
+"""Security journeys for the Core OAuth boundary and external MCP adapter."""
+from __future__ import annotations
+
+from hashlib import sha256
+import re
+import sqlite3
+import threading
+import time
+from tempfile import TemporaryDirectory
+import unittest
+import warnings
+from urllib.parse import parse_qs, urlsplit
+
+from flask import Flask
+
+from core.contracts import AuthorizationDecision, Identity
+from core.external_oauth import OAuthStore, register_external_oauth
+
+
+class _IdentityService:
+    def __init__(self):
+        self.identity = Identity("user-1", None, "client", True)
+    def current_identity(self):
+        return self.identity
+
+
+class _Store:
+    def __init__(self):
+        self.allowed = True
+        self.session_valid = True
+
+    def client_contexts(self, subject):
+        return ([{"account_id": "account-a", "name": "Account A"},
+                 {"account_id": "account-b", "name": "Account B"}]
+                if subject == "user-1" else [])
+
+    def client_identity(self, subject, version, account_id=None):
+        return subject if subject == "user-1" and version == 4 else None
+
+    def validate_client_session_hash(self, subject, version, session_hash, *, max_age_seconds=None):
+        return (subject == "user-1" and version == 4 and self.session_valid
+                and re.fullmatch(r"[0-9a-f]{64}", session_hash or "") is not None)
+
+    def account_is_active(self, account_id):
+        return account_id in {"account-a", "account-b"}
+
+    def resource_services_for_account(self, account_id):
+        if not self.account_is_active(account_id):
+            return []
+        return [{"id": "service-a", "name": "Service A", "service_type": "hosting",
+                 "plugin_id": "hosting", "status": "active", "catalog_status": "active"}]
+
+    def has_permission(self, subject, account_id, permission, resource_id=None):
+        return (self.allowed and subject == "user-1" and account_id == "account-a"
+                and permission == "servers:view")
+
+    def permission_details_for_user(self, account_id, subject, capabilities):
+        return [{"capability": cap, "effective": self.has_permission(
+            subject, account_id, cap)} for cap in capabilities]
+
+
+class _AuthStore:
+    def __init__(self): self.admin_version = None
+    def get_active_admin(self, subject):
+        return ({"admin_id": subject, "role": "superadmin",
+                 "session_version": self.admin_version}
+                if subject == "admin-1" and self.admin_version else None)
+
+
+class _LocalAuthorization:
+    def __init__(self):
+        self.allow_admin = False
+        self.allowed_admin_accounts = {"account-a"}
+    def authorize_admin_subject(self, subject_id, session_version, request):
+        account_id = (request.client.access_account_id
+                      if request.client is not None else None)
+        return AuthorizationDecision(self.allow_admin and subject_id == "admin-1"
+            and session_version == 7 and request.permission == "admin:accounts:view"
+            and (account_id is None or account_id in self.allowed_admin_accounts),
+            "admin_only")
+
+
+class _AccountDirectory:
+    def __init__(self): self.accounts = []
+    def for_plugin(self, plugin_id, permissions=()):
+        accounts = self.accounts
+        class Directory:
+            def list_active(self):
+                return list(accounts)
+        return Directory()
+
+
+class _Registry:
+    def for_plugin(self, plugin_id, manifest, **kwargs):
+        class View:
+            _readable_types = frozenset(kwargs["readable_types"])
+            _permissions = frozenset(manifest.permissions)
+
+            def discover(self, resource_type, *, permission, context=None):
+                identity = kwargs["identity"].current_identity()
+                if identity.role == "superadmin":
+                    permission = "admin:accounts:view"
+                decision = kwargs["authorization"].authorize(type("Request", (), {
+                    "identity": identity, "permission": permission,
+                    "client": context, "resource_id": None,
+                    "resource_type": resource_type})())
+                if not decision.allowed:
+                    return ()
+                return (type("Resource", (), {"id": "resource-a", "type": resource_type,
+                    "account_id": context.access_account_id, "provider_id": "hosting",
+                    "service_id": "service-a", "status": "active", "metadata": {},
+                    "revision": 1})(),)
+        return View()
+
+
+class _Audit:
+    def __init__(self): self.events = []
+    def emit(self, event, fields): self.events.append((event, dict(fields)))
+
+
+class _MemoryClientStorage:
+    def __init__(self):
+        self.tokens = None
+        self.client_info = None
+
+    async def get_tokens(self): return self.tokens
+    async def set_tokens(self, tokens): self.tokens = tokens
+    async def get_client_info(self): return self.client_info
+    async def set_client_info(self, client_info): self.client_info = client_info
+
+
+class CoreExternalOAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.root = self.temp.name
+        self.store = _Store()
+        self.audit = _Audit()
+        self.identity_service = _IdentityService()
+        self.auth_store = _AuthStore()
+        self.local_authorization = _LocalAuthorization()
+        self.account_directory = _AccountDirectory()
+        self.app = Flask(__name__)
+        self.app.secret_key = "test-only-cookie-secret"
+        self.app.testing = True
+        self.adapter = register_external_oauth(
+            self.app, root=self.root, issuer="https://core.test",
+            rate_key=b"r" * 32, introspection_secret="i" * 40,
+            identity_service=self.identity_service, sessions=object(), store=self.store,
+            auth_store=self.auth_store, local_authorization=self.local_authorization,
+            plugin_manager=type("Manager", (), {"sources": {}, "states": {},
+                "permissions": {"servers:view"}})(), resource_registry=_Registry(),
+            account_directory=self.account_directory, account_context=object(), audit=self.audit)
+        self.client = self.app.test_client()
+        with self.client.session_transaction() as session:
+            session["standalone_client_version"] = 4
+            session["standalone_client_session_id"] = "s" * 48
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @staticmethod
+    def _challenge(verifier):
+        import base64
+        return base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
+
+    def _authorize(self, redirect_uri, challenge, *, account_id="account-a",
+                   account_ids=None):
+        client = self.client.post("/oauth/register", json={
+            "client_name": "Interop Test", "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(client.status_code, 201)
+        client_id = client.json["client_id"]
+        query = {"response_type": "code", "client_id": client_id,
+                 "redirect_uri": redirect_uri, "scope": "mcp:read", "state": "state-123",
+                 "code_challenge": challenge, "code_challenge_method": "S256",
+                 "resource": "https://core.test/mcp"}
+        authorize = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(authorize.status_code, 200)
+        self.assertIn(redirect_uri, authorize.get_data(as_text=True))
+        match = re.search(rb'name=csrf value="([^"]+)"', authorize.data)
+        self.assertIsNotNone(match, authorize.get_data(as_text=True))
+        form = dict(query, csrf=match.group(1).decode(), decision="allow",
+                    account_id=account_ids or [account_id])
+        consent = self.client.post("/oauth/authorize", data=form)
+        self.assertEqual(consent.status_code, 302)
+        callback = parse_qs(urlsplit(consent.headers["Location"]).query)
+        self.assertEqual(callback.get("state"), ["state-123"])
+        return client_id, callback["code"][0]
+
+    def _token(self, client_id, code, verifier):
+        response = self.client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": client_id,
+            "code": code, "redirect_uri": "http://127.0.0.1/callback",
+            "code_verifier": verifier, "resource": "https://core.test/mcp"})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return response.json
+
+    def test_authlib_pkce_rotation_live_authorization_isolation_and_revoke(self):
+        verifier = "v" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        tokens = self._token(client_id, code, verifier)
+        self.assertTrue(tokens["access_token"])
+        self.assertTrue(tokens["refresh_token"])
+        self.assertEqual(tokens["token_type"].lower(), "bearer")
+
+        with open(self.root + "/external-oauth.sqlite3", "rb") as database:
+            raw_db = database.read()
+        self.assertNotIn(tokens["access_token"].encode(), raw_db)
+        self.assertNotIn(tokens["refresh_token"].encode(), raw_db)
+
+        identity = self.client.post("/oauth/mcp/v1/tools/current_identity",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(identity.status_code, 200)
+        self.assertEqual(identity.json["account_ids"], ["account-a"])
+
+        denied = self.client.post("/oauth/mcp/v1/tools/available_services",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-b"})
+        self.assertEqual(denied.status_code, 403)
+        resources = self.client.post("/oauth/mcp/v1/tools/authorized_resources",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-a", "resource_type": "core.server",
+                  "permission": "servers:view"})
+        self.assertEqual(resources.status_code, 200)
+        self.assertEqual(resources.json[0]["account_id"], "account-a")
+        accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(accounts.json, [{"account_id": "account-a", "name": "Account A"}])
+
+        self.store.allowed = False
+        services = self.client.post("/oauth/mcp/v1/tools/available_services",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-a"})
+        self.assertEqual(services.status_code, 200)
+        self.assertEqual(services.json, [])
+        self.store.allowed = True
+
+        refresh = self.client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": client_id,
+            "refresh_token": tokens["refresh_token"]})
+        self.assertEqual(refresh.status_code, 200, refresh.get_data(as_text=True))
+        self.assertNotEqual(refresh.json["refresh_token"], tokens["refresh_token"])
+
+        reuse = self.client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": client_id,
+            "refresh_token": tokens["refresh_token"]})
+        self.assertEqual(reuse.status_code, 400)
+        after_reuse = self.client.post("/oauth/mcp/v1/tools/current_identity",
+            headers={"Authorization": "Bearer " + refresh.json["access_token"]}, json={})
+        self.assertEqual(after_reuse.status_code, 401)
+
+    def test_multiple_account_consent_and_client_logout_take_effect(self):
+        verifier = "m" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a", "account-b"])
+        tokens = self._token(client_id, code, verifier)
+        accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual({item["account_id"] for item in accounts.json},
+                         {"account-a", "account-b"})
+        account_b = self.client.post("/oauth/mcp/v1/tools/available_services",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-b"})
+        self.assertEqual(account_b.json, [])
+        self.store.session_valid = False
+        logged_out = self.client.post("/oauth/mcp/v1/tools/current_identity",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(logged_out.status_code, 401)
+
+    def test_superadmin_must_explicitly_consent_to_account_context(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Account A"},
+            {"id": "account-b", "name": "Account B"}]
+        verifier = "p" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a"])
+        tokens = self._token(client_id, code, verifier)
+        identity = self.client.post("/oauth/mcp/v1/tools/current_identity",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(identity.status_code, 200)
+        self.assertEqual(identity.json["role"], "superadmin")
+        accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(accounts.status_code, 200)
+        self.assertEqual(accounts.json, [{"account_id": "account-a", "name": "Account A"}])
+        self.local_authorization.allowed_admin_accounts.clear()
+        revoked_accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
+            headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
+        self.assertEqual(revoked_accounts.status_code, 200)
+        self.assertEqual(revoked_accounts.json, [])
+        services = self.client.post("/oauth/mcp/v1/tools/available_services",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-a"})
+        self.assertEqual(services.status_code, 200)
+        denied = self.client.post("/oauth/mcp/v1/tools/available_services",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-b"})
+        self.assertEqual(denied.status_code, 403)
+
+    def test_superadmin_cannot_consent_to_account_without_live_account_grant(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Account A"},
+            {"id": "account-b", "name": "Account B"}]
+        registration = self.client.post("/oauth/register", json={
+            "client_name": "Consent Destination Test",
+            "redirect_uris": ["https://client.example/callback"]})
+        self.assertEqual(registration.status_code, 201)
+        query = {"response_type": "code", "client_id": registration.json["client_id"],
+            "redirect_uri": "https://client.example/callback", "scope": "mcp:read",
+            "state": "safe-state", "code_challenge": self._challenge("w" * 48),
+            "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
+        page = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn("Consent Destination Test", html)
+        self.assertIn("https://client.example/callback", html)
+        self.assertIn("Account A", html)
+        self.assertNotIn("Account B", html)
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        denied = self.client.post("/oauth/authorize", data=dict(query, csrf=csrf,
+            decision="allow", account_id=["account-b"]))
+        self.assertEqual(denied.status_code, 403)
+        self.assertFalse(self.audit.events and any(
+            "code" in str(fields).lower() or "client.example/callback" in str(fields)
+            for _, fields in self.audit.events))
+
+    def test_fallback_adapter_audit_hashes_actor_and_omits_raw_subject(self):
+        from types import SimpleNamespace
+        subject = "sensitive-superadmin-subject"
+        self.adapter._audit(SimpleNamespace(identity=Identity(subject, None,
+            "superadmin", True)), "available_accounts", None, "allowed")
+        event, fields = self.audit.events[-1]
+        self.assertEqual(event, "mcp.tool.available_accounts")
+        self.assertEqual(fields["actor_hash"], sha256(subject.encode()).hexdigest())
+        self.assertNotIn(subject, repr(fields))
+
+    def test_bad_pkce_scope_and_unregistered_redirect_are_rejected(self):
+        with self.assertRaises(ValueError):
+            OAuthStore(__import__("pathlib").Path(self.root) / "bad.sqlite3",
+                       rate_key=b"r" * 32).create_client("Bad", ["https://evil.test/cb"] * 2)
+        verifier = "x" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        response = self.client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": client_id,
+            "code": code, "redirect_uri": "http://127.0.0.1/callback",
+            "code_verifier": "y" * 48})
+        self.assertEqual(response.status_code, 400)
+        valid_retry = self.client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": client_id,
+            "code": code, "redirect_uri": "http://127.0.0.1/callback",
+            "code_verifier": verifier})
+        self.assertEqual(valid_retry.status_code, 200)
+
+        bad = self.client.post("/oauth/register", json={
+            "client_name": "Bad Redirect", "redirect_uris": ["https://evil.test/callback"]})
+        self.assertEqual(bad.status_code, 201)
+        invalid_authorize = self.client.get("/oauth/authorize", query_string={
+            "response_type": "code", "client_id": bad.json["client_id"],
+            "redirect_uri": "https://other.test/callback", "scope": "mcp:read",
+            "code_challenge": self._challenge(verifier), "code_challenge_method": "S256"})
+        self.assertEqual(invalid_authorize.status_code, 400)
+
+        wrong_resource = self.client.get("/oauth/authorize", query_string={
+            "response_type": "code", "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1/callback", "scope": "mcp:read",
+            "code_challenge": self._challenge(verifier), "code_challenge_method": "S256",
+            "resource": "https://other.test/mcp"})
+        self.assertEqual(wrong_resource.status_code, 400)
+
+    def test_concurrent_refresh_replay_revokes_the_entire_family_atomically(self):
+        verifier = "c" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        tokens = self._token(client_id, code, verifier)
+        barrier = threading.Barrier(3)
+        results = []
+        failures = []
+
+        def refresh_once():
+            client = self.app.test_client()
+            barrier.wait(timeout=5)
+            try:
+                response = client.post("/oauth/token", data={
+                    "grant_type": "refresh_token", "client_id": client_id,
+                    "refresh_token": tokens["refresh_token"]})
+                results.append((response.status_code, response.get_json(silent=True)))
+            except Exception as exc:  # surfaced after joining so thread errors fail the test
+                failures.append(type(exc).__name__)
+
+        threads = [threading.Thread(target=refresh_once) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=5)
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(failures, [])
+        self.assertEqual(sorted(status for status, _ in results), [200, 400])
+        winning_tokens = next(body for status, body in results if status == 200)
+        introspection = self.client.post("/oauth/introspect", data={
+            "token": winning_tokens["access_token"]},
+            headers={"Authorization": "Bearer " + "i" * 40})
+        self.assertFalse(introspection.json["active"])
+        family_rows = self.app.extensions["47flare.external_oauth.store"]._connect()
+        try:
+            self.assertEqual(family_rows.execute(
+                "SELECT COUNT(*) FROM oauth_tokens WHERE revoked=0").fetchone()[0], 0)
+        finally:
+            family_rows.close()
+
+    def test_concurrent_authorization_code_exchange_claims_once_and_replay_revokes(self):
+        verifier = "k" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        barrier = threading.Barrier(3)
+        responses = []
+        failures = []
+
+        def exchange_once():
+            client = self.app.test_client()
+            barrier.wait(timeout=5)
+            try:
+                response = client.post("/oauth/token", data={
+                    "grant_type": "authorization_code", "client_id": client_id,
+                    "code": code, "redirect_uri": "http://127.0.0.1/callback",
+                    "code_verifier": verifier, "resource": "https://core.test/mcp"})
+                responses.append((response.status_code, response.get_json(silent=True)))
+            except Exception as exc:
+                failures.append(type(exc).__name__)
+
+        threads = [threading.Thread(target=exchange_once) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=5)
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(failures, [])
+        statuses = [status for status, _ in responses]
+        self.assertTrue(all(status in {200, 400} for status in statuses), statuses)
+        self.assertLessEqual(statuses.count(200), 1, statuses)
+        self.assertGreaterEqual(statuses.count(400), 1, statuses)
+        tokens = next((body for status, body in responses if status == 200), None)
+
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        try:
+            active_families = db.execute(
+                "SELECT COUNT(DISTINCT family_id) FROM oauth_tokens WHERE revoked=0").fetchone()[0]
+            self.assertLessEqual(active_families, 1)
+            linked = db.execute("SELECT COUNT(*) FROM oauth_tokens "
+                "WHERE authorization_code_hash=?",
+                (sha256(code.encode()).hexdigest(),)).fetchone()[0]
+            self.assertEqual(linked, 2 if tokens is not None else 0)
+        finally:
+            db.close()
+
+        replay = self.client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": client_id,
+            "code": code, "redirect_uri": "http://127.0.0.1/callback",
+            "code_verifier": verifier, "resource": "https://core.test/mcp"})
+        self.assertEqual(replay.status_code, 400)
+        if tokens is not None:
+            inactive = self.client.post("/oauth/introspect", data={
+                "token": tokens["access_token"]},
+                headers={"Authorization": "Bearer " + "i" * 40})
+            self.assertFalse(inactive.json["active"])
+        else:
+            db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+            try:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_tokens").fetchone()[0], 0)
+            finally:
+                db.close()
+
+    def test_authorization_code_replay_between_claim_and_save_blocks_first_issuer(self):
+        verifier = "j" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        store = self.app.extensions["47flare.external_oauth.store"]
+        original_save = store.save_token
+        claimed = threading.Event()
+        release = threading.Event()
+        results = []
+
+        def pause_after_claim(*args, **kwargs):
+            claimed.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("test did not release token save")
+            return original_save(*args, **kwargs)
+
+        store.save_token = pause_after_claim
+        def first_exchange():
+            response = self.app.test_client().post("/oauth/token", data={
+                "grant_type": "authorization_code", "client_id": client_id,
+                "code": code, "redirect_uri": "http://127.0.0.1/callback",
+                "code_verifier": verifier})
+            results.append(response.status_code)
+
+        thread = threading.Thread(target=first_exchange)
+        thread.start()
+        self.assertTrue(claimed.wait(timeout=5))
+        try:
+            replay = self.client.post("/oauth/token", data={
+                "grant_type": "authorization_code", "client_id": client_id,
+                "code": code, "redirect_uri": "http://127.0.0.1/callback",
+                "code_verifier": verifier})
+            self.assertEqual(replay.status_code, 400)
+        finally:
+            release.set()
+            thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [400])
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_tokens").fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_expired_access_and_refresh_tokens_are_denied(self):
+        verifier = "e" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        tokens = self._token(client_id, code, verifier)
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        try:
+            db.execute("UPDATE oauth_tokens SET expires_at=? WHERE token_hash IN (?,?)",
+                (int(time.time()) - 1, __import__("hashlib").sha256(
+                    tokens["access_token"].encode()).hexdigest(),
+                 __import__("hashlib").sha256(
+                    tokens["refresh_token"].encode()).hexdigest()))
+            db.commit()
+        finally:
+            db.close()
+        inactive = self.client.post("/oauth/introspect", data={
+            "token": tokens["access_token"]},
+            headers={"Authorization": "Bearer " + "i" * 40})
+        self.assertFalse(inactive.json["active"])
+        refresh = self.client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": client_id,
+            "refresh_token": tokens["refresh_token"]})
+        self.assertEqual(refresh.status_code, 400)
+
+    def test_expired_and_revoked_records_are_cleaned_after_retention(self):
+        verifier = "r" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        tokens = self._token(client_id, code, verifier)
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        old = int(time.time()) - 100 * 86400
+        try:
+            db.execute("UPDATE oauth_tokens SET expires_at=?,created_at=?",
+                       (old, old))
+            db.execute("UPDATE oauth_codes SET expires_at=?", (old,))
+            db.execute("UPDATE oauth_limits SET window_started=?", (old,))
+            db.execute("UPDATE oauth_clients SET last_used_at=?", (old,))
+            db.commit()
+        finally:
+            db.close()
+        store = self.app.extensions["47flare.external_oauth.store"]
+        store.cleanup(now=int(time.time()))
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_tokens").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_codes").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_limits").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_clients").fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_authorization_code_tombstone_is_retained_while_refresh_token_exists(self):
+        verifier = "t" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        tokens = self._token(client_id, code, verifier)
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        try:
+            db.execute("UPDATE oauth_codes SET expires_at=?",
+                       (int(time.time()) - 2 * 86400,))
+            db.commit()
+        finally:
+            db.close()
+        self.app.extensions["47flare.external_oauth.store"].cleanup()
+        db = sqlite3.connect(self.root + "/external-oauth.sqlite3")
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_codes").fetchone()[0], 1)
+        finally:
+            db.close()
+        refreshed = self.client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": client_id,
+            "refresh_token": tokens["refresh_token"]})
+        self.assertEqual(refreshed.status_code, 200, refreshed.get_data(as_text=True))
+
+    def test_rate_limit_is_atomic_scoped_and_expires_with_its_window(self):
+        now = [1000]
+        store = OAuthStore(__import__("pathlib").Path(self.root) / "ratelimit.sqlite3",
+                           rate_key=b"q" * 32, clock=lambda: now[0])
+        store.initialize_schema()
+        self.assertTrue(store.allow("token", "ip-a:client-a", limit=2, window=10))
+        self.assertTrue(store.allow("token", "ip-a:client-a", limit=2, window=10))
+        self.assertFalse(store.allow("token", "ip-a:client-a", limit=2, window=10))
+        self.assertTrue(store.allow("token", "ip-a:client-b", limit=2, window=10))
+        self.assertTrue(store.allow("token", "ip-b:client-a", limit=2, window=10))
+        now[0] += 10
+        self.assertTrue(store.allow("token", "ip-a:client-a", limit=2, window=10))
+        with self.assertRaises(ValueError):
+            store.allow("token", "ip-a:client-a", limit=0, window=10)
+
+    def test_schema_v2_is_upgraded_additively_to_v4(self):
+        path = __import__("pathlib").Path(self.root) / "upgrade.sqlite3"
+        db = sqlite3.connect(path)
+        try:
+            db.executescript("""
+                CREATE TABLE oauth_clients(client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL,
+                    redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE oauth_codes(expires_at INTEGER NOT NULL);
+                CREATE TABLE oauth_tokens(family_id TEXT, token_kind TEXT, expires_at INTEGER,
+                    revoked INTEGER, created_at INTEGER, client_id TEXT);
+                CREATE TABLE oauth_limits(window_started INTEGER);
+                PRAGMA user_version=2;
+            """)
+        finally:
+            db.close()
+        store = OAuthStore(path, rate_key=b"u" * 32)
+        store.initialize_schema()
+        db = sqlite3.connect(path)
+        try:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertIn("last_used_at", {row[1] for row in db.execute(
+                "PRAGMA table_info(oauth_clients)")})
+            self.assertIn("authorization_code_hash", {row[1] for row in db.execute(
+                "PRAGMA table_info(oauth_tokens)")})
+        finally:
+            db.close()
+
+    def test_registration_abuse_is_limited_per_ip_and_oversized_body_is_rejected(self):
+        payload = {"client_name": "Rate Test",
+                   "redirect_uris": ["https://client.example/callback"]}
+        statuses = [self.client.post("/oauth/register", json=payload).status_code
+                    for _ in range(8)]
+        self.assertEqual(statuses, [201] * 8)
+        limited = self.client.post("/oauth/register", json=payload)
+        self.assertEqual(limited.status_code, 429)
+        other_ip = self.client.post("/oauth/register", json=payload,
+                                    environ_overrides={"REMOTE_ADDR": "192.0.2.20"})
+        self.assertEqual(other_ip.status_code, 201)
+        oversized = self.client.post("/oauth/register", data="x" * 17000,
+                                     content_type="application/json",
+                                     environ_overrides={"REMOTE_ADDR": "192.0.2.21"})
+        self.assertEqual(oversized.status_code, 413)
+
+    def test_independent_mcp_client_completes_oauth_and_reads_through_real_core_adapter(self):
+        try:
+            import httpx2
+            from mcp import Client
+            from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
+            from mcp.client.streamable_http import streamable_http_client
+            from mcp.server.auth.provider import AccessToken
+            from mcp.server.transport_security import TransportSecuritySettings
+            from mcp.shared.auth import OAuthClientMetadata
+            from pydantic import AnyUrl
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message="starlette.middleware.wsgi is deprecated")
+                from starlette.middleware.wsgi import WSGIMiddleware
+        except ImportError as exc:
+            self.skipTest(f"MCP SDK test dependency unavailable: {type(exc).__name__}")
+
+        from mission_control_mcp.server import CoreReadClient, CoreTokenVerifier, Settings, create_server
+
+        issuer = "https://core.test"
+        settings = Settings(public_url=issuer, core_url=issuer, issuer_url=issuer,
+                            introspection_secret="i" * 40)
+        server = create_server(settings)
+        mcp_app = server.streamable_http_app(transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["core.test"], allowed_origins=[issuer]))
+        flask_app = WSGIMiddleware(self.app)
+
+        async def combined(scope, receive, send):
+            if scope["type"] == "http" and scope.get("path") == "/mcp":
+                await mcp_app(scope, receive, send)
+            else:
+                await flask_app(scope, receive, send)
+
+        provider_state = {}
+        storage = _MemoryClientStorage()
+        core_results = []
+
+        async def verify_with_live_core(_verifier, token):
+            response = self.client.post("/oauth/introspect", data={"token": token},
+                headers={"Authorization": "Bearer " + "i" * 40})
+            data = response.get_json(silent=True) or {}
+            if response.status_code != 200 or data.get("active") is not True:
+                return None
+            return AccessToken(token=token, client_id=data["client_id"],
+                scopes=data["scope"].split(), expires_at=data["exp"],
+                resource=data["aud"], subject=data["sub"], claims=data)
+
+        async def read_from_live_core(_core, tool_name, arguments):
+            response = self.client.post("/oauth/mcp/v1/tools/" + tool_name,
+                headers={"Authorization": "Bearer " + provider_state["access_token"]},
+                json=arguments)
+            if response.status_code != 200:
+                raise PermissionError("Core adapter denied MCP tool")
+            output = response.get_json()
+            core_results.append(output)
+            return output
+
+        async def run_client():
+            async def redirect_handler(url):
+                provider_state["authorize_url"] = url
+
+            async def callback_handler():
+                query = parse_qs(urlsplit(provider_state["authorize_url"]).query)
+                authorize_params = {key: values[0] for key, values in query.items()}
+                consent_page = self.client.get("/oauth/authorize", query_string=authorize_params)
+                if consent_page.status_code != 200:
+                    raise AssertionError("Core consent page was not reachable")
+                csrf_match = re.search(rb'name=csrf value="([^\"]+)"', consent_page.data)
+                if csrf_match is None:
+                    raise AssertionError("Core consent CSRF field missing")
+                form = dict(authorize_params, csrf=csrf_match.group(1).decode(),
+                            decision="allow", account_id=["account-a"])
+                consent = self.client.post("/oauth/authorize", data=form)
+                if consent.status_code != 302:
+                    raise AssertionError("Core consent did not issue an authorization code")
+                code = parse_qs(urlsplit(consent.headers["Location"]).query)["code"][0]
+                return AuthorizationCodeResult(code=code, state=authorize_params["state"],
+                                                iss=issuer)
+
+            provider = OAuthClientProvider(server_url=settings.resource_uri,
+                client_metadata=OAuthClientMetadata(client_name="Core MCP interop test",
+                    redirect_uris=[AnyUrl("http://127.0.0.1:3434/callback")],
+                    scope="mcp:read"), storage=storage,
+                redirect_handler=redirect_handler, callback_handler=callback_handler)
+            async with mcp_app.router.lifespan_context(mcp_app):
+                async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=combined),
+                    base_url=issuer, auth=provider, follow_redirects=False) as http_client:
+                    transport = streamable_http_client(settings.resource_uri,
+                                                       http_client=http_client)
+                    async with Client(transport) as client:
+                        tools = await client.list_tools()
+                        provider_state["access_token"] = storage.tokens.access_token
+                        result = await client.call_tool("current_identity", {})
+                        return [item.name for item in tools.tools], result
+
+        from unittest.mock import patch
+        with patch.object(CoreTokenVerifier, "verify_token", new=verify_with_live_core), \
+             patch.object(CoreReadClient, "call", new=read_from_live_core):
+            names, result = __import__("asyncio").run(run_client())
+        self.assertEqual(names, ["current_identity", "available_accounts",
+            "available_services", "effective_permissions", "authorized_resources"])
+        self.assertFalse(result.is_error)
+        self.assertEqual(core_results[-1], {"subject_id": "user-1", "role": "client",
+                                            "account_ids": ["account-a"]})
+
+    def test_metadata_introspection_and_revocation_are_private_and_immediate(self):
+        metadata = self.client.get("/.well-known/oauth-authorization-server")
+        self.assertEqual(metadata.status_code, 200)
+        self.assertEqual(metadata.json["code_challenge_methods_supported"], ["S256"])
+        self.assertNotIn("plain", metadata.json["code_challenge_methods_supported"])
+        wrong = self.client.post("/oauth/introspect", data={"token": "unknown"})
+        self.assertEqual(wrong.status_code, 401)
+
+        verifier = "z" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier))
+        tokens = self._token(client_id, code, verifier)
+        active = self.client.post("/oauth/introspect", data={"token": tokens["access_token"]},
+            headers={"Authorization": "Bearer " + "i" * 40})
+        self.assertTrue(active.json["active"])
+        self.client.post("/oauth/revoke", data={"client_id": client_id,
+                                                "token": tokens["access_token"]})
+        inactive = self.client.post("/oauth/introspect", data={"token": tokens["access_token"]},
+            headers={"Authorization": "Bearer " + "i" * 40})
+        self.assertFalse(inactive.json["active"])
+
+
+if __name__ == "__main__":
+    unittest.main()
