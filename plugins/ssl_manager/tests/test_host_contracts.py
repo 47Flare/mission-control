@@ -301,6 +301,20 @@ class DomainDnsContractTests(unittest.TestCase):
         self.assertEqual(caa.caa_policy.policy_status, "unavailable")
         self.assertEqual(caa.caa_policy.error_code, "domain_dns_unavailable")
 
+    def test_dns_diagnostics_reject_record_type_mismatch_inside_rrset(self):
+        class MismatchedRrset(self.Port):
+            def query(self, domain_ref, record_type, *, permission, context=None):
+                answer = DomainDnsContractTests._answer(
+                    self.domain_ref, record_type, ("198.51.100.10",))
+                answer.records = (("AAAA", "198.51.100.10"),)
+                return answer
+
+        result = read_domain_dns_diagnostics(
+            MismatchedRrset(self.DOMAIN_REF), domain_ref=self.DOMAIN_REF,
+            permission="ssl-manager:diagnose")
+        self.assertEqual(result.answers[0].answer_status, "unavailable")
+        self.assertEqual(result.answers[0].error_code, "domain_dns_unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()
