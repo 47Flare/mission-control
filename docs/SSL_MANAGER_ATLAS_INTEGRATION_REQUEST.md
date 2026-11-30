@@ -196,3 +196,7 @@ Validei o schema `domain-dns-snapshot-v1.schema.json` do commit Core candidate `
 O Core corrigiu o schema candidate em `5001a6f404efbd45ef84ca48997dd740a63650f2`: o tipo dos RR agora está vinculado ao `record_type` por condicionais Draft 2020-12 e há teste para a incompatibilidade detectada. Validação cruzada com `jsonschema 4.26.0`: schema estrutural válido e `tests/test_domain_dns_snapshot.py` passou 11/11, incluindo os testes de schema (antes skipped); `git diff --check HEAD^ HEAD` passou e a branch candidata permaneceu limpa. O validador foi instalado numa pasta temporária da worktree SSL e removido depois. A capability DNS continua candidate sem catálogo ou publicação.
 
 A suite SSL completa foi repetida após a regressão do schema: 77 testes passaram; `py_compile` e `git diff --check HEAD~3..HEAD` passaram. A worktree SSL ficou limpa antes da atualização deste registo.
+
+## Ajuste do consumer DNS para CNAME — 30-11-2026
+
+A revisão da implementação Core candidate confirmou que `canonical_name` pode ser o destino resolvido após alias CNAME e, portanto, diferir do `query_name` que o Core deriva do Domain Registry. O consumer SSL foi corrigido em `fdb108a`: valida que ambos os nomes são válidos, mas mantém `query_name` como escopo autorizado e não usa o alias como prova de propriedade. Regressões cobrem alias válido, canonical inválido e escopo CAA. A suite SSL passou 77/77; `py_compile`, diff-check e staged secret scan passaram. Alteração local, sem catalogação ou publicação.
