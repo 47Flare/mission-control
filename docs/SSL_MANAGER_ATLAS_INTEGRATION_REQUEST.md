@@ -200,3 +200,7 @@ A suite SSL completa foi repetida após a regressão do schema: 77 testes passar
 ## Ajuste do consumer DNS para CNAME — 30-11-2026
 
 A revisão da implementação Core candidate confirmou que `canonical_name` pode ser o destino resolvido após alias CNAME e, portanto, diferir do `query_name` que o Core deriva do Domain Registry. O consumer SSL foi corrigido em `fdb108a`: valida que ambos os nomes são válidos, mas mantém `query_name` como escopo autorizado e não usa o alias como prova de propriedade. Regressões cobrem alias válido, canonical inválido e escopo CAA. A suite SSL passou 77/77; `py_compile`, diff-check e staged secret scan passaram. Alteração local, sem catalogação ou publicação.
+
+## Verificação do artefacto SSL Manager — 30-11-2026
+
+Construí a wheel `47flare_ssl_manager-0.1.0-py3-none-any.whl` com build isolation, instalei-a num target temporário e confirmei import do package, manifesto `ssl-manager` versão `0.1.0` e task `monitor_inventory`. SHA-256 do artefacto temporário: `e6949d3dda5c45e25db85ffe7f3a19ea62028b5ecd26d22d55dd83d1f11d229e`. O target e wheel foram removidos depois da verificação. Isto prova empacotamento/instalação local, não aprovação do catálogo, instalação em DEV nem inventário operacional; mantêm-se os gates do producer Caddy/Certbot e ACL Linux.
