@@ -10,6 +10,7 @@ param(
     [string]$BackupId,
     [string]$HelperSha256,
     [string[]]$Files,
+    [switch]$WorkerCompositionRecovery,
     [string]$Python = 'python'
 )
 
@@ -147,6 +148,11 @@ if ($Commit -notmatch '^[0-9a-f]{40}$' -or
     -not $Files -or $Files.Count -gt 50) {
     throw 'core_release_arguments_invalid'
 }
+if ($WorkerCompositionRecovery -and
+    ($Action -ne 'publish' -or $Files.Count -ne 1 -or
+     $Files[0].Replace('/', '\') -ine 'core\plugin_worker.py')) {
+    throw 'core_release_worker_recovery_scope_invalid'
+}
 
 $repo = (Resolve-Path -LiteralPath $Repository).Path
 $dirty = & git -C $repo status --porcelain
@@ -159,8 +165,15 @@ if ($LASTEXITCODE -ne 0) { throw 'core_release_source_remote_ref_missing_refresh
 & git -C $repo merge-base --is-ancestor $Commit $remoteRef
 if ($LASTEXITCODE -ne 0) { throw 'core_release_source_commit_not_published' }
 
-$statusBefore = @(& $pluginDev status)
-if ($LASTEXITCODE -ne 0) { throw 'core_release_preflight_status_failed' }
+$statusBefore = @()
+if ($WorkerCompositionRecovery) {
+    $remoteSnapshot = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- bash -lc "readlink -f /opt/47flare-core-standalone/current; /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-status.py"'
+    if ($LASTEXITCODE -ne 0) { throw 'core_release_recovery_status_unavailable' }
+    $statusBefore = @($remoteSnapshot)
+} else {
+    $statusBefore = @(& $pluginDev status)
+    if ($LASTEXITCODE -ne 0) { throw 'core_release_preflight_status_failed' }
+}
 $activeLine = $statusBefore | Where-Object { $_ -match '/opt/47flare-core-standalone/releases/' } | Select-Object -First 1
 if (-not $activeLine -or ($activeLine -split '/')[-1] -ne $ExpectedCurrent) {
     throw 'core_release_active_release_mismatch'
@@ -168,8 +181,9 @@ if (-not $activeLine -or ($activeLine -split '/')[-1] -ne $ExpectedCurrent) {
 $beforeJsonLine = $statusBefore | Where-Object { $_ -match '^\[' } | Select-Object -Last 1
 if (-not $beforeJsonLine) { throw 'core_release_composition_unavailable' }
 $compositionBefore = ConvertFrom-Json -InputObject $beforeJsonLine
-if ($compositionBefore.Count -ne 8 -or
-    @($compositionBefore | Where-Object { -not $_.desired -or -not $_.applied }).Count -ne 0) {
+if (@($compositionBefore).Count -eq 0 -or
+    @($compositionBefore | Where-Object { $_.desired -ne $_.applied }).Count -ne 0 -or
+    @($compositionBefore | Select-Object -ExpandProperty composition_prefix -Unique).Count -ne 1) {
     throw 'core_release_composition_not_ready'
 }
 
@@ -184,11 +198,14 @@ if ($LASTEXITCODE -ne 0) { throw 'core_release_package_failed' }
 $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 $helperHash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
+$installedHelperHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum /usr/local/sbin/47flare-core-release-promote.py') -split '\s+' | Select-Object -First 1
+if ($LASTEXITCODE -ne 0 -or $installedHelperHash -ne $helperHash) {
+    throw 'core_release_host_helper_mismatch_run_update_helper_first'
+}
+
 $remote = '47flare-node1'
 $tag = [guid]::NewGuid().ToString('N')
-$nodeScript = "/home/codex-audit/core-release-$tag.py"
 $nodeArchive = "/home/codex-audit/core-release-$tag.tar.gz"
-$ctScript = "/opt/47flare-core-standalone/staging/core-release-$tag.py"
 $ctArchive = "/opt/47flare-core-standalone/staging/core-release-$tag.tar.gz"
 
 function Copy-VerifiedToCt([string]$LocalPath, [string]$NodePath, [string]$CtPath, [string]$ExpectedHash) {
@@ -202,15 +219,9 @@ function Copy-VerifiedToCt([string]$LocalPath, [string]$NodePath, [string]$CtPat
     if ($LASTEXITCODE -ne 0 -or $ctHash -ne $ExpectedHash) { throw 'core_release_ct_hash_mismatch' }
 }
 
-Copy-VerifiedToCt $scriptPath $nodeScript $ctScript $helperHash
-$installArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python $ctScript install-helper --source $ctScript --sha256 $helperHash"
-& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $remote $installArgs
-if ($LASTEXITCODE -ne 0) { throw 'core_release_helper_install_failed' }
-$installedHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $remote 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum /usr/local/sbin/47flare-core-release-promote.py') -split '\s+' | Select-Object -First 1
-if ($LASTEXITCODE -ne 0 -or $installedHash -ne $helperHash) { throw 'core_release_host_helper_hash_mismatch' }
-
 Copy-VerifiedToCt $archive $nodeArchive $ctArchive $archiveHash
-$promotionArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-core-release-promote.py promote --archive $ctArchive --sha256 $archiveHash --expected-current $ExpectedCurrent"
+$promoteCommand = if ($WorkerCompositionRecovery) { 'promote-worker-composition' } else { 'promote' }
+$promotionArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-core-release-promote.py $promoteCommand --archive $ctArchive --sha256 $archiveHash --expected-current $ExpectedCurrent"
 & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $remote $promotionArgs
 if ($LASTEXITCODE -ne 0) { throw 'core_release_promotion_failed_or_rolled_back' }
 
@@ -221,10 +232,11 @@ if (-not $afterJsonLine) { throw 'core_release_post_composition_unavailable' }
 $compositionAfter = ConvertFrom-Json -InputObject $afterJsonLine
 $beforeNormalized = @($compositionBefore | ForEach-Object { "$($_.plugin)|$($_.version)|$($_.desired)|$($_.applied)" } | Sort-Object)
 $afterNormalized = @($compositionAfter | ForEach-Object { "$($_.plugin)|$($_.version)|$($_.desired)|$($_.applied)" } | Sort-Object)
-if ($compositionAfter.Count -ne 8 -or ($beforeNormalized -join ';') -ne ($afterNormalized -join ';')) {
+if (@($compositionAfter).Count -eq 0 -or ($beforeNormalized -join ';') -ne ($afterNormalized -join ';')) {
     throw 'core_release_plugin_composition_changed'
 }
 $gatewayHealth = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' --connect-timeout 5 --max-time 15 https://core.47flare.com/application-gateway/demo/health
 if ($LASTEXITCODE -ne 0 -or $gatewayHealth -ne '200') { throw 'core_release_gateway_health_failed' }
 
-Write-Output ("CORE_RELEASE_PUBLISHED $Release source=$Commit helper_sha256=$helperHash overlay_sha256=$archiveHash")
+$resultLabel = if ($WorkerCompositionRecovery) { 'CORE_RELEASE_WORKER_RECOVERY_PUBLISHED' } else { 'CORE_RELEASE_PUBLISHED' }
+Write-Output ("$resultLabel $Release source=$Commit helper_sha256=$helperHash overlay_sha256=$archiveHash")

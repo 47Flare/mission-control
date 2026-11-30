@@ -53,12 +53,14 @@ REQUIRED_HEALTH_SERVICES = (
 PROMOTER_CAPABILITIES = (
     "gateway-host-lifecycle-v1",
     "gateway-host-mtls-health-v1",
+    "worker-composition-recovery-v1",
 )
 REQUIRED_PROMOTER_CAPABILITIES = frozenset({
     "gateway-host-lifecycle-v1",
     "gateway-host-mtls-health-v1",
+    "worker-composition-recovery-v1",
 })
-PROMOTER_INSTALL_GUARD_VERSION = 2
+PROMOTER_INSTALL_GUARD_VERSION = 3
 GATEWAY_HOST_UNIT = "47flare-application-gateway-host.service"
 GATEWAY_PROXY_UNIT = "47flare-application-gateway-proxy.service"
 GATEWAY_PROXY_CONFIG = Path("/etc/47flare-application-gateway/application-gateway-proxy.json")
@@ -448,7 +450,7 @@ def _plugin_snapshot() -> dict[str, object]:
         raw = json.loads(output)
     except (TypeError, json.JSONDecodeError):
         _fail("plugin_composition_unavailable")
-    if not isinstance(raw, list) or len(raw) != 8:
+    if not isinstance(raw, list) or not raw:
         _fail("plugin_composition_not_ready")
     rows = []
     composition_ids = set()
@@ -460,12 +462,14 @@ def _plugin_snapshot() -> dict[str, object]:
         composition = row.get("composition_prefix", "")
         if (not isinstance(plugin, str) or not isinstance(version, str)
                 or type(desired) is not bool or type(applied) is not bool
-                or not desired or not applied or not isinstance(composition, str)):
+                or desired != applied or not isinstance(composition, str)):
             _fail("plugin_composition_not_ready")
         if not composition:
             _fail("plugin_composition_not_ready")
         rows.append((plugin, version, desired, applied))
         composition_ids.add(composition)
+    if len({row[0] for row in rows}) != len(rows):
+        _fail("plugin_composition_not_ready")
     # A fresh Core process creates a fresh composition UUID. Require one
     # coherent applied composition per observation, but compare plugin
     # identities/versions/states across a restart rather than requiring the
@@ -473,6 +477,43 @@ def _plugin_snapshot() -> dict[str, object]:
     if len(composition_ids) != 1:
         _fail("plugin_composition_not_ready")
     return {"plugins": tuple(sorted(rows)), "composition": next(iter(composition_ids))}
+
+
+def _worker_recovery_preflight() -> dict[str, object]:
+    """Allow one narrowly scoped repair for the known inactive-plugin guard bug.
+
+    Core, Gateway Host/Proxy and public/private health remain mandatory. The
+    only accepted outage is a failed worker with the exact composition guard
+    traceback and a coherent Desired=Applied plugin snapshot. Promotion still
+    has to pass the normal post-start worker heartbeat gate or it rolls back.
+    """
+    for service in (SERVICES[0], GATEWAY_HOST_UNIT, GATEWAY_PROXY_UNIT):
+        if _run("systemctl", "is-active", service) != "active":
+            _fail("worker_recovery_other_service_unhealthy")
+    if _run("systemctl", "is-active", SERVICES[1]) != "failed":
+        _fail("worker_recovery_expected_failed_worker")
+    if _run("systemctl", "show", SERVICES[1], "-p", "Result", "--value") != "exit-code":
+        _fail("worker_recovery_failure_state_unverified")
+    invocation_id = _run("systemctl", "show", SERVICES[1], "-p", "InvocationID", "--value")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", invocation_id):
+        _fail("worker_recovery_invocation_unverified")
+    journal = _run("journalctl", "--no-pager", "-o", "cat",
+                   f"_SYSTEMD_INVOCATION_ID={invocation_id}")
+    if "RuntimeError: worker_composition_not_applied" not in journal:
+        _fail("worker_recovery_cause_unverified")
+    if not _healthy(CORE_HEALTH) or not _healthy(GATEWAY_HEALTH) or not _gateway_host_healthy():
+        _fail("worker_recovery_predeploy_health_failed")
+    snapshot = _plugin_snapshot()
+    rows = snapshot["plugins"]
+    disabled = {row[0] for row in rows if row[2] is False and row[3] is False}
+    if not disabled or not any(row[2] is True and row[3] is True for row in rows):
+        _fail("worker_recovery_composition_not_applicable")
+    return snapshot
+
+
+def _validate_worker_recovery_overlay(overlay: dict[str, bytes]) -> None:
+    if set(overlay) != {"core/plugin_worker.py"}:
+        _fail("worker_recovery_overlay_scope_invalid")
 
 
 def _same_plugin_set(left: dict[str, object], right: dict[str, object]) -> bool:
@@ -535,7 +576,8 @@ def _promotion_healthy(started_after: float) -> bool:
     return False
 
 
-def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
+def promote(archive: Path, archive_sha: str, expected_current: str, *,
+            worker_recovery: bool = False) -> dict:
     if os.geteuid() != 0 or not all(path.is_dir() for path in (ROOT, INSTANCE, RELEASES, PRIVATE_BACKUPS, STAGING, VENV)):
         _fail("host_environment_invalid")
     if not SAFE_NAME.fullmatch(expected_current):
@@ -547,17 +589,22 @@ def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
         previous = current_link.resolve(strict=True)
         if previous.parent != RELEASES or previous.name != expected_current:
             _fail("active_release_changed")
-        if not _services_active():
-            _fail("services_not_active")
-        if not _healthy(CORE_HEALTH) or not _healthy(GATEWAY_HEALTH):
-            _fail("predeploy_health_failed")
-        composition_before = _plugin_snapshot()
+        if worker_recovery:
+            composition_before = _worker_recovery_preflight()
+        else:
+            if not _services_active():
+                _fail("services_not_active")
+            if not _healthy(CORE_HEALTH) or not _healthy(GATEWAY_HEALTH):
+                _fail("predeploy_health_failed")
+            composition_before = _plugin_snapshot()
 
         manifest, overlay = _read_archive(archive, archive_sha)
         release_hint = manifest["release"]
         if not SAFE_NAME.fullmatch(release_hint) or release_hint == expected_current:
             _fail("release_name_invalid")
         manifest, overlay = _read_archive(archive, archive_sha, release_hint)
+        if worker_recovery:
+            _validate_worker_recovery_overlay(overlay)
         candidate = RELEASES / release_hint
         if candidate.exists() or candidate.is_symlink():
             _fail("release_already_exists")
@@ -758,6 +805,10 @@ def main() -> int:
     deploy.add_argument("--archive", required=True, type=Path)
     deploy.add_argument("--sha256", required=True)
     deploy.add_argument("--expected-current", required=True)
+    recover_worker = sub.add_parser("promote-worker-composition")
+    recover_worker.add_argument("--archive", required=True, type=Path)
+    recover_worker.add_argument("--sha256", required=True)
+    recover_worker.add_argument("--expected-current", required=True)
     revert = sub.add_parser("rollback")
     revert.add_argument("--expected-current", required=True)
     revert.add_argument("--target-release", required=True)
@@ -773,6 +824,9 @@ def main() -> int:
         elif args.action == "promote":
             print(json.dumps(promote(args.archive, args.sha256, args.expected_current),
                              sort_keys=True))
+        elif args.action == "promote-worker-composition":
+            print(json.dumps(promote(args.archive, args.sha256, args.expected_current,
+                                     worker_recovery=True), sort_keys=True))
         elif args.action == "rollback":
             print(json.dumps(rollback(args.expected_current, args.target_release),
                              sort_keys=True))

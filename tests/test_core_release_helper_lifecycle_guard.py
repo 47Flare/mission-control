@@ -34,8 +34,8 @@ REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.servic
     def test_candidate_must_keep_the_installer_guard_version(self):
         current = MODULE.read_bytes()
         candidate = current.replace(
+            b"PROMOTER_INSTALL_GUARD_VERSION = 3",
             b"PROMOTER_INSTALL_GUARD_VERSION = 2",
-            b"PROMOTER_INSTALL_GUARD_VERSION = 1",
         )
         with self.assertRaises(PROMOTER.DeployError) as raised:
             PROMOTER._validate_helper_source(candidate, current_body=current)
@@ -47,6 +47,7 @@ REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.servic
             b'PROMOTER_CAPABILITIES = (\n'
             b'    "gateway-host-lifecycle-v1",\n'
             b'    "gateway-host-mtls-health-v1",\n'
+            b'    "worker-composition-recovery-v1",\n'
             b')',
             b'PROMOTER_CAPABILITIES = ("plugin-composition-stability-v1",)',
         )

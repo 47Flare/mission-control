@@ -49,8 +49,10 @@ versão.
 O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
 
 1. Confirma que `current` ainda aponta para `-ExpectedCurrent`, Core/worker e
-   Core/Gateway HTTPS estão saudáveis, e os oito plugins estão Desired=Applied
-   ativos. Refusa colisão de release, links simbólicos no overlay e operações
+   Core/Gateway HTTPS estão saudáveis, e que todos os plugins reportados pelo
+   Plugin Manager têm Desired=Applied e pertencem a uma composição coerente.
+   Plugins opcionalmente desativados são válidos quando ambos os estados são
+   false. Refusa colisão de release, links simbólicos no overlay e operações
    concorrentes.
 2. Faz uma cópia consistente de cada SQLite da instância com a Online Backup
    API. Cada cópia tem de passar `integrity_check` e `foreign_key_check`. O
@@ -75,6 +77,11 @@ Qualquer falha pós-troca repõe automaticamente `current` na release anterior e
 reinicia Core, worker e Gateway Host. O helper não restaura SQLite no rollback de código. O
 backup mantém-se para reconciliação caso haja uma necessidade de dados
 específica.
+
+Uma alteração ao promotor é instalada separadamente com `core-release.ps1 update-helper`, que cria backup versionado e exige o lock global. A promoção de
+Core verifica que o SHA do promotor instalado corresponde ao helper da
+worktree e recusa com `core_release_host_helper_mismatch_run_update_helper_first`
+se forem diferentes; não substitui o executor como efeito colateral da release.
 
 ### Lifecycle do Application Gateway Host
 
@@ -141,3 +148,31 @@ O acesso existente ao executor CT 47000 continua administrativo e dependente
 da autorização da missão. Não altere ACL globais nem divulgue credenciais.
 Um agente só deve selecionar paths necessários à sua alteração aprovada; o
 artefacto e manifesto registam exatamente esses paths e respetivos hashes.
+
+### Recuperação do worker por inconsistência de composição
+
+O promotor aceita plugins opcionais desativados quando `Desired=Applied=false`;
+continua a recusar qualquer divergência, composição mista ou plugin duplicado.
+Para uma recuperação do worker existe o modo explícito
+`-WorkerCompositionRecovery`, limitado ao único overlay `core/plugin_worker.py`.
+Esse modo só aceita Core, Gateway Host e Proxy ativos, health público e probe
+mTLS privados válidos, worker `failed` por `worker_composition_not_applied`,
+confirmado no journal associado à `InvocationID` atual do serviço, e uma
+composição coerente com pelo menos um plugin opcional desativado
+(`Desired=Applied=false`) e outro ativo. O promotor serializa a operação pelos locks
+existentes, faz backup consistente, aplica o overlay e reinicia os serviços na
+ordem normal. A verificação pós-troca é a mesma da promoção normal: Core,
+Gateway Host/Proxy, heartbeat novo do worker, composição Desired=Applied e
+auditoria; qualquer falha repõe a release anterior. O modo não é um caminho
+para alterações gerais enquanto o worker está inativo.
+
+Exemplo, apenas após validar a causa do worker e confirmar os argumentos da
+release:
+
+```powershell
+.\dev\core-release.ps1 publish `
+  -Repository C:\Users\Montas\Documents\47Flare\worktrees\<core-branch> `
+  -Branch <branch> -Commit <sha40> -Release <release> `
+  -ExpectedCurrent <release-ativa> -Files core\plugin_worker.py `
+  -WorkerCompositionRecovery -Python <python-com-stdlib>
+```

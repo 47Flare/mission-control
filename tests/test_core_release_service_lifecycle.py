@@ -24,6 +24,92 @@ SPEC.loader.exec_module(PROMOTER)
 
 
 class CoreReleaseServiceLifecycleTests(unittest.TestCase):
+    def test_worker_recovery_preflight_requires_only_the_known_guard_failure(self):
+        snapshot = {"plugins": (
+            ("accounting-manager", "0.1.2", False, False),
+            ("domain-watcher", "0.2.6", True, True)),
+            "composition": "composition-a"}
+        journal = (
+            "plugin_composition_mismatch plugin=accounting-manager state=failed "
+            "diagnostic=initialization_failed\n"
+            "RuntimeError: worker_composition_not_applied\n")
+        invocation = "0123456789abcdef0123456789abcdef"
+        rows = [{"plugin": "accounting-manager", "version": "0.1.2",
+                 "desired": False, "applied": False,
+                 "composition_prefix": "composition-a"},
+                {"plugin": "domain-watcher", "version": "0.2.6",
+                 "desired": True, "applied": True,
+                 "composition_prefix": "composition-a"}]
+        def run(*args):
+            if args[:2] == ("systemctl", "is-active"):
+                return "failed" if args[2] == PROMOTER.SERVICES[1] else "active"
+            if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result"):
+                return "exit-code"
+            if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "InvocationID"):
+                return invocation
+            if args[:1] == ("journalctl",) and args[-1] == f"_SYSTEMD_INVOCATION_ID={invocation}":
+                return journal
+            raise AssertionError(args)
+        with patch.object(PROMOTER, "_run", side_effect=run), \
+                patch.object(PROMOTER, "_healthy", return_value=True), \
+                patch.object(PROMOTER, "_gateway_host_healthy", return_value=True), \
+                patch.object(PROMOTER, "_plugin_snapshot", return_value=snapshot):
+            self.assertEqual(PROMOTER._worker_recovery_preflight(), snapshot)
+
+    def test_worker_recovery_preflight_rejects_stale_journal_from_other_invocation(self):
+        invocation = "0123456789abcdef0123456789abcdef"
+        def run(*args):
+            if args[:2] == ("systemctl", "is-active"):
+                return "failed" if args[2] == PROMOTER.SERVICES[1] else "active"
+            if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result"):
+                return "exit-code"
+            if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "InvocationID"):
+                return invocation
+            if args[:1] == ("journalctl",):
+                self.assertEqual(args[-1], f"_SYSTEMD_INVOCATION_ID={invocation}")
+                # The old failure exists only under a different invocation ID,
+                # so the filtered journal for the current run must be empty.
+                return ""
+            raise AssertionError(args)
+        with patch.object(PROMOTER, "_run", side_effect=run), \
+                patch.object(PROMOTER, "_healthy", return_value=True), \
+                patch.object(PROMOTER, "_gateway_host_healthy", return_value=True):
+            with self.assertRaisesRegex(PROMOTER.DeployError,
+                                        "worker_recovery_cause_unverified"):
+                PROMOTER._worker_recovery_preflight()
+
+    def test_worker_recovery_preflight_rejects_missing_invocation_id(self):
+        with patch.object(PROMOTER, "_run", side_effect=lambda *args: (
+                "failed" if args == ("systemctl", "is-active", PROMOTER.SERVICES[1])
+                else "active" if args[:2] == ("systemctl", "is-active")
+                else "exit-code" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result")
+                else "")), \
+                patch.object(PROMOTER, "_healthy", return_value=True), \
+                patch.object(PROMOTER, "_gateway_host_healthy", return_value=True):
+            with self.assertRaisesRegex(PROMOTER.DeployError,
+                                        "worker_recovery_invocation_unverified"):
+                PROMOTER._worker_recovery_preflight()
+
+    def test_worker_recovery_preflight_rejects_other_worker_failures(self):
+        with patch.object(PROMOTER, "_run", side_effect=lambda *args: (
+                "failed" if args == ("systemctl", "is-active", PROMOTER.SERVICES[1])
+                else "active" if args[:2] == ("systemctl", "is-active")
+                else "exit-code" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result")
+                else "0123456789abcdef0123456789abcdef" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "InvocationID")
+                else "RuntimeError: worker_import_error")), \
+                patch.object(PROMOTER, "_healthy", return_value=True), \
+                patch.object(PROMOTER, "_gateway_host_healthy", return_value=True):
+            with self.assertRaisesRegex(PROMOTER.DeployError,
+                                        "worker_recovery_cause_unverified"):
+                PROMOTER._worker_recovery_preflight()
+
+    def test_worker_recovery_scope_accepts_only_worker_guard_file(self):
+        PROMOTER._validate_worker_recovery_overlay({"core/plugin_worker.py": b"safe"})
+        with self.assertRaisesRegex(PROMOTER.DeployError,
+                                    "worker_recovery_overlay_scope_invalid"):
+            PROMOTER._validate_worker_recovery_overlay({
+                "core/plugin_worker.py": b"safe", "core/external_oauth.py": b"other"})
+
     def test_private_host_probe_accepts_expected_mtls_authenticated_400(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "proxy.json"

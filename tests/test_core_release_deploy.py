@@ -116,6 +116,35 @@ class CoreReleaseCompositionTests(unittest.TestCase):
                 PROMOTER._plugin_snapshot()
         self.assertEqual(str(raised.exception), "plugin_composition_not_ready")
 
+    def test_snapshot_accepts_consistent_disabled_optional_plugin(self):
+        rows = [{"plugin": "accounting-manager", "version": "0.1.2",
+                 "desired": False, "applied": False,
+                 "composition_prefix": "composition-a"}]
+        rows.extend({"plugin": f"plugin-{n}", "version": "1.0.0",
+                     "desired": True, "applied": True,
+                     "composition_prefix": "composition-a"}
+                    for n in range(8))
+        with patch.object(PROMOTER, "_run", return_value=json.dumps(rows)):
+            snapshot = PROMOTER._plugin_snapshot()
+        self.assertEqual(len(snapshot["plugins"]), 9)
+        self.assertEqual(snapshot["plugins"][0],
+                         ("accounting-manager", "0.1.2", False, False))
+
+    def test_snapshot_rejects_desired_applied_mismatch_and_duplicate_plugin(self):
+        rows = [{"plugin": "plugin-a", "version": "1.0.0",
+                 "desired": True, "applied": False,
+                 "composition_prefix": "composition-a"}]
+        with patch.object(PROMOTER, "_run", return_value=json.dumps(rows)):
+            with self.assertRaisesRegex(PROMOTER.DeployError, "plugin_composition_not_ready"):
+                PROMOTER._plugin_snapshot()
+
+        rows = [{"plugin": "plugin-a", "version": "1.0.0",
+                 "desired": True, "applied": True,
+                 "composition_prefix": "composition-a"}] * 2
+        with patch.object(PROMOTER, "_run", return_value=json.dumps(rows)):
+            with self.assertRaisesRegex(PROMOTER.DeployError, "plugin_composition_not_ready"):
+                PROMOTER._plugin_snapshot()
+
 
 if __name__ == "__main__":
     unittest.main()
