@@ -148,7 +148,10 @@ class SQLiteResourceAuthorizationProvider:
     identity, role, permissions, service IDs or session bindings.
     """
 
-    def __init__(self, database_path, *, policies: Mapping[str, PluginResourceAuthorizationPolicy],
+    def __init__(self, database_path, *, policies: Mapping[
+            str, PluginResourceAuthorizationPolicy
+            | tuple[PluginResourceAuthorizationPolicy, ...]
+            | list[PluginResourceAuthorizationPolicy]],
                  identity, account_context_resolver: Callable,
                  account_is_active: Callable, services_for_account: Callable,
                  service_is_active: Callable, plugin_is_active: Callable,
@@ -157,7 +160,22 @@ class SQLiteResourceAuthorizationProvider:
                  plugin_permission_is_declared: Callable, audit: Callable,
                  clock: Callable = _now):
         self.path = Path(database_path)
-        self.policies = dict(policies)
+        # A legacy value is one policy. New compositions may provide a tuple of
+        # policies for the same plugin; each policy remains independently
+        # host-approved and is indexed by its exact service/resource boundary.
+        self.policies = {}
+        for plugin_id, configured in dict(policies).items():
+            values = ((configured,) if isinstance(
+                configured, PluginResourceAuthorizationPolicy) else configured)
+            if (not isinstance(values, (tuple, list)) or not values
+                    or any(not isinstance(value, PluginResourceAuthorizationPolicy)
+                           or value.plugin_id != plugin_id for value in values)):
+                raise ValueError("resource_authorization_host_configuration_invalid")
+            for value in values:
+                key = (plugin_id, value.service_key, value.resource_type)
+                if key in self.policies:
+                    raise ValueError("resource_authorization_host_configuration_invalid")
+                self.policies[key] = value
         self._identity = identity
         self._account_context = account_context_resolver
         self._account_is_active = account_is_active
@@ -170,8 +188,7 @@ class SQLiteResourceAuthorizationProvider:
         self._plugin_permission_is_declared = plugin_permission_is_declared
         self._audit = audit
         self.clock = clock
-        if (not self.policies or any(key != value.plugin_id
-                                     for key, value in self.policies.items())
+        if (not self.policies
                 or any(not callable(callback) for callback in (
                     account_context_resolver, account_is_active, services_for_account,
                     service_is_active, plugin_is_active, resource_is_active,
@@ -234,19 +251,23 @@ class SQLiteResourceAuthorizationProvider:
 
     def for_plugin(self, plugin_id, permissions=(), services=(), resource_types=()):
         """Return an immutable plugin-bound view only when host policy matches."""
-        policy = self.policies.get(plugin_id)
-        if (policy is None or not isinstance(permissions, (tuple, list, set, frozenset))
+        policies = tuple(value for (configured_plugin, _service, _resource), value
+                         in self.policies.items() if configured_plugin == plugin_id)
+        if (not policies or not isinstance(permissions, (tuple, list, set, frozenset))
                 or not isinstance(services, (tuple, list, set, frozenset))
                 or not isinstance(resource_types, (tuple, list, set, frozenset))
-                or policy.service_key not in services or policy.resource_type not in resource_types
-                or any(operation.permission not in permissions
-                       or not set(operation.required_permissions).issubset(set(permissions))
-                       for operation in policy.operations.values())):
+                or any(policy.service_key not in services or policy.resource_type not in resource_types
+                       or any(operation.permission not in permissions
+                              or not set(operation.required_permissions).issubset(set(permissions))
+                              for operation in policy.operations.values())
+                       for policy in policies)):
             raise ResourceAuthorizationDenied("authorization_capability_not_approved")
-        return _PluginResourceAuthorization(self, policy, frozenset(permissions))
+        return _PluginResourceAuthorization(self, policies, frozenset(permissions))
 
     def validate_gateway_policy(self, policy):
-        configured = self.policies.get(getattr(policy, "plugin_id", None))
+        configured = self.policies.get((getattr(policy, "plugin_id", None),
+                                        getattr(policy, "service_key", None),
+                                        getattr(policy, "resource_type", None)))
         return bool(configured and configured.validate_gateway_policy(policy))
 
     def issue_gateway(self, *, context, policy, operation, session_binding,
@@ -257,7 +278,8 @@ class SQLiteResourceAuthorizationProvider:
                 or not isinstance(session_binding, str) or not session_binding
                 or type(session_version) is not int):
             raise ResourceAuthorizationDenied("superadmin_session_required")
-        plugin_policy = self.policies.get(policy.plugin_id)
+        plugin_policy = self.policies.get((policy.plugin_id, policy.service_key,
+                                           policy.resource_type))
         op = plugin_policy.operations.get(operation) if plugin_policy else None
         if (op is None or policy.service_key != plugin_policy.service_key
                 or policy.resource_type != plugin_policy.resource_type
@@ -371,7 +393,9 @@ class SQLiteResourceAuthorizationProvider:
                     or context.get("role") != "superadmin"):
                 return False
             row = self._grant_row(authorization_ref)
-            operation_policy = self._operation(row["plugin_id"], row["operation"])
+            plugin_policy, operation_policy = self._operation(
+                row["plugin_id"], row["service_key"], row["resource_type"],
+                row["operation"])
             expected = (row["actor_id"] == context.get("subject_id")
                         and row["session_binding"] == context.get("session_binding")
                         and row["session_version"] == context.get("session_version")
@@ -387,8 +411,9 @@ class SQLiteResourceAuthorizationProvider:
                         # its HTTP method and is checked against this allowlist.
                         and (request_method is None
                              or request_method in operation_policy.gateway_methods)
-                        and policy.target_id in operation_policy.gateway_targets)
-            if not expected or not self._row_live(row, operation_policy):
+                        and policy.target_id in operation_policy.gateway_targets
+                        and plugin_policy.validate_gateway_policy(policy))
+            if not expected or not self._row_live(row, plugin_policy, operation_policy):
                 return False
             return True
         except Exception:
@@ -449,14 +474,20 @@ class SQLiteResourceAuthorizationProvider:
         except Exception as exc:
             raise ResourceAuthorizationDenied("authorization_revoke_denied") from exc
 
-    def _row_live(self, row, operation_policy):
-        return self._row_live_reason(row, operation_policy) is None
+    def _row_live(self, row, plugin_policy, operation_policy):
+        return self._row_live_reason(row, plugin_policy, operation_policy) is None
 
-    def _row_live_reason(self, row, operation_policy):
+    def _row_live_reason(self, row, plugin_policy, operation_policy):
         """Return a sanitized failing condition for an otherwise scoped grant."""
         if row is None:
             return "authorization_not_found"
         try:
+            if (plugin_policy is None or operation_policy is None
+                    or row["plugin_id"] != plugin_policy.plugin_id
+                    or row["service_key"] != plugin_policy.service_key
+                    or row["resource_type"] != plugin_policy.resource_type
+                    or plugin_policy.operations.get(row["operation"]) != operation_policy):
+                return "policy_scope_mismatch"
             if row["revoked_at"] is not None:
                 return "authorization_revoked"
             if row["expires_at"] <= _iso(self.clock()):
@@ -478,7 +509,7 @@ class SQLiteResourceAuthorizationProvider:
                 return "permission_not_declared"
             if self._admin_authorization_is_live(
                     actor_id=row["actor_id"], session_version=row["session_version"],
-                    account_id=row["account_id"], plugin_policy=self.policies[row["plugin_id"]],
+                    account_id=row["account_id"], plugin_policy=plugin_policy,
                     operation_policy=operation_policy, resource_id=row["resource_id"]
                     ) is not True:
                 return "admin_authorization_revoked"
@@ -503,7 +534,7 @@ class SQLiteResourceAuthorizationProvider:
             return "authorization_state_unavailable"
 
     def _audit_revalidation(self, *, actor, row, resource_id, operation,
-                            plugin_policy, operation_policy, reason):
+                            plugin_policy, plugin_id=None, operation_policy, reason):
         """Audit one revalidation with hashed scope and fixed reason codes only."""
         if not isinstance(reason, str) or not re.fullmatch(
                 r"[a-z][a-z0-9_.-]{0,63}", reason):
@@ -512,18 +543,28 @@ class SQLiteResourceAuthorizationProvider:
         account_id = row["account_id"] if row is not None else None
         audited_resource = row["resource_id"] if row is not None else resource_id
         operation_name = row["operation"] if row is not None else (
-            operation if isinstance(operation, str) and operation in plugin_policy.operations
+            operation if isinstance(operation, str) and plugin_policy is not None
+            and operation in plugin_policy.operations
             else "unknown")
         permission = row["permission"] if row is not None else (
             operation_policy.permission if operation_policy is not None
             else "admin:resources:authorize")
+        audited_plugin = (row["plugin_id"] if row is not None else
+                          plugin_policy.plugin_id if plugin_policy is not None else
+                          plugin_id or "unknown")
+        audited_service = (row["service_key"] if row is not None else
+                           plugin_policy.service_key if plugin_policy is not None else
+                           "unknown")
+        audited_type = (row["resource_type"] if row is not None else
+                        plugin_policy.resource_type if plugin_policy is not None else
+                        "unknown")
         result = "allowed" if reason == "revalidated" else "denied"
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             self._audit_db(
-                db, actor_id, account_id, plugin_policy.plugin_id,
-                plugin_policy.service_key, plugin_policy.resource_type,
+                db, actor_id, account_id, audited_plugin,
+                audited_service, audited_type,
                 audited_resource, operation_name, permission, result, reason)
             db.commit()
         finally:
@@ -538,11 +579,11 @@ class SQLiteResourceAuthorizationProvider:
         finally:
             db.close()
 
-    def _operation(self, plugin_id, operation):
-        policy = self.policies.get(plugin_id)
+    def _operation(self, plugin_id, service_key, resource_type, operation):
+        policy = self.policies.get((plugin_id, service_key, resource_type))
         if policy is None or operation not in policy.operations:
             raise ResourceAuthorizationDenied("operation_not_approved")
-        return policy.operations[operation]
+        return policy, policy.operations[operation]
 
     def _audit_denied(self, actor, account, plugin, service, resource_type,
                       resource, operation, permission, reason):
@@ -586,17 +627,27 @@ class SQLiteResourceAuthorizationProvider:
 class _PluginResourceAuthorization:
     """Plugin-bound facade. Identity, service ID and session come from Core."""
 
-    def __init__(self, host, policy, declared_permissions):
+    def __init__(self, host, policies, declared_permissions):
         self._host = host
-        self._policy = policy
+        self._policies = {(policy.service_key, policy.resource_type): policy
+                          for policy in policies}
+        self._plugin_id = policies[0].plugin_id
         self._permissions = declared_permissions
+
+    def _select_policy(self, service_key, resource_type):
+        if service_key is None and resource_type is None and len(self._policies) == 1:
+            return next(iter(self._policies.values()))
+        if not isinstance(service_key, str) or not isinstance(resource_type, str):
+            return None
+        return self._policies.get((service_key, resource_type))
 
     def authorize(self, *, account_id, resource_type, resource_id, operation,
                   service_key, ttl_seconds=60):
-        policy = self._policy
+        policy = self._select_policy(service_key, resource_type)
+        if policy is None:
+            raise ResourceAuthorizationDenied("operation_not_approved")
         op = policy.operations.get(operation) if isinstance(operation, str) else None
-        if (op is None or service_key != policy.service_key
-                or resource_type != policy.resource_type
+        if (op is None
                 or op.permission not in self._permissions
                 or not set(op.required_permissions).issubset(self._permissions)):
             raise ResourceAuthorizationDenied("operation_not_approved")
@@ -621,15 +672,25 @@ class _PluginResourceAuthorization:
         except Exception as exc:
             raise ResourceAuthorizationDenied("authorization_unavailable") from exc
 
-    def revalidate(self, authorization_ref, *, operation, resource_id):
+    def revalidate(self, authorization_ref, *, operation, resource_id,
+                   service_key=None, resource_type=None):
         """Revalidate the reference in the same authenticated Superadmin request."""
         identity = None
         row = None
-        op = self._policy.operations.get(operation) if isinstance(operation, str) else None
+        policy = self._select_policy(service_key, resource_type)
+        op = policy.operations.get(operation) if policy and isinstance(operation, str) else None
         reason = "authorization_state_unavailable"
         try:
             if not has_request_context():
                 reason = "request_context_missing"
+            elif policy is None:
+                reason = ("service_scope_required"
+                          if service_key is None or resource_type is None
+                          else "service_scope_unapproved")
+                if isinstance(authorization_ref, str) and _OPAQUE.fullmatch(authorization_ref):
+                    row = self._host._grant_row(authorization_ref)
+                    if row is not None:
+                        policy = self._policies.get((row["service_key"], row["resource_type"]))
             elif op is None:
                 reason = "operation_not_approved"
             else:
@@ -653,11 +714,11 @@ class _PluginResourceAuthorization:
                         reason = "session_binding_mismatch"
                     elif row["session_version"] != version:
                         reason = "session_version_mismatch"
-                    elif row["plugin_id"] != self._policy.plugin_id:
+                    elif row["plugin_id"] != self._plugin_id:
                         reason = "plugin_mismatch"
-                    elif row["service_key"] != self._policy.service_key:
+                    elif row["service_key"] != policy.service_key:
                         reason = "service_mismatch"
-                    elif row["resource_type"] != self._policy.resource_type:
+                    elif row["resource_type"] != policy.resource_type:
                         reason = "resource_type_mismatch"
                     elif row["operation"] != operation:
                         reason = "operation_mismatch"
@@ -666,10 +727,10 @@ class _PluginResourceAuthorization:
                     elif row["permission"] != op.permission:
                         reason = "permission_mismatch"
                     else:
-                        reason = self._host._row_live_reason(row, op) or "revalidated"
+                        reason = self._host._row_live_reason(row, policy, op) or "revalidated"
             self._host._audit_revalidation(
                 actor=identity, row=row, resource_id=resource_id,
-                operation=operation, plugin_policy=self._policy,
+                operation=operation, plugin_policy=policy, plugin_id=self._plugin_id,
                 operation_policy=op, reason=reason)
             return reason == "revalidated"
         except Exception:
@@ -678,7 +739,7 @@ class _PluginResourceAuthorization:
             try:
                 self._host._audit_revalidation(
                     actor=identity, row=row, resource_id=resource_id,
-                    operation=operation, plugin_policy=self._policy,
+                    operation=operation, plugin_policy=policy, plugin_id=self._plugin_id,
                     operation_policy=op,
                     reason="authorization_state_unavailable")
             except Exception:

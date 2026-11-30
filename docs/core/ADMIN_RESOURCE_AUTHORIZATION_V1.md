@@ -2,7 +2,7 @@
 
 **Estado:** contrato integrado na linha atual e publicado no Atlas DEV na release `atlas-mc-core-baseline-01-7e85f93`; coberto por testes locais e preflight da candidata.
 
-**Versão:** `1.0.0` (`core.contracts.RESOURCE_AUTHORIZATION_CONTRACT_VERSION`).
+**Versão:** `1.1.0` (`core.contracts.RESOURCE_AUTHORIZATION_CONTRACT_VERSION`).
 
 **Core API:** `1.1.0`.
 **Application Gateway Authorization:** `1.2.0`.
@@ -14,6 +14,48 @@
 O contrato é inicialmente mapeado no host para SQL Manager (`sql-manager` / `sql-manager.sql` / `database`). A versão atual do SQL Manager não declara nem consome esta capability; por isso, a publicação do Core não ativa operações administrativas SQL nem o Gateway para Superadmin. A integração do plugin exige uma alteração coordenada do agente SQL Manager e aprovação da nova distribuição/port key.
 
 ## Capability e interface
+
+### Políticas para vários serviços (v1.1.0)
+
+O host pode configurar uma política única no formato legado ou uma sequência explícita de políticas sob o ID do plugin. Cada política mantém um único `service_key`, `resource_type` e conjunto de operações. O provider normaliza as políticas por `(plugin_id, service_key, resource_type)` e rejeita duplicados. A facade só seleciona uma política quando a chamada nomeia o serviço e o tipo aprovados; service keys desconhecidas falham fechadamente. Não há wildcards nem fallback.
+
+`authorize(...)` continua a exigir `service_key` e `resource_type`. Em facades com vários pares serviço/tipo, `revalidate(...)` também exige ambos como argumentos nomeados; a chamada sem scope devolve `False` e audita `service_scope_required`. Em facades de serviço único, a chamada legada sem esses argumentos continua suportada. A revalidação compara o par explícito com o grant armazenado e volta a verificar a mesma política, serviço, conta, recurso, operação, permissões, sessão, expiração e revogação. A auditoria regista a service key do grant efetivamente inspecionado.
+
+Exemplo host-owned; o plugin não declara nem aprova essas políticas:
+
+```python
+policies={
+    "example-plugin": (
+        PluginResourceAuthorizationPolicy("example-plugin", "example.read", "record", read_ops),
+        PluginResourceAuthorizationPolicy("example-plugin", "example.billing", "invoice", billing_ops),
+    ),
+}
+```
+
+Uma política existente de serviço único mantém a forma anterior: `policies={"sql-manager": sql_admin_policy}`.
+
+Exemplo de chamada multi-service: passar a mesma scope na emissão e revalidação do grant. Cada pedido volta a verificar a associação daquele serviço à conta.
+
+```python
+service_key = "accounting-manager.platform-billing"
+resource_type = "financial-ledger"
+grant = port.authorize(
+    account_id=account_id, service_key=service_key,
+    resource_type=resource_type, resource_id="platform_internal",
+    operation="accounting.read", ttl_seconds=60,
+)
+allowed = port.revalidate(
+    grant.authorization_ref, service_key=service_key,
+    resource_type=resource_type, operation="accounting.read",
+    resource_id="platform_internal",
+)
+```
+
+### Worker periódico
+
+Não é necessário adicionar scheduler ao Core para um plugin periódico. O mecanismo genérico exige que cada tarefa conste do manifesto da distribuição aprovada, seja registada exatamente uma vez durante o lifecycle do plugin e pertença à composição ativa. O worker separado executa callbacks sequencialmente com claim SQLite atómico, lock de scheduler exclusivo, leitura partilhada do lock de operações, timeout em processo filho, recuperação de tarefas interrompidas e backoff limitado ao intervalo declarado. A publicação de eventos pelo worker só está disponível no processo worker e revalida conta, serviço, evento e permissões pelo port `core.events`.
+
+Esta alteração de autorização não aprova tarefas, eventos nem capabilities de um plugin. Para Accounting Manager ainda é necessária revisão host-owned da distribuição/manifesto, aprovação de `core.events`, dos IDs de evento e permissões, e confirmação operacional do worker DEV antes de ativar a tarefa periódica. Não instalar/ativar o plugin apenas porque o mecanismo genérico existe.
 
 O manifesto aprovado pelo host deve declarar `core.resource_authorization` em `port_keys`, as permissões de operação necessárias, o serviço e o tipo de recurso. Plugin Manager só injeta uma facade vinculada ao ID do plugin e às declarações do manifesto. A facade não expõe identidade, contexto, store Core, IDs de serviço resolvidos, nem métodos para conceder scopes fora da política host.
 
@@ -75,7 +117,7 @@ Exemplos de códigos de recusa: `superadmin_session_required`, `admin_authorizat
 
 ## Ativação e compatibilidade
 
-A capability não é ativada só por existir no Core. São ainda necessários: port key na allowlist privada e no manifesto verificado da distribuição, composição ativa, política Gateway com `admin_operation` e `required_permissions`, e uma versão do plugin que usa a facade. Não alterar a composição/allowlist SQL Manager nem autorizar um target real sem rever a wheel, configurar a política privada e executar testes sintéticos A/B. O host mantém todas as decisões de política e o plugin não pode selecionar upstream ou permissões.
+A capability não é ativada só por existir no Core. São ainda necessários: port key na allowlist privada e no manifesto verificado da distribuição, composição ativa, política Gateway com `admin_operation` e `required_permissions`, e uma versão do plugin que usa a facade. A extensão 1.1 é aditiva: chamadas antigas continuam válidas para políticas com um único serviço; manifestos e distribuições dos plugins existentes não mudam. Um plugin multi-service tem de incluir `service_key` e `resource_type` em cada revalidação, e o host tem de aprovar separadamente cada política e cada associação Gateway pretendida. Não alterar a composição/allowlist SQL Manager nem autorizar um target real sem rever a wheel, configurar a política privada e executar testes sintéticos A/B. O host mantém todas as decisões de política e o plugin não pode selecionar upstream ou permissões.
 
 ## Testes desta branch
 
