@@ -62,6 +62,7 @@ REQUIRED_PROMOTER_CAPABILITIES = frozenset({
 })
 PROMOTER_INSTALL_GUARD_VERSION = 3
 WORKER_RECOVERY_SOURCE_COMMIT = "be17ca51b1701c0c7971ff6217559624278f1ca0"
+WORKER_RECOVERY_PLUGIN_SHA256 = "180c52113569a78fbb6dfa0e0e6bd0d097a4df576b36c466a6dfe0a71150a8b2"
 GATEWAY_HOST_UNIT = "47flare-application-gateway-host.service"
 GATEWAY_PROXY_UNIT = "47flare-application-gateway-proxy.service"
 GATEWAY_PROXY_CONFIG = Path("/etc/47flare-application-gateway/application-gateway-proxy.json")
@@ -521,6 +522,8 @@ def _validate_worker_recovery_source(manifest: dict, overlay: dict[str, bytes]) 
     if manifest.get("source_commit") != WORKER_RECOVERY_SOURCE_COMMIT:
         _fail("worker_recovery_source_commit_invalid")
     _validate_worker_recovery_overlay(overlay)
+    if _sha256(overlay["core/plugin_worker.py"]) != WORKER_RECOVERY_PLUGIN_SHA256:
+        _fail("worker_recovery_source_digest_invalid")
 
 
 def _same_plugin_set(left: dict[str, object], right: dict[str, object]) -> bool:

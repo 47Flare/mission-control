@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -106,7 +107,13 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
     def test_worker_recovery_scope_accepts_only_worker_guard_file(self):
         overlay = {"core/plugin_worker.py": b"safe"}
         manifest = {"source_commit": PROMOTER.WORKER_RECOVERY_SOURCE_COMMIT}
-        PROMOTER._validate_worker_recovery_source(manifest, overlay)
+        with patch.object(PROMOTER, "WORKER_RECOVERY_PLUGIN_SHA256",
+                          hashlib.sha256(b"safe").hexdigest()):
+            PROMOTER._validate_worker_recovery_source(manifest, overlay)
+            with self.assertRaisesRegex(PROMOTER.DeployError,
+                                        "worker_recovery_source_digest_invalid"):
+                PROMOTER._validate_worker_recovery_source(manifest, {
+                    "core/plugin_worker.py": b"different"})
         with self.assertRaisesRegex(PROMOTER.DeployError,
                                     "worker_recovery_source_commit_invalid"):
             PROMOTER._validate_worker_recovery_source(

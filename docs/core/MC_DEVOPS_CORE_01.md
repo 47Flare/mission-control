@@ -156,7 +156,7 @@ continua a recusar qualquer divergência, composição mista ou plugin duplicado
 Para uma recuperação do worker existe o modo explícito
 `-WorkerCompositionRecovery`, fixo ao commit de recuperação aprovado
 `be17ca51b1701c0c7971ff6217559624278f1ca0` e limitado ao único overlay
-`core/plugin_worker.py`.
+`core/plugin_worker.py` (SHA-256 `180c52113569a78fbb6dfa0e0e6bd0d097a4df576b36c466a6dfe0a71150a8b2`).
 Esse modo só aceita Core, Gateway Host e Proxy ativos, health público e probe
 mTLS privados válidos, worker `failed` por `worker_composition_not_applied`,
 confirmado no journal associado à `InvocationID` atual do serviço, e uma
