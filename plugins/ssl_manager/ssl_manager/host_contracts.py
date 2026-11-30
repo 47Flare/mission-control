@@ -179,9 +179,9 @@ def read_domain_dns_diagnostics(port: DomainDnsSnapshotPort | None, *,
         if getattr(raw, "record_type", None) != record_type:
             raise ValueError("DNS result type mismatch")
         query_name = dns_name(getattr(raw, "query_name", None), "query name")
-        canonical_name = dns_name(getattr(raw, "canonical_name", None), "canonical name")
-        if canonical_name != query_name:
-            raise ValueError("DNS canonical name mismatch")
+        # Resolver canonical_name may be the target reached through a CNAME;
+        # the authorized query name still comes from the Registry ref.
+        dns_name(getattr(raw, "canonical_name", None), "canonical name")
         dnssec = getattr(raw, "dnssec_state", None)
         if dnssec not in {"secure", "indeterminate"}:
             raise ValueError("invalid DNSSEC state")

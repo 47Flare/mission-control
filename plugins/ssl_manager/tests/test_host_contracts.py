@@ -272,19 +272,32 @@ class DomainDnsContractTests(unittest.TestCase):
         self.assertTrue(all(item.answer_status == "unavailable" for item in result.answers))
         self.assertEqual(result.answers[0].error_code, "domain_dns_unavailable")
 
-    def test_dns_diagnostics_reject_inconsistent_canonical_and_caa_scope(self):
-        class MismatchedCanonical(self.Port):
+    def test_dns_diagnostics_accept_cname_canonical_and_reject_invalid_caa_scope(self):
+        class AliasedCanonical(self.Port):
             def query(self, domain_ref, record_type, *, permission, context=None):
                 answer = DomainDnsContractTests._answer(
                     self.domain_ref, record_type,
                     {"A": ("198.51.100.10",), "AAAA": (), "CNAME": ()}[record_type])
-                answer.canonical_name = "other.example.test"
+                answer.canonical_name = "edge.example.test"
                 return answer
 
         canonical = read_domain_dns_diagnostics(
-            MismatchedCanonical(self.DOMAIN_REF), domain_ref=self.DOMAIN_REF,
+            AliasedCanonical(self.DOMAIN_REF), domain_ref=self.DOMAIN_REF,
             permission="ssl-manager:diagnose")
-        self.assertTrue(all(item.answer_status == "unavailable" for item in canonical.answers))
+        self.assertEqual([item.answer_status for item in canonical.answers],
+                         ["answer", "no_data", "no_data"])
+
+        class InvalidCanonical(self.Port):
+            def query(self, domain_ref, record_type, *, permission, context=None):
+                answer = super().query(domain_ref, record_type,
+                                       permission=permission, context=context)
+                answer.canonical_name = "invalid name"
+                return answer
+
+        invalid = read_domain_dns_diagnostics(
+            InvalidCanonical(self.DOMAIN_REF), domain_ref=self.DOMAIN_REF,
+            permission="ssl-manager:diagnose")
+        self.assertEqual(invalid.answers[0].answer_status, "unavailable")
 
         class MismatchedCaa(self.Port):
             def query_caa_policy(self, domain_ref, *, permission, context=None,
