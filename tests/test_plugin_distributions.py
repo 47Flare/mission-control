@@ -181,6 +181,31 @@ class InstalledPluginDistributionTests(unittest.TestCase):
                 finally:
                     sys.path.remove(str(site))
 
+    def test_verified_module_has_file_location_for_flask_blueprints(self):
+        from flask import Blueprint
+
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            source = (
+                b"from flask import Blueprint\n"
+                b"def create_plugin():\n"
+                b"    return Blueprint('verified_fixture', __name__, "
+                b"template_folder='templates')\n"
+            )
+            self.write_recorded_file(site, "demo_plugin/__init__.py", source)
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    verified = self.resolve(dist, allowed_roots=[site])
+                    blueprint = load_verified_plugin(verified)
+                    module = sys.modules["demo_plugin"]
+                    self.assertEqual(Path(module.__file__), site / "demo_plugin" / "__init__.py")
+                    self.assertIsInstance(blueprint, Blueprint)
+                    self.assertEqual(blueprint.root_path, str((site / "demo_plugin").resolve()))
+                finally:
+                    sys.path.remove(str(site))
+
     def _load_fixture(self, site, dist):
         with patch("core.plugin_distributions.distributions", return_value=[dist]):
             verified = self.resolve(dist, allowed_roots=[site])
