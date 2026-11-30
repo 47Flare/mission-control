@@ -25,6 +25,40 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _record_resource_change(db, event_type, relation, source, target, state,
+                            producer_id=None):
+    """Append a minimal, metadata-free lifecycle event in the caller's transaction."""
+    db.execute("""INSERT INTO core_resource_change_outbox
+        (event_id,event_type,occurred_at,account_id,relation_id,relation_type,
+         relation_revision,relation_state,source_id,source_type,source_revision,
+         target_id,target_type,target_revision,producer_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("chg_" + uuid4().hex, event_type, _now(), relation["account_id"],
+         relation["id"], relation["relation_type"], relation["revision"], state,
+         source["id"], source["resource_type"], source["revision"],
+         target["id"], target["resource_type"], target["revision"],
+         producer_id or relation["provider_id"]))
+
+
+def _record_related_resource_changes(db, resource_id, event_type, producer_id):
+    rows = db.execute("""SELECT x.*,s.resource_type AS source_type,
+        s.revision AS source_revision,t.resource_type AS target_type,
+        t.revision AS target_revision FROM core_resource_relations x
+        JOIN core_resources s ON s.id=x.source_id
+        JOIN core_resources t ON t.id=x.target_id
+        WHERE x.status='active' AND (x.source_id=? OR x.target_id=?)
+        ORDER BY x.id""", (resource_id, resource_id)).fetchall()
+    for relation in rows:
+        source = {"id": relation["source_id"],
+                  "resource_type": relation["source_type"],
+                  "revision": relation["source_revision"]}
+        target = {"id": relation["target_id"],
+                  "resource_type": relation["target_type"],
+                  "revision": relation["target_revision"]}
+        _record_resource_change(db, event_type, relation, source, target, "active",
+                                producer_id=producer_id)
+
+
 def _text(value, field, maximum=160):
     if (not isinstance(value, str) or not value.strip() or len(value) > maximum
             or any(ord(char) < 32 for char in value)):
@@ -207,6 +241,39 @@ class SQLiteResourceRegistry:
                     permission TEXT NOT NULL DEFAULT '',
                     result_count INTEGER NOT NULL DEFAULT 0 CHECK(result_count >= 0)
                 );
+                CREATE TABLE IF NOT EXISTS core_resource_change_outbox (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT NOT NULL UNIQUE,
+                    event_type TEXT NOT NULL CHECK(event_type IN (
+                        'core.resource.relation.attached',
+                        'core.resource.relation.detached',
+                        'core.resource.updated',
+                        'core.resource.revoked')),
+                    occurred_at TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    relation_id TEXT NOT NULL,
+                    relation_type TEXT NOT NULL,
+                    relation_revision INTEGER NOT NULL,
+                    relation_state TEXT NOT NULL CHECK(relation_state IN
+                        ('active','detached','resource_revoked','provider_unavailable')),
+                    source_id TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    source_revision INTEGER NOT NULL,
+                    target_id TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    target_revision INTEGER NOT NULL,
+                    producer_id TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS core_resource_change_delivery
+                    ON core_resource_change_outbox(account_id,sequence,event_type,relation_type);
+                CREATE TABLE IF NOT EXISTS core_resource_change_cursors (
+                    plugin_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    subscription_hash TEXT NOT NULL,
+                    acked_sequence INTEGER NOT NULL CHECK(acked_sequence >= 0),
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(plugin_id,task_id,subscription_hash)
+                );
             """)
             version = db.execute(
                 "SELECT version FROM resource_registry_schema LIMIT 1").fetchone()
@@ -247,12 +314,38 @@ class SQLiteResourceRegistry:
                                (now, "core", "provider." + ("activated" if requested else "deactivated"),
                                 plugin_id))
                 if was_active and not requested:
+                    affected_relations = tuple(row[0] for row in db.execute("""
+                        SELECT DISTINCT x.id FROM core_resource_relations x
+                        JOIN core_resources s ON s.id=x.source_id
+                        JOIN core_resources t ON t.id=x.target_id
+                        WHERE x.status='active' AND (
+                            (x.provider_id=? AND x.provider_epoch=?) OR
+                            (s.provider_id=? AND s.provider_epoch=?) OR
+                            (t.provider_id=? AND t.provider_epoch=?))
+                        ORDER BY x.id""",
+                        (plugin_id, epoch, plugin_id, epoch, plugin_id, epoch)).fetchall())
                     db.execute("UPDATE core_resources SET status='unavailable',revision=revision+1,updated_at=? "
                                "WHERE provider_id=? AND provider_epoch=? AND status IN ('active','stale')",
                                (now, plugin_id, epoch))
                     db.execute("UPDATE core_resource_relations SET status='unavailable',revision=revision+1,updated_at=? "
                                "WHERE provider_id=? AND provider_epoch=? AND status='active'",
                                (now, plugin_id, epoch))
+                    for relation_id in affected_relations:
+                        joined = db.execute("""SELECT x.*,s.resource_type AS source_type,
+                            s.revision AS source_revision,t.resource_type AS target_type,
+                            t.revision AS target_revision FROM core_resource_relations x
+                            JOIN core_resources s ON s.id=x.source_id
+                            JOIN core_resources t ON t.id=x.target_id WHERE x.id=?""",
+                            (relation_id,)).fetchone()
+                        source = {"id": joined["source_id"],
+                                  "resource_type": joined["source_type"],
+                                  "revision": joined["source_revision"]}
+                        target = {"id": joined["target_id"],
+                                  "resource_type": joined["target_type"],
+                                  "revision": joined["target_revision"]}
+                        _record_resource_change(db, "core.resource.revoked", joined,
+                                                source, target,
+                                                "provider_unavailable", producer_id="core")
                 if not was_active and requested:
                     epoch += 1
                 db.execute("UPDATE resource_registry_providers SET active=?,epoch=?,updated_at=? WHERE plugin_id=?",
@@ -350,12 +443,34 @@ class SQLiteResourceRegistry:
                                (metadata, int(changed), now, now, resource_id))
                     if changed:
                         self._audit(db, "core", account_id, "resource.core_server_refreshed", resource_id)
+                        _record_related_resource_changes(
+                            db, resource_id, "core.resource.updated", "core")
             for resource_id, row in existing.items():
                 db.execute("UPDATE core_resources SET status='unavailable',revision=revision+1,"
                            "updated_at=? WHERE id=?", (now, resource_id))
+                affected_relations = tuple(item[0] for item in db.execute(
+                    "SELECT id FROM core_resource_relations WHERE status='active' "
+                    "AND (source_id=? OR target_id=?) ORDER BY id",
+                    (resource_id, resource_id)).fetchall())
                 db.execute("UPDATE core_resource_relations SET status='unavailable',revision=revision+1,"
-                           "updated_at=? WHERE target_id=? AND status='active'",
-                           (now, resource_id))
+                           "updated_at=? WHERE (source_id=? OR target_id=?) AND status='active'",
+                           (now, resource_id, resource_id))
+                for relation_id in affected_relations:
+                    joined = db.execute("""SELECT x.*,s.resource_type AS source_type,
+                        s.revision AS source_revision,t.resource_type AS target_type,
+                        t.revision AS target_revision FROM core_resource_relations x
+                        JOIN core_resources s ON s.id=x.source_id
+                        JOIN core_resources t ON t.id=x.target_id WHERE x.id=?""",
+                        (relation_id,)).fetchone()
+                    source = {"id": joined["source_id"],
+                              "resource_type": joined["source_type"],
+                              "revision": joined["source_revision"]}
+                    target = {"id": joined["target_id"],
+                              "resource_type": joined["target_type"],
+                              "revision": joined["target_revision"]}
+                    _record_resource_change(db, "core.resource.revoked", joined,
+                                            source, target,
+                                            "provider_unavailable", producer_id="core")
                 self._audit(db, "core", account_id, "resource.core_server_unavailable", resource_id)
             db.commit()
         except Exception:
@@ -572,6 +687,9 @@ class PluginResourceRegistryView:
                 db.execute("UPDATE core_resources SET service_id=?,status='active',metadata_json=?,"
                            "revision=?,last_validated_at=?,updated_at=? WHERE id=?",
                            (service_id, encoded, revision, now, now, resource_id))
+                if changed:
+                    _record_related_resource_changes(
+                        db, resource_id, "core.resource.updated", self.plugin_id)
                 self._store._audit(db, self.plugin_id, account_id,
                                    "resource.validated", resource_id)
             result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
@@ -609,9 +727,34 @@ class PluginResourceRegistryView:
             changed = (encoded != row["metadata_json"] or updated_status != row["status"]
                        or updated_service != row["service_id"])
             if changed:
+                revoked_relations = ()
+                if updated_status == "revoked" and row["status"] != "revoked":
+                    revoked_relations = tuple(item[0] for item in db.execute(
+                        "SELECT id FROM core_resource_relations WHERE status='active' "
+                        "AND (source_id=? OR target_id=?) ORDER BY id",
+                        (resource_id, resource_id)).fetchall())
                 db.execute("UPDATE core_resources SET service_id=?,status=?,metadata_json=?,revision=revision+1,"
                            "last_validated_at=?,updated_at=? WHERE id=?",
                            (updated_service, updated_status, encoded, now, now, resource_id))
+                for relation_id in revoked_relations:
+                    joined = db.execute("""SELECT x.*,s.resource_type AS source_type,
+                        s.revision AS source_revision,t.resource_type AS target_type,
+                        t.revision AS target_revision FROM core_resource_relations x
+                        JOIN core_resources s ON s.id=x.source_id
+                        JOIN core_resources t ON t.id=x.target_id WHERE x.id=?""",
+                        (relation_id,)).fetchone()
+                    source = {"id": joined["source_id"],
+                              "resource_type": joined["source_type"],
+                              "revision": joined["source_revision"]}
+                    target = {"id": joined["target_id"],
+                              "resource_type": joined["target_type"],
+                              "revision": joined["target_revision"]}
+                    _record_resource_change(db, "core.resource.revoked", joined,
+                                            source, target, "resource_revoked",
+                                            producer_id=self.plugin_id)
+                if updated_status != "revoked":
+                    _record_related_resource_changes(
+                        db, resource_id, "core.resource.updated", self.plugin_id)
                 self._store._audit(db, self.plugin_id, row["account_id"],
                                    "resource.updated", resource_id)
             result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
@@ -661,6 +804,7 @@ class PluginResourceRegistryView:
             row = db.execute("SELECT * FROM core_resource_relations WHERE source_id=? AND relation_type=? "
                              "AND target_id=? AND provider_epoch=?",
                              (source_id, relation_type, target_id, epoch)).fetchone()
+            lifecycle_change = row is None or row["status"] != "active"
             if row is None:
                 relation_id = "rel_" + uuid4().hex
                 db.execute("INSERT INTO core_resource_relations VALUES(?,?,?,?,?,?,?, 'active',1,?,?)",
@@ -676,6 +820,10 @@ class PluginResourceRegistryView:
                 self._store._audit(db, self.plugin_id, source["account_id"],
                                    "resource.relation_validated", relation_id)
             result = db.execute("SELECT * FROM core_resource_relations WHERE id=?", (relation_id,)).fetchone()
+            if lifecycle_change:
+                _record_resource_change(db, "core.resource.relation.attached", result,
+                                        source, target, "active",
+                                        producer_id=self.plugin_id)
             db.commit()
             return self._relation(result)
         except Exception:
@@ -694,8 +842,17 @@ class PluginResourceRegistryView:
                              (relation_id, self.plugin_id, epoch)).fetchone()
             if row is None:
                 raise ResourceRegistryDenied("relation_not_owned")
+            source = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                (row["source_id"],)).fetchone()
+            target = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                (row["target_id"],)).fetchone()
             db.execute("UPDATE core_resource_relations SET status='revoked',revision=revision+1,updated_at=? WHERE id=?",
                        (now, relation_id))
+            updated = db.execute("SELECT * FROM core_resource_relations WHERE id=?",
+                                 (relation_id,)).fetchone()
+            _record_resource_change(db, "core.resource.relation.detached", updated,
+                                    source, target, "detached",
+                                    producer_id=self.plugin_id)
             self._store._audit(db, self.plugin_id, row["account_id"],
                                "resource.relation_revoked", relation_id)
             db.commit()

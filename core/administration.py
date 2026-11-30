@@ -3674,6 +3674,42 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def active_accounts_for_worker_capability(self, plugin_id, service_key,
+                                              package_capability):
+        """Internal IDs with active service + explicit active package capability.
+
+        This projection is for a host-bound worker capability. It intentionally
+        accepts no account ID from the caller and returns no names or metadata.
+        """
+        from .service_entitlements import _SERVICE_KEY
+        if (_SERVICE_KEY.fullmatch(service_key or "") is None
+                or not isinstance(plugin_id, str)
+                or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", plugin_id) is None
+                or not isinstance(package_capability, str)
+                or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}:[a-z][a-z0-9_.-]{0,63}",
+                                package_capability) is None):
+            raise ValueError("worker_capability_scope_invalid")
+        now = _now()
+        db = self._connect()
+        try:
+            account_ids = tuple(row[0] for row in db.execute("""SELECT DISTINCT a.id
+                FROM core_accounts a
+                JOIN core_account_services s ON s.account_id=a.id AND s.status='active'
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_account_packages ap ON ap.account_id=a.id AND ap.status='active'
+                  AND ap.starts_at<=? AND (ap.ends_at IS NULL OR ap.ends_at>?)
+                JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
+                JOIN core_package_entitlements e ON e.package_id=ap.package_id
+                  AND e.package_version=ap.package_version
+                WHERE a.status='active' AND s.plugin_id=? AND c.plugin_id=?
+                  AND c.service_key=? AND c.status='active' AND e.capability=?
+                  AND e.resource_type IN ('*',?) ORDER BY a.id""",
+                (now, now, plugin_id, plugin_id, service_key, package_capability,
+                 plugin_id)).fetchall())
+        finally:
+            db.close()
+        return account_ids
+
     def notification_recipients(self, account_id, permission):
         """Resolve current authorized recipients inside the host, never for plugins.
 

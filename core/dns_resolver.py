@@ -1,6 +1,6 @@
 """Host-owned, bounded DNS lookups for explicitly approved plugins.
 
-The resolver only performs MX, TXT and CNAME lookups through the host's
+The resolver only performs bounded public DNS lookups through the host's
 configured DNS resolvers. It never connects to returned addresses. Importing
 or composing this capability performs no network activity.
 """
@@ -12,7 +12,9 @@ import re
 from typing import Any
 
 
-_ALLOWED_TYPES = frozenset({"MX", "TXT", "CNAME"})
+_ALLOWED_TYPES = frozenset({"A", "AAAA", "CAA", "CNAME", "MX", "TXT"})
+_AD_FLAG = 0x0020
+_DO_FLAG = 0x8000
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\Z")
 _SPECIAL_SUFFIXES = frozenset({
     "localhost", "local", "test", "example", "invalid", "onion",
@@ -45,6 +47,20 @@ class DNSResolution:
     canonical_name: str
     records: tuple[DNSRecord, ...]
     ttl_seconds: int | None
+    status: str = "answer"
+    dnssec_state: str = "not_requested"
+
+
+@dataclass(frozen=True)
+class CAAPolicyResolution:
+    """CAA at a name or its closest ancestor that publishes CAA records."""
+
+    query_name: str
+    effective_name: str | None
+    records: tuple[DNSRecord, ...]
+    checked_names: tuple[str, ...]
+    dnssec_state: str
+    search_complete: bool
 
 
 class DNSResolver:
@@ -56,7 +72,7 @@ class DNSResolver:
 
     def __init__(self, *, timeout_seconds: float = 2.0,
                  max_records: int = 32, max_response_bytes: int = 8192,
-                 backend: Any = None):
+                 backend: Any = None, trust_ad: bool = False):
         if (type(timeout_seconds) not in (int, float)
                 or not 0 < timeout_seconds <= 10):
             raise ValueError("dns_timeout_invalid")
@@ -65,23 +81,28 @@ class DNSResolver:
         if (type(max_response_bytes) is not int
                 or not 256 <= max_response_bytes <= 65536):
             raise ValueError("dns_response_limit_invalid")
+        if type(trust_ad) is not bool:
+            raise ValueError("dns_trust_ad_invalid")
         self._timeout = float(timeout_seconds)
         self._max_records = max_records
         self._max_response_bytes = max_response_bytes
         self._backend = backend
+        self._trust_ad = trust_ad
 
     def resolve(self, name: str, record_type: str) -> list[str]:
         """Compatibility method used by plugins: return bounded RDATA strings."""
         return [item.value for item in self.query(name, record_type).records]
 
-    def query(self, name: str, record_type: str) -> DNSResolution:
+    def query(self, name: str, record_type: str, *, include_dnssec: bool = False) -> DNSResolution:
         """Resolve a public DNS name with strict type, name and size limits."""
         qname = _normalize_name(name)
         qtype = record_type.upper() if isinstance(record_type, str) else ""
         if qtype not in _ALLOWED_TYPES:
             raise DNSResolverError("dns_record_type_not_allowed")
+        if type(include_dnssec) is not bool:
+            raise DNSResolverError("dns_dnssec_flag_invalid")
 
-        resolver = self._backend or self._configured_resolver()
+        resolver = self._backend or self._configured_resolver(include_dnssec=include_dnssec)
         try:
             answer = resolver.resolve(
                 qname + ".", qtype, search=False,
@@ -104,9 +125,10 @@ class DNSResolver:
             raise DNSResolverError(code) from None
 
         rrset = getattr(answer, "rrset", None)
+        dnssec_state = _dnssec_state(answer, include_dnssec, self._trust_ad)
         if rrset is None:
             canonical = _canonical_name(answer, qname)
-            return DNSResolution(qname, qtype, canonical, (), None)
+            return DNSResolution(qname, qtype, canonical, (), None, "no_data", dnssec_state)
 
         values = []
         total_bytes = 0
@@ -133,10 +155,41 @@ class DNSResolver:
             ttl = None
         return DNSResolution(
             qname, qtype, canonical,
-            tuple(DNSRecord(qtype, value) for value in values), ttl,
+            tuple(DNSRecord(qtype, value) for value in values), ttl, "answer", dnssec_state,
         )
 
-    def _configured_resolver(self):
+    def query_caa_policy(self, name: str, *, include_dnssec: bool = True,
+                         max_ancestors: int = 8) -> CAAPolicyResolution:
+        """Resolve effective CAA by walking the name and its public ancestors.
+
+        The closest name with CAA records supplies the effective policy. Missing
+        records are not treated as DNS failures. DNSSEC is only called secure
+        when the configured recursive resolver sets AD; AD=false remains
+        indeterminate because this adapter does not perform local chain crypto.
+        """
+        normalized = _normalize_name(name)
+        if type(include_dnssec) is not bool:
+            raise DNSResolverError("dns_dnssec_flag_invalid")
+        if type(max_ancestors) is not int or not 1 <= max_ancestors <= 16:
+            raise DNSResolverError("dns_ancestor_limit_invalid")
+        labels = normalized.split(".")
+        candidates = [".".join(labels[offset:])
+                      for offset in range(min(len(labels), max_ancestors))]
+        checked: list[str] = []
+        states: list[str] = []
+        for candidate in candidates:
+            result = self.query(candidate, "CAA", include_dnssec=include_dnssec)
+            checked.append(candidate)
+            states.append(result.dnssec_state)
+            if result.records:
+                state = _aggregate_dnssec(states, include_dnssec)
+                return CAAPolicyResolution(normalized, result.canonical_name,
+                                           result.records, tuple(checked), state, True)
+        state = _aggregate_dnssec(states, include_dnssec)
+        return CAAPolicyResolution(normalized, None, (), tuple(checked), state,
+                                   len(candidates) == len(labels))
+
+    def _configured_resolver(self, *, include_dnssec=False):
         try:
             import dns.resolver
             resolver = dns.resolver.Resolver(configure=True)
@@ -145,7 +198,8 @@ class DNSResolver:
             resolver.cache = None
             # Cap UDP response size. dnspython may retry over TCP if required;
             # the RDATA count and byte limits are enforced above either way.
-            resolver.use_edns(edns=0, payload=1232)
+            resolver.use_edns(edns=0, ednsflags=_DO_FLAG if include_dnssec else 0,
+                              payload=1232)
             return resolver
         except Exception:
             raise DNSResolverError("dns_resolver_unavailable") from None
@@ -199,3 +253,29 @@ def _canonical_name(answer: Any, fallback: str) -> str:
         return _normalize_name(text)
     except DNSResolverError:
         return fallback
+
+
+def _dnssec_state(answer: Any, requested: bool, trust_ad: bool) -> str:
+    if not requested:
+        return "not_requested"
+    response = getattr(answer, "response", None)
+    flags = getattr(response, "flags", None)
+    if type(flags) is not int:
+        return "unsupported"
+    return "secure" if flags & _AD_FLAG and trust_ad else "indeterminate"
+
+
+def _aggregate_dnssec(states: list[str], requested: bool) -> str:
+    if not requested:
+        return "not_requested"
+    if not states or "unsupported" in states:
+        return "unsupported"
+    if "bogus" in states:
+        return "bogus"
+    if "indeterminate" in states:
+        return "indeterminate"
+    if all(state == "secure" for state in states):
+        return "secure"
+    if all(state == "insecure" for state in states):
+        return "insecure"
+    return "indeterminate"

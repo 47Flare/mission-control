@@ -17,21 +17,27 @@ class _RRset(list):
 
 
 class _Backend:
-    def __init__(self, values=(), *, canonical="mail.example.com.", fail=None):
+    def __init__(self, values=(), *, canonical="mail.example.com.", fail=None,
+                 response_flags=None):
         self.values = values
         self.canonical = canonical
         self.fail = fail
+        self.response_flags = response_flags
         self.calls = []
 
     def resolve(self, name, record_type, **kwargs):
         self.calls.append((name, record_type, kwargs))
         if self.fail:
             raise self.fail
-        rrset = _RRset(_Record(value) for value in self.values)
-        return SimpleNamespace(
-            rrset=rrset if self.values else None,
+        values = self.values.get(name, ()) if isinstance(self.values, dict) else self.values
+        rrset = _RRset(_Record(value) for value in values)
+        answer = SimpleNamespace(
+            rrset=rrset if values else None,
             canonical_name=self.canonical,
         )
+        if self.response_flags is not None:
+            answer.response = SimpleNamespace(flags=self.response_flags)
+        return answer
 
 
 class CoreDNSResolverTests(unittest.TestCase):
@@ -52,7 +58,7 @@ class CoreDNSResolverTests(unittest.TestCase):
         })
 
     def test_allowed_types_include_txt_and_cname(self):
-        for record_type in ("TXT", "CNAME"):
+        for record_type in ("A", "AAAA", "CAA", "TXT", "CNAME"):
             with self.subTest(record_type=record_type):
                 resolver = DNSResolver(backend=_Backend(["value"]))
                 self.assertEqual(resolver.resolve("example.com", record_type), ["value"])
@@ -64,11 +70,41 @@ class CoreDNSResolverTests(unittest.TestCase):
 
     def test_disallowed_types_fail_before_backend_call(self):
         backend = _Backend(["203.0.113.2"])
-        for record_type in ("A", "AAAA", "PTR", "ANY", ""):
+        for record_type in ("PTR", "ANY", ""):
             with self.subTest(record_type=record_type):
                 with self.assertRaisesRegex(DNSResolverError, "dns_record_type_not_allowed"):
                     DNSResolver(backend=backend).query("example.com", record_type)
         self.assertEqual(backend.calls, [])
+
+    def test_dnssec_requests_use_authenticated_data_flag_and_unknown_is_inconclusive(self):
+        secure = DNSResolver(backend=_Backend(["192.0.2.10"], response_flags=0x0020),
+                             trust_ad=True).query(
+            "example.com", "A", include_dnssec=True)
+        untrusted_ad = DNSResolver(backend=_Backend(["192.0.2.10"], response_flags=0x0020)).query(
+            "example.com", "A", include_dnssec=True)
+        insecure_unknown = DNSResolver(backend=_Backend(["192.0.2.10"], response_flags=0)).query(
+            "example.com", "A", include_dnssec=True)
+        unsupported = DNSResolver(backend=_Backend(["192.0.2.10"])).query(
+            "example.com", "A", include_dnssec=True)
+        self.assertEqual(secure.dnssec_state, "secure")
+        self.assertEqual(untrusted_ad.dnssec_state, "indeterminate")
+        self.assertEqual(insecure_unknown.dnssec_state, "indeterminate")
+        self.assertEqual(unsupported.dnssec_state, "unsupported")
+        self.assertEqual(DNSResolver(backend=_Backend(["192.0.2.10"])).query(
+            "example.com", "A").dnssec_state, "not_requested")
+
+    def test_caa_policy_uses_closest_ancestor_and_reports_checked_names(self):
+        backend = _Backend({
+            "www.example.com.": (),
+            "example.com.": ('0 issue "letsencrypt.org"',),
+        }, canonical="example.com.", response_flags=0x0020)
+        policy = DNSResolver(backend=backend, trust_ad=True).query_caa_policy("www.example.com")
+        self.assertEqual(policy.query_name, "www.example.com")
+        self.assertEqual(policy.effective_name, "example.com")
+        self.assertEqual(policy.records[0].value, '0 issue "letsencrypt.org"')
+        self.assertEqual(policy.checked_names, ("www.example.com", "example.com"))
+        self.assertEqual(policy.dnssec_state, "secure")
+        self.assertTrue(policy.search_complete)
 
     def test_internal_and_invalid_names_fail_before_backend_call(self):
         backend = _Backend(["value"])

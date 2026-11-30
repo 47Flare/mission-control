@@ -21,7 +21,7 @@ from .plugin_distributions import (PluginDistributionError,
                                    load_verified_plugin,
                                    read_verified_manifest,
                                    resolve_installed_plugin)
-from .plugins import PluginSource
+from .plugins import PluginSource, WorkerResourceScope
 
 
 # name, distribution, installed manifest, source manifest, entrypoint name,
@@ -70,6 +70,7 @@ class PluginDistributionSpec:
     initialize_on_startup: bool = True
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
+    worker_resource_scopes: tuple[WorkerResourceScope, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -118,6 +119,10 @@ class PluginDistributionSpec:
             raise ValueError("plugin distribution spec has invalid resource relation scope")
         if type(self.initialize_on_startup) is not bool:
             raise ValueError("plugin distribution spec lifecycle flag must be boolean")
+        if (not isinstance(self.worker_resource_scopes, tuple)
+                or any(not isinstance(item, WorkerResourceScope)
+                       for item in self.worker_resource_scopes)):
+            raise ValueError("plugin distribution spec worker scopes are invalid")
 
 
 def _additional_spec_source(spec):
@@ -145,6 +150,7 @@ def _additional_spec_source(spec):
         initialize_on_startup=spec.initialize_on_startup,
         resource_read_types=spec.resource_read_types,
         resource_read_relations=spec.resource_read_relations,
+        worker_resource_scopes=spec.worker_resource_scopes,
     )
 
 

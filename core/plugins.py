@@ -108,6 +108,49 @@ class _PluginServicesView:
 
 
 @dataclass(frozen=True)
+class WorkerResourceScope:
+    """Host-owned account entitlement and resource scopes for one worker task."""
+
+    task_id: str
+    service_key: str
+    package_capability: str
+    resource_types: tuple[str, ...]
+    relation_types: tuple[str, ...] = ()
+    max_results: int = 500
+    change_event_types: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if not isinstance(self.task_id, str) or not re.fullmatch(
+                r"[a-z][a-z0-9_-]{0,63}", self.task_id):
+            raise ValueError("worker scope task ID is invalid")
+        if not isinstance(self.service_key, str) or not re.fullmatch(
+                r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,63}", self.service_key):
+            raise ValueError("worker scope service key is invalid")
+        if not isinstance(self.package_capability, str) or not re.fullmatch(
+                r"[a-z][a-z0-9_-]{0,63}:[a-z][a-z0-9_.-]{0,63}",
+                self.package_capability):
+            raise ValueError("worker scope package capability is invalid")
+        for label, values in (("resource types", self.resource_types),
+                              ("relation types", self.relation_types),
+                              ("change event types", self.change_event_types)):
+            if (not isinstance(values, tuple) or len(values) > 32
+                    or any(not isinstance(item, str) or not re.fullmatch(
+                        r"[a-z][a-z0-9_.-]{0,79}", item) for item in values)
+                    or len(set(values)) != len(values)):
+                raise ValueError(f"worker scope {label} are invalid")
+        if any(item not in {"core.resource.relation.attached",
+                            "core.resource.relation.detached",
+                            "core.resource.updated",
+                            "core.resource.revoked"}
+               for item in self.change_event_types):
+            raise ValueError("worker scope change event type is unsupported")
+        if not self.resource_types:
+            raise ValueError("worker scope requires at least one resource type")
+        if type(self.max_results) is not int or not 1 <= self.max_results <= 5000:
+            raise ValueError("worker scope result limit is invalid")
+
+
+@dataclass(frozen=True)
 class PluginSource:
     manifest: PluginManifest
     loader: object
@@ -121,6 +164,25 @@ class PluginSource:
     # Host-owned list of resource and relation IDs this plugin may discover.
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
+    # Host-owned task-bound resource grants; manifests cannot approve these.
+    worker_resource_scopes: tuple[WorkerResourceScope, ...] = ()
+
+    def __post_init__(self):
+        if (not isinstance(self.worker_resource_scopes, tuple)
+                or any(not isinstance(item, WorkerResourceScope)
+                       for item in self.worker_resource_scopes)):
+            raise ValueError("plugin source worker scopes are invalid")
+        task_ids = {item.get("id") for item in self.manifest.periodic_tasks}
+        if any(scope.task_id not in task_ids or scope.service_key not in self.manifest.services
+               or scope.package_capability.partition(":")[0] != self.manifest.name
+               or not set(scope.resource_types).issubset(self.resource_read_types)
+               or not set(scope.relation_types).issubset(self.resource_read_relations)
+               for scope in self.worker_resource_scopes):
+            raise ValueError("plugin source worker scope exceeds host approval")
+        if self.worker_resource_scopes and "core.worker_resource_reader" not in self.port_keys:
+            raise ValueError("plugin source worker scope lacks reader capability")
+        if len({scope.task_id for scope in self.worker_resource_scopes}) != len(self.worker_resource_scopes):
+            raise ValueError("plugin source has duplicate worker task scopes")
 
 
 def lazy_module_factory(module_name, factory_name="create_plugin"):
@@ -463,6 +525,11 @@ class PluginManager:
                                          source.manifest.services,
                                          tuple(item.get("id") for item in
                                                source.manifest.resource_types))
+                elif callable(scope) and key == "core.worker_resource_reader":
+                    allowed[key] = scope(
+                        source.manifest.name, source.worker_resource_scopes,
+                        active_plugin=lambda plugin_id: (
+                            plugin_id == "core" or self.states.get(plugin_id) == "enabled"))
                 else:
                     allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)

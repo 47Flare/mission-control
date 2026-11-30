@@ -244,7 +244,8 @@ def _load_plugin_catalog(root: Path):
     for item in entries:
         required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
                     "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
-        optional = {"resource_read_types", "resource_read_relations"}
+        optional = {"resource_read_types", "resource_read_relations",
+                    "worker_resource_scopes"}
         if (not isinstance(item, dict) or not required.issubset(item)
                 or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
@@ -252,9 +253,32 @@ def _load_plugin_catalog(root: Path):
             raise StandaloneConfigurationError("standalone plugin catalog capabilities are invalid")
         read_types = item.get("resource_read_types", [])
         read_relations = item.get("resource_read_relations", [])
-        if not isinstance(read_types, list) or not isinstance(read_relations, list):
+        raw_worker_scopes = item.get("worker_resource_scopes", [])
+        if (not isinstance(read_types, list) or not isinstance(read_relations, list)
+                or not isinstance(raw_worker_scopes, list) or len(raw_worker_scopes) > 32):
             raise StandaloneConfigurationError("standalone plugin resource scopes are invalid")
         try:
+            from .plugins import WorkerResourceScope
+            worker_scopes = tuple(WorkerResourceScope(
+                task_id=scope["task_id"], service_key=scope["service_key"],
+                package_capability=scope["package_capability"],
+                resource_types=tuple(scope["resource_types"]),
+                relation_types=tuple(scope.get("relation_types", ())),
+                max_results=scope.get("max_results", 500),
+                change_event_types=tuple(scope.get("change_event_types", ())))
+                for scope in raw_worker_scopes
+                if isinstance(scope, dict)
+                and set(scope).issubset({"task_id", "service_key", "package_capability",
+                                        "resource_types",
+                                        "relation_types", "max_results",
+                                        "change_event_types"})
+                and {"task_id", "service_key", "package_capability",
+                     "resource_types"}.issubset(scope)
+                and isinstance(scope["resource_types"], list)
+                and isinstance(scope.get("relation_types", []), list)
+                and isinstance(scope.get("change_event_types", []), list))
+            if len(worker_scopes) != len(raw_worker_scopes):
+                raise ValueError("worker scopes invalid")
             specs.append(PluginDistributionSpec(
                 name=item["name"], distribution_name=item["distribution_name"],
                 entry_point_name=item["entry_point_name"],
@@ -262,7 +286,8 @@ def _load_plugin_catalog(root: Path):
                 manifest_path=item["manifest_path"], port_keys=tuple(item["port_keys"]),
                 initialize_on_startup=item["initialize_on_startup"],
                 resource_read_types=tuple(read_types),
-                resource_read_relations=tuple(read_relations)))
+                resource_read_relations=tuple(read_relations),
+                worker_resource_scopes=worker_scopes))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
@@ -527,6 +552,27 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         services_for_account=administration.resource_services_for_account,
         core_servers_for_account=administration.resource_registry_servers_for_account)
     resource_registry.initialize_schema()
+    from .worker_resource_reader import WorkerResourceReader
+
+    def worker_resource_audit(event, fields):
+        auth.services.audit.emit(event, fields)
+
+    def validate_worker_composition(composition_id):
+        manager = plugin_manager_ref.get("manager")
+        if manager is None:
+            raise RuntimeError("worker_plugin_manager_unavailable")
+        from .plugin_worker import _assert_applied_composition
+        return _assert_applied_composition(
+            plugin_state, catalog_ids,
+            {plugin_id: manager.states.get(plugin_id)
+             for plugin_id in approved_source_ids})
+
+    worker_resource_reader = (WorkerResourceReader(
+        resource_registry, administration, audit=worker_resource_audit,
+        pseudonym_key=hmac.digest(session_key, b"core-worker-resource-reader-audit-v1",
+                                  "sha256"),
+        validate_composition=validate_worker_composition)
+        if worker_mode else None)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
@@ -750,6 +796,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             "core.customer_storage": customer_storage,
             "core.domain_ownership": domain_ownership_directory,
             "core.dns_resolver": DNSResolver(),
+            **({"core.worker_resource_reader": worker_resource_reader}
+               if worker_resource_reader is not None else {}),
             "sql-manager.sql": sql_manager_port,
             **({"sftp-manager": sftp_manager_host_port}
                if sftp_manager_host_port is not None else {}),
@@ -812,6 +860,12 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     if (manager is None or set(manager.trusted_plugins) != approved_source_ids
             or set(manager.sources) != approved_source_ids):
         raise StandaloneConfigurationError("standalone Core did not compose the approved plugin catalog")
+    if worker_resource_reader is not None:
+        from .plugin_worker import _assert_applied_composition, _guard_task_handlers
+        _assert_applied_composition(plugin_state, catalog_ids, manager.states)
+        manager.periodic_tasks = _guard_task_handlers(
+            dict(manager.periodic_tasks), plugin_state, catalog_ids,
+            manager.states, manager.sources, worker_resource_reader._task_authority)
     permission_provider = getattr(services.authorization,
                                   "_set_plugin_permission_provider", None)
     if callable(permission_provider):

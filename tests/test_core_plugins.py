@@ -211,6 +211,49 @@ class PluginManagerTests(unittest.TestCase):
         self.assertEqual(host_ports["sample"]["nested"]["value"], "owned")
         self.assertIn("peer", service.plugin_ports)
 
+    def test_worker_reader_provider_is_scoped_before_plugin_receives_it(self):
+        from core.plugins import WorkerResourceScope
+
+        scope = WorkerResourceScope(
+            task_id="monitor_inventory", service_key="ssl.hosting",
+            package_capability="ssl-manager:inventory", resource_types=("server",),
+            max_results=10)
+        marker = object()
+
+        class HostProvider:
+            calls = []
+
+            def for_plugin(self, plugin_id, scopes, *, active_plugin):
+                self.calls.append((plugin_id, scopes, active_plugin))
+                return marker
+
+        provider = HostProvider()
+        service = services()
+        service.plugin_ports = {"core.worker_resource_reader": provider}
+        observed = {}
+
+        class PortProbe(FakePlugin):
+            def register(self, context):
+                observed["port"] = context.services.plugin_ports[
+                    "core.worker_resource_reader"]
+                context.register_periodic_task("monitor_inventory", lambda: None)
+                super().register(context)
+
+        source = PluginSource(
+            manifest("ssl-manager", services=("ssl.hosting",), periodic_tasks=(
+                {"id": "monitor_inventory", "interval_seconds": 60,
+                 "timeout_seconds": 30},)),
+            PortProbe, port_keys=("core.worker_resource_reader",),
+            resource_read_types=("server",),
+            worker_resource_scopes=(scope,))
+        make_app(services=service, sources=[source], trusted_plugins=["ssl-manager"],
+                 enabled_plugins=["ssl-manager"])
+        self.assertIs(observed["port"], marker)
+        self.assertIsNot(observed["port"], provider)
+        self.assertEqual(len(provider.calls), 1)
+        self.assertEqual(provider.calls[0][:2], ("ssl-manager", (scope,)))
+        self.assertTrue(callable(provider.calls[0][2]))
+
     def test_invalid_capability_allowlist_fails_before_any_plugin_loader(self):
         from core.plugins import PluginFatalError, PluginSource
 

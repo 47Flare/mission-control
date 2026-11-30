@@ -69,12 +69,27 @@ def _assert_applied_composition(store, catalog_ids, manager_states):
     return next(iter(composition_ids))
 
 
-def _guard_task_handlers(handlers, store, catalog_ids, manager_states):
+def _guard_task_handlers(handlers, store, catalog_ids, manager_states, sources=None,
+                         task_binding_authority=None):
+    sources = sources or {}
     guarded = {}
     for task_key, handler in handlers.items():
-        def execute(handler=handler):
-            _assert_applied_composition(store, catalog_ids, manager_states)
-            return handler()
+        parts = task_key.split(":", 1)
+        if len(parts) != 2:
+            raise RuntimeError("worker_task_key_invalid")
+        plugin_id, task_id = parts
+        source = sources.get(plugin_id)
+        scope = next((item for item in getattr(source, "worker_resource_scopes", ())
+                      if item.task_id == task_id), None)
+
+        def execute(handler=handler, plugin_id=plugin_id, task_id=task_id, scope=scope):
+            composition_id = _assert_applied_composition(store, catalog_ids, manager_states)
+            if scope is None:
+                return handler()
+            if task_binding_authority is None:
+                raise RuntimeError("worker_task_authority_unavailable")
+            with task_binding_authority.bind(plugin_id, task_id, composition_id):
+                return handler()
         guarded[task_key] = execute
     return guarded
 
@@ -133,8 +148,6 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         except Exception:
             manager.shutdown()
             raise
-        handlers = _guard_task_handlers(handlers, state_store, catalog_ids,
-                                        manager.states)
         dispatcher = app.extensions.get("47flare.notification_dispatcher")
         event_store = app.extensions.get("47flare.plugin_event_outbox")
         if event_store is not None:

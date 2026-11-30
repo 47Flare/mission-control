@@ -1,0 +1,59 @@
+# Estado da integração Core ↔ SSL Manager
+
+**Data:** 2026-11-30
+**Branch Core:** `feature/ssl-core-integration`, baseada em `bf1ca98`.
+**Estado:** contratos read-only em implementação/revisão; nada publicado no DEV nesta branch.
+
+## Fase 1 — Inventário e monitorização read-only
+
+### Reutilizável no Core
+
+- `core.plugin_storage` fornece SQLite privado por plugin, migrações transacionais e backup pelo host. Requer `port_key` aprovada para `ssl-manager` no catálogo privado.
+- O scheduler oficial usa `periodic_tasks` do manifesto e handlers registados por `context.register_periodic_task`. A unidade worker encontra-se ativa no release DEV observado, mas a task SSL não está na composição.
+- O Notification Dispatcher aceita políticas tipadas do manifesto e valida o serviço/grants no envio. É para alertas; não deve ser usado como bus Domain→Hosting.
+- A relação canónica Domain→Hosting é `domain-watcher.domain.hosted_on`; Server→Hosting é `servers-manager.server.hosts_hosting`. `related(ref, relation)` percorre arestas de saída.
+
+### Reader do Registry para worker — candidato nesta branch
+
+Port key estável proposta: `core.worker_resource_reader`; versão proposta `WORKER_RESOURCE_READER_CONTRACT_VERSION=1.0.0`. A interface disponível à tarefa é `discover(resource_type)`, `get(resource_ref)`, `related(resource_ref, relation_type)`, `resource_changes(limit)` e `ack_resource_change(event_id)`. Não recebe `account_id`, permissão, serviço, endpoint, nome de domínio livre ou task ID como entrada.
+
+O catálogo host-owned define scope por tarefa. Para o SSL Manager, o scope previsto é `monitor_inventory`, associação `ssl.hosting`, package capability `ssl-manager:inventory`, tipos `server`, `hosting`, `domain`, relações Server→Hosting e Domain→Hosting e limite duro por resultado. O Core deriva contas com conta ativa, associação SSL ativa e package entitlement `ssl-manager:inventory` ativo. Atlas confirmou que a capability é válida no modelo atual de packages e deve usar `resource_type="*"`; a allowlist de recursos do Registry restringe a leitura separadamente. `ssl-manager:view` fica reservado às sessões autenticadas da interface.
+
+Na composição do processo worker, o Core envolve os callbacks autorizados e vincula o reader à tarefa e composição concretas; o plugin recebe apenas a vista scoped e não fornece validator. Cada chamada revalida Desired=Applied, plugin e tarefa, package entitlement, associação, conta, recurso, relação, serviço, provider e época. Auditoria exige HMAC e usa refs pseudonimizadas. O reader é somente leitura e não cria identidade `worker` sintética. Atlas reviu favoravelmente esta composição no commit `158a87e`; falta aprovação do catálogo DEV.
+
+### DNS genérico — extensão aditiva candidata
+
+O port existente `core.dns_resolver` passa a admitir A/AAAA/CAA além de CNAME/MX/TXT. A consulta de CAA herdada devolve o nome efetivo, nomes verificados e se a pesquisa atingiu o limite. Para DNSSEC, `secure` requer `trust_ad=True` host-owned para um resolver confiável, mais a flag AD; sem confiança explícita fica `indeterminate`, nunca `insecure` ou `bogus`. O provider não faz validação criptográfica local nem classifica CDN/proxy. A extensão não está publicada em DEV e requer revisão/testes host-side antes da aprovação.
+
+O consumidor tem de resolver primeiro um Domain ref autorizado pelo Core e consultar apenas o nome derivado desse recurso; o nome enviado pelo browser não é autoridade. A chave de cache, batch, limites e auditoria permanecem sob controlo do host.
+
+### Capability Servers Manager — dependência externa
+
+O contrato candidato `servers_manager.certificate_inventory.v1` é read-only. O agente Servers Manager preparou a projeção tipada em `feature/servers-manager-cert-inventory-provider` (`7852993`, base `f1cdf20`) e testes sintéticos. A API candidata recebe `server_ref`, refs de Domain autorizados e cursor/limite; a sonda de origem recebe `domain_ref` para o Core derivar SNI. A projeção devolve metadados sanitizados de Caddy/Certbot, fingerprint DER, validade, gestor/configuração ativa e estado parcial/indisponível, sem paths, comandos, chaves, saída bruta ou SANs de outras contas. Ainda não existe adapter remoto que leia a storage/configuração real do CT 47001, nem ligação ao SDK, catálogo ou CT.
+
+## Fase 2 — Emissão e renovação operacional
+
+- O branch agora contém um feed Core genérico candidato: `relate`/`unrelate`, atualização de metadata relacionada, revogação de recursos/providers e desaparecimento de servidores Core escrevem eventos sem metadata na transação do Registry. A subscrição vive no scope host-owned da tarefa; entrega ordenada, cursor persistente, ack contíguo/idempotente e filtro por contas com serviço/entitlement ativos. O cursor deve ser inicializado antes do inventário completo; depois consomem-se eventos acumulados e mantém-se reconciliação periódica. [RESOURCE_CHANGE_FEED_V1_PROPOSAL.md](RESOURCE_CHANGE_FEED_V1_PROPOSAL.md) documenta o contrato e limites. Atlas exige revisão do protocolo e testes antes de o considerar contrato aprovado. O Domain Watcher não implementou feed próprio.
+- O Dispatcher é o canal oficial de notificações; os eventos SSL já são definidos no manifesto candidato, mas a política, port keys, serviço e composição ainda não estão aprovados para SSL Manager.
+- Emissão/renovação necessita de capability operacional tipada do Servers Manager separada da leitura, entitlement/package caps próprios e uma task/identidade host-owned para operações. Nada nesta branch concede operações de escrita, emissão ou renovação.
+- O laboratório ACME staging deve ser preparado em host isolado após revisão. O cenário de oito passos do pedido SSL continua por validar end-to-end.
+
+## Pedido de composição host-owned para M2.5
+
+Após revisão e aprovação, o catálogo DEV deverá aprovar separadamente para `ssl-manager`:
+
+1. Distribuição/manifesto e permissões de interface `ssl-manager:view`, `ssl-manager:diagnose` e `ssl-manager:verify`.
+2. Ports `core.plugin_storage`, `core.worker_resource_reader`, `core.dns_resolver` e `servers_manager.certificate_inventory.v1`.
+3. `resource_read_types`: `server`, `hosting`, `domain`; `resource_read_relations`: as relações canónicas acima.
+4. Scope worker da tarefa `monitor_inventory`, pacote `ssl-manager:inventory`, serviço `ssl.hosting`, somente leitura e limite aprovado.
+5. Task periódica com intervalo/timeout compatíveis com o manifesto e estado Desired=Applied.
+
+A aprovação de M2.5 não aprova nem concede emissão, renovação ou alteração de certificados. Catálogo ativo, storage, DNS, serviço worker, alertas e descoberta real terão de ser confirmados antes de declarar a fase operacional.
+
+## Estado operacional e sincronização
+
+O último estado reportado pelo Atlas durante esta revisão é o release `atlas-mcp-m2-core-e890fe3`, com oito plugins ativos e saudáveis. O branch `feature/ssl-core-integration` diverge desse release e contém alterações mais amplas; os commits são apenas fonte para integração seletiva, nunca um release substituto. A confirmação operacional do release e da composição SSL ainda depende do procedimento host-owned. Não foram alterados servidores, certificados, DNS, serviços ou catálogo nesta missão.
+
+O `git push origin feature/ssl-core-integration` foi repetido e voltou a falhar no Git Credential Helper (`NtCreateDirectoryObject ... 0xC0000022`), seguido de ausência de autenticação HTTPS. Os commits locais são preservados; nenhuma operação de força ou merge foi executada.
+
+Validação local desta branch: `compileall`, `git diff bf1ca98..HEAD --check` e 69 testes focados (DNS, worker reader/feed, scheduler, Resource Registry e Service Entitlements) passaram na execução mais recente. O teste do worker reader também cobre redelivery e dois acks concorrentes idempotentes. Uma tentativa mais ampla anterior encontrou erros em suites de catálogo de plugins/Maily e autenticação standalone; não há resultado de suite completa.

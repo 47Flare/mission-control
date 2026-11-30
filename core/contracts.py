@@ -6,6 +6,7 @@ CORE_API_VERSION = "1.1.0"
 RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.0.0"
 PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
 DOMAIN_OWNERSHIP_CONTRACT_VERSION = "1.0.0"
+WORKER_RESOURCE_READER_CONTRACT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -297,6 +298,34 @@ class ResourceRegistryView(Protocol):
                      context: ClientContext | None = None) -> Sequence[Mapping[str, Any]]: ...
     def resolve_service_id(self, service_key: str, *, permission: str | None = None,
                            context: ClientContext | None = None) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class ResourceChangeEvent:
+    """Sanitized lifecycle envelope returned by the task-bound worker feed."""
+    event_id: str
+    event_type: str
+    occurred_at: str
+    relation_id: str
+    relation_type: str
+    relation_revision: int
+    state: str
+    source_ref: str
+    source_type: str
+    source_revision: int
+    target_ref: str
+    target_type: str
+    target_revision: int
+    producer_id: str
+
+
+class WorkerResourceReaderView(Protocol):
+    """Read-only Registry and change-feed view bound to one approved worker task."""
+    def discover(self, resource_type: str) -> Sequence[Any]: ...
+    def get(self, resource_id: str) -> Any | None: ...
+    def related(self, resource_id: str, relation_type: str) -> Sequence[Any]: ...
+    def resource_changes(self, limit: int = 100) -> Sequence[ResourceChangeEvent]: ...
+    def ack_resource_change(self, event_id: str) -> bool: ...
 
 
 @dataclass(frozen=True)

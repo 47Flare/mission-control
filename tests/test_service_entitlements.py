@@ -90,6 +90,27 @@ class ServiceEntitlementsTests(unittest.TestCase):
         self.assertEqual(self.store.service_limits_for_account(
             self.account, "maily.email")["mailboxes"]["value"], 25)
 
+    def test_worker_accounts_require_active_service_and_explicit_package_capability(self):
+        catalog = self.store.create_service_catalog_entry(
+            self.actor, "SSL Hosting", "hosting", plugin_id="ssl-manager",
+            service_key="ssl.hosting")
+        association = self.store.associate_catalog_service(self.actor, self.account, catalog)
+        package = self.store.create_package(
+            self.actor, "SSL Inventory", "", ["ssl-manager:inventory"])
+        assignment = self.store.assign_package(self.actor, self.account, package)
+        self.assertEqual(self.store.active_accounts_for_worker_capability(
+            "ssl-manager", "ssl.hosting", "ssl-manager:inventory"), ())
+
+        self.store.update_account_service(self.actor, association, {"status": "active"})
+        self.assertEqual(self.store.active_accounts_for_worker_capability(
+            "ssl-manager", "ssl.hosting", "ssl-manager:inventory"), (self.account,))
+        self.store.update_package_assignment_status(self.actor, assignment, "suspended")
+        self.assertEqual(self.store.active_accounts_for_worker_capability(
+            "ssl-manager", "ssl.hosting", "ssl-manager:inventory"), ())
+
+        self.assertEqual(self.store.active_accounts_for_worker_capability(
+            "ssl-manager", "ssl.hosting", "ssl-manager:view"), ())
+
     def test_invalid_or_conflicting_package_limits_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "service_limits_invalid"):
             normalize_service_limits({"maily.email": {"storage": {"value": True, "unit": "bytes"}}})

@@ -72,6 +72,41 @@ class PeriodicTaskTests(unittest.TestCase):
             handlers["domain-watcher:probe"]()
         self.assertEqual(invoked, [])
 
+    def test_scoped_worker_task_is_bound_by_host_wrapper(self):
+        from types import SimpleNamespace
+        from core.plugins import WorkerResourceScope
+        from core.worker_resource_reader import WorkerTaskBindingAuthority
+        store = self.StateStore(composition_id="composition-a")
+        scope = WorkerResourceScope(
+            task_id="monitor_inventory", service_key="ssl.hosting",
+            package_capability="ssl-manager:inventory", resource_types=("server",),
+            max_results=10)
+        authority = WorkerTaskBindingAuthority(lambda _expected: store.composition_id)
+        observed = []
+        handlers = _guard_task_handlers(
+            {"ssl-manager:monitor_inventory":
+             lambda: observed.append(authority.current_task("ssl-manager"))},
+            store, ("ssl-manager",), {"ssl-manager": "enabled"},
+            {"ssl-manager": SimpleNamespace(worker_resource_scopes=(scope,))},
+            authority)
+        handlers["ssl-manager:monitor_inventory"]()
+        self.assertEqual(observed, [("monitor_inventory", "composition-a")])
+
+    def test_scoped_worker_task_fails_closed_without_host_authority(self):
+        from types import SimpleNamespace
+        from core.plugins import WorkerResourceScope
+        store = self.StateStore(composition_id="composition-a")
+        scope = WorkerResourceScope(
+            task_id="monitor_inventory", service_key="ssl.hosting",
+            package_capability="ssl-manager:inventory", resource_types=("server",),
+            max_results=10)
+        handlers = _guard_task_handlers(
+            {"ssl-manager:monitor_inventory": lambda: None}, store,
+            ("ssl-manager",), {"ssl-manager": "enabled"},
+            {"ssl-manager": SimpleNamespace(worker_resource_scopes=(scope,))})
+        with self.assertRaisesRegex(RuntimeError, "worker_task_authority_unavailable"):
+            handlers["ssl-manager:monitor_inventory"]()
+
     def test_worker_rejects_snapshot_changed_during_validation(self):
         class RacyStore(self.StateStore):
             calls = 0

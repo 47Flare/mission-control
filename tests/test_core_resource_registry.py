@@ -3,6 +3,7 @@ import shutil
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from core.contracts import (AuthorizationDecision, AuthorizationRequest,
                             ClientContext, CoreServices, Identity)
@@ -124,6 +125,123 @@ class ResourceRegistryTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
+
+    def _domain_hosting_pair(self):
+        domain = self.views["domainer"].register(
+            "acct_a", "domainer-acct_a", "domain", "domain-change-feed",
+            {"fqdn": "feed.example.test"})
+        hosting = self.views["filer"].register(
+            "acct_a", "filer-acct_a", "hosting", "hosting-change-feed",
+            {"label": "feed-hosting"})
+        return domain, hosting
+
+    def test_relation_changes_are_transactional_minimal_and_noop_safe(self):
+        domain, hosting = self._domain_hosting_pair()
+        relation = self.views["domainer"].relate(
+            domain.id, "domainer.domain.hosted_on", hosting.id)
+        self.views["domainer"].relate(
+            domain.id, "domainer.domain.hosted_on", hosting.id)
+        db = self.registry._connect()
+        try:
+            rows = db.execute("SELECT * FROM core_resource_change_outbox "
+                              "WHERE relation_id=? ORDER BY sequence",
+                              (relation.id,)).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["event_type"], "core.resource.relation.attached")
+            self.assertEqual(rows[0]["source_id"], domain.id)
+            self.assertEqual(rows[0]["target_id"], hosting.id)
+            self.assertNotIn("feed.example.test", repr(dict(rows[0])))
+        finally:
+            db.close()
+
+        next_state = dict(self.active)
+        next_state["domainer"] = False
+        self.registry.synchronize_lifecycle(next_state)
+        db = self.registry._connect()
+        try:
+            rows = db.execute("SELECT event_type,relation_state,producer_id "
+                              "FROM core_resource_change_outbox "
+                              "WHERE relation_id=? ORDER BY sequence",
+                              (relation.id,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [
+                ("core.resource.relation.attached", "active", "domainer"),
+                ("core.resource.revoked", "provider_unavailable", "core"),
+            ])
+        finally:
+            db.close()
+
+    def test_relation_write_rolls_back_when_change_outbox_fails(self):
+        domain, hosting = self._domain_hosting_pair()
+        with patch("core.resource_registry._record_resource_change",
+                   side_effect=RuntimeError("synthetic outbox failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic outbox failure"):
+                self.views["domainer"].relate(
+                    domain.id, "domainer.domain.hosted_on", hosting.id)
+        db = self.registry._connect()
+        try:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM core_resource_relations WHERE source_id=? AND target_id=?",
+                (domain.id, hosting.id)).fetchone()[0], 0)
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM core_resource_change_outbox").fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_relation_detach_appends_a_tombstone(self):
+        domain, hosting = self._domain_hosting_pair()
+        relation = self.views["domainer"].relate(
+            domain.id, "domainer.domain.hosted_on", hosting.id)
+        self.views["domainer"].unrelate(relation.id)
+        db = self.registry._connect()
+        try:
+            rows = db.execute("SELECT event_type,relation_state,relation_revision "
+                              "FROM core_resource_change_outbox WHERE relation_id=? "
+                              "ORDER BY sequence", (relation.id,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [
+                ("core.resource.relation.attached", "active", 1),
+                ("core.resource.relation.detached", "detached", 2),
+            ])
+        finally:
+            db.close()
+
+    def test_related_resource_metadata_change_appends_update_event(self):
+        domain, hosting = self._domain_hosting_pair()
+        relation = self.views["domainer"].relate(
+            domain.id, "domainer.domain.hosted_on", hosting.id)
+        updated = self.views["domainer"].register(
+            "acct_a", "domainer-acct_a", "domain", "domain-change-feed",
+            {"fqdn": "renamed.example.test"})
+        self.assertEqual(updated.revision, domain.revision + 1)
+        db = self.registry._connect()
+        try:
+            rows = db.execute("SELECT event_type,relation_state,source_revision,"
+                              "target_revision,producer_id FROM core_resource_change_outbox "
+                              "WHERE relation_id=? ORDER BY sequence", (relation.id,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [
+                ("core.resource.relation.attached", "active", 1, 1, "domainer"),
+                ("core.resource.updated", "active", 2, 1, "domainer"),
+            ])
+            self.assertNotIn("renamed.example.test", repr([dict(row) for row in rows]))
+        finally:
+            db.close()
+
+    def test_revoking_a_related_resource_appends_a_minimal_tombstone(self):
+        domain, hosting = self._domain_hosting_pair()
+        relation = self.views["domainer"].relate(
+            domain.id, "domainer.domain.hosted_on", hosting.id)
+        self.views["domainer"].update(
+            domain.id, expected_revision=domain.revision, status="revoked")
+        db = self.registry._connect()
+        try:
+            rows = db.execute("SELECT event_type,relation_state,source_id,target_id "
+                              "FROM core_resource_change_outbox WHERE relation_id=? "
+                              "ORDER BY sequence", (relation.id,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [
+                ("core.resource.relation.attached", "active", domain.id, hosting.id),
+                ("core.resource.revoked", "resource_revoked", domain.id, hosting.id),
+            ])
+        finally:
+            db.close()
 
     def view(self, plugin, plugin_manifest, readable=(), relations=()):
         return self.registry.for_plugin(
