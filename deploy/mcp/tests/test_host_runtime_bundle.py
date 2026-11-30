@@ -39,6 +39,7 @@ class HostBundleValidationTests(unittest.TestCase):
         self.assertIn("ProtectSystem=strict", unit)
         self.assertIn("CapabilityBoundingSet=\n", unit)
         self.assertIn("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", unit)
+        self.assertIn("ExecStartPost=/opt/47flare-core-standalone/mcp/current/venv/bin/mission-control-mcp-healthcheck", unit)
 
     def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
         payload = b"locked==1.0 --hash=sha256:00\n"

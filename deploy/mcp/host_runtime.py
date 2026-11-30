@@ -440,8 +440,8 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
                  failure_code="mcp_service_start_failed")
             _run("systemctl", "is-active", "--quiet", "47flare-mission-control-mcp.service",
                  failure_code="mcp_service_inactive")
-            _run(str(current / "venv/bin/mission-control-mcp-healthcheck"),
-                 failure_code="mcp_healthcheck_failed")
+        # ExecStartPost runs the healthcheck with the unit's EnvironmentFile.
+        # Running the script directly here would omit those variables and fail.
             if old_target and old_target == str(final_release):
                 raise OperationError("mcp_release_target_not_changed")
             return backup_id
