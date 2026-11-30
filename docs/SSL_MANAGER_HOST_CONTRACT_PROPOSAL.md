@@ -16,7 +16,7 @@ M2.5 é independente de emissão. Usa `core.plugin_storage`, tarefa de leitura p
 
 ### Portas propostas
 
-Capability (nome de trabalho): `servers_manager.certificate_inventory` com contrato `CERTIFICATE_INVENTORY_V1`.
+Capability (nome de trabalho): port key estável `servers_manager.certificate_inventory.v1`, aprovada pelo host em `PluginSource.port_keys` e injetada em `CoreServices.plugin_ports`. O Servers Manager confirmou que não há provider equivalente nem SDK para exportar/injetar esta porta atualmente. `context.server_certificates` só será adicionado com extensão tipada do SDK; até lá, consumidor deve obter a chave do mapa host-injetado e falhar fechado.
 
 ```python
 context.server_certificates.inventory(
@@ -183,9 +183,15 @@ Nome de trabalho `core.dns_snapshot`; contrato versionado `DNS_SNAPSHOT_V1`, reu
 
 Host controla timeout, batch e cache. A porta é estritamente read-only, sem aceitar nameserver/endereço DNS fornecido pelo chamador, e os scopes limitam os nomes às relações autorizadas. Resultado parcial nunca vira NODATA. A resposta `AD=false` sem qualificação não demonstra `bogus`.
 
+## Resposta de revisão Servers Manager
+
+O agente Servers Manager confirmou que o schema pode ser adotado como contrato read-only v1 sujeito a aprovação Atlas, e propôs exatamente a port key `servers_manager.certificate_inventory.v1` em `PluginSource.port_keys`, injetada pelo composition root. Não existe provider equivalente, executor de ligação, nem extensão SDK que permita criá-lo hoje sem inventar API; nenhuma alteração foi feita à sua worktree ou ao CT. O agente recomenda `ssl-manager:view` para inventário e `ssl-manager:diagnose` para probe/detalhes, separados da autorização Registry/worker.
+
+O adapter host-owned deve ler só certificados públicos pela abstração de storage Caddy configurável, parsear X.509/SAN e fingerprint DER, usar refs opacas (HMAC interno se necessária estabilidade de lineage) e não expor paths, nomes de ficheiros, chaves ou configuração bruta. Testes requeridos: isolamento A/B, relações/serviço ativos, revogação, permission recusada, porta ausente, paginação/parcial, SAN partilhado, wildcard, configured-only/certificate-only, Certbot ausente, validade separada de cadeia e probe a recusar Domain não autorizado/endpoint controlado pelo cliente.
+
 ## Sequência de pedidos
 
-1. Servers Manager: confirmar/nomear a port key e implementar contrato `CERTIFICATE_INVENTORY_V1` + `probe_origin(domain_ref)` acima, read-only, auditado e sem integração de emissão nesta entrega.
+1. Atlas: aprovar a port key/distribution e injetar capability host-owned; depois Servers Manager implementa o provider auditado de inventário e `probe_origin(domain_ref)`, exclusivamente read-only nesta entrega.
 2. Atlas/Core: implementar/rever `WORKER_RESOURCE_READER_V1` sob `core.worker_resource_reader`; confirmar entitlement account-level de inventário ativo, storage privada, scheduler read-only e scopes Registry. Manter permission UI e entitlements M3 separados.
 3. Atlas/Core: proposta DNS genérica é dependência separada, fora da aprovação M2.5; feed durável Domain/Hosting é dependência M3.
 4. Depois de M2.5 passar testes de autorização/isolation e recolher snapshots do CT 47001 sem alteração, pedir revisão e aprovação Atlas para publicar em DEV read-only.
