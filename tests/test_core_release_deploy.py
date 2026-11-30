@@ -89,9 +89,9 @@ class CoreReleasePackageTests(unittest.TestCase):
 
 
 class CoreReleaseCompositionTests(unittest.TestCase):
-    def _snapshot(self, composition="runtime-a"):
+    def _snapshot(self, composition="runtime-a", plugin_count=8):
         return {"plugins": tuple((f"plugin-{n}", "1.0.0", True, True)
-                                  for n in range(8)),
+                                  for n in range(plugin_count)),
                 "composition": composition}
 
     def test_fresh_runtime_composition_id_does_not_look_like_plugin_change(self):
@@ -105,6 +105,25 @@ class CoreReleaseCompositionTests(unittest.TestCase):
         changed = self._snapshot()
         changed["plugins"] = changed["plugins"][:-1] + (("plugin-7", "2.0.0", True, True),)
         self.assertFalse(PROMOTER._same_plugin_set(before, changed))
+
+    def test_composition_snapshot_supports_additional_approved_plugins(self):
+        rows = [{"plugin": f"plugin-{n}", "version": "1.0.0",
+                 "desired": True, "applied": True,
+                 "composition_prefix": "composition-a"}
+                for n in range(9)]
+        with patch.object(PROMOTER, "_run", return_value=json.dumps(rows)):
+            snapshot = PROMOTER._plugin_snapshot()
+        self.assertEqual(len(snapshot["plugins"]), 9)
+        self.assertTrue(PROMOTER._same_plugin_set(snapshot, self._snapshot(plugin_count=9)))
+
+    def test_composition_snapshot_rejects_duplicate_plugin_identity(self):
+        rows = [{"plugin": "duplicate", "version": "1.0.0",
+                 "desired": True, "applied": True,
+                 "composition_prefix": "composition-a"} for _ in range(2)]
+        with patch.object(PROMOTER, "_run", return_value=json.dumps(rows)):
+            with self.assertRaises(PROMOTER.DeployError) as raised:
+                PROMOTER._plugin_snapshot()
+        self.assertEqual(str(raised.exception), "plugin_composition_not_ready")
 
     def test_snapshot_rejects_mixed_runtime_compositions(self):
         rows = [{"plugin": f"plugin-{n}", "version": "1.0.0",
