@@ -25,14 +25,15 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=47flare-mission-control-mcp
 
+# CT 47000 rejects the mount namespaces required by ProtectKernelTunables and
+# ProtectControlGroups. The service receives no capabilities and keeps the other
+# sandbox controls below.
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
-ProtectKernelTunables=yes
 ProtectKernelModules=yes
-ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 LockPersonality=yes

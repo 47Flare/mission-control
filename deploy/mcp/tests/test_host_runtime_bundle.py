@@ -30,6 +30,16 @@ class HostBundleValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(OperationError, "mcp_venv_create_failed"):
                 host_runtime._create_venv(Path("/opt/mcp/releases/mcp-1234567/venv"))
 
+    def test_unit_keeps_sandbox_supported_by_ct47000(self):
+        unit = (Path(__file__).resolve().parents[1] /
+                "47flare-mission-control-mcp.service").read_text(encoding="utf-8")
+        self.assertNotIn("ProtectKernelTunables=yes", unit)
+        self.assertNotIn("ProtectControlGroups=yes", unit)
+        self.assertIn("NoNewPrivileges=yes", unit)
+        self.assertIn("ProtectSystem=strict", unit)
+        self.assertIn("CapabilityBoundingSet=\n", unit)
+        self.assertIn("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", unit)
+
     def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
         payload = b"locked==1.0 --hash=sha256:00\n"
         manifest = {"format": 1, "source_commit": "1" * 40, "release": "mcp-1234567",
