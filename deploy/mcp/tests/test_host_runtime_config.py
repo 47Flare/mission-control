@@ -6,6 +6,22 @@ from deploy.mcp import host_runtime
 
 
 class HostRuntimeConfigTests(unittest.TestCase):
+    @patch("deploy.mcp.host_runtime.time.sleep")
+    @patch("deploy.mcp.host_runtime._http_status", side_effect=[503, 0, 200])
+    def test_wait_retries_transient_proxy_and_startup_failures(self, http_status, sleep):
+        self.assertEqual(host_runtime._wait_http_status(
+            host_runtime.PUBLIC_CORE_HEALTH, 200, attempts=5, interval=0.25), 200)
+        self.assertEqual(http_status.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("deploy.mcp.host_runtime.time.sleep")
+    @patch("deploy.mcp.host_runtime._http_status", side_effect=[404, 200])
+    def test_wait_fails_fast_on_stable_not_found(self, http_status, sleep):
+        self.assertEqual(host_runtime._wait_http_status(
+            host_runtime.PUBLIC_OAUTH_DISCOVERY, 200, attempts=5), 404)
+        http_status.assert_called_once_with(host_runtime.PUBLIC_OAUTH_DISCOVERY)
+        sleep.assert_not_called()
+
     @patch("deploy.mcp.host_runtime._run")
     @patch("deploy.mcp.host_runtime._atomic_write")
     @patch("deploy.mcp.host_runtime._state_backup", return_value="mcp-host-20261130T000000Z-0123abcd")

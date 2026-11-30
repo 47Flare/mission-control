@@ -80,6 +80,19 @@ def _http_status(url: str) -> int:
         return 0
 
 
+def _wait_http_status(url: str, expected: int, *, attempts: int = 60,
+                      interval: float = 1.0) -> int:
+    """Wait briefly for a restarted service; fail immediately on stable client errors."""
+    last_status = 0
+    for index in range(attempts):
+        last_status = _http_status(url)
+        if last_status == expected or last_status not in {0, 502, 503, 504}:
+            return last_status
+        if index + 1 < attempts:
+            time.sleep(interval)
+    return last_status
+
+
 def _require_root():
     if os.geteuid() != 0:
         raise OperationError("mcp_host_operation_requires_root")
@@ -266,9 +279,10 @@ def configure() -> str:
             _atomic_write(CORE_DROPIN, dropin, 0o644)
             _run("systemctl", "daemon-reload")
             _run("systemctl", "restart", "47flare-core-standalone.service")
-            if _http_status(PUBLIC_CORE_HEALTH) != 200:
-                raise OperationError("core_health_after_oauth_config_failed")
-            status = _http_status(PUBLIC_OAUTH_DISCOVERY)
+            health_status = _wait_http_status(PUBLIC_CORE_HEALTH, 200)
+            if health_status != 200:
+                raise OperationError("core_health_after_oauth_config_http_" + str(health_status))
+            status = _wait_http_status(PUBLIC_OAUTH_DISCOVERY, 200)
             if status != 200:
                 raise OperationError("oauth_discovery_after_config_http_" + str(status))
         except Exception:
@@ -291,8 +305,9 @@ def rollback_config(backup_id: str):
         _restore_config(backup_id)
         _run("systemctl", "daemon-reload")
         _run("systemctl", "restart", "47flare-core-standalone.service")
-        if _http_status(PUBLIC_CORE_HEALTH) != 200:
-            raise OperationError("core_health_after_config_rollback_failed")
+        health_status = _wait_http_status(PUBLIC_CORE_HEALTH, 200)
+        if health_status != 200:
+            raise OperationError("core_health_after_config_rollback_http_" + str(health_status))
 
 
 def _manifest_and_files(bundle: Path, expected_sha: str):
