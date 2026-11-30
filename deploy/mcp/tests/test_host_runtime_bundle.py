@@ -11,6 +11,11 @@ from deploy.mcp.host_runtime import OperationError, _manifest_and_files
 
 
 class HostBundleValidationTests(unittest.TestCase):
+    def test_locked_cryptography_runtime_dependency_is_in_bundle_lock(self):
+        root = Path(__file__).resolve().parents[1]
+        lock = (root / "requirements-linux-cp311.lock").read_text(encoding="utf-8")
+        self.assertIn("cffi==2.0.0 --hash=sha256:", lock)
+
     def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
         payload = b"locked==1.0 --hash=sha256:00\n"
         manifest = {"format": 1, "source_commit": "1" * 40, "release": "mcp-1234567",
