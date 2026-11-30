@@ -14,6 +14,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import time
@@ -1205,7 +1206,18 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         try:
             grant = server.get_consent_grant(end_user=OAuthPrincipal(
                 identity.subject_id, identity.role, version, session_hash, ()))
-        except Exception:
+        except Exception as exc:
+            # Do not log OAuth parameters, session data, or exception text. The
+            # exception class is sufficient to distinguish parser/provider
+            # rejection when diagnosing a real browser authorization request.
+            exception_type = type(exc).__name__
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", exception_type):
+                exception_type = "UnknownError"
+            current_app.logger.warning(
+                "mcp_oauth_consent_request_rejected exception_type=%s",
+                exception_type,
+            )
+            audit_oauth("oauth.consent_request", "denied", category="consent")
             return "Pedido OAuth inválido.", 400
         client = grant.request.client
         accounts = allowed_accounts(identity)
