@@ -1,6 +1,6 @@
 # Accounting Manager — arquitetura inicial
 
-Estado: proposta de arquitetura e fundação de domínio; ainda não é um plugin registado nem instalável no Plugin Manager.
+Estado: proposta de arquitetura e serviço operacional sintético local (movimentos, alocações, consultas e projeções); ainda não é um plugin registado nem instalável no Plugin Manager. Ver `ATLAS-HOST-REQUEST.md` e `plugins/accounting_manager/README.md`.
 
 ## Limites de responsabilidade
 
@@ -37,7 +37,7 @@ Valores são inteiros de unidades mínimas mais código de moeda; nunca `float`.
 
 ## Persistência e integridade
 
-O plugin deve possuir storage isolado e versionado, com constraints compostas `(tenant_account_id, ledger_scope, id)` e foreign keys que carreguem o mesmo scope. Este checkout só dispõe de SQLite no laboratório: a escolha de um storage durável multi-processo e o contrato de migrations pertencem à revisão da fase de integração, não a esta fundação. Nenhuma migration é executada contra dados existentes.
+O plugin deve possuir storage isolado e versionado, com constraints compostas `(tenant_account_id, ledger_scope, id)` e foreign keys que carreguem o mesmo scope. O adapter SQLite local tem versões de schema e cria o storage apenas quando `AccountingStore` é chamado explicitamente; está limitado a dados sintéticos. Não constitui ainda o protocolo de migration/upgrade do host e não deve ser apontado a dados de outras aplicações. A escolha de storage durável multi-processo e o contrato de migrations pertencem à integração Atlas. Nenhuma migration foi executada contra dados existentes.
 
 Operações contabilizadas, pagamentos e documentos publicados são append-only. Transação única inclui ledger, idempotência, auditoria de domínio e outbox. Webhooks validam assinatura no adapter, persistem o identificador do evento e respondem repetição de forma idempotente. Reembolso/estorno cria movimento compensatório. Desativar plugin bloqueia novas operações mas mantém leitura/exportação autorizada; desinstalação não apaga dados.
 

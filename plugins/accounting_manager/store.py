@@ -13,7 +13,7 @@ import sqlite3
 from .scope import FinancialScope, LedgerScope
 
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -80,6 +80,16 @@ class AccountingStore:
                     FOREIGN KEY(tenant_account_id, ledger_scope, entry_id)
                         REFERENCES accounting_entries(tenant_account_id, ledger_scope, entry_id)
                 );
+                CREATE TABLE IF NOT EXISTS accounting_payment_allocations (
+                    tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+                    payment_entry_id TEXT NOT NULL, invoice_entry_id TEXT NOT NULL,
+                    amount_minor INTEGER NOT NULL CHECK(amount_minor > 0),
+                    PRIMARY KEY(tenant_account_id,ledger_scope,payment_entry_id,invoice_entry_id),
+                    FOREIGN KEY(tenant_account_id,ledger_scope,payment_entry_id)
+                        REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id),
+                    FOREIGN KEY(tenant_account_id,ledger_scope,invoice_entry_id)
+                        REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id)
+                );
                 CREATE TABLE IF NOT EXISTS accounting_audit (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                     tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
@@ -92,6 +102,8 @@ class AccountingStore:
                     ON accounting_entries(tenant_account_id, ledger_scope, resource_ref, effective_date);
                 CREATE INDEX IF NOT EXISTS accounting_entries_service
                     ON accounting_entries(tenant_account_id, ledger_scope, service_ref, effective_date);
+                CREATE INDEX IF NOT EXISTS accounting_payment_allocations_invoice
+                    ON accounting_payment_allocations(tenant_account_id, ledger_scope, invoice_entry_id);
             """]
             for statement in statements:
                 for sql in statement.split(";"):

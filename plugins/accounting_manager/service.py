@@ -198,10 +198,69 @@ class AccountingService:
     def outstanding(self, scope: FinancialScope, *, as_of: date) -> list[dict]:
         tenant, ledger = self.store.validate_scope(scope)
         with closing(self.store._connect()) as db:
-            rows = db.execute("""SELECT * FROM accounting_entries WHERE tenant_account_id=?
+            rows = db.execute("""SELECT e.*,
+                e.amount_minor-COALESCE((SELECT SUM(a.amount_minor) FROM accounting_payment_allocations a
+                    WHERE a.tenant_account_id=e.tenant_account_id AND a.ledger_scope=e.ledger_scope
+                      AND a.invoice_entry_id=e.entry_id),0) AS outstanding_minor
+                FROM accounting_entries e WHERE e.tenant_account_id=?
                 AND ledger_scope=? AND kind='revenue' AND status='posted' AND due_date IS NOT NULL
                 AND due_date<=? ORDER BY due_date,entry_id""", (tenant, ledger, as_of.isoformat())).fetchall()
-            return [dict(row) for row in rows]
+            return [dict(row) for row in rows if row["outstanding_minor"] > 0]
+
+    def record_payment(self, scope: FinancialScope, *, party_id: str, amount: Money,
+                       effective_date: date, actor_ref: str, idempotency_key: str,
+                       allocations: dict[str, int], description: str = "Payment received") -> str:
+        """Record one payment and allocate it to open receivables atomically."""
+        if not allocations or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                                  for value in allocations.values()):
+            raise ValueError("positive explicit payment allocations are required")
+        if sum(allocations.values()) != amount.minor_units:
+            raise ValueError("payment allocations must equal the payment amount")
+        tenant, ledger = self.store.validate_scope(scope)
+        digest = hashlib.sha256(json.dumps({"party": party_id, "amount": [amount.minor_units, amount.currency],
+            "date": effective_date.isoformat(), "allocations": sorted(allocations.items())},
+            separators=(",", ":")).encode()).hexdigest()
+        with self.store.transaction() as db:
+            prior = db.execute("""SELECT request_digest,entry_id FROM accounting_idempotency
+                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                               (tenant, ledger, idempotency_key)).fetchone()
+            if prior:
+                if prior["request_digest"] != digest:
+                    raise IdempotencyConflict("idempotency key was used for another request")
+                return prior["entry_id"]
+            party = db.execute("""SELECT party_id,kind FROM accounting_parties
+                WHERE tenant_account_id=? AND ledger_scope=? AND party_id=?""",
+                               (tenant, ledger, party_id)).fetchone()
+            if party is None or party["kind"] != "customer":
+                raise KeyError("customer not found in this financial scope")
+            for invoice_id, allocated in allocations.items():
+                invoice = db.execute("""SELECT e.amount_minor,e.currency,e.party_id,e.kind,
+                    e.amount_minor-COALESCE(SUM(a.amount_minor),0) AS outstanding_minor
+                    FROM accounting_entries e LEFT JOIN accounting_payment_allocations a
+                    ON a.tenant_account_id=e.tenant_account_id AND a.ledger_scope=e.ledger_scope
+                       AND a.invoice_entry_id=e.entry_id
+                    WHERE e.tenant_account_id=? AND e.ledger_scope=? AND e.entry_id=? AND e.status='posted'
+                    GROUP BY e.entry_id""", (tenant, ledger, invoice_id)).fetchone()
+                if (invoice is None or invoice["kind"] != "revenue" or invoice["party_id"] != party_id
+                        or invoice["currency"] != amount.currency or allocated > invoice["outstanding_minor"]):
+                    raise ValueError("allocation does not match an open receivable")
+            payment_id = self._identifier("entry")
+            db.execute("""INSERT INTO accounting_entries
+                (tenant_account_id,ledger_scope,entry_id,kind,amount_minor,currency,effective_date,
+                 description,party_id) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (tenant, ledger, payment_id, "payment", amount.minor_units, amount.currency,
+                 effective_date.isoformat(), description[:500], party_id))
+            for invoice_id, allocated in sorted(allocations.items()):
+                db.execute("""INSERT INTO accounting_payment_allocations
+                    (tenant_account_id,ledger_scope,payment_entry_id,invoice_entry_id,amount_minor)
+                    VALUES(?,?,?,?,?)""", (tenant, ledger, payment_id, invoice_id, allocated))
+            db.execute("""INSERT INTO accounting_idempotency
+                (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
+                VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, payment_id))
+            self._audit(db, scope, actor_ref, "payment.recorded", payment_id,
+                        {"amount_minor": amount.minor_units, "currency": amount.currency,
+                         "allocation_count": len(allocations)})
+            return payment_id
 
     def upcoming(self, scope: FinancialScope, *, start: date, end: date) -> list[dict]:
         if end < start:

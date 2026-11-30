@@ -13,6 +13,7 @@ from accounting_manager.money import Money, MoneyError
 from accounting_manager.scope import FinancialScope, LedgerScope, require_same_scope
 from accounting_manager.service import AccountingService, IdempotencyConflict
 from accounting_manager.store import AccountingStore
+from accounting_manager.reports import ManagementReports
 
 
 class MoneyTests(unittest.TestCase):
@@ -143,6 +144,38 @@ class OperationalLedgerTests(unittest.TestCase):
         self.post("due-later", due_date=date(2027, 1, 5))
         self.assertEqual(len(self.service.upcoming(self.scope, start=date(2026, 12, 1),
                          end=date(2026, 12, 31))), 1)
+
+    def test_partial_payment_allocation_reduces_open_receivable(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Paying customer",
+                                           actor_ref=self.actor)
+        invoice = self.post("invoice-1", party_id=customer)
+        self.service.record_payment(self.scope, party_id=customer, amount=Money(5000),
+            effective_date=date(2026, 12, 10), actor_ref=self.actor,
+            idempotency_key="payment-1", allocations={invoice: 5000})
+        open_items = self.service.outstanding(self.scope, as_of=date(2026, 12, 31))
+        self.assertEqual(open_items[0]["outstanding_minor"], 10000)
+        self.service.record_payment(self.scope, party_id=customer, amount=Money(10000),
+            effective_date=date(2026, 12, 20), actor_ref=self.actor,
+            idempotency_key="payment-2", allocations={invoice: 10000})
+        self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 31)), [])
+
+    def test_payment_cannot_allocate_across_customer_or_scope(self):
+        first = self.service.add_party(self.scope, kind="customer", name="Customer A", actor_ref=self.actor)
+        second = self.service.add_party(self.scope, kind="customer", name="Customer B", actor_ref=self.actor)
+        invoice = self.post("invoice-a", party_id=first)
+        with self.assertRaises(ValueError):
+            self.service.record_payment(self.scope, party_id=second, amount=Money(15000),
+                effective_date=date(2026, 12, 5), actor_ref=self.actor,
+                idempotency_key="wrong-party-payment", allocations={invoice: 15000})
+        self.assertEqual(self.service.list_entries(self.scope, party_id=second), [])
+
+    def test_management_overview_is_labeled_as_operational_and_synthetic(self):
+        self.post()
+        overview = ManagementReports(self.service).management_overview(
+            self.scope, as_of=date(2026, 12, 15), forecast_months=3)
+        self.assertEqual(overview["month_to_date"]["by_currency"]["EUR"]["revenue_minor"], 15000)
+        self.assertIn("no_bank_reconciliation_or_live_service_metering", overview["limitations"])
+        self.assertEqual(len(overview["forecast"]), 3)
 
     def test_failed_foreign_key_does_not_leave_a_partial_entry(self):
         with self.assertRaises(Exception):
