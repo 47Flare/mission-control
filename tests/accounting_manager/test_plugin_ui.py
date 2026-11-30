@@ -83,8 +83,10 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.entitlement_active = {"acct-a": True, "acct-b": True}
         self.service_active = {"acct-a": True, "acct-b": True}
         self.allowed_services = {
-            "acct-a": [self._service("acct-a")],
-            "acct-b": [self._service("acct-b")],
+            "acct-a": [self._service("acct-a", "accounting-manager.tenant-books"),
+                       self._service("acct-a", "accounting-manager.platform-billing")],
+            "acct-b": [self._service("acct-b", "accounting-manager.tenant-books"),
+                       self._service("acct-b", "accounting-manager.platform-billing")],
         }
         registry = SQLiteResourceRegistry(
             root / "core-resource-registry.sqlite3",
@@ -142,8 +144,9 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "accounting.reports_read": ResourceOperationPolicy("accounting:reports_read",
                 ("accounting:reports_read",), ("GET", "HEAD")),
         }
-        policy = PluginResourceAuthorizationPolicy("accounting-manager",
-            "accounting-manager.tenant-books", "financial-ledger", operations)
+        policies = tuple(PluginResourceAuthorizationPolicy("accounting-manager",
+            service_key, "financial-ledger", operations) for service_key in (
+                "accounting-manager.tenant-books", "accounting-manager.platform-billing"))
         manager_ref = {}
 
         def admin_allowed(identity, context, resource_policy, operation_policy, resource_id):
@@ -162,7 +165,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 plugin_policy, operation_policy, resource_id)
 
         self.resource_authorization = SQLiteResourceAuthorizationProvider(
-            root / "core-resource-authorizations.sqlite3", policies={"accounting-manager": policy},
+            root / "core-resource-authorizations.sqlite3",
+            policies={"accounting-manager": policies},
             identity=self.identity, account_context_resolver=self.account_context,
             account_is_active=lambda account: self.active.get(account, False),
             services_for_account=lambda account: self.allowed_services.get(account, ()),
@@ -174,7 +178,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             resource_is_active=lambda **values: (
                 values["plugin_id"] == "accounting-manager"
                 and values["resource_type"] == "financial-ledger"
-                and values["resource_id"] in {"platform_internal", "tenant_books"}
+                and values["resource_id"] in {"platform_internal", "platform_customer", "tenant_books"}
                 and any(row["id"] == values["service_id"]
                     for row in self.allowed_services.get(values["account_id"], ()))),
             admin_authorize=admin_allowed,
@@ -223,11 +227,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.client = self.app.test_client()
 
     @staticmethod
-    def _service(account):
-        return {"id": f"svc-{account}", "name": "Synthetic Accounting",
+    def _service(account, service_key):
+        suffix = service_key.rsplit(".", 1)[-1]
+        return {"id": f"svc-{account}-{suffix}", "name": "Synthetic Accounting",
                 "service_type": "accounting", "status": "active",
                 "catalog_status": "active", "plugin_id": "accounting-manager",
-                "service_key": "accounting-manager.tenant-books"}
+                "service_key": service_key}
 
     def tearDown(self):
         self.manager.shutdown()
@@ -250,7 +255,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.1")
+        self.assertEqual(parsed.version, "0.1.2")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -369,19 +374,51 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 resource_type="financial-ledger", resource_id="platform_internal",
                 operation="accounting.read",
                 service_key="accounting-manager.tenant-books")
+            self.assertTrue(resource_auth.revalidate(grant.authorization_ref,
+                operation="accounting.read", resource_id="platform_internal",
+                service_key="accounting-manager.tenant-books",
+                resource_type="financial-ledger"))
             self.assertTrue(resource_auth.revoke(grant.authorization_ref))
             self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
-                operation="accounting.read", resource_id="platform_internal"))
+                operation="accounting.read", resource_id="platform_internal",
+                service_key="accounting-manager.tenant-books",
+                resource_type="financial-ledger"))
         self.identity.role = "client"
 
-    def test_superadmin_platform_billing_fails_closed_under_single_service_core_policy(self):
+    def test_superadmin_resource_grant_cannot_be_reused_across_services(self):
+        self.identity.role = "superadmin"
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        resource_auth = plugin_context.services.plugin_ports["core.resource_authorization"]
+        with self.app.test_request_context("/dashboard/accounting", method="GET"):
+            session["standalone_gateway_binding"] = "synthetic-admin-session"
+            session["standalone_session_version"] = 7
+            grant = resource_auth.authorize(account_id="acct-a",
+                resource_type="financial-ledger", resource_id="tenant_books",
+                operation="accounting.read",
+                service_key="accounting-manager.tenant-books")
+            self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
+                operation="accounting.read", resource_id="tenant_books",
+                service_key="accounting-manager.platform-billing",
+                resource_type="financial-ledger"))
+            self.assertTrue(resource_auth.revalidate(grant.authorization_ref,
+                operation="accounting.read", resource_id="tenant_books",
+                service_key="accounting-manager.tenant-books",
+                resource_type="financial-ledger"))
+            resource_auth.revoke(grant.authorization_ref)
+        self.identity.role = "client"
+
+    def test_superadmin_can_use_both_host_approved_service_policies(self):
         self.identity.role = "superadmin"
         with self.client.session_transaction() as cookie:
             cookie["standalone_gateway_binding"] = "synthetic-admin-session"
             cookie["standalone_session_version"] = 7
-        response = self.client.get(
+        tenant_page = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=tenant_books")
+        self.assertEqual(tenant_page.status_code, 200)
+        billing_page = self.client.get(
             "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(billing_page.status_code, 200)
+        self.assertIn(b'name="ledger_scope" value="platform_customer"', billing_page.data)
         self.identity.role = "client"
 
     def test_superadmin_account_context_permission_deny_fails_closed(self):
@@ -431,7 +468,9 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
     def test_service_and_entitlement_revocations_fail_closed(self):
         self.allowed_services["acct-a"] = []
         self.assertIn(self.client.get("/dashboard/accounting").status_code, (403, 503))
-        self.allowed_services["acct-a"] = [self._service("acct-a")]
+        self.allowed_services["acct-a"] = [
+            self._service("acct-a", "accounting-manager.tenant-books"),
+            self._service("acct-a", "accounting-manager.platform-billing")]
         self.entitlement_active["acct-a"] = False
         self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
 
@@ -447,12 +486,6 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         service.post_entry(scope, kind="expense", amount=Money(7000),
             effective_date=date.today(), description="Internal supplier cost canary",
             actor_ref="synthetic", idempotency_key="synthetic-cost-01")
-        # The Core Resource Registry resolves only service associations in its
-        # host-owned callback; use the billing service as active in the fixture.
-        billing = self._service("acct-a")
-        billing.update(id="svc-billing-acct-a",
-                       service_key="accounting-manager.platform-billing")
-        self.allowed_services["acct-a"].append(billing)
         page = self.client.get("/dashboard/accounting?ledger_scope=platform_customer")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Synthetic customer invoice", page.data)

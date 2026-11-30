@@ -221,8 +221,10 @@ class AccountingManagerPlugin:
                 if grant is not None:
                     try:
                         valid = resource_auth.revalidate(grant.authorization_ref,
-                            operation=operation,
-                            resource_id=ledger.value)
+                            operation=access["operation"],
+                            resource_id=access["scope"].ledger_scope.value,
+                            service_key=access["service_key"],
+                            resource_type="financial-ledger")
                     except Exception:
                         valid = False
                     try:

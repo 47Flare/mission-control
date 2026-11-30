@@ -1,6 +1,6 @@
-# Accounting Manager 0.1.1
+# Accounting Manager 0.1.2
 
-Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
+Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
 ## Host boundary
 
@@ -22,7 +22,7 @@ The plugin also uses the Core-scoped `context.resources.resolve_service_id(...)`
 - `platform_customer`: 47Flare billing records for a customer account.
 - `tenant_books`: an independent customer-owned ledger.
 
-Client billing pages, APIs, reports, audit surfaces and CSV exports use a dedicated billing projection containing receivables, allocations, outstanding balances and due dates only. It does not return internal suppliers, expenses, costs, margins or profitability. Client identity, account context, service association, permission and numeric entitlements are revalidated for every request. Superadmin access additionally requires an account context and a short-lived resource authorization bound to the ledger scope, request and session.
+Client billing pages, APIs, reports, audit surfaces and CSV exports use a dedicated billing projection containing receivables, allocations, outstanding balances and due dates only. It does not return internal suppliers, expenses, costs, margins or profitability. Client identity, account context, service association, permission and numeric entitlements are revalidated for every request. Superadmin access additionally requires an account context and a short-lived resource authorization bound to the ledger scope, service key, resource type, operation and session. The request finalizer revalidates using the validated access context's service key and `financial-ledger` resource type; neither is accepted from browser input. Core policies are independently approved for both declared services.
 
 ## Transactions, audit and events
 

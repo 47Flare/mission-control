@@ -1,0 +1,50 @@
+# Host-owned review request — Accounting Manager 0.1.2
+
+Target: Core API 1.1.0, Plugin Contract v1.0. Verified Core reference: `feature/core-resource-auth-multiservice-01` @ `65edf1fa19e4e758f77a5bc283ae9127e4f36777`; DEV release `atlas-core-resource-auth-multiservice-01-65edf1f`. This is a plugin capability request only; it does not change or activate Core configuration.
+
+## Manifest identity and plugin permissions
+
+- Plugin ID: `accounting-manager`
+- API range: `1.1.0`–`1.1.0`
+- Permissions: `accounting:read`, `accounting:manage`, `accounting:payments_manage`, `accounting:reports_read`
+- Services: `accounting-manager.tenant-books`, `accounting-manager.platform-billing`
+- Resource Registry type: `financial-ledger` v`1.0.0`, metadata `ledger_scope: string`
+- Events: `accounting-manager.revenue.recorded`, `accounting-manager.expense.recorded`, `accounting-manager.payment.received`
+- Periodic task: `deliver-domain-events`, interval 60 seconds, timeout 30 seconds
+
+## Ports and scopes requested
+
+| Port/capability | Required host scope |
+| --- | --- |
+| `core.plugin_storage` | Handle bound to this plugin ID; explicit migration API, transactions and connections (schema versions 1–6). No path/configuration supplied by the plugin. |
+| `core.account_context` | Revalidated selected active account for authenticated Superadmin with `admin:accounts:view`. This context is not financial authorization by itself. |
+| `context.resources.resolve_service_id` | Resolve each declared service against the validated account context, the operation permission and current active association on every request. |
+| `core.service_entitlements` | `limits_for_service` for each declared service and operation permission; return only numeric limits, re-evaluated on every request. |
+| `core.resource_authorization` | Multi-policy view bound to the plugin's declared services, `financial-ledger`, permissions and operations below. Grants remain session/account/service/resource/operation bound and are revalidated and revoked per request. |
+| `context.services.audit` | Official scoped AuditSink. Only sanitized operation metadata; no amount, customer names, descriptions or opaque grant reference. |
+| `core.events` | Approved event IDs and permissions. Client-context enqueue and worker-context publishing only; retain Core idempotency and service/account revalidation. |
+| Dashboard Shell / request middleware | Standard plugin menu/route composition, Core authorization and CSRF enforcement. |
+
+## Resource authorization policy matrix
+
+The host should approve two independent policies, not one wildcard policy:
+
+| Policy service key | Allowed ledger scope/resource ID | Permission → operation | Methods |
+| --- | --- | --- | --- |
+| `accounting-manager.tenant-books` | `tenant_books` | `accounting:read` → `accounting.read`; `accounting:manage` → `accounting.manage`; `accounting:payments_manage` → `accounting.payments_manage`; `accounting:reports_read` → `accounting.reports_read` | GET/HEAD for read/report; POST for mutations |
+| `accounting-manager.tenant-books` | `platform_internal` (only the explicitly selected 47Flare account) | Same four operations and permissions | GET/HEAD for read/report; POST for mutations |
+| `accounting-manager.platform-billing` | `platform_customer` | Same four operations and permissions | GET/HEAD for read/report; POST for mutations |
+
+Each resource validator must bind the ledger identifier, account, active service association and policy key. Unknown service/resource pairs must fail closed. A grant for one service must not revalidate under the other service. Client accounts do not receive Superadmin resource grants; they need ordinary request authorization and their own active service association.
+
+## Event and worker composition
+
+Approve these event IDs only for their declared plugin operations: `accounting-manager.revenue.recorded` (`accounting:manage`), `accounting-manager.expense.recorded` (`accounting:manage`), and `accounting-manager.payment.received` (`accounting:payments_manage`). Payload includes a hashed reference only, never financial values or personal data.
+
+Include `deliver-domain-events` in the authorized generic Core periodic-task composition for this plugin. The task is declared in the manifest and registered once through `context.register_periodic_task`; its handler uses the worker-scoped `publish_from_worker` API. If the worker/task is unavailable, pending plugin outbox rows remain pending. Core acceptance means enqueued, not delivered to a consumer. No scheduler-specific Core change is requested.
+
+## Review sequence
+
+1. Review the attached/source manifest, distribution entrypoint and this exact capability matrix.
+2. Approve or deny each service policy, port, permission, event and periodic task through the established host-owned distribution and composition process.
+3. Return the approved capability/distribution reference and limits. The plugin side will then run the official manifest/distribution verifier; DEV install remains a separate explicit host operation.
