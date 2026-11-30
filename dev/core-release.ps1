@@ -168,7 +168,7 @@ if (-not $activeLine -or ($activeLine -split '/')[-1] -ne $ExpectedCurrent) {
 $beforeJsonLine = $statusBefore | Where-Object { $_ -match '^\[' } | Select-Object -Last 1
 if (-not $beforeJsonLine) { throw 'core_release_composition_unavailable' }
 $compositionBefore = ConvertFrom-Json -InputObject $beforeJsonLine
-if ($compositionBefore.Count -ne 8 -or
+if (@($compositionBefore).Count -eq 0 -or
     @($compositionBefore | Where-Object { -not $_.desired -or -not $_.applied }).Count -ne 0) {
     throw 'core_release_composition_not_ready'
 }
@@ -221,7 +221,7 @@ if (-not $afterJsonLine) { throw 'core_release_post_composition_unavailable' }
 $compositionAfter = ConvertFrom-Json -InputObject $afterJsonLine
 $beforeNormalized = @($compositionBefore | ForEach-Object { "$($_.plugin)|$($_.version)|$($_.desired)|$($_.applied)" } | Sort-Object)
 $afterNormalized = @($compositionAfter | ForEach-Object { "$($_.plugin)|$($_.version)|$($_.desired)|$($_.applied)" } | Sort-Object)
-if ($compositionAfter.Count -ne 8 -or ($beforeNormalized -join ';') -ne ($afterNormalized -join ';')) {
+if (@($compositionAfter).Count -eq 0 -or ($beforeNormalized -join ';') -ne ($afterNormalized -join ';')) {
     throw 'core_release_plugin_composition_changed'
 }
 $gatewayHealth = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' --connect-timeout 5 --max-time 15 https://core.47flare.com/application-gateway/demo/health

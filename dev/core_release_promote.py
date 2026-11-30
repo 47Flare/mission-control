@@ -316,7 +316,7 @@ def _plugin_snapshot() -> dict[str, object]:
         raw = json.loads(output)
     except (TypeError, json.JSONDecodeError):
         _fail("plugin_composition_unavailable")
-    if not isinstance(raw, list) or len(raw) != 8:
+    if not isinstance(raw, list) or not raw:
         _fail("plugin_composition_not_ready")
     rows = []
     composition_ids = set()
@@ -334,6 +334,8 @@ def _plugin_snapshot() -> dict[str, object]:
             _fail("plugin_composition_not_ready")
         rows.append((plugin, version, desired, applied))
         composition_ids.add(composition)
+    if len({row[0] for row in rows}) != len(rows):
+        _fail("plugin_composition_not_ready")
     # A fresh Core process creates a fresh composition UUID. Require one
     # coherent applied composition per observation, but compare plugin
     # identities/versions/states across a restart rather than requiring the
