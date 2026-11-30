@@ -64,6 +64,30 @@ class CorePermissionsUxTests(unittest.TestCase):
                 c.actor, user, account, "servers:view", "allow",
                 c.store.permission_grant_revision(user, account))
 
+    def test_active_member_can_adjust_access_and_restore_role_default(self):
+        c = self.fixture
+        account = c.store.mutate(c.actor, "account_create", {"name": "Permission Adjustment Synthetic"})
+        user = self.active_client(account, "permissions.adjustment@example.test", "Adjustment Synthetic")
+        package = c.store.create_package(
+            c.actor, "Permission Adjustment Synthetic Plan", "", ["servers:view"],
+            permission_defaults={"manager": ["servers:view"], "member": ["servers:view"]})
+        c.store.assign_package(c.actor, account, package)
+        self.assertTrue(c.store.has_permission(user, account, "servers:view"))
+
+        c.store.set_user_permission_adjustment(
+            c.actor, user, account, "servers:view", "deny",
+            c.store.permission_grant_revision(user, account))
+        self.assertFalse(c.store.has_permission(user, account, "servers:view"))
+        self.assertEqual(c.store.permission_details_for_user(
+            account, user, ["servers:view"])[0]["user_adjustment"], "deny")
+
+        c.store.set_user_permission_adjustment(
+            c.actor, user, account, "servers:view", "inherit",
+            c.store.permission_grant_revision(user, account))
+        self.assertTrue(c.store.has_permission(user, account, "servers:view"))
+        self.assertEqual(c.store.permission_details_for_user(
+            account, user, ["servers:view"])[0]["user_adjustment"], "inherit")
+
     def test_permission_batch_is_atomic_audited_and_rejects_stale_state(self):
         c = self.fixture
         account = c.store.mutate(c.actor, "account_create", {"name": "Permissions Batch Synthetic"})
