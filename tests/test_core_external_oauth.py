@@ -426,6 +426,26 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(refused.status_code, 404)
         self.assertIsNotNone(store.client(ordinary_id))
 
+        for name in (
+            "MCP SDK RFC9207 compatibility probe",
+            "MCP SDK E2E synthetic A",
+            "MCP SDK cleanup probe 20261130",
+        ):
+            test_registration = self.client.post("/oauth/register", json={
+                "client_name": name, "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"]})
+            self.assertEqual(test_registration.status_code, 201)
+            test_id = test_registration.json["client_id"]
+            page = self.client.get("/dashboard/admin/core/mcp-oauth-test-clients")
+            self.assertIn(name, page.get_data(as_text=True))
+            test_revoked = self.client.post(
+                f"/dashboard/admin/core/mcp-oauth-test-clients/{test_id}/revoke",
+                data={"csrf": "synthetic-csrf-token"})
+            self.assertEqual(test_revoked.status_code, 303)
+            self.assertIsNone(store.client(test_id))
+
     def test_invalid_browser_authorization_logs_only_exception_type(self):
         client = self.client.post("/oauth/register", json={
             "client_name": "Sanitized Diagnostic Test",

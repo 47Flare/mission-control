@@ -28,6 +28,11 @@ from .contracts import AuthorizationDecision, AuthorizationRequest, ClientContex
 
 _SCOPES = frozenset({"mcp:read"})
 _TEST_CLIENT_NAME_PREFIX = "47Flare MCP DEV validation"
+_TEST_CLIENT_EXACT_NAMES = frozenset({
+    "MCP SDK RFC9207 compatibility probe",
+    "MCP SDK E2E synthetic A",
+    "MCP SDK cleanup probe 20261130",
+})
 _RESOURCE = "https://mc.47flare.com/mcp"
 _READ_ONLY_TOOL_NAMES = frozenset({
     "current_identity", "available_accounts", "available_services",
@@ -259,10 +264,13 @@ class OAuthStore:
     def test_clients(self):
         db = self._connect()
         try:
+            exact_names = tuple(sorted(_TEST_CLIENT_EXACT_NAMES))
+            exact_placeholders = ",".join("?" for _ in exact_names)
             rows = db.execute(
                 "SELECT client_id,client_name,created_at,last_used_at FROM oauth_clients "
-                "WHERE active=1 AND client_name LIKE ? ORDER BY created_at DESC",
-                (_TEST_CLIENT_NAME_PREFIX + "%",)).fetchall()
+                "WHERE active=1 AND (client_name LIKE ? OR client_name IN (" +
+                exact_placeholders + ")) ORDER BY created_at DESC",
+                (_TEST_CLIENT_NAME_PREFIX + "%", *exact_names)).fetchall()
             return [dict(row) for row in rows]
         finally:
             db.close()
@@ -276,7 +284,8 @@ class OAuthStore:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT client_name,active FROM oauth_clients "
                              "WHERE client_id=?", (client_id,)).fetchone()
-            if row is None or not row["client_name"].startswith(_TEST_CLIENT_NAME_PREFIX):
+            if (row is None or not (row["client_name"].startswith(_TEST_CLIENT_NAME_PREFIX)
+                                    or row["client_name"] in _TEST_CLIENT_EXACT_NAMES)):
                 db.rollback()
                 return False, False
             changed = False
