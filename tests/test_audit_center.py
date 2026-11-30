@@ -105,6 +105,38 @@ class AuditCenterTests(unittest.TestCase):
         self.assertEqual(dict(event["details"])["Motivo"],
                          "authorization_revalidation_denied")
 
+    def test_oauth_consent_reason_codes_are_visible_but_unknown_values_are_hidden(self):
+        reason_codes = (
+            "csrf_missing", "csrf_mismatch", "account_selection_empty",
+            "account_selection_unavailable",
+        )
+        with closing(sqlite3.connect(self.core)) as db:
+            db.execute("ALTER TABLE standalone_auth_audit ADD COLUMN reason_code TEXT")
+            db.execute("ALTER TABLE standalone_auth_audit ADD COLUMN category TEXT")
+            for index, reason in enumerate(reason_codes, start=1):
+                db.execute(
+                    "INSERT INTO standalone_auth_audit"
+                    "(occurred_at,event,actor_ref,result,reason_code,category) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (f"2026-11-28T10:00:0{index}+00:00", "oauth.consent",
+                     "hashed-actor", "denied", reason, "authentication"),
+                )
+            db.execute(
+                "INSERT INTO standalone_auth_audit"
+                "(occurred_at,event,actor_ref,result,reason_code,category) "
+                "VALUES(?,?,?,?,?,?)",
+                ("2026-11-28T10:00:05+00:00", "oauth.consent", "hashed-actor",
+                 "denied", "raw-csrf-value-must-not-appear", "authentication"),
+            )
+            db.commit()
+
+        result = self.center.query({"category": "authentication"})
+        events = [event for event in result["events"] if event["event"] == "oauth.consent"]
+        reasons = [dict(event["details"]).get("Motivo") for event in events]
+        for reason in reason_codes:
+            self.assertIn(reason, reasons)
+        self.assertNotIn("raw-csrf-value-must-not-appear", reasons)
+
     def test_account_filter_and_plugin_state_correlation(self):
         filtered = self.center.query({"account": "acct-a", "plugin": "sql-manager"})
         self.assertEqual(len(filtered["events"]), 1)

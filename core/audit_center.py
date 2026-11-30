@@ -76,6 +76,11 @@ _SAFE_REASONS = frozenset({
     "authorization_request_invalid", "oauth_client_not_registered",
     "oauth_client_revoked", "oauth_client_expired", "oauth_client_id_invalid",
     "oauth_client_authentication_failed",
+    # Fixed consent failure codes emitted by the Core OAuth handler. Keeping
+    # these in the allowlist makes the reason visible without exposing form
+    # values, CSRF material, client identifiers, or account identifiers.
+    "csrf_missing", "csrf_mismatch", "account_selection_empty",
+    "account_selection_unavailable",
 })
 _CATEGORIES = (
     "authentication", "invitations", "authorization", "registry",
