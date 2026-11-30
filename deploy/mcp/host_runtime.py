@@ -65,11 +65,20 @@ def _lock():
         os.close(fd)
 
 
-def _run(*args: str) -> None:
+def _run(*args: str, failure_code: str = "mcp_host_operation_failed") -> None:
     result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, check=False)
     if result.returncode:
-        raise OperationError("mcp_host_operation_failed")
+        raise OperationError(failure_code)
+
+
+def _create_venv(path: Path) -> None:
+    try:
+        subprocess.run(["/usr/bin/python3", "-m", "venv", str(path)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise OperationError("mcp_venv_create_failed") from None
 
 
 def _http_status(url: str) -> int:
@@ -395,40 +404,44 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
                     raise OperationError("mcp_bundle_wheel_invalid")
                 (wheel_dir / filename).write_bytes(data)
             (work / "requirements.lock").write_bytes(lock_data)
-            temp_release = RELEASES / ("." + release + ".tmp-" + secrets.token_hex(4))
             final_release = RELEASES / release
             if final_release.exists():
                 raise OperationError("mcp_release_already_exists")
             RELEASES.mkdir(parents=True, exist_ok=True)
             os.chmod(RELEASES.parent, 0o755)
-            subprocess.run(["/usr/bin/python3", "-m", "venv", str(temp_release / "venv")],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, check=True)
-            shutil.copytree(wheel_dir, temp_release / "wheelhouse")
-            shutil.copy2(work / "requirements.lock", temp_release / "requirements.lock")
-            pip = temp_release / "venv/bin/pip"
-            _run(str(pip), "install", "--no-index", "--find-links", str(temp_release / "wheelhouse"),
-                 "--require-hashes", "-r", str(temp_release / "requirements.lock"))
-            _run(str(pip), "check")
-            os.chown(temp_release, 0, 0)
-            for root, dirs, names in os.walk(temp_release):
+            # venv console scripts embed their absolute interpreter path. Build at
+            # the final immutable release path; renaming a populated venv breaks shebangs.
+            final_release.mkdir(mode=0o700)
+            _create_venv(final_release / "venv")
+            shutil.copytree(wheel_dir, final_release / "wheelhouse")
+            shutil.copy2(work / "requirements.lock", final_release / "requirements.lock")
+            python = final_release / "venv/bin/python"
+            _run(str(python), "-m", "pip", "install", "--no-index", "--find-links",
+                 str(final_release / "wheelhouse"), "--require-hashes", "-r",
+                 str(final_release / "requirements.lock"), failure_code="mcp_dependency_install_failed")
+            _run(str(python), "-m", "pip", "check", failure_code="mcp_dependency_check_failed")
+            os.chown(final_release, 0, 0)
+            for root, dirs, names in os.walk(final_release):
                 os.chown(root, 0, 0)
                 os.chmod(root, 0o755)
                 for name in names:
                     path = Path(root) / name
                     if not path.is_symlink():
                         os.chown(path, 0, 0)
-            os.replace(temp_release, final_release)
             current_new = MCP_ROOT / ".current-new"
             current_new.unlink(missing_ok=True)
             os.symlink(str(final_release), current_new)
             os.replace(current_new, current)
             _atomic_write(unit_path, unit_data, 0o644)
-            _run("systemctl", "daemon-reload")
-            _run("systemctl", "enable", "47flare-mission-control-mcp.service")
-            _run("systemctl", "restart", "47flare-mission-control-mcp.service")
-            _run("systemctl", "is-active", "--quiet", "47flare-mission-control-mcp.service")
-            _run(str(current / "venv/bin/mission-control-mcp-healthcheck"))
+            _run("systemctl", "daemon-reload", failure_code="mcp_systemd_reload_failed")
+            _run("systemctl", "enable", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_unit_enable_failed")
+            _run("systemctl", "restart", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_service_start_failed")
+            _run("systemctl", "is-active", "--quiet", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_service_inactive")
+            _run(str(current / "venv/bin/mission-control-mcp-healthcheck"),
+                 failure_code="mcp_healthcheck_failed")
             if old_target and old_target == str(final_release):
                 raise OperationError("mcp_release_target_not_changed")
             return backup_id
@@ -447,6 +460,8 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
             else:
                 _run("systemctl", "stop", "47flare-mission-control-mcp.service")
                 _run("systemctl", "disable", "47flare-mission-control-mcp.service")
+            if not current.is_symlink() or current.resolve(strict=False) != final_release:
+                shutil.rmtree(final_release, ignore_errors=True)
             raise
         finally:
             shutil.rmtree(work, ignore_errors=True)

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from deploy.mcp import host_runtime
 from deploy.mcp.host_runtime import OperationError, _manifest_and_files
 
 
@@ -16,6 +17,18 @@ class HostBundleValidationTests(unittest.TestCase):
         lock = (root / "requirements-linux-cp311.lock").read_text(encoding="utf-8")
         self.assertIn("cffi==2.0.0 --hash=sha256:", lock)
         self.assertIn("truststore==0.10.5 --hash=sha256:", lock)
+
+    def test_venv_is_created_at_final_release_path(self):
+        final_venv = Path("/opt/mcp/releases/mcp-1234567/venv")
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            host_runtime._create_venv(final_venv)
+        self.assertEqual(run.call_args.args[0][-1], str(final_venv))
+
+    def test_venv_creation_failure_has_sanitized_stage_code(self):
+        with patch("deploy.mcp.host_runtime.subprocess.run",
+                   side_effect=host_runtime.subprocess.CalledProcessError(1, "venv")):
+            with self.assertRaisesRegex(OperationError, "mcp_venv_create_failed"):
+                host_runtime._create_venv(Path("/opt/mcp/releases/mcp-1234567/venv"))
 
     def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
         payload = b"locked==1.0 --hash=sha256:00\n"
