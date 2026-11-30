@@ -70,6 +70,66 @@ def _safe_redirect_uri(value: Any) -> bool:
         return False
 
 
+def _safe_authorization_response_fields(response, *, expected_state=None,
+                                        expected_issuer=None):
+    """Return bounded, value-free diagnostics for an OAuth redirect response."""
+    fields = {
+        "response_status": (response.status_code
+                            if isinstance(response.status_code, int) else 0),
+        "location_present": False,
+        "callback_scheme": "none",
+        "callback_host": "none",
+        "callback_port": "none",
+        "callback_path": "none",
+        "query_keys": "none",
+        "code_present": False,
+        "state_present": False,
+        "state_matches": False,
+        "issuer_present": False,
+        "issuer_matches": False,
+        "error_present": False,
+    }
+    location = response.headers.get("Location")
+    if not isinstance(location, str) or not location or len(location) > 2048:
+        return fields
+    fields["location_present"] = True
+    try:
+        parsed = urlsplit(location)
+        host = parsed.hostname
+        port = parsed.port
+        values = dict(parse_qsl(parsed.query, keep_blank_values=True,
+                                max_num_fields=32))
+    except (TypeError, ValueError):
+        fields["callback_scheme"] = "invalid"
+        return fields
+
+    loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+    if parsed.scheme == "http" and host in loopback_hosts:
+        fields["callback_scheme"] = "http"
+        fields["callback_host"] = host
+        fields["callback_port"] = str(port if port is not None else 80)
+        fields["callback_path"] = (parsed.path if parsed.path in {
+            "/callback", "/oauth/callback"} else "other")
+    elif parsed.scheme == "https" and host:
+        fields["callback_scheme"] = "https"
+        fields["callback_host"] = "https_external"
+        fields["callback_path"] = "other"
+    else:
+        fields["callback_scheme"] = "other"
+
+    safe_keys = {key for key in values if key in {"code", "state", "iss", "error"}}
+    fields["query_keys"] = ",".join(sorted(safe_keys)) or "none"
+    fields["code_present"] = bool(values.get("code"))
+    fields["state_present"] = bool(values.get("state"))
+    fields["state_matches"] = (isinstance(expected_state, str)
+                                and values.get("state") == expected_state)
+    fields["issuer_present"] = bool(values.get("iss"))
+    fields["issuer_matches"] = (isinstance(expected_issuer, str)
+                                 and values.get("iss") == expected_issuer.rstrip("/"))
+    fields["error_present"] = bool(values.get("error"))
+    return fields
+
+
 class OAuthStore:
     """Private OAuth persistence; bearer credentials are never stored raw."""
 
@@ -1205,6 +1265,16 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
         return response
 
+    def log_authorization_response(response, *, expected_state=None):
+        fields = _safe_authorization_response_fields(
+            response, expected_state=expected_state,
+            expected_issuer=issuer.rstrip("/"))
+        correlation_id = getattr(g, "external_oauth_correlation_id", "unavailable")
+        safe_fields = " ".join(f"{key}={value}" for key, value in fields.items())
+        current_app.logger.info(
+            "mcp_oauth_authorization_response correlation_id=%s %s",
+            correlation_id, safe_fields)
+
     oauth_store.refresh_reuse_audit = lambda client_id: audit_oauth(
         "oauth.refresh_reuse", "denied", client_id=client_id, category="token")
     oauth_store.authorization_code_reuse_audit = lambda client_id: audit_oauth(
@@ -1403,9 +1473,12 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             try:
                 grant.create_authorization_response(grant.redirect_uri, None)
             except AccessDeniedError as exc:
-                return with_authorization_issuer(
+                response = with_authorization_issuer(
                     server.handle_error_response(grant.request, exc),
                     state=grant.request.payload.state)
+                log_authorization_response(
+                    response, expected_state=grant.request.payload.state)
+                return response
         chosen = tuple(sorted(set(request.form.getlist("account_id"))))
         if not chosen:
             audit_oauth("oauth.consent", "denied", client_id=client.client_id,
@@ -1423,6 +1496,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         for selected_account in chosen:
             audit_oauth("oauth.consent", "allowed", client_id=client.client_id,
                         account_id=selected_account, category="consent")
+        log_authorization_response(
+            response, expected_state=grant.request.payload.state)
         return response
 
     @bp.post("/oauth/token")

@@ -12,10 +12,12 @@ import warnings
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from flask import Flask, request
+from flask import Flask, Response, request
 
 from core.contracts import AuthorizationDecision, Identity
-from core.external_oauth import MCPReadAdapter, OAuthStore, register_external_oauth
+from core.external_oauth import (MCPReadAdapter, OAuthStore,
+                                 _safe_authorization_response_fields,
+                                 register_external_oauth)
 
 
 class _IdentityService:
@@ -316,6 +318,28 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(callback.get("state"), ["browser-state"])
         self.assertEqual(callback.get("iss"), ["https://core.test"])
 
+    def test_authorization_response_diagnostic_contains_no_oauth_values(self):
+        verifier = "s" * 48
+        with self.assertLogs(self.app.logger, level="INFO") as captured:
+            client_id, code = self._authorize(
+                "http://127.0.0.1:53179/callback", self._challenge(verifier))
+
+        output = "\n".join(captured.output)
+        self.assertIn("mcp_oauth_authorization_response", output)
+        self.assertIn("response_status=302", output)
+        self.assertIn("callback_scheme=http", output)
+        self.assertIn("callback_host=127.0.0.1", output)
+        self.assertIn("callback_port=53179", output)
+        self.assertIn("callback_path=/callback", output)
+        self.assertIn("query_keys=code,iss,state", output)
+        self.assertIn("code_present=True", output)
+        self.assertIn("state_matches=True", output)
+        self.assertIn("issuer_matches=True", output)
+        self.assertNotIn(client_id, output)
+        self.assertNotIn(code, output)
+        self.assertNotIn("state-123", output)
+        self.assertNotIn("https://core.test", output)
+
     def test_authorization_metadata_and_denial_redirect_advertise_issuer(self):
         metadata = self.client.get("/.well-known/oauth-authorization-server")
         self.assertEqual(metadata.status_code, 200)
@@ -334,13 +358,46 @@ class CoreExternalOAuthTests(unittest.TestCase):
                  "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
         page = self.client.get("/oauth/authorize", query_string=query)
         csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
-        denied = self.client.post("/oauth/authorize", data=dict(query, csrf=csrf,
-                                                                  decision="deny"))
+        with self.assertLogs(self.app.logger, level="INFO") as captured:
+            denied = self.client.post("/oauth/authorize", data=dict(
+                query, csrf=csrf, decision="deny"))
         self.assertEqual(denied.status_code, 302)
         callback = parse_qs(urlsplit(denied.headers["Location"]).query)
         self.assertEqual(callback.get("error"), ["access_denied"])
         self.assertEqual(callback.get("state"), ["denied-state"])
         self.assertEqual(callback.get("iss"), ["https://core.test"])
+        output = "\n".join(captured.output)
+        self.assertIn("response_status=302", output)
+        self.assertIn("query_keys=error,iss,state", output)
+        self.assertIn("state_matches=True", output)
+        self.assertIn("issuer_matches=True", output)
+        self.assertIn("error_present=True", output)
+        self.assertIn("code_present=False", output)
+        self.assertNotIn("denied-state", output)
+        self.assertNotIn("access_denied", output)
+        self.assertNotIn("https://core.test", output)
+
+    def test_authorization_response_diagnostic_redacts_external_and_invalid_locations(self):
+        external = Response(status=302, headers={
+            "Location": "https://private.example/user/callback?code=secret-code"
+            "&state=secret-state&iss=https%3A%2F%2Fprivate.example"})
+        fields = _safe_authorization_response_fields(
+            external, expected_state="secret-state",
+            expected_issuer="https://private.example")
+        self.assertEqual(fields["callback_scheme"], "https")
+        self.assertEqual(fields["callback_host"], "https_external")
+        self.assertEqual(fields["callback_path"], "other")
+        self.assertEqual(fields["query_keys"], "code,iss,state")
+        self.assertTrue(fields["state_matches"])
+        self.assertTrue(fields["issuer_matches"])
+        self.assertNotIn("private.example", repr(fields))
+        self.assertNotIn("secret-code", repr(fields))
+        self.assertNotIn("secret-state", repr(fields))
+
+        malformed = Response(status=302, headers={"Location": "http://[invalid"})
+        invalid_fields = _safe_authorization_response_fields(malformed)
+        self.assertEqual(invalid_fields["callback_scheme"], "invalid")
+        self.assertEqual(invalid_fields["query_keys"], "none")
 
     def test_consent_csrf_rejection_audits_only_allowlisted_reason(self):
         client = self.client.post("/oauth/register", json={
