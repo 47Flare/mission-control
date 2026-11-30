@@ -75,8 +75,9 @@ class CertificateRepository:
             CREATE INDEX IF NOT EXISTS ssl_alerts_open ON ssl_alerts(status,severity,last_seen_at);
         """)
 
-    def upsert_observation(self, record: CertificateRecord, *, _commit: bool = True) -> str:
-        identity_key = _identity_key(record)
+    def upsert_observation(self, record: CertificateRecord, *, _commit: bool = True,
+                          identity_scope: str | None = None) -> str:
+        identity_key = _identity_key(record, identity_scope=identity_scope)
         now = _iso(datetime.now(timezone.utc))
         existing = self.db.execute("SELECT certificate_id FROM ssl_certificates WHERE identity_key=?", (identity_key,)).fetchone()
         certificate_id = existing["certificate_id"] if existing else identity_key[:32]
@@ -131,7 +132,9 @@ class CertificateRepository:
         if not normalized_sni or len(normalized_sni) > 253 or any(ch.isspace() for ch in normalized_sni):
             raise ValueError("invalid observation SNI")
         try:
-            certificate_id = self.upsert_observation(record, _commit=False)
+            identity_scope = f"server:{server_ref}" if source == "manager_inventory" else None
+            certificate_id = self.upsert_observation(record, _commit=False,
+                                                     identity_scope=identity_scope)
             moment = _iso(observed_at or datetime.now(timezone.utc))
             import hashlib
             identity = "\0".join((server_ref, source, normalized_sni, certificate_id))
@@ -215,10 +218,13 @@ class CertificateRepository:
         return tuple(dict(row) for row in rows)
 
 
-def _identity_key(record: CertificateRecord) -> str:
+def _identity_key(record: CertificateRecord, *, identity_scope: str | None = None) -> str:
     # Orphan discovery is stable on public certificate fingerprint; absent a
     # fingerprint, scope identity to public name + source + manager, not account.
-    raw = record.fingerprint_sha256 or f"{record.primary_name.lower()}\0{record.source}\0{record.manager.value}"
+    # A manager inventory object belongs to one server even if the public cert is
+    # shared; retaining server scope avoids last-writer overwrite across servers.
+    base = record.fingerprint_sha256 or f"{record.primary_name.lower()}\0{record.source}\0{record.manager.value}"
+    raw = f"{identity_scope}\0{base}" if identity_scope else base
     import hashlib
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

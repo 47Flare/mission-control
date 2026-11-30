@@ -774,6 +774,21 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual([row["server_ref"] for row in current], ["srv_after_transfer"])
         self.assertEqual(self.repository.list_server_observations(()), ())
 
+    def test_same_manager_certificate_on_multiple_servers_keeps_both_inventories(self):
+        cert = CertificateRecord(primary_name="shared.example.test", manager=ManagerKind.CADDY,
+                                 sans=("www.shared.example.test",), fingerprint_sha256="6" * 64,
+                                 source="manager_inventory")
+        first_id, _ = self.repository.record_server_observation(
+            cert, server_ref="srv_one", source="manager_inventory")
+        second_id, _ = self.repository.record_server_observation(
+            cert, server_ref="srv_two", source="manager_inventory")
+        self.assertNotEqual(first_id, second_id)
+        self.assertEqual({r.fingerprint_sha256 for r in self.repository.list_all()}, {"6" * 64})
+        first_rows = self.repository.list_server_observations(("srv_one",))
+        second_rows = self.repository.list_server_observations(("srv_two",))
+        self.assertEqual([row["server_ref"] for row in first_rows], ["srv_one"])
+        self.assertEqual([row["server_ref"] for row in second_rows], ["srv_two"])
+
     def test_alert_deduplication_escalation_and_resolution(self):
         first = self.repository.open_alert(dedupe_key="domain:example.com:DNS_NO_RECORDS",
             domain_name="example.com", code="DNS_NO_RECORDS", severity="warning", summary="No DNS records")

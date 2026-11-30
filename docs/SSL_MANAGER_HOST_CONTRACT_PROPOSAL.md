@@ -16,11 +16,12 @@ M2.5 é independente de emissão. Usa `core.plugin_storage`, tarefa de leitura p
 
 ### Portas propostas
 
-Capability (nome de trabalho): `servers_manager.certificate_inventory.v1`.
+Capability (nome de trabalho): `servers_manager.certificate_inventory` com contrato `CERTIFICATE_INVENTORY_V1`.
 
 ```python
 context.server_certificates.inventory(
     server_ref: str,
+    authorized_domain_refs: tuple[str, ...],
     managers: tuple[str, ...] = ("caddy", "certbot"),
     cursor: str | None = None,
     limit: int = 100,
@@ -28,11 +29,11 @@ context.server_certificates.inventory(
 
 context.server_certificates.probe_origin(
     server_ref: str,
-    hostname: str,
+    domain_ref: str,
 ) -> ServedCertificateObservation
 ```
 
-`probe_origin` liga ao endpoint/SNI configurado pelo host para esse `server_ref`; não aceita host, IP, porta ou socket fornecidos pelo browser. A capability faz handshake TLS sem escrita e devolve apenas certificados públicos e validação.
+`authorized_domain_refs` são resolvidos e autorizados pelo Core no mesmo Hosting/Server antes da chamada. A capability filtra SANs/config names à interseção autorizada por conta. Metadados globais do certificado partilhado (fingerprint/validade) só são devolvidos após política explícita do host; caso contrário devolve apenas indicação de certificado partilhado. `probe_origin` recebe `domain_ref`; o Core deriva SNI e confirma Domain→Hosting→Server. A capability liga ao endpoint associado ao `server_ref`, nunca aceita hostname, IP, porta ou socket do browser. Handshake TLS apenas read-only.
 
 ### Request/response do inventário
 
@@ -42,6 +43,7 @@ Pedido JSON canónico:
 {
   "schema_version": 1,
   "server_ref": "srv_opaque_from_registry",
+  "authorized_domain_refs": ["domain_opaque_authorized"],
   "managers": ["caddy", "certbot"],
   "cursor": null,
   "limit": 100
@@ -80,7 +82,7 @@ Resposta de exemplo (os identificadores/domínios são fictícios):
 }
 ```
 
-Um objeto é um certificado/lineage, não um hostname. Um certificado SAN partilhado aparece uma vez com todos os SANs. `configured_names` e `certificate_sans` são campos distintos: permitem detetar certificado configurado mas ainda não emitido, certificado existente sem configuração ativa e divergência da configuração. Lineages/Caddy storage não disponíveis produzem `artifact_state: "unknown"`, nunca uma conclusão inferida dos 38 nomes de policy.
+Um objeto é um certificado/lineage, não um hostname. Um certificado SAN é uma entidade, mas nomes/SANs devolvidos são a interseção autorizada para os `authorized_domain_refs`, nunca a lista cross-tenant completa. Para uma observação global apenas do fingerprint/validade de certificado partilhado é necessária política explícita host-owned. `configured_names` deriva exclusivamente da configuração tipada aprovada do gestor, não de nomes fornecidos pelo plugin/browser. `configured_names` e `certificate_sans` são distintos, para detetar certificado configurado mas não emitido, certificado sem configuração e divergência. Lineages/Caddy storage indisponíveis produzem `artifact_state: "unknown"`, nunca uma conclusão inferida dos 38 nomes de policy. Cursor autenticado, limite duro server-side, timeout global e por gestor são responsabilidade da capability; parcial/unavailable nunca se transforma em ausência.
 
 Estados allowlisted sugeridos:
 
@@ -110,7 +112,7 @@ Sem nomes de ficheiro/caminho, comandos, stderr, private keys, passwords, tokens
 }
 ```
 
-O fingerprint/issuer/validade aqui descrevem o certificado servido pela origem nesse SNI. O `PublicTlsProbe` do SSL Manager faz observação pública separada; nunca substituir uma vista pela outra.
+O fingerprint/issuer/validade aqui descrevem o certificado servido pela origem nesse SNI. O request recebe `domain_ref` em vez de hostname; o Core deriva o SNI depois de validar Domain→Hosting→Server. O `PublicTlsProbe` do SSL Manager faz observação pública separada; nunca substituir uma vista pela outra.
 
 ### Autorização e isolamento M2.5
 
@@ -118,9 +120,10 @@ O fingerprint/issuer/validade aqui descrevem o certificado servido pela origem n
 2. Em pedido cliente, descobrir `domain`, `hosting` e `server` com `context.resources.discover(type, permission="ssl-manager:view")`. Para cada Domain, obter Hosting pela relação `domain-watcher.domain.hosted_on`; para Servers, usar a relação canónica `servers-manager.server.hosts_hosting` (Server → Hosting). `related()` só percorre arestas de saída: listar Servers autorizados e cruzar os Hosting refs atuais, sem inventar Hosting → Server. Cada tipo/relação requer `resource_read_types`/`resource_read_relations` aprovados.
 3. O Core revalida sessão, conta/membership/service ativos e `ssl-manager:view` nos endpoints origem/destino de cada relação. `servers:view` ou `hosting:view` não substituem a permission declarada pelo SSL Manager. Para Superadmin, resolver conta por `core.account_context` com `admin:accounts:view`, mantendo scopes Registry aprovados.
 4. Em tarefa periódica, o worker comum atual não oferece leitor de Resource Registry account-scoped. O Atlas deve definir um contexto/capability worker read-only que enumere contas apenas por associação ativa `ssl.hosting`, confira tarefa/plugin/composição aprovada, permita `discover/related` só nos tipos/relações allowlisted e revalide associação antes de cada chamada. Não forjar identidade Superadmin nem aceitar account/service/ownership vindo de evento.
-   - Contrato proposto: `core.worker_resource_reader.v1`, disponível apenas em callbacks `periodic_tasks` assinados pelo host. `context.resources.for_task(task_id).discover(type, permission="ssl-manager:view")` enumera exclusivamente recursos cuja associação de serviço `ssl.hosting` está ativa; `related(resource_ref, relation_type, permission=...)` verifica novamente a associação e grant em ambos os endpoints. A identidade inclui `plugin_id`, `task_id`, composição/release e actor técnico auditável, sem sessão humana.
-   - O callback não recebe `account_id` como autoridade. O Core deriva as contas das associações ativas SSL e expõe somente refs opacas autorizadas, aplicando `resource_read_types={domain,hosting,server}` e relações `{domain-watcher.domain.hosted_on, servers-manager.server.hosts_hosting}` aprovadas no catálogo. Revogação ou mudança de composição invalida a consulta seguinte. Não há endpoint arbitrário, operação de escrita ou capability de emissão neste contrato.
-   - Exemplo: o handler `monitor_inventory` chama `resources.for_task("monitor_inventory").discover("server", permission="ssl-manager:view")`; para cada Server consulta a relação de saída `servers-manager.server.hosts_hosting`; Domains usam `discover("domain", ...)` e `domain-watcher.domain.hosted_on`. O SSL Manager cruza refs de Hosting autorizados e compara SANs com nomes dos Domains apenas após a autorização Core. O host rejeita task/plugin/ref fora do contexto.
+   - Contrato proposto: port key estável `core.worker_resource_reader`, contrato versionado `WORKER_RESOURCE_READER_V1`, capability object criada pelo composition root e entregue apenas ao handler exato da task aprovada. Não é `Identity(role=worker)` nem depende de sessão humana.
+   - Enumerar apenas contas com serviço `ssl.hosting` ativo e entitlement de produto de inventário ativo (nome a confirmar no manifesto/Atlas). A permission request `ssl-manager:view` é declarada para UI de utilizador; no worker a authority é account-level entitlement, não grant de utilizador nem associação de serviço isolada.
+   - O callback não recebe `account_id`, `service_id`, permission, task ID nem hostname como autoridade. O Core deriva refs opacas e revalida por chamada: plugin/distribution, task enabled, composition Desired=Applied, serviço/entitlement, conta, resource, época/provider, tipos e relações. Auditoria com actor técnico plugin/task/composition e IDs pseudonimizados. Só read, sem shell/paths ou refs de emissão.
+   - Exemplo: wrapper host entrega reader limitado ao `monitor_inventory`; handler chama `resources.discover("server")`, consulta relação Server→Hosting aprovada e descobre Domains autorizados. Core resolve Domains/Hosting/Servers e os respectivos SANs; o provider de inventário recebe apenas os `authorized_domain_refs` do Hosting/Server selecionado e devolve nomes filtrados. O host rejeita task/plugin/ref fora do contexto.
 5. Antes e depois da recolha, o Core revalida associação ativa e entitlement de inventário/origem; refs revogados deixam de ser consultáveis. Permissões sugeridas: `ssl-manager:view`; `ssl-manager:diagnose` apenas para expor detalhes de diagnóstico. Entitlements de produto ficam por aprovar pelo Atlas.
 6. Uma associação por certificado faz-se por SAN individual comparado com nomes de Domain resources canonizados pelo Core, depois de confirmar as relações Registry ativas Domain→Hosting e Server→Hosting. Matching do hostname só localiza candidato; não concede account/service ownership. Um SAN ligado a duas contas só aparece em cada contexto após autorização Core correspondente.
 7. A storage usada é a `core.plugin_storage` privada aprovada. Guardar snapshots públicos com `observed_at`, refs opacas, fingerprint, SANs e origem. Nunca persistir autorização como cache; revalidar em cada leitura. Retenção proposta: snapshots atuais e histórico limitado por política host.
@@ -174,16 +177,16 @@ Exemplo de evento de domínio, sujeito a aprovação de feed Core (não é `noti
 
 O consumidor persiste por `event_id` antes do ack e reconsulta Registry para obter associações/nomes atuais. Rejeita `account_id`, servidor, comandos, paths e grants escolhidos pelo emitente. A notificação só usa eventos declarados e `context.events.emit`; destinatários permanecem no Dispatcher/Core.
 
-## Capability DNS genérica proposta ao Core
+## Capability DNS genérica proposta ao Core (fora da aprovação M2.5)
 
-Nome de trabalho `core.dns_snapshot.v1`; reutilizável por qualquer plugin aprovado, não propriedade do SSL Manager. Request: `{ "names": ["lab.example.test"], "record_types": ["A", "AAAA", "CNAME", "CAA"], "include_dnssec": true, "include_proxy_evidence": true }`. Response por nome/tipo inclui `status`, `records`, TTL, cadeia CNAME, resolver/instante e `dnssec_state: secure|insecure|bogus|indeterminate|unsupported`. A decisão CAA tem de considerar regras de herança. Proxy/CDN inclui fornecedor, confiança e evidência; sem inferir proxy só por IP.
+Nome de trabalho `core.dns_snapshot`; contrato versionado `DNS_SNAPSHOT_V1`, reutilizável por qualquer plugin aprovado e não propriedade do SSL Manager. Request inclui `domain_refs` autorizadas (não strings arbitrárias do browser), `record_types=[A,AAAA,CNAME,CAA]` e flags DNSSEC/proxy. Response por nome/tipo inclui `status`, `partial`, `records`, TTL, cadeia CNAME, resolver/instante e `dnssec_state: secure|insecure|bogus|indeterminate|unsupported`. A decisão CAA considera regras de herança. Proxy/CDN inclui fornecedor, confiança e evidência; sem inferir proxy só por IP. Limites e cache auditável ficam no host.
 
 Host controla timeout, batch e cache. A porta é estritamente read-only, sem aceitar nameserver/endereço DNS fornecido pelo chamador, e os scopes limitam os nomes às relações autorizadas. Resultado parcial nunca vira NODATA. A resposta `AD=false` sem qualificação não demonstra `bogus`.
 
 ## Sequência de pedidos
 
-1. Servers Manager: confirmar/nomear a port key e implementar `certificate_inventory.v1` + `probe_origin.v1` acima, read-only, auditada e sem integração de emissão nesta entrega.
-2. Atlas/Core: aprovar storage privada, scheduler read-only, scopes Resource Registry e implementar/rever `core.worker_resource_reader.v1` para M2.5; manter `ssl-manager:view` separado de qualquer entitlement M3.
-3. Atlas/Core: propor serviço DNS genérico partilhado; confirmar feed durável Domain/Hosting e contrato worker só como dependências M3.
+1. Servers Manager: confirmar/nomear a port key e implementar contrato `CERTIFICATE_INVENTORY_V1` + `probe_origin(domain_ref)` acima, read-only, auditado e sem integração de emissão nesta entrega.
+2. Atlas/Core: implementar/rever `WORKER_RESOURCE_READER_V1` sob `core.worker_resource_reader`; confirmar entitlement account-level de inventário ativo, storage privada, scheduler read-only e scopes Registry. Manter permission UI e entitlements M3 separados.
+3. Atlas/Core: proposta DNS genérica é dependência separada, fora da aprovação M2.5; feed durável Domain/Hosting é dependência M3.
 4. Depois de M2.5 passar testes de autorização/isolation e recolher snapshots do CT 47001 sem alteração, pedir revisão e aprovação Atlas para publicar em DEV read-only.
 5. A publicação read-only não ativa nem autoriza `certificate_operation.v1`, emissão, renovação, hooks ou alteração de certificados existentes.
