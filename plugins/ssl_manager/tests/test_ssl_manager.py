@@ -401,8 +401,10 @@ class CoreContractTests(unittest.TestCase):
         try:
             SslManagerPlugin._migration_1(db)
             SslManagerPlugin._migration_1(db)
+            SslManagerPlugin._migration_2(db)
+            SslManagerPlugin._migration_2(db)
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertEqual(tables, {"ssl_certificates", "ssl_alerts"})
+            self.assertEqual(tables, {"ssl_certificates", "ssl_alerts", "ssl_certificate_observations"})
         finally:
             db.close()
 
@@ -416,7 +418,7 @@ class CoreContractTests(unittest.TestCase):
         context = SimpleNamespace(services=SimpleNamespace(plugin_ports={"core.plugin_storage": storage}))
         plugin = SslManagerPlugin()
         plugin.initialize(context)
-        self.assertEqual(set(storage.migrations), {1})
+        self.assertEqual(set(storage.migrations), {1, 2})
         no_storage = SimpleNamespace(services=SimpleNamespace(plugin_ports={}))
         plugin.initialize(no_storage)
         self.assertEqual(plugin.monitor_expiry(), {"status": "integration_unavailable", "checked": 0})
@@ -713,6 +715,64 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual({item.primary_name for item in self.repository.list_all()}, {"a.example", "b.example"})
         columns = {row["name"] for row in self.repository.db.execute("PRAGMA table_info(ssl_certificates)")}
         self.assertFalse({"account_ref", "service_ref", "server_ref"}.intersection(columns))
+
+    def test_san_certificate_is_persisted_as_one_certificate_with_all_names(self):
+        cert = CertificateRecord(
+            primary_name="lab.example.test", sans=("www.lab.example.test", "api.lab.example.test"),
+            fingerprint_sha256="c" * 64, manager=ManagerKind.CADDY,
+        )
+        certificate_id, _ = self.repository.record_server_observation(
+            cert, server_ref="srv_lab_01", source="manager_inventory",
+        )
+        stored = self.repository.get(certificate_id)
+        self.assertEqual(stored.sans, ("www.lab.example.test", "api.lab.example.test"))
+        self.assertEqual(len(self.repository.list_all()), 1)
+        self.assertFalse(stored.ownership_confirmed)
+        self.assertIsNone(stored.account_id)
+
+    def test_two_certificates_for_same_domain_remain_distinct(self):
+        first = CertificateRecord(primary_name="lab.example.test", manager=ManagerKind.CADDY,
+                                  fingerprint_sha256="1" * 64)
+        second = CertificateRecord(primary_name="lab.example.test", manager=ManagerKind.CERTBOT,
+                                   fingerprint_sha256="2" * 64)
+        first_id = self.repository.upsert_observation(first)
+        second_id = self.repository.upsert_observation(second)
+        self.assertNotEqual(first_id, second_id)
+        self.assertEqual({record.fingerprint_sha256 for record in self.repository.list_all()},
+                         {"1" * 64, "2" * 64})
+
+    def test_fingerprint_change_after_renewal_keeps_history(self):
+        before = CertificateRecord(primary_name="lab.example.test", manager=ManagerKind.CADDY,
+                                   fingerprint_sha256="3" * 64, source="origin_tls")
+        after = CertificateRecord(primary_name="lab.example.test", manager=ManagerKind.CADDY,
+                                  fingerprint_sha256="4" * 64, source="origin_tls")
+        before_id, _ = self.repository.record_server_observation(
+            before, server_ref="srv_lab_01", source="origin_tls", sni="lab.example.test",
+        )
+        after_id, _ = self.repository.record_server_observation(
+            after, server_ref="srv_lab_01", source="origin_tls", sni="lab.example.test",
+        )
+        self.assertNotEqual(before_id, after_id)
+        self.assertEqual({r.fingerprint_sha256 for r in self.repository.list_all()}, {"3" * 64, "4" * 64})
+        current = self.repository.list_server_observations(("srv_lab_01",))
+        history = self.repository.list_server_observations(("srv_lab_01",), include_history=True)
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0]["certificate_id"], after_id)
+        history_by_id = {row["certificate_id"]: row["observation_state"] for row in history}
+        self.assertEqual(history_by_id, {before_id: "superseded", after_id: "current"})
+
+    def test_domain_transfer_scopes_observations_to_current_core_server_refs(self):
+        cert = CertificateRecord(primary_name="lab.example.test", manager=ManagerKind.CADDY,
+                                 fingerprint_sha256="5" * 64)
+        self.repository.record_server_observation(cert, server_ref="srv_before_transfer",
+                                                  source="origin_tls")
+        self.repository.record_server_observation(cert, server_ref="srv_after_transfer",
+                                                  source="origin_tls")
+        # The caller supplies the currently authorized Server refs from Core;
+        # a hostname match or old observation never grants the previous server.
+        current = self.repository.list_server_observations(("srv_after_transfer",))
+        self.assertEqual([row["server_ref"] for row in current], ["srv_after_transfer"])
+        self.assertEqual(self.repository.list_server_observations(()), ())
 
     def test_alert_deduplication_escalation_and_resolution(self):
         first = self.repository.open_alert(dedupe_key="domain:example.com:DNS_NO_RECORDS",

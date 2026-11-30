@@ -36,7 +36,7 @@ class SslManagerPlugin:
         if self._storage is not None:
             # The host binds this port to the approved plugin ID and private
             # data directory. Migrations never access the Core database.
-            self._storage.migrate({1: self._migration_1})
+            self._storage.migrate({1: self._migration_1, 2: self._migration_2})
 
     @staticmethod
     def _migration_1(db) -> None:
@@ -80,6 +80,23 @@ class SslManagerPlugin:
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS ssl_alerts_open ON ssl_alerts(status,severity,last_seen_at)")
+
+    @staticmethod
+    def _migration_2(db) -> None:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS ssl_certificate_observations (
+                observation_id TEXT PRIMARY KEY,
+                certificate_id TEXT NOT NULL,
+                server_ref TEXT NOT NULL,
+                source TEXT NOT NULL,
+                sni TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                observation_state TEXT NOT NULL DEFAULT 'current',
+                metadata_json TEXT NOT NULL,
+                UNIQUE(server_ref,source,sni,certificate_id)
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS ssl_observations_server ON ssl_certificate_observations(server_ref,observed_at)")
 
     def shutdown(self, context) -> None:
         return None

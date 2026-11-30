@@ -8,7 +8,9 @@ databases and stores only public certificate metadata.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from .models import CertificateRecord, ManagerKind, OperationalState
@@ -42,6 +44,19 @@ class CertificateRepository:
             );
             CREATE INDEX IF NOT EXISTS ssl_certificates_name ON ssl_certificates(primary_name);
             CREATE INDEX IF NOT EXISTS ssl_certificates_expiry ON ssl_certificates(expires_at);
+            CREATE TABLE IF NOT EXISTS ssl_certificate_observations (
+                observation_id TEXT PRIMARY KEY,
+                certificate_id TEXT NOT NULL,
+                server_ref TEXT NOT NULL,
+                source TEXT NOT NULL,
+                sni TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                observation_state TEXT NOT NULL DEFAULT 'current',
+                metadata_json TEXT NOT NULL,
+                UNIQUE(server_ref,source,sni,certificate_id),
+                FOREIGN KEY(certificate_id) REFERENCES ssl_certificates(certificate_id)
+            );
+            CREATE INDEX IF NOT EXISTS ssl_observations_server ON ssl_certificate_observations(server_ref,observed_at);
             CREATE TABLE IF NOT EXISTS ssl_alerts (
                 alert_id TEXT PRIMARY KEY,
                 dedupe_key TEXT NOT NULL UNIQUE,
@@ -60,7 +75,7 @@ class CertificateRepository:
             CREATE INDEX IF NOT EXISTS ssl_alerts_open ON ssl_alerts(status,severity,last_seen_at);
         """)
 
-    def upsert_observation(self, record: CertificateRecord) -> str:
+    def upsert_observation(self, record: CertificateRecord, *, _commit: bool = True) -> str:
         identity_key = _identity_key(record)
         now = _iso(datetime.now(timezone.utc))
         existing = self.db.execute("SELECT certificate_id FROM ssl_certificates WHERE identity_key=?", (identity_key,)).fetchone()
@@ -87,7 +102,8 @@ class CertificateRepository:
             record.operational_state.value, int(record.ownership_confirmed), record.source,
             json.dumps(record.public_metadata(), sort_keys=True), now,
         ))
-        self.db.commit()
+        if _commit:
+            self.db.commit()
         return certificate_id
 
     def get(self, certificate_id: str) -> CertificateRecord | None:
@@ -98,6 +114,68 @@ class CertificateRepository:
         """Service/admin-only helper; never expose directly to a client handler."""
         rows = self.db.execute("SELECT * FROM ssl_certificates ORDER BY primary_name,certificate_id").fetchall()
         return tuple(_record(row) for row in rows)
+
+    def record_server_observation(self, record: CertificateRecord, *, server_ref: str,
+                                  source: str, observed_at: datetime | None = None,
+                                  sni: str | None = None) -> tuple[str, str]:
+        """Persist metadata plus its server observation, without account ownership.
+
+        The caller must obtain `server_ref` from an authorized Core resource
+        relation. This repository never treats names/SANs as authorization.
+        """
+        if not isinstance(server_ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", server_ref):
+            raise ValueError("invalid server resource reference")
+        if source not in {"manager_inventory", "origin_tls"}:
+            raise ValueError("invalid observation source")
+        normalized_sni = (sni or record.primary_name).strip().rstrip(".").lower()
+        if not normalized_sni or len(normalized_sni) > 253 or any(ch.isspace() for ch in normalized_sni):
+            raise ValueError("invalid observation SNI")
+        try:
+            certificate_id = self.upsert_observation(record, _commit=False)
+            moment = _iso(observed_at or datetime.now(timezone.utc))
+            import hashlib
+            identity = "\0".join((server_ref, source, normalized_sni, certificate_id))
+            observation_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+            metadata = {"fingerprint_sha256": record.fingerprint_sha256,
+                        "manager": record.manager.value, "source": record.source}
+            if source == "origin_tls":
+                self.db.execute("""
+                    UPDATE ssl_certificate_observations
+                    SET observation_state='superseded'
+                    WHERE server_ref=? AND source=? AND sni=? AND observation_state='current'
+                      AND certificate_id<>?
+                """, (server_ref, source, normalized_sni, certificate_id))
+            self.db.execute("""
+                INSERT INTO ssl_certificate_observations
+                    (observation_id,certificate_id,server_ref,source,sni,observed_at,observation_state,metadata_json)
+                VALUES (?,?,?,?,?,?, 'current',?)
+                ON CONFLICT(server_ref,source,sni,certificate_id) DO UPDATE SET
+                    observed_at=excluded.observed_at, observation_state='current', metadata_json=excluded.metadata_json
+            """, (observation_id, certificate_id, server_ref, source, normalized_sni,
+                  moment, json.dumps(metadata, sort_keys=True)))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return certificate_id, observation_id
+
+    def list_server_observations(self, authorized_server_refs: Iterable[str], *,
+                                 include_history: bool = False) -> tuple[dict[str, object], ...]:
+        """Filter persisted observations using server refs freshly authorized by Core."""
+        if type(include_history) is not bool:
+            raise ValueError("include_history must be a boolean")
+        refs = tuple(dict.fromkeys(authorized_server_refs))
+        if len(refs) > 256 or any(not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", ref) for ref in refs):
+            raise ValueError("invalid authorized server reference set")
+        if not refs:
+            return ()
+        placeholders = ",".join("?" for _ in refs)
+        history_clause = "" if include_history else " AND observation_state='current'"
+        rows = self.db.execute(
+            f"SELECT * FROM ssl_certificate_observations WHERE server_ref IN ({placeholders}){history_clause} ORDER BY observed_at DESC,observation_id",
+            refs,
+        ).fetchall()
+        return tuple(dict(row) for row in rows)
 
     def open_alert(self, *, dedupe_key: str, domain_name: str, code: str, severity: str,
                    summary: str, certificate_id: str | None = None,
