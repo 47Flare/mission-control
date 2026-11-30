@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
 import re
+from uuid import uuid4
 
-from .contracts import ResourceChangeEvent
-from .resource_registry import ResourceRegistryDenied, _now
+from .contracts import ResourceChangeBatch, ResourceChangeEvent
+from .resource_registry import ResourceRegistryDenied, _now, _prune_resource_change_outbox
 
 
 _TASK_BINDING = ContextVar("core_worker_resource_task", default=None)
@@ -77,13 +79,14 @@ class WorkerResourceReader:
     """Host provider. Its plugin views require a live host task binding."""
 
     def __init__(self, registry, administration, *, audit=None, pseudonym_key,
-                 validate_composition):
+                 validate_composition, registry_restore_epoch=None):
         if not isinstance(pseudonym_key, bytes) or len(pseudonym_key) < 32:
             raise ValueError("worker_audit_hmac_key_required")
         self._registry = registry
         self._administration = administration
         self._audit = audit
         self._pseudonym_key = pseudonym_key
+        self._registry_restore_epoch = registry_restore_epoch
         self._task_authority = WorkerTaskBindingAuthority(validate_composition)
 
     def for_plugin(self, plugin_id, scopes, *, active_plugin):
@@ -92,17 +95,18 @@ class WorkerResourceReader:
             raise ValueError("worker_resource_reader_scope_invalid")
         return _PluginWorkerResourceReader(
             self._registry, self._administration, self._audit, self._pseudonym_key,
-            self._task_authority._verifier, plugin_id,
+            self._registry_restore_epoch, self._task_authority._verifier, plugin_id,
             {scope.task_id: scope for scope in scopes}, active_plugin)
 
 
 class _PluginWorkerResourceReader:
     def __init__(self, registry, administration, audit, pseudonym_key,
-                 task_verifier, plugin_id, scopes, active_plugin):
+                 registry_restore_epoch, task_verifier, plugin_id, scopes, active_plugin):
         self._registry = registry
         self._administration = administration
         self._audit_sink = audit
         self._pseudonym_key = pseudonym_key
+        self._registry_restore_epoch = registry_restore_epoch
         self._task_verifier = task_verifier
         self.plugin_id = plugin_id
         self._scopes = scopes
@@ -116,6 +120,13 @@ class _PluginWorkerResourceReader:
             raise ResourceRegistryDenied("worker_task_not_approved")
         binding = (plugin_id, task_id, composition_id)
         return scope, binding
+
+    def _subscription_hash(self, scope):
+        epoch = self._registry_restore_epoch
+        if (not isinstance(epoch, str)
+                or re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", epoch) is None):
+            raise ResourceRegistryDenied("worker_registry_restore_epoch_unavailable")
+        return _change_subscription_hash(scope, epoch)
 
     def discover(self, resource_type):
         scope, binding = self._scope()
@@ -222,28 +233,58 @@ class _PluginWorkerResourceReader:
             raise ResourceRegistryDenied("worker_change_subscription_not_approved")
         accounts = tuple(self._accounts(scope))
         if not accounts:
-            return ()
-        subscription_hash = _change_subscription_hash(scope)
+            return ResourceChangeBatch()
+        subscription_hash = self._subscription_hash(scope)
         db = self._registry._connect()
+        outcome = "ok"
         try:
             db.execute("BEGIN IMMEDIATE")
             _prepare_worker_account_scope(db, accounts)
-            cursor = db.execute("""SELECT acked_sequence FROM core_resource_change_cursors
+            _prune_resource_change_outbox(db)
+            cursor_cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(
+                timespec="seconds")
+            db.execute("DELETE FROM core_resource_change_cursors WHERE updated_at<?",
+                       (cursor_cutoff,))
+            cursor = db.execute("""SELECT acked_sequence,resync_token,
+                    resync_through_sequence,last_completed_resync_token
+                FROM core_resource_change_cursors
                 WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
                 (self.plugin_id, scope.task_id, subscription_hash)).fetchone()
             if cursor is None:
-                current = db.execute(
-                    "SELECT COALESCE(MAX(sequence),0) FROM core_resource_change_outbox").fetchone()[0]
+                token = "rsync_" + uuid4().hex
+                current = _resource_change_high_water(db)
                 db.execute("""INSERT INTO core_resource_change_cursors
-                    (plugin_id,task_id,subscription_hash,acked_sequence,updated_at)
-                    VALUES(?,?,?,?,?)""",
+                    (plugin_id,task_id,subscription_hash,acked_sequence,
+                     last_acked_event_id,resync_token,resync_through_sequence,
+                     last_completed_resync_token,updated_at)
+                    VALUES(?,?,?, ?,NULL,?,?,NULL,?)""",
                     (self.plugin_id, scope.task_id, subscription_hash, current,
-                     _now()))
-                db.commit()
-                self._audit(binding, "all", "resource_changes", "subscribed", 0)
-                return ()
-            rows = db.execute(*_resource_change_query(
-                cursor[0], scope, limit)).fetchall()
+                     token, current, _now()))
+                batch = ResourceChangeBatch((), True, token)
+                outcome = "initial_resync_required"
+            elif cursor["resync_token"] is not None:
+                batch = ResourceChangeBatch((), True, cursor["resync_token"])
+                outcome = "resync_required"
+            else:
+                watermark = db.execute("""SELECT COALESCE(MAX(w.pruned_sequence),0)
+                    FROM core_resource_change_watermarks w
+                    JOIN worker_reader_allowed_accounts a ON a.account_id=w.account_id""")\
+                    .fetchone()[0]
+                if cursor["acked_sequence"] < watermark:
+                    token = "rsync_" + uuid4().hex
+                    current = _resource_change_high_water(db)
+                    db.execute("""UPDATE core_resource_change_cursors
+                        SET resync_token=?,resync_through_sequence=?,updated_at=?
+                        WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
+                        (token, current, _now(), self.plugin_id, scope.task_id,
+                         subscription_hash))
+                    batch = ResourceChangeBatch((), True, token)
+                    outcome = "resync_required"
+                else:
+                    rows = db.execute(*_resource_change_query(
+                        cursor["acked_sequence"], scope, limit)).fetchall()
+                    batch = ResourceChangeBatch(
+                        tuple(_resource_change(row) for row in rows))
             if set(accounts) != set(self._accounts(scope)):
                 raise ResourceRegistryDenied("worker_capability_changed")
             db.commit()
@@ -252,9 +293,88 @@ class _PluginWorkerResourceReader:
             raise
         finally:
             db.close()
-        events = tuple(_resource_change(row) for row in rows)
-        self._audit(binding, "all", "resource_changes", "ok", len(events))
-        return events
+        self._audit(binding, "all", "resource_changes", outcome, len(batch.events))
+        return batch
+
+    def complete_resource_resync(self, resync_token):
+        """Advance a stale cursor after its consumer persisted a complete snapshot."""
+        scope, binding = self._scope()
+        if not scope.change_event_types or not scope.relation_types:
+            raise ResourceRegistryDenied("worker_change_subscription_not_approved")
+        if (not isinstance(resync_token, str)
+                or re.fullmatch(r"rsync_[a-f0-9]{32}", resync_token) is None):
+            raise ResourceRegistryDenied("worker_change_resync_token_invalid")
+        accounts = tuple(self._accounts(scope))
+        if not accounts:
+            raise ResourceRegistryDenied("worker_change_subscription_not_found")
+        subscription_hash = self._subscription_hash(scope)
+        db = self._registry._connect()
+        outcome = "ok"
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            _prepare_worker_account_scope(db, accounts)
+            _prune_resource_change_outbox(db)
+            cursor = db.execute("""SELECT resync_token,resync_through_sequence,
+                    last_completed_resync_token,updated_at
+                FROM core_resource_change_cursors
+                WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
+                (self.plugin_id, scope.task_id, subscription_hash)).fetchone()
+            if cursor is None:
+                raise ResourceRegistryDenied("worker_change_subscription_uninitialized")
+            if cursor["resync_token"] != resync_token:
+                if (cursor["resync_token"] is None
+                        and cursor["last_completed_resync_token"] == resync_token):
+                    completed = True
+                    outcome = "complete_resync_duplicate"
+                else:
+                    raise ResourceRegistryDenied("worker_change_resync_token_invalid")
+            else:
+                watermark = db.execute("""SELECT COALESCE(MAX(w.pruned_sequence),0)
+                    FROM core_resource_change_watermarks w
+                    JOIN worker_reader_allowed_accounts a ON a.account_id=w.account_id""")\
+                    .fetchone()[0]
+                through = cursor["resync_through_sequence"]
+                age_cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(
+                    timespec="seconds")
+                if cursor["updated_at"] < age_cutoff:
+                    token = "rsync_" + uuid4().hex
+                    current = _resource_change_high_water(db)
+                    db.execute("""UPDATE core_resource_change_cursors
+                        SET resync_token=?,resync_through_sequence=?,updated_at=?
+                        WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
+                        (token, current, _now(), self.plugin_id, scope.task_id,
+                         subscription_hash))
+                    outcome = "resync_expired"
+                    completed = False
+                elif watermark > through:
+                    token = "rsync_" + uuid4().hex
+                    current = _resource_change_high_water(db)
+                    db.execute("""UPDATE core_resource_change_cursors
+                        SET resync_token=?,resync_through_sequence=?,updated_at=?
+                        WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
+                        (token, current, _now(), self.plugin_id, scope.task_id,
+                         subscription_hash))
+                    outcome = "resync_extended"
+                    completed = False
+                else:
+                    db.execute("""UPDATE core_resource_change_cursors
+                        SET acked_sequence=?,last_acked_event_id=NULL,
+                            resync_token=NULL,resync_through_sequence=NULL,
+                            last_completed_resync_token=?,updated_at=?
+                        WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
+                        (through, resync_token, _now(), self.plugin_id, scope.task_id,
+                         subscription_hash))
+                    completed = True
+            if set(accounts) != set(self._accounts(scope)):
+                raise ResourceRegistryDenied("worker_capability_changed")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        self._audit(binding, "all", "complete_resource_resync", outcome, 0)
+        return completed
 
     def ack_resource_change(self, event_id):
         scope, binding = self._scope()
@@ -266,12 +386,13 @@ class _PluginWorkerResourceReader:
         accounts = tuple(self._accounts(scope))
         if not accounts:
             raise ResourceRegistryDenied("worker_change_event_not_found")
-        subscription_hash = _change_subscription_hash(scope)
+        subscription_hash = self._subscription_hash(scope)
         db = self._registry._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             _prepare_worker_account_scope(db, accounts)
-            cursor = db.execute("""SELECT acked_sequence FROM core_resource_change_cursors
+            cursor = db.execute("""SELECT acked_sequence,last_acked_event_id,resync_token
+                FROM core_resource_change_cursors
                 WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
                 (self.plugin_id, scope.task_id, subscription_hash)).fetchone()
             if cursor is None:
@@ -279,7 +400,17 @@ class _PluginWorkerResourceReader:
             event = db.execute(*_resource_change_event_query(
                 event_id, scope)).fetchone()
             if event is None:
+                if (cursor["last_acked_event_id"] == event_id
+                        and cursor["resync_token"] is None):
+                    if set(accounts) != set(self._accounts(scope)):
+                        raise ResourceRegistryDenied("worker_capability_changed")
+                    db.commit()
+                    self._audit(binding, "all", "ack_resource_change",
+                                "duplicate", 0, event_id)
+                    return True
                 raise ResourceRegistryDenied("worker_change_event_not_found")
+            if cursor["resync_token"] is not None:
+                raise ResourceRegistryDenied("worker_change_resync_in_progress")
             if event["sequence"] <= cursor[0]:
                 if set(accounts) != set(self._accounts(scope)):
                     raise ResourceRegistryDenied("worker_capability_changed")
@@ -292,9 +423,10 @@ class _PluginWorkerResourceReader:
             if first is None or first["event_id"] != event_id:
                 raise ResourceRegistryDenied("worker_change_ack_out_of_order")
             now = _now()
-            db.execute("""UPDATE core_resource_change_cursors SET acked_sequence=?,updated_at=?
+            db.execute("""UPDATE core_resource_change_cursors
+                SET acked_sequence=?,last_acked_event_id=?,updated_at=?
                 WHERE plugin_id=? AND task_id=? AND subscription_hash=?""",
-                (event["sequence"], now, self.plugin_id, scope.task_id,
+                (event["sequence"], event_id, now, self.plugin_id, scope.task_id,
                  subscription_hash))
             if set(accounts) != set(self._accounts(scope)):
                 raise ResourceRegistryDenied("worker_capability_changed")
@@ -355,7 +487,7 @@ def _resource_ref(value):
     return value
 
 
-def _change_subscription_hash(scope):
+def _change_subscription_hash(scope, registry_restore_epoch):
     value = {
         "service_key": scope.service_key,
         "package_capability": scope.package_capability,
@@ -363,6 +495,7 @@ def _change_subscription_hash(scope):
         "event_types": sorted(scope.change_event_types),
         "resource_types": sorted(scope.resource_types),
         "relation_types": sorted(scope.relation_types),
+        "registry_restore_epoch": registry_restore_epoch,
     }
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -411,3 +544,10 @@ def _resource_change(row):
         source_type=row["source_type"], source_revision=row["source_revision"],
         target_ref=row["target_id"], target_type=row["target_type"],
         target_revision=row["target_revision"], producer_id=row["producer_id"])
+
+
+def _resource_change_high_water(db):
+    row = db.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name='core_resource_change_outbox'").fetchone()
+    return row[0] if row is not None else 0
+

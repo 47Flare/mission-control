@@ -1,6 +1,6 @@
-# Resource Change Feed v1 — proposta Core
+# Resource Change Feed v2 — proposta Core
 
-**Estado:** implementação candidata local em `feature/ssl-core-integration`; requer revisão Atlas e aprovação host/catalog antes de ser contrato ou operação disponível.
+**Estado:** implementação candidata local em `feature/ssl-core-integration`; requer revisão Atlas e aprovação host/catalog antes de ser contrato ou operação disponível. Esta versão altera de forma incompatível o retorno da API candidate anterior.
 **Consumidor inicial:** reconciliação SSL Manager de Domain→Hosting. O contrato não é exclusivo desse plugin.
 
 ## Contrato
@@ -40,20 +40,42 @@ O Core deriva a conta para filtragem, producer, revisões e endpoint types dos r
 
 A subscrição é host-owned na distribuição, vinculada a plugin e task concreta, com allowlists `change_event_types`, `resource_types` e `relation_types` dentro de `worker_resource_scopes`. A composição worker não aceita subscription, task ID, conta ou service ID indicados pelo callback. A task chama `resource_changes()` para criar o cursor antes de iniciar o inventário completo; depois do scan consome os eventos acumulados. A reconciliação completa periódica recupera drift e cobre mudanças anteriores à criação inicial do cursor.
 
-API conceptual dentro de `core.worker_resource_reader`:
+API candidata dentro de `core.worker_resource_reader`:
 
 ```python
-if not plugin_storage.initial_reconciliation_complete():
-    reader.resource_changes()  # inicializa o cursor; primeira resposta é vazia
-    reconcile_all_current_registry_resources()
-    plugin_storage.mark_initial_reconciliation_complete()
-for event in reader.resource_changes(limit=100):
-    reconcile_from_current_registry(event)  # resolve novamente refs atuais
-    plugin_storage.persist_result(event.event_id)
-    reader.ack_resource_change(event.event_id)  # só depois de persistir o estado local
+batch = reader.resource_changes(limit=100)
+if batch.resync_required:
+    while True:
+        reconcile_all_current_registry_resources()
+        if reader.complete_resource_resync(batch.resync_token):
+            break
+        batch = reader.resource_changes(limit=100)  # uma nova lacuna ocorreu durante o scan
+else:
+    for event in batch.events:
+        reconcile_from_current_registry(event)  # resolve novamente refs atuais
+        plugin_storage.persist_result(event.event_id)
+        reader.ack_resource_change(event.event_id)  # só depois de persistir o estado local
 ```
 
-O Core mantém cursor/entrega durável por plugin, task e hash da subscrição. `resource_changes(limit=100)` devolve uma sequência ordenada de `ResourceChangeEvent` sem `account_id` ou metadata; `ack_resource_change(event_id)` confirma apenas o próximo evento correspondente à subscrição e é idempotente para eventos já confirmados. A entrega é at-least-once, limitada e retomável após restart; o handler deduplica pelo `event_id` e confirma só depois de persistir o estado local. O cursor só avança a eventos confirmados contiguamente. Não se promete exactly-once perante falha entre a gravação do plugin e o ack.
+O Core mantém cursor/entrega durável por plugin, task e hash da subscrição. `resource_changes(limit=100)` devolve `ResourceChangeBatch`: uma sequência ordenada em `events`, ou `resync_required=true` com token opaco quando a retenção deixou uma lacuna. Cada subscrição nova começa obrigatoriamente em resync; nunca começa em high-water silenciosamente. O consumidor faz reconciliação completa via Registry e chama `complete_resource_resync(token)` apenas depois de persistir o snapshot. Se, durante o scan, for podado um evento posterior ao high-water mark do token, a conclusão devolve `false` e o Core exige novo scan com token atualizado. Eventos posteriores ao high-water mark permanecem disponíveis após a conclusão.
+
+`ack_resource_change(event_id)` confirma apenas o próximo evento da subscrição e é idempotente para o último evento confirmado, mesmo que a respetiva linha já tenha sido podada. A entrega é at-least-once, limitada e retomável após restart; o handler deduplica pelo `event_id` e confirma só depois de persistir o estado local. O cursor só avança a eventos confirmados contiguamente. Não se promete exactly-once perante falha entre a gravação do plugin e o ack.
+
+### Retenção e ressincronização candidatas
+
+A outbox tem retenção temporal de 30 dias e alvo de 1.000.000 eventos. A poda é limitada a 5.000 linhas por execução e é tentada a cada 100 novos eventos e em cada poll ou conclusão de resync; o alvo pode exceder temporariamente até 99 eventos entre podas. A limpeza grava um high-water mark de sequência por conta antes de apagar as linhas. Se o cursor de uma subscrição autorizada estiver atrás de qualquer watermark das suas contas, a API suspende a entrega incremental e devolve um token de resync; nunca apresenta um feed incompleto como completo. Os limites são defaults candidatos Core, sujeitos a revisão operacional com métricas de volume, espaço SQLite e custo de scan.
+
+O token prende o resync à subscrição/cursor, não concede acesso a recursos. O plugin continua a resolver refs e autorização pelo Registry. Uma alteração/poda durante o scan que ultrapasse o high-water mark invalida aquele token e exige novo snapshot; alterações posteriores não podadas ficam acima do cursor e são entregues depois. A tabela de watermarks é pequena e retém apenas a maior sequência podada por conta.
+
+### Cursor, auditoria e restauro
+
+Cursores sem atividade expiram após 30 dias. A próxima poll cria um cursor novo em estado resync obrigatório; nunca retoma do high-water sem baseline do consumidor. Ao mudar o scope/contrato/época de restauro, é usada uma chave de subscrição nova; cursores antigos são removidos quando expiram.
+
+A conclusão de resync grava o último token concluído para permitir retry idempotente se o audit sink falhar depois do commit. A criação de cursor persiste em estado resync antes de auditar, pelo que uma falha do audit sink não pode saltar o primeiro snapshot. O audit sink continua obrigatório e uma falha não devolve resultado positivo.
+
+O Core host fornece `registry_restore_epoch` a partir de `CORE_REGISTRY_RESTORE_EPOCH`, fora da SQLite Registry e do plugin storage. O procedimento de restauro incrementa este valor antes de reativar workers sempre que Registry e storage de plugins não foram restaurados como um conjunto consistente. A época integra o hash da subscrição; a primeira poll após mudança exige novo snapshot. Backups coordenados de Registry e plugin storage podem preservar época e cursores. Este contrato de restauro é host-owned e tem de ser definido no runbook/backup antes de publicar o feed.
+
+Watermarks de contas definitivamente removidas precisam de integração com o lifecycle de contas do Core para limpeza segura; não se apagam apenas porque uma associação de serviço foi suspensa.
 
 Cada poll e ack revalida composição Desired=Applied, plugin/task, subscrição, conta ativa, serviço ativo, package capability e allowlists de endpoint/relação. Um evento apenas pede reconciliação; antes de usar dados ou apresentar estado, o consumer resolve novamente os refs pelo worker reader. Revogação de entitlement/serviço ou remoção do scope impede futuras entregas; comportamento de tombstones requer política explícita para permitir que o consumidor autorizado feche o alerta sem voltar a ler metadata revogada.
 
@@ -78,10 +100,11 @@ Após evento, o SSL Manager lê os recursos atuais com o reader, encontra o serv
 
 ## Estado da implementação candidata
 
-O branch Core cria `core_resource_change_outbox` e `core_resource_change_cursors` no mesmo SQLite privado do Registry. `relate`, `unrelate`, atualização de metadata relacionada, revogação de recurso, desativação de provider e desaparecimento de servidor Core escrevem eventos na mesma transação da alteração. Os testes locais cobrem append atómico, no-op, isolamento de conta, ordem, ack repetido e retomada após nova instância. A outbox ainda não tem política de retenção/compactação. Ainda faltam revisão de contrato Atlas, validação de integração com o SDK e promoção controlada; nenhum catálogo ou DEV foi alterado.
+O branch Core cria `core_resource_change_outbox`, `core_resource_change_cursors` e watermarks no SQLite privado do Registry. `relate`, `unrelate`, atualização de metadata relacionada, revogação de recurso, desativação de provider e desaparecimento de servidor Core escrevem eventos na mesma transação da alteração. Os testes locais cobrem append atómico, no-op, isolamento de conta, ordem, ack após poda, retomada após restart, falha de auditoria no primeiro poll e conclusão idempotente, mudança da época de restauro, cursor abandonado, lacuna de retenção e resync que se prolonga durante o scan. A alteração continua candidate e requer revisão host-owned do lifecycle de backup/restore e watermarks antes de integração; nenhum catálogo ou DEV foi alterado.
 
 ## Dependências e owner
 
 Implementação pertence ao Core host-owned Resource Registry/worker: schema de outbox e subscriptions, gravação na transação da relação, lease/cursor/ack e reader task-bound. O Domain Watcher já declara Domain→Hosting e as suas rotas usam `relate`/`unrelate`; não deve criar feed próprio. O Notification Dispatcher continua exclusivamente para rendering/entrega de eventos notificáveis.
 
 O Domain Watcher não precisa de implementar um feed próprio. A proposta inicial do Domain Watcher foi preparada em `worktrees/worktrees/domain-watcher/docs/domain-watcher-core-event-feed-proposal.md`, commit base `d2c45a1`.
+

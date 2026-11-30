@@ -571,7 +571,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         resource_registry, administration, audit=worker_resource_audit,
         pseudonym_key=hmac.digest(session_key, b"core-worker-resource-reader-audit-v1",
                                   "sha256"),
-        validate_composition=validate_worker_composition)
+        validate_composition=validate_worker_composition,
+        registry_restore_epoch=os.environ.get("CORE_REGISTRY_RESTORE_EPOCH"))
         if worker_mode else None)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
@@ -1188,3 +1189,4 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

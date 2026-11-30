@@ -7,7 +7,7 @@ never receive a SQLite connection or the unscoped store.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,11 @@ from types import MappingProxyType
 from uuid import uuid4
 
 from .contracts import AuthorizationRequest, ClientContext
+
+
+RESOURCE_CHANGE_RETENTION_DAYS = 30
+RESOURCE_CHANGE_MAX_EVENTS = 1_000_000
+RESOURCE_CHANGE_PRUNE_BATCH = 5_000
 
 
 def _now():
@@ -38,6 +43,50 @@ def _record_resource_change(db, event_type, relation, source, target, state,
          source["id"], source["resource_type"], source["revision"],
          target["id"], target["resource_type"], target["revision"],
          producer_id or relation["provider_id"]))
+    sequence = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    if sequence % 100 == 0:
+        _prune_resource_change_outbox(db)
+
+
+def _prune_resource_change_outbox(db, *, now=None):
+    """Apply the Core-owned TTL/count cap and retain per-account gap watermarks."""
+    moment = now or datetime.now(timezone.utc)
+    cutoff = (moment - timedelta(days=RESOURCE_CHANGE_RETENTION_DAYS)).isoformat(
+        timespec="seconds")
+    expired = db.execute("""SELECT sequence,account_id
+        FROM core_resource_change_outbox WHERE occurred_at<?
+        ORDER BY sequence LIMIT ?""", (cutoff, RESOURCE_CHANGE_PRUNE_BATCH)).fetchall()
+    selected = list(expired)
+    if len(selected) < RESOURCE_CHANGE_PRUNE_BATCH:
+        count = db.execute(
+            "SELECT COUNT(*) FROM core_resource_change_outbox").fetchone()[0]
+        excess_after_expiry = max(
+            0, count - len(selected) - RESOURCE_CHANGE_MAX_EVENTS)
+        needed = min(excess_after_expiry,
+                     RESOURCE_CHANGE_PRUNE_BATCH - len(selected))
+        if needed:
+            selected_ids = {row["sequence"] for row in selected}
+            candidates = db.execute("""SELECT sequence,account_id
+                FROM core_resource_change_outbox ORDER BY sequence LIMIT ?""",
+                (needed + len(selected_ids),)).fetchall()
+            selected.extend([row for row in candidates
+                             if row["sequence"] not in selected_ids][:needed])
+    if not selected:
+        return 0
+    by_account = {}
+    for row in selected:
+        by_account[row["account_id"]] = max(
+            by_account.get(row["account_id"], 0), row["sequence"])
+    db.executemany("""INSERT INTO core_resource_change_watermarks
+        (account_id,pruned_sequence,updated_at) VALUES(?,?,?)
+        ON CONFLICT(account_id) DO UPDATE SET
+            pruned_sequence=MAX(pruned_sequence,excluded.pruned_sequence),
+            updated_at=excluded.updated_at""",
+        ((account_id, sequence, _now())
+         for account_id, sequence in by_account.items()))
+    db.executemany("DELETE FROM core_resource_change_outbox WHERE sequence=?",
+                   ((row["sequence"],) for row in selected))
+    return len(selected)
 
 
 def _record_related_resource_changes(db, resource_id, event_type, producer_id):
@@ -266,15 +315,40 @@ class SQLiteResourceRegistry:
                 );
                 CREATE INDEX IF NOT EXISTS core_resource_change_delivery
                     ON core_resource_change_outbox(account_id,sequence,event_type,relation_type);
+                CREATE INDEX IF NOT EXISTS core_resource_change_retention
+                    ON core_resource_change_outbox(occurred_at,sequence);
                 CREATE TABLE IF NOT EXISTS core_resource_change_cursors (
                     plugin_id TEXT NOT NULL,
                     task_id TEXT NOT NULL,
                     subscription_hash TEXT NOT NULL,
                     acked_sequence INTEGER NOT NULL CHECK(acked_sequence >= 0),
+                    last_acked_event_id TEXT,
+                    resync_token TEXT,
+                    resync_through_sequence INTEGER,
+                    last_completed_resync_token TEXT,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY(plugin_id,task_id,subscription_hash)
                 );
+                CREATE INDEX IF NOT EXISTS core_resource_change_cursor_retention
+                    ON core_resource_change_cursors(updated_at);
+                CREATE TABLE IF NOT EXISTS core_resource_change_watermarks (
+                    account_id TEXT PRIMARY KEY,
+                    pruned_sequence INTEGER NOT NULL CHECK(pruned_sequence >= 0),
+                    updated_at TEXT NOT NULL
+                );
             """)
+            cursor_columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(core_resource_change_cursors)").fetchall()}
+            for column, declaration in (
+                    ("last_acked_event_id", "TEXT"),
+                    ("resync_token", "TEXT"),
+                    ("resync_through_sequence", "INTEGER")):
+                if column not in cursor_columns:
+                    db.execute(f"ALTER TABLE core_resource_change_cursors "
+                               f"ADD COLUMN {column} {declaration}")
+            if "last_completed_resync_token" not in cursor_columns:
+                db.execute("ALTER TABLE core_resource_change_cursors "
+                           "ADD COLUMN last_completed_resync_token TEXT")
             version = db.execute(
                 "SELECT version FROM resource_registry_schema LIMIT 1").fetchone()
             if version is None or version[0] != 1:
@@ -1146,3 +1220,4 @@ class PluginResourceRegistryView:
                                 source_id=row["source_id"], target_id=row["target_id"],
                                 account_id=row["account_id"], provider_id=row["provider_id"],
                                 revision=row["revision"])
+

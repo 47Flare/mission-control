@@ -33,10 +33,16 @@ O contrato candidato `servers_manager.certificate_inventory.v1` é read-only. O 
 
 ## Fase 2 — Emissão e renovação operacional
 
-- O branch agora contém um feed Core genérico candidato: `relate`/`unrelate`, atualização de metadata relacionada, revogação de recursos/providers e desaparecimento de servidores Core escrevem eventos sem metadata na transação do Registry. A subscrição vive no scope host-owned da tarefa; entrega ordenada, cursor persistente, ack contíguo/idempotente e filtro por contas com serviço/entitlement ativos. O cursor deve ser inicializado antes do inventário completo; depois consomem-se eventos acumulados e mantém-se reconciliação periódica. [RESOURCE_CHANGE_FEED_V1_PROPOSAL.md](RESOURCE_CHANGE_FEED_V1_PROPOSAL.md) documenta o contrato e limites. Atlas exige revisão do protocolo e testes antes de o considerar contrato aprovado. O Domain Watcher não implementou feed próprio.
+- O branch agora contém um feed Core genérico candidato: `relate`/`unrelate`, atualização de metadata relacionada, revogação de recursos/providers e desaparecimento de servidores Core escrevem eventos sem metadata na transação do Registry. A subscrição vive no scope host-owned da tarefa; entrega ordenada, cursor persistente, ack contíguo/idempotente e filtro por contas com serviço/entitlement ativos. Cada cursor novo exige snapshot completo antes da entrega incremental. [RESOURCE_CHANGE_FEED_V2_PROPOSAL.md](RESOURCE_CHANGE_FEED_V2_PROPOSAL.md) documenta o contrato e limites. Atlas exige revisão do protocolo e testes antes de o considerar contrato aprovado. O Domain Watcher não implementou feed próprio.
 - O Dispatcher é o canal oficial de notificações; os eventos SSL já são definidos no manifesto candidato, mas a política, port keys, serviço e composição ainda não estão aprovados para SSL Manager.
 - Emissão/renovação necessita de capability operacional tipada do Servers Manager separada da leitura, entitlement/package caps próprios e uma task/identidade host-owned para operações. Nada nesta branch concede operações de escrita, emissão ou renovação.
 - O laboratório ACME staging deve ser preparado em host isolado após revisão. O cenário de oito passos do pedido SSL continua por validar end-to-end.
+
+### Candidate do feed M3 — retenção e resync
+
+A proposta `RESOURCE_CHANGE_FEED_V2_PROPOSAL.md` define retenção de 30 dias, alvo de 1.000.000 de eventos (margem transitória máxima de 99), poda limitada a 5.000 por transação e watermark por conta. A API candidate devolve `ResourceChangeBatch`; cursor novo, retenção perdida, cursor abandonado ou época de restauro alterada exigem `resync_required` e snapshot completo pelo Registry. `complete_resource_resync` é idempotente após audit failure. O feed continua fora da branch Core ativa e requer decisão host-owned sobre epoch/runbook e watermark de contas eliminadas. A reconciliação periódica M2.5 não depende deste feed.
+
+Os testes sintéticos focados passaram (86 testes Core: worker reader, plugins/composição, scheduler, Registry e entitlements; inclui retenção/resync, lacuna durante scan e ack repetido após poda). A alteração de API é incompatível com o retorno sequencial anterior e permanece proposta versionada pendente de revisão Atlas/Core, política de expiração de cursores abandonados e backup/restore. Não foi integrada à branch ativa, catálogo ou DEV.
 
 ## Pedido de composição host-owned para M2.5
 
@@ -61,3 +67,4 @@ O `git push origin feature/ssl-core-integration` foi repetido e voltou a falhar 
 Atlas preparou a branch de revisão `atlas/ssl-active-integration` diretamente sobre a release `e890fe3`, com o reader seletivo e auditoria obrigatória, sem feed M3 nem extensão DNS. No commit `350ed6e`, a bateria focada foi validada independentemente: 76 testes passaram; diff-check passou. A branch não foi publicada no DEV e o catálogo não foi ativado. A ausência do provider real continua a bloquear M2.5.
 
 Validação local desta branch: `compileall`, `git diff bf1ca98..HEAD --check` e 69 testes focados (DNS, worker reader/feed, scheduler, Resource Registry e Service Entitlements) passaram na execução mais recente. O teste do worker reader também cobre redelivery e dois acks concorrentes idempotentes. Uma tentativa mais ampla anterior encontrou erros em suites de catálogo de plugins/Maily e autenticação standalone; não há resultado de suite completa.
+

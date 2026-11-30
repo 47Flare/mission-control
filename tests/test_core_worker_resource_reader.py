@@ -1,6 +1,7 @@
 import unittest
 import json
 import tempfile
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from core.contracts import PluginManifest
@@ -194,7 +195,8 @@ class WorkerResourceReaderTests(unittest.TestCase):
                                     "core.resource.revoked"), max_results=10)
             host_reader = WorkerResourceReader(
                 registry, self.admin, pseudonym_key=b"b" * 32,
-                validate_composition=lambda _composition: "composition-1")
+                validate_composition=lambda _composition: "composition-1",
+                registry_restore_epoch="restore-epoch-1")
             reader = host_reader.for_plugin(
                 "ssl-manager", (scope,), active_plugin=lambda _plugin: True)
 
@@ -216,18 +218,20 @@ class WorkerResourceReaderTests(unittest.TestCase):
 
             with host_reader._task_authority.bind(
                     "ssl-manager", "monitor_inventory", "composition-1"):
-                self.assertEqual(reader.resource_changes(), ())  # Establish current subscription.
+                initial = reader.resource_changes()
+                self.assertTrue(initial.resync_required)
+                self.assertTrue(reader.complete_resource_resync(initial.resync_token))
                 insert_change("chg_" + "1" * 32, "account-a")
                 insert_change("chg_" + "2" * 32, "account-a")
                 insert_change("chg_" + "3" * 32, "account-b")
-                batch = reader.resource_changes()
+                batch = reader.resource_changes().events
                 self.assertEqual([event.event_id for event in batch],
                                  ["chg_" + "1" * 32, "chg_" + "2" * 32])
                 self.assertFalse(hasattr(batch[0], "account_id"))
                 with self.assertRaisesRegex(ResourceRegistryDenied,
                                             "worker_change_ack_out_of_order"):
                     reader.ack_resource_change(batch[1].event_id)
-                self.assertEqual([event.event_id for event in reader.resource_changes()],
+                self.assertEqual([event.event_id for event in reader.resource_changes().events],
                                  [event.event_id for event in batch])
 
                 def ack_first():
@@ -239,6 +243,18 @@ class WorkerResourceReaderTests(unittest.TestCase):
                     self.assertEqual(list(executor.map(lambda _item: ack_first(), range(2))),
                                      [True, True])
                 self.assertTrue(reader.ack_resource_change(batch[0].event_id))
+                db = registry._connect()
+                try:
+                    db.execute("UPDATE core_resource_change_outbox SET occurred_at=? WHERE event_id=?",
+                               ("2026-10-01T00:00:00+00:00", batch[0].event_id))
+                    from core.resource_registry import _prune_resource_change_outbox
+                    _prune_resource_change_outbox(
+                        db, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+                    db.commit()
+                finally:
+                    db.close()
+                # The cursor remembers its most recent ack even after the row is pruned.
+                self.assertTrue(reader.ack_resource_change(batch[0].event_id))
                 with self.assertRaisesRegex(ResourceRegistryDenied,
                                             "worker_change_event_not_found"):
                     reader.ack_resource_change("chg_" + "3" * 32)
@@ -246,16 +262,225 @@ class WorkerResourceReaderTests(unittest.TestCase):
             # A new host provider instance resumes from the durable cursor.
             restarted_host = WorkerResourceReader(
                 registry, self.admin, pseudonym_key=b"b" * 32,
-                validate_composition=lambda _composition: "composition-1")
+                validate_composition=lambda _composition: "composition-1",
+                registry_restore_epoch="restore-epoch-1")
             restarted_reader = restarted_host.for_plugin(
                 "ssl-manager", (scope,), active_plugin=lambda _plugin: True)
             with restarted_host._task_authority.bind(
                     "ssl-manager", "monitor_inventory", "composition-1"):
-                next_batch = restarted_reader.resource_changes()
+                next_batch = restarted_reader.resource_changes().events
                 self.assertEqual([event.event_id for event in next_batch],
                                  ["chg_" + "2" * 32])
                 self.assertTrue(restarted_reader.ack_resource_change(next_batch[0].event_id))
-                self.assertEqual(restarted_reader.resource_changes(), ())
+                self.assertEqual(restarted_reader.resource_changes().events, ())
+
+    def test_resource_change_retention_requires_snapshot_resync(self):
+        from core.resource_registry import SQLiteResourceRegistry, _prune_resource_change_outbox
+
+        with tempfile.TemporaryDirectory(prefix="worker-change-retention-") as directory:
+            registry = SQLiteResourceRegistry(
+                Path(directory) / "registry.sqlite3",
+                service_is_active=lambda *_args: True,
+                services_for_account=lambda _account: ())
+            registry.initialize_schema()
+            scope = WorkerResourceScope(
+                task_id="monitor_inventory", service_key="ssl.hosting",
+                package_capability="ssl-manager:inventory",
+                resource_types=("server", "hosting"),
+                relation_types=("servers-manager.server.hosts_hosting",),
+                change_event_types=("core.resource.relation.attached",), max_results=10)
+            host = WorkerResourceReader(
+                registry, self.admin, pseudonym_key=b"c" * 32,
+                validate_composition=lambda _composition: "composition-1",
+                registry_restore_epoch="restore-epoch-1")
+            reader = host.for_plugin("ssl-manager", (scope,), active_plugin=lambda _plugin: True)
+
+            def insert(event_id, occurred_at):
+                db = registry._connect()
+                try:
+                    db.execute("""INSERT INTO core_resource_change_outbox
+                        (event_id,event_type,occurred_at,account_id,relation_id,relation_type,
+                         relation_revision,relation_state,source_id,source_type,source_revision,
+                         target_id,target_type,target_revision,producer_id)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (event_id, "core.resource.relation.attached", occurred_at,
+                         "account-a", "rel_" + "d" * 32,
+                         "servers-manager.server.hosts_hosting", 1, "active",
+                         "res_" + "a" * 32, "server", 1,
+                         "res_" + "b" * 32, "hosting", 1, "servers-manager"))
+                    db.commit()
+                finally:
+                    db.close()
+
+            with host._task_authority.bind("ssl-manager", "monitor_inventory", "composition-1"):
+                initial = reader.resource_changes()
+                self.assertTrue(initial.resync_required)
+                self.assertTrue(reader.complete_resource_resync(initial.resync_token))
+                insert("chg_" + "4" * 32, "2026-10-01T00:00:00+00:00")
+                db = registry._connect()
+                try:
+                    _prune_resource_change_outbox(
+                        db, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+                    db.commit()
+                finally:
+                    db.close()
+
+                batch = reader.resource_changes()
+                self.assertEqual(batch.events, ())
+                self.assertTrue(batch.resync_required)
+                self.assertTrue(batch.resync_token.startswith("rsync_"))
+                first_token = batch.resync_token
+
+                # Another retention gap during the full snapshot extends the resync window.
+                insert("chg_" + "5" * 32, "2026-10-02T00:00:00+00:00")
+                db = registry._connect()
+                try:
+                    _prune_resource_change_outbox(
+                        db, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+                    db.commit()
+                finally:
+                    db.close()
+                self.assertFalse(reader.complete_resource_resync(first_token))
+                refreshed = reader.resource_changes()
+                self.assertTrue(refreshed.resync_required)
+                self.assertNotEqual(refreshed.resync_token, first_token)
+                self.assertTrue(reader.complete_resource_resync(refreshed.resync_token))
+                self.assertEqual(reader.resource_changes().events, ())
+
+    def test_expired_rows_count_toward_event_cap_prune_once(self):
+        from unittest.mock import patch
+        from core.resource_registry import SQLiteResourceRegistry, _prune_resource_change_outbox
+
+        with tempfile.TemporaryDirectory(prefix="worker-change-cap-") as directory:
+            registry = SQLiteResourceRegistry(
+                Path(directory) / "registry.sqlite3",
+                service_is_active=lambda *_args: True,
+                services_for_account=lambda _account: ())
+            registry.initialize_schema()
+            db = registry._connect()
+            try:
+                for index, occurred_at in enumerate((
+                        "2026-10-01T00:00:00+00:00", "2026-11-30T00:00:00+00:00",
+                        "2026-11-29T00:00:00+00:00")):
+                    db.execute("""INSERT INTO core_resource_change_outbox
+                        (event_id,event_type,occurred_at,account_id,relation_id,relation_type,
+                         relation_revision,relation_state,source_id,source_type,source_revision,
+                         target_id,target_type,target_revision,producer_id)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        ("chg_" + str(index + 6) * 32,
+                         "core.resource.relation.attached", occurred_at, "account-a",
+                         "rel_" + "e" * 32, "servers-manager.server.hosts_hosting", 1,
+                         "active", "res_" + "a" * 32, "server", 1,
+                         "res_" + "b" * 32, "hosting", 1, "servers-manager"))
+                with patch("core.resource_registry.RESOURCE_CHANGE_MAX_EVENTS", 1):
+                    removed = _prune_resource_change_outbox(
+                        db, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+                remaining = db.execute(
+                    "SELECT COUNT(*) FROM core_resource_change_outbox").fetchone()[0]
+                self.assertEqual(removed, 2)
+                self.assertEqual(remaining, 1)
+            finally:
+                db.close()
+
+    def test_audit_failures_and_restore_epoch_keep_full_resync_idempotent(self):
+        from core.resource_registry import SQLiteResourceRegistry
+
+        with tempfile.TemporaryDirectory(prefix="worker-change-audit-resync-") as directory:
+            registry = SQLiteResourceRegistry(
+                Path(directory) / "registry.sqlite3",
+                service_is_active=lambda *_args: True,
+                services_for_account=lambda _account: ())
+            registry.initialize_schema()
+            scope = WorkerResourceScope(
+                task_id="monitor_inventory", service_key="ssl.hosting",
+                package_capability="ssl-manager:inventory",
+                resource_types=("server", "hosting"),
+                relation_types=("servers-manager.server.hosts_hosting",),
+                change_event_types=("core.resource.relation.attached",), max_results=10)
+            fail = {"create": True, "complete": True}
+
+            def audit(_event, fields):
+                operation = fields["operation"]
+                if operation == "resource_changes" and fail["create"]:
+                    fail["create"] = False
+                    raise OSError("audit store temporarily unavailable")
+                if operation == "complete_resource_resync" and fail["complete"]:
+                    fail["complete"] = False
+                    raise OSError("audit store temporarily unavailable")
+
+            host = WorkerResourceReader(
+                registry, self.admin, audit=audit, pseudonym_key=b"d" * 32,
+                validate_composition=lambda _composition: "composition-1",
+                registry_restore_epoch="restore-epoch-1")
+            reader = host.for_plugin("ssl-manager", (scope,), active_plugin=lambda _plugin: True)
+            with host._task_authority.bind("ssl-manager", "monitor_inventory", "composition-1"):
+                with self.assertRaisesRegex(ResourceRegistryDenied, "worker_audit_unavailable"):
+                    reader.resource_changes()
+                batch = reader.resource_changes()
+                self.assertTrue(batch.resync_required)
+                with self.assertRaisesRegex(ResourceRegistryDenied, "worker_audit_unavailable"):
+                    reader.complete_resource_resync(batch.resync_token)
+                # Completion committed before audit failed; retry remains idempotent.
+                self.assertTrue(reader.complete_resource_resync(batch.resync_token))
+
+            restored_host = WorkerResourceReader(
+                registry, self.admin, audit=audit, pseudonym_key=b"d" * 32,
+                validate_composition=lambda _composition: "composition-1",
+                registry_restore_epoch="restore-epoch-2")
+            restored_reader = restored_host.for_plugin(
+                "ssl-manager", (scope,), active_plugin=lambda _plugin: True)
+            with restored_host._task_authority.bind(
+                    "ssl-manager", "monitor_inventory", "composition-1"):
+                restored_batch = restored_reader.resource_changes()
+                self.assertTrue(restored_batch.resync_required)
+                self.assertNotEqual(restored_batch.resync_token, batch.resync_token)
+
+                db = registry._connect()
+                try:
+                    db.execute("UPDATE core_resource_change_cursors SET updated_at=?",
+                               ("2026-10-01T00:00:00+00:00",))
+                    db.commit()
+                finally:
+                    db.close()
+                renewed = restored_reader.resource_changes()
+                self.assertTrue(renewed.resync_required)
+                self.assertNotEqual(renewed.resync_token, restored_batch.resync_token)
+
+    def test_resource_change_cursor_schema_migrates_previous_candidate(self):
+        from core.resource_registry import SQLiteResourceRegistry
+
+        with tempfile.TemporaryDirectory(prefix="worker-change-migration-") as directory:
+            registry = SQLiteResourceRegistry(
+                Path(directory) / "registry.sqlite3",
+                service_is_active=lambda *_args: True,
+                services_for_account=lambda _account: ())
+            registry.initialize_schema()
+            db = registry._connect()
+            try:
+                db.execute("DROP TABLE core_resource_change_cursors")
+                db.execute("""CREATE TABLE core_resource_change_cursors (
+                    plugin_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                    subscription_hash TEXT NOT NULL,
+                    acked_sequence INTEGER NOT NULL CHECK(acked_sequence >= 0),
+                    last_acked_event_id TEXT, resync_token TEXT,
+                    resync_through_sequence INTEGER, updated_at TEXT NOT NULL,
+                    PRIMARY KEY(plugin_id,task_id,subscription_hash))""")
+                db.commit()
+            finally:
+                db.close()
+
+            registry.initialize_schema()
+            db = registry._connect()
+            try:
+                columns = {row["name"] for row in db.execute(
+                    "PRAGMA table_info(core_resource_change_cursors)").fetchall()}
+                self.assertIn("last_completed_resync_token", columns)
+                index = db.execute("""SELECT name FROM sqlite_master
+                    WHERE type='index' AND name='core_resource_change_cursor_retention'""")\
+                    .fetchone()
+                self.assertIsNotNone(index)
+            finally:
+                db.close()
 
     def test_audit_uses_pseudonymous_account_reference(self):
         with self._bound():
@@ -322,3 +547,4 @@ class WorkerResourceReaderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

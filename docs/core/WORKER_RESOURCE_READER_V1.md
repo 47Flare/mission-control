@@ -49,7 +49,7 @@ hostings = reader.related(server.id, "servers-manager.server.hosts_hosting")
 current = reader.get(domain_ref)
 ```
 
-Quando a distribuição aprovar explicitamente `change_event_types`, a task também pode chamar `reader.resource_changes(limit=100)` e `reader.ack_resource_change(event.event_id)`. A primeira chamada inicializa o cursor atual; a task deve fazê-la antes da reconciliação inicial, consumir as alterações acumuladas depois e manter reconciliação completa periódica. O cursor e a outbox são privados do Core; os eventos não transportam conta, metadata ou hostname e não substituem nova resolução dos refs pelo reader. Sem event types aprovados, estas chamadas são negadas.
+O feed de alterações é uma extensão candidate v2 separada deste contrato v1, ainda sem aprovação. `resource_changes(limit=100)` devolverá `ResourceChangeBatch.events` ou `resync_required` com token; toda subscrição nova exige snapshot completo antes de eventos incrementais. `complete_resource_resync(token)` confirma o snapshot; se surgir uma lacuna durante o scan, o Core devolve `false` e exige novo scan. A retenção proposta é 30 dias / alvo de 1.000.000 eventos, com watermark por conta. A API de feed exige `CORE_REGISTRY_RESTORE_EPOCH` host-owned fora das bases; sem época configurada, as chamadas de feed falham fechadas. O cursor e a outbox são privados do Core; eventos não transportam conta, metadata ou hostname e não substituem nova resolução dos refs pelo reader. Esta alteração é incompatível e requer aprovação própria antes de ser considerada API.
 
 Não existe argumento para conta, permission, serviço, task ID, endpoint remoto, hostname livre ou comando. `related` percorre apenas arestas de saída; para Domain→Hosting→Server, a tarefa deve resolver primeiro servidores autorizados por conta e seguir Server→Hosting conforme a direção canónica do Registry.
 
@@ -70,3 +70,4 @@ Auditoria técnica inclui plugin, task e composition, ação, resultado e refer�
 ## Testes
 
 `tests/test_core_worker_resource_reader.py` cobre binding de tarefa host-owned, impossibilidade de reutilizar uma autoridade independente, HMAC obrigatório, package capability derivada no host, allowlists de tipos/relações, direção de relações, composição obsoleta e auditoria pseudonimizada. Testes de administração devem cobrir pacotes expirados, associações suspensas, entitlement removido, conta encerrada e recurso/provider revogado antes de qualquer aprovação DEV.
+
