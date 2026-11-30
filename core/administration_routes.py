@@ -365,6 +365,7 @@ def _render_core_permissions(store, snapshot, csrf, language, capabilities):
         classification_filter=request.args.get("classification", "all"),
         status_filter=request.args.get("status", "all"),
         permission_groups=permission_groups, permission_revision=permission_revision,
+        can_manage_user=bool(account is not None and user is not None and can_grant),
         selected_tab=selected_tab, permission_history=permission_history,
         permission_history_available=permission_history_available,
         active_service_names=active_service_names,

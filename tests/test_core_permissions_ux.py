@@ -35,6 +35,35 @@ class CorePermissionsUxTests(unittest.TestCase):
         self.assertIn(b"Guardar altera", editor.data)
         self.assertNotIn(b"<ol class=\"steps\"", editor.data)
 
+    def test_pending_identity_permissions_are_read_only_and_inactive(self):
+        c = self.fixture
+        account = c.store.mutate(c.actor, "account_create", {"name": "Pending Permissions Synthetic"})
+        user = self.active_client(account, "permissions.pending@example.test", "Pending Synthetic")
+        db = __import__("sqlite3").connect(c.db)
+        try:
+            db.execute("UPDATE core_users SET status='pending' WHERE id=?", (user,))
+            db.commit()
+        finally:
+            db.close()
+
+        path = f"/dashboard/admin/core/permissions?account_id={account}&user_id={user}"
+        page = c.admin.get(path)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Esta identidade aguarda ativacao", page.data)
+        self.assertIn("Pendente".encode(), page.data)
+        for action in (b' name="action" value="permission_set"',
+                       b' name="action" value="permission_adjustment"',
+                       b' name="action" value="permission_grant"',
+                       b' name="action" value="permission_revoke"'):
+            self.assertNotIn(action, page.data)
+        self.assertFalse(c.store.has_permission(user, account, "servers:view"))
+        details = c.store.permission_details_for_user(account, user, ["servers:view"])
+        self.assertEqual(len(details), 1)
+        with self.assertRaisesRegex(ValueError, "membership_required"):
+            c.store.set_user_permission_adjustment(
+                c.actor, user, account, "servers:view", "allow",
+                c.store.permission_grant_revision(user, account))
+
     def test_permission_batch_is_atomic_audited_and_rejects_stale_state(self):
         c = self.fixture
         account = c.store.mutate(c.actor, "account_create", {"name": "Permissions Batch Synthetic"})

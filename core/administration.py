@@ -888,7 +888,8 @@ class AdministrationStore:
             member = db.execute("""SELECT 1 FROM core_memberships m
                 JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
                 LEFT JOIN core_membership_access ma ON ma.user_id=m.user_id AND ma.account_id=m.account_id
-                WHERE m.user_id=? AND m.account_id=? AND u.role='client' AND u.status='active'
+                WHERE m.user_id=? AND m.account_id=? AND u.role='client'
+                  AND u.status IN ('active','pending')
                   AND a.status='active' AND COALESCE(ma.status,'active')='active'""",
                 (user_id, account_id)).fetchone()
             if member is None:
