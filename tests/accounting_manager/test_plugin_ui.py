@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from contextlib import closing
+from unittest.mock import patch
 
 from flask import Flask, session
 
@@ -30,7 +31,8 @@ from core.plugin_storage import SQLitePluginStorageProvider
 from core.plugins import PluginManager
 from core.resource_registry import SQLiteResourceRegistry
 from core.resource_authorization import (PluginResourceAuthorizationPolicy,
-    ResourceOperationPolicy, SQLiteResourceAuthorizationProvider)
+    ResourceAuthorizationDenied, ResourceOperationPolicy,
+    SQLiteResourceAuthorizationProvider)
 from core.service_entitlements import AccountServiceEntitlements
 
 from accounting_manager.core_adapter import create_core_source, load_manifest
@@ -82,6 +84,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.active = {"acct-a": True, "acct-b": True}
         self.entitlement_active = {"acct-a": True, "acct-b": True}
         self.service_active = {"acct-a": True, "acct-b": True}
+        self.event_service_checks = []
         self.allowed_services = {
             "acct-a": [self._service("acct-a", "accounting-manager.tenant-books"),
                        self._service("acct-a", "accounting-manager.platform-billing")],
@@ -175,12 +178,10 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 and any(row["id"] == service for row in self.allowed_services.get(account, ())),
             plugin_is_active=lambda plugin: bool(manager_ref.get("manager")
                 and manager_ref["manager"].states.get(plugin) == "enabled"),
-            resource_is_active=lambda **values: (
-                values["plugin_id"] == "accounting-manager"
-                and values["resource_type"] == "financial-ledger"
-                and values["resource_id"] in {"platform_internal", "platform_customer", "tenant_books"}
-                and any(row["id"] == values["service_id"]
-                    for row in self.allowed_services.get(values["account_id"], ()))),
+            resource_is_active=lambda **values: self.registry.is_active_resource(
+                **values, active_plugin=lambda plugin: bool(
+                    manager_ref.get("manager")
+                    and manager_ref["manager"].states.get(plugin) == "enabled")),
             admin_authorize=admin_allowed,
             admin_authorization_is_live=admin_live,
             plugin_permission_is_declared=lambda plugin, permission: bool(
@@ -193,7 +194,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             authorization=self.authorization, client_context=lambda: self.context,
             account_is_active=lambda account: self.active.get(account, False),
             service_is_active=lambda account, service, plugin:
-                self.service_active.get(account, False)
+                self.event_service_checks.append((account, service, plugin)) is None
+                and self.service_active.get(account, False)
                 and plugin == "accounting-manager"
                 and any(row["id"] == service for row in self.allowed_services.get(account, ())),
             resolve_service_id=lambda account, key, plugin:
@@ -234,6 +236,70 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 "catalog_status": "active", "plugin_id": "accounting-manager",
                 "service_key": service_key}
 
+    def _register_ledger_resource(self, account_id, service_key, ledger_scope):
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        service = next(row for row in self.allowed_services[account_id]
+                       if row["service_key"] == service_key)
+        external_ref = f"accounting-manager/financial-ledger/{ledger_scope}"
+        resource = plugin_context.resources.register(account_id, service["id"],
+            "financial-ledger", external_ref, {"ledger_scope": ledger_scope})
+        self.assertTrue(resource.id.startswith("res_"))
+        self.assertEqual(resource.type, "financial-ledger")
+        self.assertEqual(resource.account_id, account_id)
+        self.assertEqual(resource.provider_id, "accounting-manager")
+        self.assertEqual(resource.service_id, service["id"])
+        self.assertEqual(resource.status, "active")
+        self.assertEqual(resource.metadata["ledger_scope"], ledger_scope)
+        return resource
+
+    def _revoke_ledger_resource(self, resource_id):
+        connection = self.registry._connect()
+        try:
+            connection.execute("UPDATE core_resources SET status='revoked' WHERE id=?",
+                               (resource_id,))
+        finally:
+            connection.close()
+
+    def test_route_never_recreates_missing_revoked_or_mismatched_registry_resources(self):
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+        resource_a = self._register_ledger_resource(
+            "acct-a", "accounting-manager.tenant-books", "tenant_books")
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 200)
+        self._revoke_ledger_resource(resource_a.id)
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+        after = self.registry._connect()
+        try:
+            self.assertEqual(after.execute("SELECT COUNT(*) FROM core_resources WHERE account_id='acct-a'").fetchone()[0], 1)
+            self.assertEqual(after.execute("SELECT COUNT(*) FROM core_resources WHERE account_id='acct-a' AND status='revoked'").fetchone()[0], 1)
+        finally:
+            after.close()
+        service_a = next(row for row in self.allowed_services["acct-a"]
+                         if row["service_key"] == "accounting-manager.tenant-books")
+        service_b = next(row for row in self.allowed_services["acct-a"]
+                         if row["service_key"] == "accounting-manager.platform-billing")
+        wrong_service = self.manager._instances["accounting-manager"][1].resources.register(
+            "acct-a", service_b["id"], "financial-ledger",
+            "accounting-manager/financial-ledger/tenant_books", {"ledger_scope": "tenant_books"})
+        self.assertEqual(wrong_service.service_id, service_b["id"])
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+        valid = self.manager._instances["accounting-manager"][1].resources.register(
+            "acct-a", service_a["id"], "financial-ledger",
+            "accounting-manager/financial-ledger/tenant_books", {"ledger_scope": "tenant_books"})
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 200)
+        duplicate_id = "res_duplicate-ledger-row"
+        connection = self.registry._connect()
+        try:
+            original = connection.execute("SELECT * FROM core_resources WHERE id=?",
+                                          (valid.id,)).fetchone()
+            values = tuple(original)
+            values = (duplicate_id,) + values[1:]
+            values = values[:7] + (2,) + values[8:]
+            values = values[:6] + ("accounting-manager/financial-ledger/duplicate",) + values[7:]
+            connection.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+        finally:
+            connection.close()
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+
     def tearDown(self):
         self.manager.shutdown()
         self.temp.cleanup()
@@ -253,6 +319,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         return self.client.post("/dashboard/accounting/initialize",
                                 data={"csrf_token": token})
 
+    def _provision_client_ledgers(self, account_id="acct-a"):
+        self._register_ledger_resource(account_id,
+            "accounting-manager.tenant-books", "tenant_books")
+        self._register_ledger_resource(account_id,
+            "accounting-manager.platform-billing", "platform_customer")
+
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
         self.assertEqual(parsed.version, "0.1.2")
@@ -261,6 +333,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
         self.assertTrue(all(key.startswith("accounting-manager.")
                             for key in parsed.events))
+        source = create_core_source(module_name="accounting_manager")
+        self.assertEqual(source.resource_read_types, ("financial-ledger",))
         self.assertEqual(self.manager.states["accounting-manager"], "enabled")
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
@@ -282,6 +356,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                                  "database_path"))
 
     def test_ui_uses_real_core_csrf_and_records_entries_in_host_storage(self):
+        self._provision_client_ledgers()
         self.assertEqual(self._initialize().status_code, 302)
         token = self._page_token()
         response = self.client.post("/dashboard/accounting/entries", data={
@@ -325,6 +400,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "/dashboard/accounting?ledger_scope=platform_internal").status_code, 403)
 
     def test_host_selected_account_b_books_do_not_show_account_a_entries(self):
+        self._provision_client_ledgers()
+        self._provision_client_ledgers("acct-b")
         self.assertEqual(self._initialize().status_code, 302)
         token = self._page_token("/dashboard/accounting/revenue")
         self.assertEqual(self.client.post("/dashboard/accounting/entries", data={
@@ -345,6 +422,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         with self.client.session_transaction() as cookie:
             cookie["standalone_gateway_binding"] = "synthetic-admin-session"
             cookie["standalone_session_version"] = 7
+        self._register_ledger_resource("acct-a",
+            "accounting-manager.tenant-books", "platform_internal")
         response = self.client.get(
             "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_internal")
         self.assertEqual(response.status_code, 200)
@@ -352,6 +431,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertIn(b'name="ledger_scope" value="platform_internal"', response.data)
         self.assertTrue(any(event.endswith("financial_operation")
                             for event, _fields in self.audit.events))
+        page = self.client.get(
+            "/dashboard/accounting/revenue?account_id=acct-a&ledger_scope=platform_internal")
+        self._register_ledger_resource("acct-a",
+            "accounting-manager.tenant-books", "tenant_books")
+        self._register_ledger_resource("acct-a",
+            "accounting-manager.platform-billing", "platform_customer")
         page = self.client.get(
             "/dashboard/accounting/revenue?account_id=acct-a&ledger_scope=platform_internal")
         token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
@@ -370,19 +455,74 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         with self.app.test_request_context("/dashboard/accounting", method="GET"):
             session["standalone_gateway_binding"] = "synthetic-admin-session"
             session["standalone_session_version"] = 7
+            resource = self._register_ledger_resource(
+                "acct-a", "accounting-manager.tenant-books", "platform_internal")
             grant = resource_auth.authorize(account_id="acct-a",
-                resource_type="financial-ledger", resource_id="platform_internal",
+                resource_type="financial-ledger", resource_id=resource.id,
                 operation="accounting.read",
                 service_key="accounting-manager.tenant-books")
             self.assertTrue(resource_auth.revalidate(grant.authorization_ref,
-                operation="accounting.read", resource_id="platform_internal",
+                operation="accounting.read", resource_id=resource.id,
                 service_key="accounting-manager.tenant-books",
                 resource_type="financial-ledger"))
             self.assertTrue(resource_auth.revoke(grant.authorization_ref))
             self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
-                operation="accounting.read", resource_id="platform_internal",
+                operation="accounting.read", resource_id=resource.id,
                 service_key="accounting-manager.tenant-books",
                 resource_type="financial-ledger"))
+        self.identity.role = "client"
+
+    def test_superadmin_resource_grant_revoked_before_finalizer_returns_deny(self):
+        self.identity.role = "superadmin"
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        resource_auth = plugin_context.services.plugin_ports["core.resource_authorization"]
+        original_revalidate = resource_auth.revalidate
+
+        def revoke_then_revalidate(authorization_ref, **scope):
+            self.assertTrue(resource_auth.revoke(authorization_ref))
+            return original_revalidate(authorization_ref, **scope)
+
+        with patch.object(resource_auth, "revalidate", side_effect=revoke_then_revalidate):
+            response = self.client.get(
+                "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertEqual(response.status_code, 403)
+        self.identity.role = "client"
+
+    def test_resource_authorization_rejects_unknown_service_and_resource_type(self):
+        self.identity.role = "superadmin"
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        resource_auth = plugin_context.services.plugin_ports["core.resource_authorization"]
+        with self.app.test_request_context("/dashboard/accounting", method="GET"):
+            session["standalone_gateway_binding"] = "synthetic-admin-session"
+            session["standalone_session_version"] = 7
+            resource = self._register_ledger_resource(
+                "acct-a", "accounting-manager.tenant-books", "tenant_books")
+            with self.assertRaises(ResourceAuthorizationDenied):
+                resource_auth.authorize(account_id="acct-a",
+                    resource_type="financial-ledger", resource_id=resource.id,
+                    operation="accounting.read",
+                    service_key="accounting-manager.unknown")
+            with self.assertRaises(ResourceAuthorizationDenied):
+                resource_auth.authorize(account_id="acct-a",
+                    resource_type="financial-ledger-unknown", resource_id=resource.id,
+                    operation="accounting.read",
+                    service_key="accounting-manager.tenant-books")
+            grant = resource_auth.authorize(account_id="acct-a",
+                resource_type="financial-ledger", resource_id=resource.id,
+                operation="accounting.read",
+                service_key="accounting-manager.tenant-books")
+            self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
+                operation="accounting.read", resource_id=resource.id,
+                service_key="accounting-manager.unknown",
+                resource_type="financial-ledger"))
+            self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
+                operation="accounting.read", resource_id=resource.id,
+                service_key="accounting-manager.tenant-books",
+                resource_type="financial-ledger-unknown"))
+            resource_auth.revoke(grant.authorization_ref)
         self.identity.role = "client"
 
     def test_superadmin_resource_grant_cannot_be_reused_across_services(self):
@@ -392,18 +532,25 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         with self.app.test_request_context("/dashboard/accounting", method="GET"):
             session["standalone_gateway_binding"] = "synthetic-admin-session"
             session["standalone_session_version"] = 7
+            resource = self._register_ledger_resource(
+                "acct-a", "accounting-manager.tenant-books", "tenant_books")
             grant = resource_auth.authorize(account_id="acct-a",
-                resource_type="financial-ledger", resource_id="tenant_books",
+                resource_type="financial-ledger", resource_id=resource.id,
                 operation="accounting.read",
                 service_key="accounting-manager.tenant-books")
             self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
-                operation="accounting.read", resource_id="tenant_books",
+                operation="accounting.read", resource_id=resource.id,
                 service_key="accounting-manager.platform-billing",
                 resource_type="financial-ledger"))
             self.assertTrue(resource_auth.revalidate(grant.authorization_ref,
-                operation="accounting.read", resource_id="tenant_books",
+                operation="accounting.read", resource_id=resource.id,
                 service_key="accounting-manager.tenant-books",
                 resource_type="financial-ledger"))
+            with self.assertRaises(ResourceAuthorizationDenied):
+                resource_auth.authorize(account_id="acct-b",
+                    resource_type="financial-ledger", resource_id=resource.id,
+                    operation="accounting.read",
+                    service_key="accounting-manager.tenant-books")
             resource_auth.revoke(grant.authorization_ref)
         self.identity.role = "client"
 
@@ -412,12 +559,23 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         with self.client.session_transaction() as cookie:
             cookie["standalone_gateway_binding"] = "synthetic-admin-session"
             cookie["standalone_session_version"] = 7
-        tenant_page = self.client.get(
-            "/dashboard/accounting?account_id=acct-a&ledger_scope=tenant_books")
-        self.assertEqual(tenant_page.status_code, 200)
-        billing_page = self.client.get(
-            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
-        self.assertEqual(billing_page.status_code, 200)
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        resource_auth = plugin_context.services.plugin_ports["core.resource_authorization"]
+        with patch.object(resource_auth, "revalidate", wraps=resource_auth.revalidate) as revalidate:
+            self._register_ledger_resource(
+                "acct-a", "accounting-manager.tenant-books", "tenant_books")
+            self._register_ledger_resource(
+                "acct-a", "accounting-manager.platform-billing", "platform_customer")
+            tenant_page = self.client.get(
+                "/dashboard/accounting?account_id=acct-a&ledger_scope=tenant_books")
+            self.assertEqual(tenant_page.status_code, 200)
+            billing_page = self.client.get(
+                "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+            self.assertEqual(billing_page.status_code, 200)
+        self.assertEqual([call.kwargs["service_key"] for call in revalidate.call_args_list], [
+            "accounting-manager.tenant-books", "accounting-manager.platform-billing"])
+        self.assertEqual([call.kwargs["resource_type"] for call in revalidate.call_args_list], [
+            "financial-ledger", "financial-ledger"])
         self.assertIn(b'name="ledger_scope" value="platform_customer"', billing_page.data)
         self.identity.role = "client"
 
@@ -433,10 +591,15 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.identity.role = "client"
 
     def test_superadmin_event_is_delivered_by_declared_core_worker_task(self):
+        from core.plugin_worker import _periodic_tasks
+        from core.plugin_scheduler import PeriodicTask
+
         self.identity.role = "superadmin"
         with self.client.session_transaction() as cookie:
             cookie["standalone_gateway_binding"] = "synthetic-admin-session"
             cookie["standalone_session_version"] = 7
+        self._register_ledger_resource(
+            "acct-a", "accounting-manager.tenant-books", "platform_internal")
         page = self.client.get(
             "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_internal")
         page = self.client.get(
@@ -451,6 +614,9 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         plugin = self.manager._instances["accounting-manager"][0]
         self.assertEqual(len(plugin._existing_service().pending_events_all()), 1)
         self.assertEqual(self.events.pending(), ())
+        worker_tasks = _periodic_tasks(self.manager)
+        self.assertEqual(worker_tasks, (PeriodicTask(
+            "accounting-manager", "deliver-domain-events", 60, 30),))
         self.assertEqual(self.manager.periodic_tasks[
             "accounting-manager:deliver-domain-events"](), 1)
         self.assertEqual(plugin._existing_service().pending_events_all(), [])
@@ -458,7 +624,49 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(len(core_events), 1)
         self.assertEqual(core_events[0]["event_type"], "accounting-manager.expense.recorded")
         self.assertNotIn("45.00", core_events[0]["payload_json"])
+        self.assertEqual(self.manager.periodic_tasks[
+            "accounting-manager:deliver-domain-events"](), 0)
+        self.assertEqual(self.events.pending(), core_events)
         self.identity.role = "client"
+
+    def test_platform_customer_worker_event_revalidates_platform_billing_service(self):
+        from core.plugin_worker import _periodic_tasks
+
+        self._register_ledger_resource(
+            "acct-a", "accounting-manager.tenant-books", "tenant_books")
+        self._register_ledger_resource(
+            "acct-a", "accounting-manager.platform-billing", "platform_customer")
+        self.identity.role = "superadmin"
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+        token = self._page_token("/dashboard/accounting/revenue?account_id=acct-a&ledger_scope=platform_customer")
+        response = self.client.post("/dashboard/accounting/entries", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer", "kind": "revenue",
+            "amount": "25,00", "currency": "EUR", "effective_date": "2026-11-30",
+            "description": "Synthetic billing event", "idempotency_key": "billing-event-01"})
+        self.assertEqual(response.status_code, 302)
+        plugin, _context = self.manager._instances["accounting-manager"]
+        pending = plugin._existing_service().pending_events_all()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["service_id"], "svc-acct-a-platform-billing")
+        task = self.manager.periodic_tasks["accounting-manager:deliver-domain-events"]
+        self.assertEqual(task(), 1)
+        self.assertIn(("acct-a", "svc-acct-a-platform-billing", "accounting-manager"),
+                      self.event_service_checks)
+        self.assertEqual(self.events.pending()[0]["event_type"],
+                         "accounting-manager.revenue.recorded")
+        self.assertEqual(task(), 0)
+        token = self._page_token("/dashboard/accounting/revenue?account_id=acct-a&ledger_scope=platform_customer")
+        response = self.client.post("/dashboard/accounting/entries", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer", "kind": "revenue",
+            "amount": "30,00", "currency": "EUR", "effective_date": "2026-11-30",
+            "description": "Synthetic revoked billing event", "idempotency_key": "billing-event-02"})
+        self.assertEqual(response.status_code, 302)
+        self.events.pending()
+        self.service_active["acct-a"] = False
+        self.assertEqual(task(), 0)
+        self.assertEqual(len(plugin._existing_service().pending_events_all()), 1)
 
     def test_core_manager_rejects_csrf_and_permission_denies(self):
         self.assertEqual(self.client.post("/dashboard/accounting/initialize").status_code, 400)
@@ -475,6 +683,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
 
     def test_customer_billing_projection_and_csv_exclude_internal_costs(self):
+        self._provision_client_ledgers()
         self.assertEqual(self._initialize().status_code, 302)
         plugin = self.manager._instances["accounting-manager"][0]
         scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
@@ -483,7 +692,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             effective_date=date.today(), due_date=date.today(),
             description="Synthetic customer invoice", actor_ref="synthetic",
             idempotency_key="synthetic-billing-01")
-        service.post_entry(scope, kind="expense", amount=Money(7000),
+        internal_scope = FinancialScope("acct-a", LedgerScope.PLATFORM_INTERNAL)
+        service.post_entry(internal_scope, kind="expense", amount=Money(7000),
             effective_date=date.today(), description="Internal supplier cost canary",
             actor_ref="synthetic", idempotency_key="synthetic-cost-01")
         page = self.client.get("/dashboard/accounting?ledger_scope=platform_customer")

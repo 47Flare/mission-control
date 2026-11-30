@@ -93,8 +93,10 @@ class OperationalLedgerTests(unittest.TestCase):
         platform_entry = self.post()
         other_tenant = FinancialScope("acct-b", LedgerScope.PLATFORM_CUSTOMER)
         own_books = FinancialScope("acct-a", LedgerScope.TENANT_BOOKS)
+        internal_books = FinancialScope("acct-a", LedgerScope.PLATFORM_INTERNAL)
         self.assertEqual(self.service.list_entries(other_tenant), [])
         self.assertEqual(self.service.list_entries(own_books), [])
+        self.assertEqual(self.service.list_entries(internal_books), [])
         with self.assertRaises(KeyError):
             self.service.reverse_entry(other_tenant, platform_entry, actor_ref=self.actor,
                                        idempotency_key="wrong-scope")

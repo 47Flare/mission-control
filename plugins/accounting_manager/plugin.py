@@ -121,6 +121,32 @@ class AccountingManagerPlugin:
         abort(403)
 
     @staticmethod
+    def _resolve_financial_ledger_resource(resources, account_id, service_id,
+                                           ledger, permission, client):
+        """Resolve exactly one already-provisioned, active host Registry row."""
+        ledger_scope = ledger.value
+        try:
+            resources_found = resources.discover("financial-ledger",
+                permission=permission, context=client)
+        except Exception:
+            abort(503)
+        matching = [resource for resource in resources_found
+            if getattr(resource, "provider_id", None) == "accounting-manager"
+            and getattr(resource, "service_id", None) == service_id
+            and isinstance(getattr(resource, "metadata", None), Mapping)
+            and resource.metadata.get("ledger_scope") == ledger_scope]
+        if len(matching) != 1:
+            abort(403)
+        resource = matching[0]
+        resource_id = getattr(resource, "id", None)
+        if (not isinstance(resource_id, str) or not resource_id.startswith("res_")
+                or getattr(resource, "type", None) != "financial-ledger"
+                or getattr(resource, "account_id", None) != account_id
+                or getattr(resource, "status", None) != "active"):
+            abort(403)
+        return resource_id
+
+    @staticmethod
     def _actor_ref(identity):
         digest = hashlib.sha256(identity.subject_id.encode("utf-8", "replace")).hexdigest()
         return "principal:" + digest
@@ -192,12 +218,14 @@ class AccountingManagerPlugin:
                     resource_id=service_id, resource_type="service"))
                 if getattr(decision, "allowed", False) is not True:
                     abort(403)
+            resource_id = self._resolve_financial_ledger_resource(
+                resources, account_id, service_id, ledger, permission, client)
             grant = None
             operation = permission.replace(":", ".")
             if identity.role == "superadmin":
                 grant = resource_auth.authorize(account_id=account_id,
                     resource_type="financial-ledger",
-                    resource_id=ledger.value,
+                    resource_id=resource_id,
                     operation=operation, service_key=service_key, ttl_seconds=60)
                 if not getattr(grant, "authorization_ref", None):
                     abort(403)
@@ -209,6 +237,7 @@ class AccountingManagerPlugin:
                          if isinstance(value, Mapping)}
         access = {"identity": identity, "client": client, "scope": scope,
                   "service_key": service_key, "service_id": service_id,
+                  "resource_id": resource_id,
                   "permission": permission, "operation": operation,
                   "limits": limits_by_key, "grant": grant,
                   "actor_ref": self._actor_ref(identity)}
@@ -222,7 +251,7 @@ class AccountingManagerPlugin:
                     try:
                         valid = resource_auth.revalidate(grant.authorization_ref,
                             operation=access["operation"],
-                            resource_id=access["scope"].ledger_scope.value,
+                            resource_id=access["resource_id"],
                             service_key=access["service_key"],
                             resource_type="financial-ledger")
                     except Exception:
