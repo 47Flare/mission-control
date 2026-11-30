@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import tempfile
 import unittest
+from contextlib import closing
 
 ROOT = Path(__file__).resolve().parents[2] / "plugins"
 if str(ROOT) not in sys.path:
@@ -54,7 +55,8 @@ class FinancialScopeTests(unittest.TestCase):
 class OperationalLedgerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.store = AccountingStore(Path(self.temp.name) / "accounting.sqlite3")
+        self.store = AccountingStore.for_testing(Path(self.temp.name) / "accounting.sqlite3")
+        self.store.migrate()
         self.service = AccountingService(self.store)
         self.scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
         self.actor = "synthetic-admin"
@@ -77,6 +79,9 @@ class OperationalLedgerTests(unittest.TestCase):
         with self.assertRaises(IdempotencyConflict):
             self.post(amount=Money(16000))
         self.assertEqual(self.store.counts(self.scope)["entries"], 1)
+        pending = self.service.pending_events(self.scope)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["event_type"], "accounting-manager.revenue.recorded")
 
     def test_concurrent_duplicate_request_creates_one_entry(self):
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -132,6 +137,43 @@ class OperationalLedgerTests(unittest.TestCase):
         self.assertEqual(summary["by_currency"]["EUR"]["expense_minor"], 0)
         self.assertEqual(len(self.service.list_entries(self.scope)), 2)
 
+
+class StorageMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "accounting.sqlite3"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_migration_is_explicit_sequential_and_versioned(self):
+        store = AccountingStore.for_testing(self.path)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(store.migrate(), 6)
+        with closing(store._storage.connect()) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertIsNotNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
+
+    def test_migration_preserves_010_data(self):
+        store = AccountingStore.for_testing(self.path)
+        store.migrate()
+        service = AccountingService(store)
+        scope = FinancialScope("acct-migrate", LedgerScope.TENANT_BOOKS)
+        entry = service.post_entry(scope, kind="revenue", amount=Money(7025),
+            effective_date=date(2026, 11, 30), description="Preserved synthetic entry",
+            actor_ref="synthetic", idempotency_key="migration-preserve")
+        with closing(store._storage.connect()) as db:
+            db.execute("PRAGMA user_version=0")
+            db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
+            db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
+        upgraded = AccountingStore.for_testing(self.path)
+        self.assertEqual(upgraded.migrate(), 6)
+        loaded = AccountingService(upgraded).list_entries(scope)
+        self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
+
+
+class OperationalLedgerRegressionTests(OperationalLedgerTests):
     def test_recurring_plans_are_deterministic_and_forecastable(self):
         first = self.service.generate_recurring_occurrences(self.scope, recurring_key="rent",
             kind="expense", amount=Money(30000), description="Rent", first_due=date(2027, 1, 31),

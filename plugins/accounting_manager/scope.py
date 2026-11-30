@@ -4,6 +4,7 @@ from enum import Enum
 
 
 class LedgerScope(str, Enum):
+    PLATFORM_INTERNAL = "platform_internal"
     PLATFORM_CUSTOMER = "platform_customer"
     TENANT_BOOKS = "tenant_books"
 

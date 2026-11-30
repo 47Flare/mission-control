@@ -1,56 +1,46 @@
-# Accounting Manager — serviço operacional local
+# Accounting Manager 0.1.1
 
-Este pacote contém factory e manifesto Atlas Core 1.1, interface responsiva PT/EN no Dashboard, e store SQLite opt-in para desenvolvimento sintético. A wheel está preparada para revisão do host; ainda não foi aprovada nem instalada pelo Atlas. O host tem de aprovar explicitamente o artefacto, associar storage/configuração privada, conceder permissões e montar uma nova composição. Não usar para registos financeiros reais.
+Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
-## Exemplo de uso em laboratório
+## Host boundary
 
-```python
-from datetime import date
-from pathlib import Path
+The installable runtime requires the host ports listed below. It never accepts a database path and has no runtime fallback to local files. Schema migration runs explicitly from the plugin lifecycle through the host-bound `core.plugin_storage` handle, in ordered transactional versions. `AccountingStore.for_testing(path)` exists only for isolated domain tests.
 
-from accounting_manager import (
-    AccountingService, AccountingStore, FinancialScope, LedgerScope,
-    ManagementReports, Money,
-)
+| Host port | Use |
+| --- | --- |
+| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–6 |
+| `core.account_context` | Revalidated Superadmin account context |
+| `core.service_entitlements` | Numeric limits for the active account service |
+| `core.resource_authorization` | Per-request Superadmin grant for a `financial-ledger` scope |
+| `core.events` | Idempotent enqueue of sanitized client-context events into the Core event outbox |
 
-store = AccountingStore(Path("devdata/accounting-synthetic.sqlite3"))
-service = AccountingService(store)
-scope = FinancialScope("synthetic-account-1", LedgerScope.PLATFORM_CUSTOMER)
-customer = service.add_party(scope, kind="customer", name="Cliente sintético",
-                             actor_ref="synthetic-admin")
-invoice = service.post_entry(
-    scope, kind="revenue", amount=Money.from_major("125.00"),
-    effective_date=date(2026, 12, 1), due_date=date(2026, 12, 15),
-    description="Serviço sintético", actor_ref="synthetic-admin",
-    idempotency_key="synthetic-invoice-2026-12", party_id=customer,
-    service_ref="hosting-basic", resource_ref="server-synthetic-01",
-)
-service.record_payment(
-    scope, party_id=customer, amount=Money.from_major("25.00"),
-    effective_date=date(2026, 12, 10), actor_ref="synthetic-admin",
-    idempotency_key="synthetic-payment-001", allocations={invoice: 2500},
-)
-report = ManagementReports(service).management_overview(
-    scope, as_of=date(2026, 12, 12), forecast_months=6,
-)
-```
+The plugin also uses the Core-scoped `context.resources.resolve_service_id(...)`, request authorization, `context.services.audit.emit(...)`, and the Core plugin CSRF guard. Services are `accounting-manager.tenant-books` and `accounting-manager.platform-billing`. The manifest declares `financial-ledger` as the host resource-authorization target; the host must allowlist the matching scope operations and validate resource IDs.
 
-Cada entrada exige uma `FinancialScope` explícita e uma chave idempotente. Uma cobrança é um movimento `revenue` com `due_date`; pagamento entra através de `record_payment` e alocações explícitas. `generate_recurring_occurrences` materializa previsões com chaves determinísticas e não inicia cobranças. `reverse_entry` cria um movimento compensatório ligado ao original, preservando o histórico.
+## Financial scopes
 
-## O que os relatórios significam
+- `platform_internal`: internal 47Flare books.
+- `platform_customer`: 47Flare billing records for a customer account.
+- `tenant_books`: an independent customer-owned ledger.
 
-- Receita, despesa, margem e saldos refletem apenas movimentos que foram registados no store.
-- Rentabilidade por servidor/serviço/cliente não consulta Resource Registry nem medição real. As refs são opacas e os custos têm de ser introduzidos por um operador/adaptador autorizado.
-- Forecast usa apenas movimentos com `due_date` dentro do horizonte; não infere renovações não materializadas nem churn/MRR/ARR.
-- Relatórios são indicadores de gestão operacional. Não são contas estatutárias, livro fiscal, faturas certificadas, extratos bancários ou aconselhamento fiscal.
-- SQLite é o adapter sintético desta fase; backup, diretório host persistente, instalação, migrações em produção e retenção após uninstall aguardam contrato host-owned.
-- O histórico append-only permanece no storage do plugin. A integração com `AuditSink` do host e publicação pelo outbox/event publisher scoped continuam pendentes da composição host-owned.
+Client billing pages, APIs, reports, audit surfaces and CSV exports use a dedicated billing projection containing receivables, allocations, outstanding balances and due dates only. It does not return internal suppliers, expenses, costs, margins or profitability. Client identity, account context, service association, permission and numeric entitlements are revalidated for every request. Superadmin access additionally requires an account context and a short-lived resource authorization bound to the ledger scope, request and session.
 
-## Validação
+## Transactions, audit and events
 
-Da raiz da worktree, com o runtime Python disponível:
+Money is stored in integer minor units. Entry, idempotency key, local audit record and domain outbox row are written in one SQLite transaction. Corrections append a compensating entry. The local outbox uses a stable event ID and payload reference hash; the Core publisher deduplicates enqueue requests using its own idempotency key. The stores are independent, so there is no cross-store atomicity or exactly-once delivery claim. Local status `enqueued` means Core accepted the event into its durable outbox, not that a downstream consumer processed it.
+
+The request-context Core event API accepts authenticated client context. The plugin also registers the declared `deliver-domain-events` periodic task; the supervised Core plugin worker drains Superadmin-generated rows through `publish_from_worker`, which revalidates the active account/service and uses the same idempotency key. Worker execution depends on the host enabling the approved plugin worker composition. If the worker port is unavailable, rows remain pending and are never marked as enqueued.
+
+## Validation
+
+The integration suite must run with the actual Core source tree and its runtime dependencies on `PYTHONPATH`. It exercises the official manifest parser, PluginManager lifecycle and route/CSRF guard, host `SQLitePluginStorageProvider`, Resource Registry, `AccountServiceEntitlements`, `SQLiteResourceAuthorizationProvider`, `PluginAuditSink`, and `SQLitePluginEventOutbox`, with synthetic accounts and records only.
+
+Example from PowerShell. Run with the Core checkout as the current directory so Python imports the official `core` package before the plugin worktree:
 
 ```powershell
-$env:PYTHONDONTWRITEBYTECODE='1'
-& 'C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe' -m unittest discover -s tests\accounting_manager -p 'test_*.py' -v
+$env:PYTHONPATH="<accounting-worktree>;<accounting-worktree>\plugins;<core-dev-checkout>"
+Push-Location "<core-dev-checkout>"
+& "<core-runtime-python>" -m unittest discover -s "<accounting-worktree>\tests\accounting_manager" -p 'test_*.py' -v
+Pop-Location
 ```
+
+The domain-only suite can use `AccountingStore.for_testing()` and does not require Atlas. Never use it with customer financial data.

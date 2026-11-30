@@ -12,7 +12,8 @@ import io
 import json
 import re
 
-from flask import Blueprint, Response, abort, current_app, redirect, render_template, request, url_for
+from flask import (Blueprint, Response, abort, after_this_request, g, make_response,
+                   redirect, render_template, request, url_for)
 
 from . import AccountingService, AccountingStore, FinancialScope, LedgerScope, ManagementReports, Money
 
@@ -42,11 +43,9 @@ class AccountingManagerPlugin:
     def __init__(self):
         self._context = None
         self._database = None
-        self._config = {}
 
     def register(self, context):
         self._context = context
-        self._config = dict(context.config)
         blueprint = Blueprint("accounting_manager", __name__,
                               template_folder="templates", static_folder="static")
         blueprint.add_url_rule("/accounting", "overview", self.overview, methods=["GET"])
@@ -78,58 +77,233 @@ class AccountingManagerPlugin:
         context.add_menu_item({"key": "accounting-manager.home",
             "label": {"pt": "Financeiro", "en": "Accounting"},
             "endpoint": "accounting_manager.overview", "permission": "accounting:read"})
+        context.register_periodic_task("deliver-domain-events", self.flush_domain_events)
 
-    def initialize(self, _context):
-        # Storage/schema is created only by the explicit, authorized setup action.
-        return None
+    def initialize(self, context):
+        ports = getattr(context.services, "plugin_ports", {})
+        storage = ports.get("core.plugin_storage") if isinstance(ports, Mapping) else None
+        entitlements = ports.get("core.service_entitlements") if isinstance(ports, Mapping) else None
+        accounts = ports.get("core.account_context") if isinstance(ports, Mapping) else None
+        resources = getattr(context, "resources", None)
+        resource_auth = ports.get("core.resource_authorization") if isinstance(ports, Mapping) else None
+        events = getattr(context, "events", None)
+        if (storage is None or entitlements is None or not callable(accounts)
+                or resources is None or resource_auth is None or events is None):
+            raise RuntimeError("Accounting Manager host ports are incomplete")
+        self._database = AccountingService(AccountingStore(storage))
+        self._database.store.migrate()
 
     def shutdown(self, _context):
         self._database = None
         self._context = None
 
-    def _identity_scope(self):
-        identity = self._context.services.identity.current_identity()
+    @staticmethod
+    def _permission_for_request():
+        endpoint = (request.endpoint or "").rsplit(".", 1)[-1]
+        return {
+            "static": "accounting:read", "overview": "accounting:read",
+            "section": "accounting:read", "initialize_storage": "accounting:manage",
+            "create_entry": "accounting:manage", "create_party": "accounting:manage",
+            "create_category": "accounting:manage", "update_category": "accounting:manage",
+            "update_settings": "accounting:manage", "record_payment": "accounting:payments_manage",
+            "reverse_entry": "accounting:manage", "generate_recurring": "accounting:manage",
+            "export_csv": "accounting:reports_read",
+        }.get(endpoint, "accounting:read")
+
+    @staticmethod
+    def _service_key(ledger):
+        if ledger == LedgerScope.TENANT_BOOKS:
+            return "accounting-manager.tenant-books"
+        if ledger == LedgerScope.PLATFORM_CUSTOMER:
+            return "accounting-manager.platform-billing"
+        if ledger == LedgerScope.PLATFORM_INTERNAL:
+            return "accounting-manager.tenant-books"
+        abort(403)
+
+    @staticmethod
+    def _actor_ref(identity):
+        digest = hashlib.sha256(identity.subject_id.encode("utf-8", "replace")).hexdigest()
+        return "principal:" + digest
+
+    def _request_access(self):
+        cached = getattr(g, "accounting_access", None)
+        if cached is not None:
+            return cached
+        services = self._context.services
+        identity = services.identity.current_identity()
         if identity is None or identity.authenticated is not True:
             abort(403)
-        tenant = identity.account_id
+        ports = getattr(services, "plugin_ports", {})
+        if not isinstance(ports, Mapping):
+            abort(503)
+        permission = self._permission_for_request()
         if identity.role == "superadmin":
-            tenant = self._config.get("platform_account_id") or tenant
-        if not isinstance(tenant, str) or not tenant.strip():
-            abort(403)
-        raw_scope = self._config.get("ledger_scope", "platform_customer")
-        try:
-            scope = FinancialScope(tenant, LedgerScope(raw_scope))
-        except (TypeError, ValueError):
-            abort(503)
-        actor_factory = getattr(self._context.services, "plugin_ports", {}).get(
-            "accounting-manager", {})
-        actor_factory = (actor_factory.get("actor_ref") if isinstance(actor_factory, Mapping)
-                         else getattr(actor_factory, "actor_ref", None))
-        if callable(actor_factory):
-            actor_ref = actor_factory(identity)
+            selected_account = request.values.get("account_id", "").strip()
+            resolver = ports.get("core.account_context")
+            if not selected_account or not callable(resolver):
+                abort(403)
+            client = resolver(selected_account)
+            if client is None or getattr(client, "access_account_id", None) != selected_account:
+                abort(403)
         else:
-            secret_provider = getattr(self._context.services, "secrets", None)
-            audit_key = secret_provider.get_secret("accounting-manager.audit-key") if secret_provider else None
-            if isinstance(audit_key, str) and audit_key:
-                digest = hmac.new(audit_key.encode("utf-8"), identity.subject_id.encode("utf-8"), hashlib.sha256).hexdigest()
-            else:
-                digest = hashlib.sha256(identity.subject_id.encode("utf-8")).hexdigest()
-            actor_ref = "principal:" + digest
-        return scope, actor_ref
-
-    def _database_path(self):
-        value = self._config.get("database_path")
-        if not isinstance(value, str) or not value.strip():
+            if identity.role != "client":
+                abort(403)
+            resolver = getattr(services, "client_context", None)
+            client = resolver() if callable(resolver) else None
+            if client is None:
+                abort(403)
+            selected_account = request.values.get("account_id")
+            if selected_account and selected_account != getattr(client, "access_account_id", None):
+                abort(403)
+        account_id = getattr(client, "access_account_id", None)
+        owner_id = getattr(client, "owner_account_id", None)
+        if (not isinstance(account_id, str) or not account_id
+                or not isinstance(owner_id, str) or not owner_id):
+            abort(403)
+        if identity.role == "client" and identity.account_id != owner_id:
+            abort(403)
+        raw_scope = request.values.get("ledger_scope", "")
+        if not raw_scope:
+            raw_scope = ("platform_internal" if identity.role == "superadmin" else "tenant_books")
+        try:
+            ledger = LedgerScope(raw_scope)
+        except ValueError:
+            abort(403)
+        if identity.role != "superadmin" and ledger == LedgerScope.PLATFORM_INTERNAL:
+            abort(403)
+        scope = FinancialScope(account_id, ledger)
+        service_key = self._service_key(ledger)
+        resources = getattr(self._context, "resources", None)
+        entitlements = ports.get("core.service_entitlements")
+        resource_auth = ports.get("core.resource_authorization")
+        if resources is None or entitlements is None or resource_auth is None:
             abort(503)
-        return Path(value)
+        try:
+            service_id = resources.resolve_service_id(service_key, permission=permission, context=client)
+            if not service_id:
+                abort(403)
+            limits = entitlements.limits_for_service(service_key, permission=permission, context=client)
+            if not isinstance(limits, Mapping):
+                abort(503)
+            if identity.role != "superadmin":
+                from core.contracts import AuthorizationRequest
+                decision = services.authorization.authorize(AuthorizationRequest(
+                    identity=identity, permission=permission, client=client,
+                    resource_id=service_id, resource_type="service"))
+                if getattr(decision, "allowed", False) is not True:
+                    abort(403)
+            grant = None
+            operation = permission.replace(":", ".")
+            if identity.role == "superadmin":
+                grant = resource_auth.authorize(account_id=account_id,
+                    resource_type="financial-ledger",
+                    resource_id=ledger.value,
+                    operation=operation, service_key=service_key, ttl_seconds=60)
+                if not getattr(grant, "authorization_ref", None):
+                    abort(403)
+        except Exception as exc:
+            if getattr(exc, "code", None) in (403, 503):
+                raise
+            abort(403)
+        limits_by_key = {key: value for key, value in limits.items()
+                         if isinstance(value, Mapping)}
+        access = {"identity": identity, "client": client, "scope": scope,
+                  "service_key": service_key, "service_id": service_id,
+                  "permission": permission, "operation": operation,
+                  "limits": limits_by_key, "grant": grant,
+                  "actor_ref": self._actor_ref(identity)}
+        g.accounting_access = access
+        if not getattr(g, "accounting_finalizer_registered", False):
+            g.accounting_finalizer_registered = True
+
+            @after_this_request
+            def finalize(response):
+                if grant is not None:
+                    try:
+                        valid = resource_auth.revalidate(grant.authorization_ref,
+                            operation=operation,
+                            resource_id=ledger.value)
+                    except Exception:
+                        valid = False
+                    try:
+                        resource_auth.revoke(grant.authorization_ref)
+                    except Exception:
+                        pass
+                    if not valid:
+                        response = make_response("Forbidden", 403)
+                elif identity.role == "client" and self._database is not None:
+                    self._publish_pending_events(access)
+                return response
+        return access
+
+    def _identity_scope(self):
+        access = self._request_access()
+        return access["scope"], access["actor_ref"]
+
+    def _record_host_audit(self, operation):
+        access = self._request_access()
+        fields = {"category": "operations", "result": "recorded", "severity": "info",
+                  "metadata": {"operation": operation, "service": access["service_key"],
+                               "state": access["scope"].ledger_scope.value}}
+        try:
+            self._context.services.audit.emit("financial_operation", fields,
+                                               context=access["client"])
+        except Exception:
+            abort(503)
+
+    def _check_entry_limit(self, scope):
+        access = self._request_access()
+        limit = access["limits"].get("max_entries")
+        if isinstance(limit, Mapping) and limit.get("unit") == "count":
+            maximum = limit.get("value")
+            if type(maximum) is int and self._database.store.counts(scope)["entries"] >= maximum:
+                abort(409)
+
+    def _publish_pending_events(self, access):
+        publisher = getattr(self._context, "events", None)
+        if publisher is None or not callable(getattr(publisher, "publish", None)):
+            return
+        scope = access["scope"]
+        for event in self._database.pending_events(scope):
+            try:
+                publisher.publish(event["event_type"],
+                    idempotency_key=event["idempotency_key"],
+                    permission=("accounting:payments_manage" if "payment." in event["event_type"]
+                                else "accounting:manage"),
+                    payload=json.loads(event["payload_json"]))
+                self._database.mark_event_enqueued(scope, event["event_id"])
+            except Exception:
+                self._database.mark_event_attempt(scope, event["event_id"])
+
+    def flush_domain_events(self):
+        """Enqueue pending domain events from the supervised Core worker context."""
+        publisher = getattr(self._context, "events", None)
+        publish = getattr(publisher, "publish_from_worker", None)
+        if self._database is None or not callable(publish):
+            return 0
+        enqueued = 0
+        for event in self._database.pending_events_all(limit=100):
+            scope = FinancialScope(event["tenant_account_id"],
+                                   LedgerScope(event["ledger_scope"]))
+            if not event["service_id"]:
+                self._database.mark_event_attempt(scope, event["event_id"])
+                continue
+            permission = ("accounting:payments_manage" if "payment." in event["event_type"]
+                          else "accounting:manage")
+            try:
+                publish(event["event_type"],
+                    account_id=event["tenant_account_id"],
+                    service_id=event["service_id"],
+                    idempotency_key=event["idempotency_key"],
+                    permission=permission,
+                    payload=json.loads(event["payload_json"]))
+                if self._database.mark_event_enqueued(scope, event["event_id"]):
+                    enqueued += 1
+            except Exception:
+                self._database.mark_event_attempt(scope, event["event_id"])
+        return enqueued
 
     def _existing_service(self):
-        if self._database is not None:
-            return self._database
-        path = self._database_path()
-        if not path.is_file():
-            return None
-        self._database = AccountingService(AccountingStore(path))
         return self._database
 
     @staticmethod
@@ -170,14 +344,27 @@ class AccountingManagerPlugin:
         return self._render(section)
 
     def _render(self, section):
-        scope, _actor = self._identity_scope()
+        access = self._request_access()
+        scope = access["scope"]
         service = self._existing_service()
         language = self._locale()
         if service is not None and not request.args.get("lang"):
             language = service.preferences(scope).get("locale", language)
         start, end = self._period()
+        if scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER and access["identity"].role == "client":
+            if section not in {"overview", "revenue", "payments", "reports"}:
+                abort(404)
+            billing = ManagementReports(service).customer_billing_projection(
+                scope, start=start, end=end, as_of=date.today()) if service else None
+            self._record_host_audit("billing.read")
+            return render_template("accounting_manager/customer_billing.html",
+                section=section, language=language, scope=scope,
+                is_superadmin=access["identity"].role == "superadmin",
+                start=start.isoformat(), end=end.isoformat(), ready=service is not None,
+                billing=billing)
         data = {"section": section, "labels": _LABELS, "language": language,
                 "scope": scope, "start": start.isoformat(), "end": end.isoformat(),
+                "is_superadmin": access["identity"].role == "superadmin",
                 "service": service, "ready": service is not None,
                 "categories": [], "parties": [], "entries": [], "overview": None,
                 "open_items": [], "upcoming": [], "audit": [], "preferences": {"base_currency": "EUR", "locale": language}}
@@ -223,16 +410,21 @@ class AccountingManagerPlugin:
         else:
             data["empty_message"] = ("Ainda não existem dados financeiros." if language == "pt"
                                       else "No financial data has been recorded yet.")
+        self._record_host_audit("ledger.read")
         return render_template("accounting_manager/index.html", **data)
 
     def initialize_storage(self):
         scope, actor_ref = self._identity_scope()
-        if self._existing_service() is not None:
-            return redirect(url_for("accounting_manager.section", section="settings"))
-        self._database = AccountingService(AccountingStore(self._database_path()))
+        if self._database is None:
+            abort(503)
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
+        if self._database.list_categories(scope):
+            abort(409)
         for name, kind in _DEFAULT_CATEGORIES.items():
             self._database.add_category(scope, name=name, kind=kind, actor_ref=actor_ref)
-        return redirect(url_for("accounting_manager.section", section="overview"))
+        self._record_host_audit("categories.initialize")
+        return self._redirect_section("overview")
 
     def create_entry(self):
         scope, actor = self._identity_scope()
@@ -243,53 +435,72 @@ class AccountingManagerPlugin:
             due_raw = request.form.get("due_date", "").strip()
             due_date = date.fromisoformat(due_raw) if due_raw else None
             kind = request.form.get("kind", "")
+            if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+                abort(403)
+            self._check_entry_limit(scope)
             service.post_entry(scope, kind=kind, amount=amount, effective_date=entry_date,
                 description=request.form.get("description", ""), actor_ref=actor,
                 idempotency_key=request.form.get("idempotency_key", ""),
                 party_id=request.form.get("party_id") or None,
                 category_id=request.form.get("category_id") or None,
                 service_ref=request.form.get("service_ref") or None,
-                resource_ref=request.form.get("resource_ref") or None, due_date=due_date)
+                resource_ref=request.form.get("resource_ref") or None, due_date=due_date,
+                event_service_id=self._request_access()["service_id"])
         except (ValueError, InvalidOperation):
             abort(400)
-        return redirect(url_for("accounting_manager.section", section="revenue" if kind == "revenue" else "expenses"))
+        self._record_host_audit("entry.create")
+        return self._redirect_section("revenue" if kind == "revenue" else "expenses")
 
     def create_party(self):
         scope, actor = self._identity_scope()
         kind = request.form.get("kind")
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         self._require_service().add_party(scope, kind=kind, name=request.form.get("name", ""),
             actor_ref=actor, external_ref=request.form.get("external_ref") or None)
-        return redirect(url_for("accounting_manager.section", section="customers" if kind == "customer" else "suppliers"))
+        self._record_host_audit("party.create")
+        return self._redirect_section("customers" if kind == "customer" else "suppliers")
 
     def create_category(self):
         scope, actor = self._identity_scope()
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         self._require_service().add_category(scope, name=request.form.get("name", ""),
             kind=request.form.get("kind", ""), actor_ref=actor)
-        return redirect(url_for("accounting_manager.section", section="settings"))
+        self._record_host_audit("category.create")
+        return self._redirect_section("settings")
 
     def update_category(self, category_id):
         scope, actor = self._identity_scope()
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         try:
             self._require_service().update_category(scope, category_id,
                 name=request.form.get("name", ""), kind=request.form.get("kind", ""),
                 actor_ref=actor)
         except (ValueError, KeyError):
             abort(400)
-        return redirect(url_for("accounting_manager.section", section="settings"))
+        self._record_host_audit("category.update")
+        return self._redirect_section("settings")
 
     def update_settings(self):
         scope, actor = self._identity_scope()
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         try:
             self._require_service().update_preferences(scope,
                 base_currency=request.form.get("base_currency", "EUR"),
                 locale=request.form.get("locale", "pt"), actor_ref=actor)
         except ValueError:
             abort(400)
-        return redirect(url_for("accounting_manager.section", section="settings"))
+        self._record_host_audit("settings.update")
+        return self._redirect_section("settings")
 
     def record_payment(self):
         scope, actor = self._identity_scope()
         service = self._require_service()
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         try:
             amount = self._parse_money(request.form["amount"], request.form.get("currency", "EUR"))
             invoice_ids = request.form.getlist("invoice_entry_id")
@@ -303,22 +514,29 @@ class AccountingManagerPlugin:
                 allocation = {request.form["invoice_entry_id"]: amount.minor_units}
             service.record_payment(scope, party_id=request.form["party_id"], amount=amount,
                 effective_date=date.fromisoformat(request.form["effective_date"]), actor_ref=actor,
-                idempotency_key=request.form["idempotency_key"], allocations=allocation)
+                idempotency_key=request.form["idempotency_key"], allocations=allocation,
+                event_service_id=self._request_access()["service_id"])
         except (ValueError, KeyError):
             abort(400)
-        return redirect(url_for("accounting_manager.section", section="payments"))
+        self._record_host_audit("payment.record")
+        return self._redirect_section("payments")
 
     def reverse_entry(self, entry_id):
         scope, actor = self._identity_scope()
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         try:
             self._require_service().reverse_entry(scope, entry_id, actor_ref=actor,
                 idempotency_key=request.form.get("idempotency_key", ""))
         except (ValueError, KeyError):
             abort(400)
-        return redirect(url_for("accounting_manager.section", section="audit"))
+        self._record_host_audit("entry.correct")
+        return self._redirect_section("audit")
 
     def generate_recurring(self):
         scope, actor = self._identity_scope()
+        if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
         try:
             self._require_service().generate_recurring_occurrences(scope,
                 recurring_key=request.form["recurring_key"], kind=request.form["kind"],
@@ -327,15 +545,31 @@ class AccountingManagerPlugin:
                 through=date.fromisoformat(request.form["through"]),
                 cadence_months=int(request.form["cadence_months"]), actor_ref=actor,
                 party_id=request.form.get("party_id") or None,
-                service_ref=request.form.get("service_ref") or None)
+                service_ref=request.form.get("service_ref") or None,
+                event_service_id=self._request_access()["service_id"])
         except (ValueError, KeyError):
             abort(400)
-        return redirect(url_for("accounting_manager.section", section="recurring"))
+        self._record_host_audit("recurring.materialize")
+        return self._redirect_section("recurring")
 
     def export_csv(self):
-        scope, _actor = self._identity_scope()
+        access = self._request_access()
+        scope = access["scope"]
         service = self._require_service()
         start, end = self._period()
+        if scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER and access["identity"].role == "client":
+            billing = ManagementReports(service).customer_billing_projection(
+                scope, start=start, end=end, as_of=date.today())
+            output = io.StringIO(newline="")
+            writer = csv.writer(output)
+            writer.writerow(["period", "currency", "invoiced_minor", "allocated_minor", "outstanding_minor"])
+            period = f"{start.isoformat()}/{end.isoformat()}"
+            for currency, totals in sorted(billing["by_currency"].items()):
+                writer.writerow([period, currency, totals["invoiced_minor"],
+                                 totals["allocated_minor"], totals["outstanding_minor"]])
+            self._record_host_audit("billing.export")
+            return Response("\ufeff" + output.getvalue(), mimetype="text/csv",
+                headers={"Content-Disposition": "attachment; filename=47flare-billing-report.csv"})
         rows = service.monthly_report(scope, start=start, end=end,
             party_id=request.args.get("customer"), service_ref=request.args.get("service"),
             category_id=request.args.get("category"))
@@ -344,14 +578,21 @@ class AccountingManagerPlugin:
         writer.writerow(["period", "currency", "revenue_minor", "expense_minor", "net_minor", "entry_count"])
         for row in rows:
             writer.writerow([row[key] for key in ("period", "currency", "revenue_minor", "expense_minor", "net_minor", "entry_count")])
+        self._record_host_audit("ledger.export")
         return Response("\ufeff" + output.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": "attachment; filename=accounting-report.csv"})
 
     def _require_service(self):
         service = self._existing_service()
         if service is None:
-            abort(409)
+            abort(503)
         return service
+
+    def _redirect_section(self, section):
+        scope, _actor = self._identity_scope()
+        return redirect(url_for("accounting_manager.section", section=section,
+            account_id=scope.tenant_account_id,
+            ledger_scope=scope.ledger_scope.value))
 
 
 def create_plugin():

@@ -26,13 +26,66 @@ class AccountingService:
         return f"{prefix}-{uuid.uuid4().hex}"
 
     @staticmethod
-    def _audit(db, scope, actor_ref, action, record_ref, detail):
+    def _audit(db, scope, actor_ref, action, record_ref, detail, *, event_service_id=None):
         if not actor_ref or len(actor_ref) > 200:
             raise ValueError("a bounded actor reference is required")
         db.execute("""INSERT INTO accounting_audit
             (tenant_account_id,ledger_scope,actor_ref,action,record_ref,detail_json)
             VALUES(?,?,?,?,?,?)""", (*AccountingStore.validate_scope(scope), actor_ref,
                                            action, record_ref, json.dumps(detail, sort_keys=True)))
+        event_type = None
+        if action == "entry.posted" and detail.get("kind") == "revenue":
+            event_type = "accounting-manager.revenue.recorded"
+        elif action == "entry.posted" and detail.get("kind") == "expense":
+            event_type = "accounting-manager.expense.recorded"
+        elif action == "payment.recorded":
+            event_type = "accounting-manager.payment.received"
+        if event_type:
+            tenant, ledger = AccountingStore.validate_scope(scope)
+            event_id = hashlib.sha256(
+                f"{tenant}:{ledger}:{event_type}:{record_ref}".encode("utf-8")).hexdigest()
+            payload = json.dumps({"event_ref": event_id}, sort_keys=True, separators=(",", ":"))
+            db.execute("""INSERT OR IGNORE INTO accounting_event_outbox
+                (event_id,tenant_account_id,ledger_scope,event_type,idempotency_key,service_id,payload_json)
+                VALUES(?,?,?,?,?,?,?)""",
+                (event_id, tenant, ledger, event_type, event_id, event_service_id, payload))
+
+    def pending_events(self, scope: FinancialScope, *, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("invalid event outbox limit")
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT event_id,event_type,idempotency_key,payload_json
+                FROM accounting_event_outbox WHERE tenant_account_id=? AND ledger_scope=?
+                AND delivery_state='pending' ORDER BY created_at,event_id LIMIT ?""",
+                (tenant, ledger, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def pending_events_all(self, *, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("invalid event outbox limit")
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT event_id,tenant_account_id,ledger_scope,event_type,
+                idempotency_key,service_id,payload_json FROM accounting_event_outbox
+                WHERE delivery_state='pending' ORDER BY created_at,event_id LIMIT ?""",
+                (limit,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def mark_event_enqueued(self, scope: FinancialScope, event_id: str) -> bool:
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            cursor = db.execute("""UPDATE accounting_event_outbox
+                SET delivery_state='enqueued',enqueued_at=CURRENT_TIMESTAMP,attempt_count=attempt_count+1
+                WHERE tenant_account_id=? AND ledger_scope=? AND event_id=? AND delivery_state='pending'""",
+                (tenant, ledger, event_id))
+            return cursor.rowcount == 1
+
+    def mark_event_attempt(self, scope: FinancialScope, event_id: str) -> None:
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            db.execute("""UPDATE accounting_event_outbox SET attempt_count=attempt_count+1
+                WHERE tenant_account_id=? AND ledger_scope=? AND event_id=? AND delivery_state='pending'""",
+                (tenant, ledger, event_id))
 
     def add_party(self, scope: FinancialScope, *, kind: str, name: str,
                   actor_ref: str, external_ref: str | None = None, party_id: str | None = None) -> str:
@@ -201,7 +254,8 @@ class AccountingService:
                    idempotency_key: str, party_id: str | None = None,
                    category_id: str | None = None, service_ref: str | None = None,
                    resource_ref: str | None = None, due_date: date | None = None,
-                   recurring_key: str | None = None) -> str:
+                   recurring_key: str | None = None,
+                   event_service_id: str | None = None) -> str:
         if kind not in {"revenue", "expense", "payment", "refund", "adjustment"}:
             raise ValueError("invalid entry kind")
         if not isinstance(amount, Money) or amount.minor_units <= 0:
@@ -236,7 +290,8 @@ class AccountingService:
                 (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
                 VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, entry_id))
             self._audit(db, scope, actor_ref, "entry.posted", entry_id,
-                        {"kind": kind, "amount_minor": amount.minor_units, "currency": amount.currency})
+                        {"kind": kind, "amount_minor": amount.minor_units, "currency": amount.currency},
+                        event_service_id=event_service_id)
             return entry_id
 
     def reverse_entry(self, scope: FinancialScope, entry_id: str, *, actor_ref: str,
@@ -346,7 +401,8 @@ class AccountingService:
 
     def record_payment(self, scope: FinancialScope, *, party_id: str, amount: Money,
                        effective_date: date, actor_ref: str, idempotency_key: str,
-                       allocations: dict[str, int], description: str = "Payment received") -> str:
+                       allocations: dict[str, int], description: str = "Payment received",
+                       event_service_id: str | None = None) -> str:
         """Record one payment and allocate it to open receivables atomically."""
         if not allocations or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
                                   for value in allocations.values()):
@@ -399,7 +455,8 @@ class AccountingService:
                 VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, payment_id))
             self._audit(db, scope, actor_ref, "payment.recorded", payment_id,
                         {"amount_minor": amount.minor_units, "currency": amount.currency,
-                         "allocation_count": len(allocations)})
+                         "allocation_count": len(allocations)},
+                        event_service_id=event_service_id)
             return payment_id
 
     def upcoming(self, scope: FinancialScope, *, start: date, end: date) -> list[dict]:
@@ -529,7 +586,8 @@ class AccountingService:
                                        actor_ref: str, party_id: str | None = None,
                                        category_id: str | None = None,
                                        service_ref: str | None = None,
-                                       resource_ref: str | None = None) -> list[str]:
+                                       resource_ref: str | None = None,
+                                       event_service_id: str | None = None) -> list[str]:
         """Materialize a previewable recurring schedule as idempotent due entries.
 
         This records planned receivables/payables only; it never initiates payment.
@@ -562,6 +620,6 @@ class AccountingService:
                 effective_date=due, description=description, actor_ref=actor_ref,
                 idempotency_key=occurrence_key, party_id=party_id, category_id=category_id,
                 service_ref=service_ref, resource_ref=resource_ref, due_date=due,
-                recurring_key=recurring_key))
+                recurring_key=recurring_key, event_service_id=event_service_id))
             serial += cadence_months
         return generated

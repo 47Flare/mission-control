@@ -1,6 +1,6 @@
 {
   "name": "accounting-manager",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "entrypoint": "accounting_manager:create_plugin",
@@ -11,7 +11,7 @@
     "partial-payment-allocation",
     "recurring-schedules",
     "management-reports",
-    "synthetic-local-storage"
+    "host-owned-storage"
   ],
   "permissions": [
     "accounting:read",
@@ -19,11 +19,13 @@
     "accounting:payments_manage",
     "accounting:reports_read"
   ],
-  "services": ["accounting_manager"],
-  "service_entitlements": {
-    "accounting_manager": [
-      {"capability": "accounting:read", "resource_type": "*"}
-    ]
+  "services": ["accounting-manager.tenant-books", "accounting-manager.platform-billing"],
+  "resource_registry": {
+    "version": 1,
+    "types": [
+      {"id": "financial-ledger", "version": "1.0.0", "metadata": {"ledger_scope": "string"}}
+    ],
+    "relations": []
   },
   "navigation": [
     {
@@ -33,30 +35,15 @@
       "permission": "accounting:read"
     }
   ],
-  "configuration": ["database_path", "platform_account_id", "ledger_scope"],
-  "configuration_schema_version": 1,
-  "configuration_schema": {
-    "version": 1,
-    "fields": [
-      {"key": "database_path", "type": "text", "scopes": ["plugin"], "required": true,
-       "label": {"pt": "Caminho do storage privado do plugin", "en": "Private plugin storage path"}},
-      {"key": "platform_account_id", "type": "text", "scopes": ["plugin"], "required": false,
-       "label": {"pt": "Conta da plataforma", "en": "Platform account"}},
-      {"key": "ledger_scope", "type": "select", "scopes": ["plugin"], "required": true,
-       "default": "platform_customer", "options": ["platform_customer", "tenant_books"],
-       "label": {"pt": "Âmbito financeiro", "en": "Financial scope"}}
-    ]
-  },
-  "event_types": [
-    "accounting-manager.invoice.created",
-    "accounting-manager.invoice.due",
-    "accounting-manager.invoice.overdue",
+  "configuration": [],
+  "configuration_schema": [],
+  "events": [
+    "accounting-manager.revenue.recorded",
     "accounting-manager.payment.received",
-    "accounting-manager.payment.failed",
-    "accounting-manager.subscription.renewal_due",
     "accounting-manager.expense.recorded"
   ],
-  "event_subscriptions": [],
-  "lifecycle": ["register", "initialize", "shutdown"],
-  "runtime_disable": "new host composition without plugin; data retained"
+  "notification_events": [],
+  "periodic_tasks": [
+    {"id": "deliver-domain-events", "interval_seconds": 60, "timeout_seconds": 30}
+  ]
 }

@@ -48,6 +48,40 @@ class ManagementReports:
             raise ValueError("dimension must be service or resource")
         return self.accounting.profitability(scope, start=start, end=end, dimension=dimension)
 
+    def customer_billing_projection(self, scope: FinancialScope, *, start: date,
+                                     end: date, as_of: date) -> dict:
+        """Customer-safe projection containing receivables and payments only."""
+        invoices = self.accounting.list_entries(scope, start=start, end=end, kind="revenue")
+        open_items = self.accounting.outstanding(scope, as_of=as_of)
+        open_ids = {item["entry_id"] for item in open_items}
+        due = [item for item in self.accounting.upcoming(scope, start=as_of,
+               end=date.fromordinal(as_of.toordinal() + 30)) if item["kind"] == "revenue"]
+        allocations = self.accounting.payment_allocations(scope)
+        by_currency = {}
+        for invoice in invoices:
+            bucket = by_currency.setdefault(invoice["currency"],
+                {"invoiced_minor": 0, "allocated_minor": 0, "outstanding_minor": 0})
+            bucket["invoiced_minor"] += invoice["amount_minor"]
+            if invoice["entry_id"] in open_ids:
+                outstanding = next(item["outstanding_minor"] for item in open_items
+                                   if item["entry_id"] == invoice["entry_id"])
+            else:
+                outstanding = 0
+            bucket["outstanding_minor"] += outstanding
+        invoice_ids = {invoice["entry_id"] for invoice in invoices}
+        for allocation in allocations:
+            if allocation["invoice_entry_id"] in invoice_ids:
+                by_currency[allocation["currency"]]["allocated_minor"] += allocation["amount_minor"]
+        return {"period_start": start.isoformat(), "period_end": end.isoformat(),
+                "by_currency": by_currency, "invoices": invoices,
+                "payments": [item for item in allocations
+                             if item["invoice_entry_id"] in invoice_ids],
+                "outstanding": [item for item in open_items
+                                if item["entry_id"] in invoice_ids],
+                "due_soon": due,
+                "limitations": ["manually_recorded_platform_billing_only",
+                                "not_a_tax_invoice_or_statutory_statement"]}
+
 
 def zero_money(currency: str = "EUR") -> Money:
     return Money(0, currency)

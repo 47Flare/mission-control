@@ -1,172 +1,498 @@
+"""Integration tests using the installed Core DEV contracts and components.
+
+The host fixture uses the official PluginManager, manifest parser, CSRF guard,
+SQLite plugin storage, Resource Registry and Core event outbox. Authorization
+providers below are strict host fixtures with live revocation switches; they
+do not replace those Core components.
+"""
+from __future__ import annotations
+
+from datetime import date
+import json
 import re
+import sqlite3
 import tempfile
 from pathlib import Path
 import unittest
+from contextlib import closing
 
-from core.contracts import AuthorizationDecision, CoreConfig, Identity
-from core.plugin_registry import manifest_from_mapping
-from core.plugins import PluginManager
+from flask import Flask, session
+
+from core.account_context import SuperadminAccountContextResolver
+from core.administration import AdministrationStore
+from core.contracts import (AuthorizationDecision, AuthorizationRequest,
+                            ClientContext, CoreServices, Identity)
 from core.csrf import SessionCSRF
-from flask import Flask
+from core.local_auth import LocalAuthStore
+from core.plugin_events import SQLitePluginEventOutbox
+from core.plugin_registry import manifest_from_mapping
+from core.plugin_storage import SQLitePluginStorageProvider
+from core.plugins import PluginManager
+from core.resource_registry import SQLiteResourceRegistry
+from core.resource_authorization import (PluginResourceAuthorizationPolicy,
+    ResourceOperationPolicy, SQLiteResourceAuthorizationProvider)
+from core.service_entitlements import AccountServiceEntitlements
 
-from plugins.accounting_manager.core_adapter import create_core_source, load_manifest
+from accounting_manager.core_adapter import create_core_source, load_manifest
+from accounting_manager.money import Money
+from accounting_manager.scope import FinancialScope, LedgerScope
+from accounting_manager.service import AccountingService
+from accounting_manager.store import AccountingStore
 
 
-class Services:
-    def __init__(self, allowed=None):
-        self.allowed = set(allowed or {
-            "accounting:read", "accounting:manage", "accounting:payments_manage",
-            "accounting:reports_read"})
-        self.identity = self
-        self.authorization = self
-        self.audit = self
-        self.plugin_ports = {}
-        self.client_context = None
-        self.hosting_context = None
-        self.resource_context = None
-        self.delegation = None
+class _Identity:
+    def __init__(self):
+        self.role = "client"
+        self.account_id = "acct-a"
 
     def current_identity(self):
-        return Identity("synthetic-admin", "synthetic-platform", "superadmin")
+        if self.role == "client":
+            return Identity("synthetic-client", self.account_id, "client", True)
+        if self.role == "superadmin":
+            return Identity("synthetic-admin", None, "superadmin", True)
+        return Identity("synthetic-client", "acct-a", "client", False)
 
-    def authorize(self, request):
-        return AuthorizationDecision(request.permission in self.allowed)
+
+class _Authorization:
+    def __init__(self):
+        self.denied = set()
+        self.requests = []
+
+    def authorize(self, request: AuthorizationRequest):
+        self.requests.append(request)
+        return AuthorizationDecision(request.permission not in self.denied)
+
+
+class _Audit:
+    def __init__(self):
+        self.events = []
 
     def emit(self, event, fields):
-        return None
+        self.events.append((event, dict(fields)))
 
 
-class AccountingPluginIntegrationTests(unittest.TestCase):
+class AccountingPluginCoreIntegrationTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.database = Path(self.temp.name) / "private" / "accounting.sqlite3"
-        self.app, self.manager = self.create_app()
+        self.temp = tempfile.TemporaryDirectory(prefix="accounting-core-test-")
+        root = Path(self.temp.name)
+        self.identity = _Identity()
+        self.authorization = _Authorization()
+        self.audit = _Audit()
+        self.context = ClientContext("acct-a", "acct-a", False)
+        self.active = {"acct-a": True, "acct-b": True}
+        self.entitlement_active = {"acct-a": True, "acct-b": True}
+        self.service_active = {"acct-a": True, "acct-b": True}
+        self.allowed_services = {
+            "acct-a": [self._service("acct-a")],
+            "acct-b": [self._service("acct-b")],
+        }
+        registry = SQLiteResourceRegistry(
+            root / "core-resource-registry.sqlite3",
+            service_is_active=lambda account, service, plugin:
+                self.service_active.get(account, False)
+                and plugin == "accounting-manager"
+                and any(row["id"] == service for row in self.allowed_services.get(account, ())),
+            services_for_account=lambda account: self.allowed_services.get(account, ()))
+        registry.initialize_schema()
+        registry.synchronize_lifecycle({"accounting-manager": True})
+        self.registry = registry
+        self.storage_provider = SQLitePluginStorageProvider(root / "host-plugin-storage")
+        self.admin_auth = LocalAuthStore(root / "core-administration.sqlite3",
+            rate_limit_key=b"synthetic-accounting-core-key-32-bytes")
+        self.admin_auth.initialize_schema()
+        self.administration = AdministrationStore(root / "core-administration.sqlite3")
+        self.administration.initialize_schema()
+        actor = self.admin_auth.bootstrap_admin("accounting-test@example.invalid",
+            "Synthetic-Accounting-Test-Only-Password-2040!")
+        self.administration.synchronize_local_admins()
+        now = "2026-11-30T00:00:00+00:00"
+        with closing(sqlite3.connect(root / "core-administration.sqlite3")) as db:
+            db.execute("BEGIN")
+            db.executemany("INSERT INTO core_accounts(id,name,status,created_at,updated_at) "
+                "VALUES(?,?,'active',?,?)", [("acct-a", "Synthetic A", now, now),
+                                                ("acct-b", "Synthetic B", now, now)])
+            db.commit()
+        package = self.administration.create_package(actor, "Accounting Test Plan", "", [],
+            service_limits={
+                "accounting-manager.tenant-books": {"max_entries": {"value": 10000, "unit": "count"}},
+                "accounting-manager.platform-billing": {"max_entries": {"value": 10000, "unit": "count"}},
+            })
+        self.assignments = {account: self.administration.assign_package(actor, account, package)
+                            for account in ("acct-a", "acct-b")}
+        self.account_context = SuperadminAccountContextResolver(
+            self.identity, self.authorization,
+            lambda account_id: self.active.get(account_id, False))
+        self.entitlements = AccountServiceEntitlements(
+            self.administration, self.identity, self.authorization,
+            lambda: self.context, self.account_context,
+            lambda account, key, plugin: (
+                next((row["id"] for row in self.allowed_services.get(account, ())
+                      if row["service_key"] == key), None)
+                if plugin == "accounting-manager"
+                and self.entitlement_active.get(account, False) else None),
+            audit=self.audit)
+        self.resource_auth_audit = []
+        operations = {
+            "accounting.read": ResourceOperationPolicy("accounting:read",
+                ("accounting:read",), ("GET", "HEAD")),
+            "accounting.manage": ResourceOperationPolicy("accounting:manage",
+                ("accounting:manage",), ("POST",)),
+            "accounting.payments_manage": ResourceOperationPolicy("accounting:payments_manage",
+                ("accounting:payments_manage",), ("POST",)),
+            "accounting.reports_read": ResourceOperationPolicy("accounting:reports_read",
+                ("accounting:reports_read",), ("GET", "HEAD")),
+        }
+        policy = PluginResourceAuthorizationPolicy("accounting-manager",
+            "accounting-manager.tenant-books", "financial-ledger", operations)
+        manager_ref = {}
+
+        def admin_allowed(identity, context, resource_policy, operation_policy, resource_id):
+            decision = self.authorization.authorize(AuthorizationRequest(
+                identity=identity, permission="admin:resources:authorize", client=context,
+                resource_id=resource_id, resource_type=resource_policy.resource_type))
+            return decision.allowed is True
+
+        def admin_live(*, actor_id, session_version, account_id, plugin_policy,
+                       operation_policy, resource_id):
+            identity = self.identity.current_identity()
+            if (identity.role != "superadmin" or identity.subject_id != actor_id
+                    or session.get("standalone_session_version") != session_version):
+                return False
+            return admin_allowed(identity, self.account_context(account_id),
+                plugin_policy, operation_policy, resource_id)
+
+        self.resource_authorization = SQLiteResourceAuthorizationProvider(
+            root / "core-resource-authorizations.sqlite3", policies={"accounting-manager": policy},
+            identity=self.identity, account_context_resolver=self.account_context,
+            account_is_active=lambda account: self.active.get(account, False),
+            services_for_account=lambda account: self.allowed_services.get(account, ()),
+            service_is_active=lambda account, service, plugin:
+                self.service_active.get(account, False) and plugin == "accounting-manager"
+                and any(row["id"] == service for row in self.allowed_services.get(account, ())),
+            plugin_is_active=lambda plugin: bool(manager_ref.get("manager")
+                and manager_ref["manager"].states.get(plugin) == "enabled"),
+            resource_is_active=lambda **values: (
+                values["plugin_id"] == "accounting-manager"
+                and values["resource_type"] == "financial-ledger"
+                and values["resource_id"] in {"platform_internal", "tenant_books"}
+                and any(row["id"] == values["service_id"]
+                    for row in self.allowed_services.get(values["account_id"], ()))),
+            admin_authorize=admin_allowed,
+            admin_authorization_is_live=admin_live,
+            plugin_permission_is_declared=lambda plugin, permission: bool(
+                manager_ref.get("manager")
+                and manager_ref["manager"].states.get(plugin) == "enabled"
+                and permission in manager_ref["manager"].sources[plugin].manifest.permissions),
+            audit=lambda *args: self.resource_auth_audit.append(args))
+        self.events = SQLitePluginEventOutbox(
+            root / "core-events.sqlite3", identity=self.identity,
+            authorization=self.authorization, client_context=lambda: self.context,
+            account_is_active=lambda account: self.active.get(account, False),
+            service_is_active=lambda account, service, plugin:
+                self.service_active.get(account, False)
+                and plugin == "accounting-manager"
+                and any(row["id"] == service for row in self.allowed_services.get(account, ())),
+            resolve_service_id=lambda account, key, plugin:
+                next((row["id"] for row in self.allowed_services.get(account, ())
+                      if row["service_key"] == key), None)
+                if self.service_active.get(account, False)
+                and plugin == "accounting-manager" else None,
+            audit=self.audit.emit, worker_mode=True)
+        services = CoreServices(identity=self.identity,
+            authorization=self.authorization, audit=self.audit,
+            client_context=lambda: self.context,
+            plugin_ports={
+                "core.plugin_storage": self.storage_provider,
+                "core.account_context": self.account_context,
+                "core.service_entitlements": self.entitlements,
+                "core.resource_authorization": self.resource_authorization,
+                "core.events": self.events,
+            }, resource_registry=registry)
+        self.core_services = services
+        self.app = Flask("accounting-manager-core-integration")
+        self.app.secret_key = "synthetic-test-secret-only"
+        self.app.config.update(TESTING=True)
+        self.csrf = SessionCSRF()
+        self.manager = PluginManager(self.app, services,
+            trusted_plugins={"accounting-manager"}, csrf_protector=self.csrf)
+        manager_ref["manager"] = self.manager
+        source = create_core_source(module_name="accounting_manager")
+        self.manager.discover((source,))
+        self.manager.activate(("accounting-manager",))
+        self.app.jinja_env.globals["core_csrf_token"] = self.csrf.token
         self.client = self.app.test_client()
+
+    @staticmethod
+    def _service(account):
+        return {"id": f"svc-{account}", "name": "Synthetic Accounting",
+                "service_type": "accounting", "status": "active",
+                "catalog_status": "active", "plugin_id": "accounting-manager",
+                "service_key": "accounting-manager.tenant-books"}
 
     def tearDown(self):
         self.manager.shutdown()
         self.temp.cleanup()
 
-    def create_app(self, allowed=None):
-        app = Flask(__name__)
-        app.secret_key = "synthetic-accounting-test-secret-32-bytes"
-        app.config.update(TESTING=True)
-        csrf = SessionCSRF()
-        source = create_core_source(module_name="plugins.accounting_manager")
-        manager = PluginManager(app, Services(allowed), config=CoreConfig({
-            "accounting-manager": {"database_path": str(self.database),
-                                   "ledger_scope": "platform_customer",
-                                   "platform_account_id": "synthetic-platform"}}),
-            trusted_plugins={"accounting-manager"}, csrf_protector=csrf)
-        manager.discover((source,))
-        manager.activate(("accounting-manager",))
-        app.jinja_env.globals["core_csrf_token"] = csrf.token
-        return app, manager
-
-    def token(self):
-        response = self.client.get("/dashboard/accounting")
+    def _page_token(self, url="/dashboard/accounting"):
+        response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         match = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
-        if match is None and self.database.exists():
+        if match is None:
             response = self.client.get("/dashboard/accounting/revenue")
             match = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
         self.assertIsNotNone(match)
         return match.group(1).decode()
 
-    def test_manifest_matches_current_host_contract(self):
+    def _initialize(self):
+        token = self._page_token()
+        return self.client.post("/dashboard/accounting/initialize",
+                                data={"csrf_token": token})
+
+    def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.name, "accounting-manager")
-        self.assertIn("accounting:read", parsed.permissions)
-        self.assertEqual(parsed.service_entitlements["accounting_manager"],
-                         (("accounting:read", "*"),))
+        self.assertEqual(parsed.version, "0.1.1")
+        self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
+                                           "accounting-manager.platform-billing"))
+        self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
+        self.assertTrue(all(key.startswith("accounting-manager.")
+                            for key in parsed.events))
+        self.assertEqual(self.manager.states["accounting-manager"], "enabled")
+        self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
+        connection = self.storage_provider.for_plugin("accounting-manager").connect()
+        try:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+        finally:
+            connection.close()
 
-    def test_empty_state_has_no_database_until_explicit_authorized_post(self):
-        page = self.client.get("/dashboard/accounting")
-        self.assertEqual(page.status_code, 200)
-        self.assertIn("Preparar área financeira".encode(), page.data)
-        self.assertFalse(self.database.exists())
-        self.assertEqual(self.client.post("/dashboard/accounting/initialize").status_code, 400)
-        token = self.token()
-        initialized = self.client.post("/dashboard/accounting/initialize",
-                                       data={"csrf_token": token})
-        self.assertEqual(initialized.status_code, 302)
-        self.assertTrue(self.database.exists())
+    def test_host_storage_is_used_without_path_configuration(self):
+        handle = self.storage_provider.for_plugin("accounting-manager")
+        connection = handle.connect()
+        try:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertIsNotNone(connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
+        finally:
+            connection.close()
+        self.assertFalse(hasattr(self.manager._instances["accounting-manager"][1],
+                                 "database_path"))
 
-    def test_manual_revenue_is_saved_and_visible_with_csrf(self):
-        token = self.token()
-        self.client.post("/dashboard/accounting/initialize", data={"csrf_token": token})
-        token = self.token()
+    def test_ui_uses_real_core_csrf_and_records_entries_in_host_storage(self):
+        self.assertEqual(self._initialize().status_code, 302)
+        token = self._page_token()
         response = self.client.post("/dashboard/accounting/entries", data={
-            "csrf_token": token, "kind": "revenue", "amount": "125,50", "currency": "EUR",
-            "effective_date": "2026-12-01", "due_date": "2026-12-15",
-            "description": "Synthetic hosting", "idempotency_key": "synthetic-revenue-1",
-            "service_ref": "hosting-basic", "resource_ref": "server-synthetic"})
+            "csrf_token": token, "kind": "revenue", "amount": "125,50",
+            "currency": "EUR", "effective_date": "2026-12-01",
+            "description": "Synthetic recurring revenue", "idempotency_key": "core-ui-entry-01",
+        })
         self.assertEqual(response.status_code, 302)
         page = self.client.get("/dashboard/accounting/revenue?lang=en&start=2026-12-01&end=2026-12-31")
         self.assertEqual(page.status_code, 200)
-        self.assertIn(b"Synthetic hosting", page.data)
+        self.assertIn(b"Synthetic recurring revenue", page.data)
         self.assertIn(b"125.50", page.data)
+        self.assertTrue(any(event[0].startswith("accounting-manager.")
+                            for event in self.audit.events))
+        pending = self.events.pending()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["event_type"], "accounting-manager.revenue.recorded")
+        self.assertNotIn("Synthetic recurring revenue", pending[0]["payload_json"])
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        core_publisher = plugin_context.events
+        event_payload = json.loads(pending[0]["payload_json"])
+        with self.app.test_request_context("/dashboard/accounting"):
+            first_id = core_publisher.publish(pending[0]["event_type"],
+                idempotency_key=pending[0]["idempotency_key"],
+                permission="accounting:manage", payload=event_payload)
+            second_id = core_publisher.publish(pending[0]["event_type"],
+                idempotency_key=pending[0]["idempotency_key"],
+                permission="accounting:manage", payload=event_payload)
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(self.events.pending(), pending)
+        reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
+        self.assertEqual(reopened_store.migrate(), 6)
+        durable = AccountingService(reopened_store).list_entries(
+            FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
+        self.assertEqual(len(durable), 1)
 
-    def test_authorization_and_csv_permissions_are_enforced_by_core_manager(self):
-        self.manager.shutdown()
-        app, manager = self.create_app(allowed={"accounting:read"})
-        client = app.test_client()
-        page = client.get("/dashboard/accounting")
-        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
-        self.assertEqual(client.post("/dashboard/accounting/initialize",
-                         data={"csrf_token": token}).status_code, 403)
-        self.assertEqual(client.get("/dashboard/accounting/export.csv").status_code, 403)
-        manager.shutdown()
-        self.manager = manager
+    def test_client_cannot_select_another_account_or_platform_internal_scope(self):
+        self.assertEqual(self.client.get(
+            "/dashboard/accounting?account_id=acct-b").status_code, 403)
+        self.assertEqual(self.client.get(
+            "/dashboard/accounting?ledger_scope=platform_internal").status_code, 403)
 
-    def test_csv_export_is_permission_gated_and_has_stable_columns(self):
-        token = self.token()
-        self.client.post("/dashboard/accounting/initialize", data={"csrf_token": token})
-        response = self.client.get("/dashboard/accounting/export.csv?start=2026-12-01&end=2026-12-31")
+    def test_host_selected_account_b_books_do_not_show_account_a_entries(self):
+        self.assertEqual(self._initialize().status_code, 302)
+        token = self._page_token("/dashboard/accounting/revenue")
+        self.assertEqual(self.client.post("/dashboard/accounting/entries", data={
+            "csrf_token": token, "kind": "revenue", "amount": "11,00",
+            "currency": "EUR", "effective_date": "2026-11-30",
+            "description": "Synthetic account A record", "idempotency_key": "account-a-ui-01",
+        }).status_code, 302)
+        self.identity.account_id = "acct-b"
+        self.context = ClientContext("acct-b", "acct-b", False)
+        page = self.client.get("/dashboard/accounting/revenue")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b"Synthetic account A record", page.data)
+        self.assertEqual(self.client.get(
+            "/dashboard/accounting/revenue?account_id=acct-a").status_code, 403)
+
+    def test_superadmin_requires_core_account_context_and_resource_grant(self):
+        self.identity.role = "superadmin"
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+        response = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_internal")
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.mimetype == "text/csv")
-        self.assertIn(b"period,currency,revenue_minor,expense_minor,net_minor,entry_count", response.data)
+        self.assertIn(b'name="account_id" value="acct-a"', response.data)
+        self.assertIn(b'name="ledger_scope" value="platform_internal"', response.data)
+        self.assertTrue(any(event.endswith("financial_operation")
+                            for event, _fields in self.audit.events))
+        page = self.client.get(
+            "/dashboard/accounting/revenue?account_id=acct-a&ledger_scope=platform_internal")
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        initialized = self.client.post("/dashboard/accounting/initialize", data={
+            "csrf_token": token, "account_id": "acct-a",
+            "ledger_scope": "platform_internal"})
+        self.assertEqual(initialized.status_code, 302)
+        self.assertIn("account_id=acct-a", initialized.headers["Location"])
+        self.assertIn("ledger_scope=platform_internal", initialized.headers["Location"])
+        self.identity.role = "client"
 
-    def test_settings_and_categories_are_editable_with_audit(self):
-        token = self.token()
-        self.client.post("/dashboard/accounting/initialize", data={"csrf_token": token})
+    def test_superadmin_resource_grant_revocation_is_revalidated_by_core(self):
+        self.identity.role = "superadmin"
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        resource_auth = plugin_context.services.plugin_ports["core.resource_authorization"]
+        with self.app.test_request_context("/dashboard/accounting", method="GET"):
+            session["standalone_gateway_binding"] = "synthetic-admin-session"
+            session["standalone_session_version"] = 7
+            grant = resource_auth.authorize(account_id="acct-a",
+                resource_type="financial-ledger", resource_id="platform_internal",
+                operation="accounting.read",
+                service_key="accounting-manager.tenant-books")
+            self.assertTrue(resource_auth.revoke(grant.authorization_ref))
+            self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
+                operation="accounting.read", resource_id="platform_internal"))
+        self.identity.role = "client"
+
+    def test_superadmin_account_context_permission_deny_fails_closed(self):
+        self.identity.role = "superadmin"
+        self.authorization.denied.add("admin:accounts:view")
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+        response = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_internal")
+        self.assertEqual(response.status_code, 403)
+        self.identity.role = "client"
+
+    def test_superadmin_event_is_delivered_by_declared_core_worker_task(self):
+        self.identity.role = "superadmin"
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+        page = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_internal")
+        page = self.client.get(
+            "/dashboard/accounting/revenue?account_id=acct-a&ledger_scope=platform_internal")
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        response = self.client.post("/dashboard/accounting/entries", data={
+            "csrf_token": token, "account_id": "acct-a",
+            "ledger_scope": "platform_internal", "kind": "expense",
+            "amount": "45,00", "currency": "EUR", "effective_date": "2026-11-30",
+            "description": "Synthetic worker expense", "idempotency_key": "worker-event-0001"})
+        self.assertEqual(response.status_code, 302)
         plugin = self.manager._instances["accounting-manager"][0]
-        scope = __import__("plugins.accounting_manager.scope", fromlist=["FinancialScope"]).FinancialScope(
-            "synthetic-platform", __import__("plugins.accounting_manager.scope", fromlist=["LedgerScope"]).LedgerScope.PLATFORM_CUSTOMER)
-        category = plugin._existing_service().list_categories(scope)[0]
-        token = self.token()
-        response = self.client.post(f"/dashboard/accounting/categories/{category['category_id']}",
-            data={"csrf_token": token, "name": "Infrastructure and compute", "kind": "expense"})
-        self.assertEqual(response.status_code, 302)
-        token = self.token()
-        response = self.client.post("/dashboard/accounting/settings", data={
-            "csrf_token": token, "base_currency": "EUR", "locale": "en"})
-        self.assertEqual(response.status_code, 302)
-        updated = plugin._existing_service().list_categories(scope)
-        self.assertIn("Infrastructure and compute", [row["name"] for row in updated])
-        self.assertEqual(plugin._existing_service().preferences(scope)["locale"], "en")
+        self.assertEqual(len(plugin._existing_service().pending_events_all()), 1)
+        self.assertEqual(self.events.pending(), ())
+        self.assertEqual(self.manager.periodic_tasks[
+            "accounting-manager:deliver-domain-events"](), 1)
+        self.assertEqual(plugin._existing_service().pending_events_all(), [])
+        core_events = self.events.pending()
+        self.assertEqual(len(core_events), 1)
+        self.assertEqual(core_events[0]["event_type"], "accounting-manager.expense.recorded")
+        self.assertNotIn("45.00", core_events[0]["payload_json"])
+        self.identity.role = "client"
 
-    def test_customer_and_payment_ui_shows_partial_allocation_balance(self):
-        token = self.token()
-        self.client.post("/dashboard/accounting/initialize", data={"csrf_token": token})
-        service = self.manager._instances["accounting-manager"][0]._existing_service()
-        from plugins.accounting_manager.money import Money
-        from plugins.accounting_manager.scope import FinancialScope, LedgerScope
-        from datetime import date
-        scope = FinancialScope("synthetic-platform", LedgerScope.PLATFORM_CUSTOMER)
-        party = service.add_party(scope, kind="customer", name="Customer UI", actor_ref="synthetic")
-        invoice = service.post_entry(scope, kind="revenue", amount=Money(5000),
-            effective_date=date.today(), due_date=date.today(), description="UI invoice",
-            actor_ref="synthetic", idempotency_key="ui-invoice", party_id=party)
-        service.record_payment(scope, party_id=party, amount=Money(2000),
-            effective_date=date.today(), actor_ref="synthetic", idempotency_key="ui-payment",
-            allocations={invoice: 2000})
-        customer_page = self.client.get("/dashboard/accounting/customers")
-        self.assertIn(b"Customer UI", customer_page.data)
-        self.assertIn(b"30,00", customer_page.data)
-        payments_page = self.client.get("/dashboard/accounting/payments")
-        self.assertIn(b"Aloca\xc3\xa7\xc3\xb5es de pagamentos", payments_page.data)
-        self.assertIn(invoice.encode(), payments_page.data)
+    def test_core_manager_rejects_csrf_and_permission_denies(self):
+        self.assertEqual(self.client.post("/dashboard/accounting/initialize").status_code, 400)
+        self.authorization.denied.add("accounting:read")
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+
+    def test_service_and_entitlement_revocations_fail_closed(self):
+        self.allowed_services["acct-a"] = []
+        self.assertIn(self.client.get("/dashboard/accounting").status_code, (403, 503))
+        self.allowed_services["acct-a"] = [self._service("acct-a")]
+        self.entitlement_active["acct-a"] = False
+        self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+
+    def test_customer_billing_projection_and_csv_exclude_internal_costs(self):
+        self.assertEqual(self._initialize().status_code, 302)
+        plugin = self.manager._instances["accounting-manager"][0]
+        scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
+        service = plugin._existing_service()
+        service.post_entry(scope, kind="revenue", amount=Money(12000),
+            effective_date=date.today(), due_date=date.today(),
+            description="Synthetic customer invoice", actor_ref="synthetic",
+            idempotency_key="synthetic-billing-01")
+        service.post_entry(scope, kind="expense", amount=Money(7000),
+            effective_date=date.today(), description="Internal supplier cost canary",
+            actor_ref="synthetic", idempotency_key="synthetic-cost-01")
+        # The Core Resource Registry resolves only service associations in its
+        # host-owned callback; use the billing service as active in the fixture.
+        billing = self._service("acct-a")
+        billing.update(id="svc-billing-acct-a",
+                       service_key="accounting-manager.platform-billing")
+        self.allowed_services["acct-a"].append(billing)
+        page = self.client.get("/dashboard/accounting?ledger_scope=platform_customer")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Synthetic customer invoice", page.data)
+        self.assertNotIn(b"Internal supplier cost canary", page.data)
+        self.assertNotIn(b"margin", page.data.lower())
+        csv_response = self.client.get("/dashboard/accounting/export.csv?ledger_scope=platform_customer")
+        self.assertEqual(csv_response.status_code, 200)
+        self.assertNotIn(b"expense_minor", csv_response.data)
+        self.assertNotIn(b"Internal supplier cost canary", csv_response.data)
+        self.assertIn(b"outstanding_minor", csv_response.data)
+        self.assertEqual(self.client.get("/dashboard/accounting/expenses?ledger_scope=platform_customer").status_code,
+                         404)
+
+    def test_activation_fails_without_host_owned_storage_and_never_falls_back(self):
+        from core.contracts import CoreServices
+        from core.plugins import PluginFatalError, PluginManager
+
+        app = Flask("accounting-missing-host-storage")
+        app.secret_key = "synthetic-secret"
+        audit = _Audit()
+        services = CoreServices(identity=self.identity,
+            authorization=self.authorization, audit=audit)
+        manager = PluginManager(app, services,
+            trusted_plugins={"accounting-manager"}, csrf_protector=SessionCSRF())
+        manager.discover((create_core_source(module_name="accounting_manager"),))
+        with self.assertRaises(PluginFatalError):
+            manager.activate(("accounting-manager",))
+        self.assertFalse(list(Path(self.temp.name).rglob("accounting.sqlite3")))
+
+    def test_each_required_host_port_is_mandatory_at_activation(self):
+        from core.contracts import CoreServices
+        from core.plugins import PluginFatalError, PluginManager
+
+        for missing in ("core.plugin_storage", "core.account_context",
+                        "core.service_entitlements", "core.resource_authorization",
+                        "core.events"):
+            with self.subTest(missing=missing):
+                ports = dict(self.core_services.plugin_ports)
+                ports.pop(missing)
+                services = CoreServices(identity=self.identity,
+                    authorization=self.authorization, audit=self.audit,
+                    client_context=lambda: self.context, plugin_ports=ports,
+                    resource_registry=self.registry)
+                app = Flask("missing-port-test")
+                app.secret_key = "synthetic-host-test-key"
+                manager = PluginManager(app, services,
+                    trusted_plugins={"accounting-manager"}, csrf_protector=SessionCSRF())
+                manager.discover((create_core_source(module_name="accounting_manager"),))
+                with self.assertRaises(PluginFatalError):
+                    manager.activate(("accounting-manager",))
 
 
 if __name__ == "__main__":
