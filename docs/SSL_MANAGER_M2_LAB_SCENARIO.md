@@ -34,11 +34,23 @@ Executar os testes do package SSL Manager num venv isolado com Flask e cryptogra
 
 ## Dependências para um E2E Atlas DEV real
 
-- Domínio e alojamento sintéticos aprovados para o laboratório, com DNS que possa ser alterado pelo operador responsável. Nenhum domínio real existente é apropriado.
-- Porta read-only aprovada pelo host para recolher metadata Certbot/Caddy; o Servers Manager atual declara que não tem executor SSH.
-- Provider de domínio que devolva A/AAAA/CNAME/CAA, resultado DNSSEC validado e classificação CDN/proxy com evidência.
-- Distribuição SSL Manager aprovada no catálogo, `core.plugin_storage`, scheduler/worker e política `notification_events` aprovada no Notification Dispatcher.
-- Adapter operacional com directory ACME staging e emissão nativa do gestor selecionado; leitura posterior do certificado servido na origem e da borda pública.
-- Autorização e identidade de worker por conta/serviço. `core.service_entitlements` documentado atualmente é user-context scoped e não substitui essa identidade.
+- Domínio, Hosting e Server de laboratório registados no Resource Registry, associados a uma conta de teste autorizada, com zona DNS descartável e controlada pelo responsável. Não usar qualquer domínio de cliente.
+- Source/producer Caddy e Certbot do Servers Manager ligada a dados reais, leitura estritamente observacional, mTLS/HMAC/anti-replay, bindings fixos e prova Linux não-root de ACL, atomicidade e incapacidade de escrever ou ler chaves privadas. O handler/consumer de snapshots candidato não é por si só essa source.
+- Distribuição e port keys M2.5 aprovadas pelo host para `core.plugin_storage`, `core.worker_resource_reader` e `servers_manager.certificate_inventory.v1`, tarefa `monitor_inventory`, entitlement `ssl-manager:inventory` e scopes Registry limitados. Publicação só após revisão dos artefactos e testes conjuntos Core↔agent↔plugin.
+- DNS diagnóstico, se aprovado separadamente, através da capability Core candidata `core.domain_dns_snapshot` e sempre por `domain_ref`. Ela suporta A/AAAA/CNAME/CAA; DNSSEC só é `secure` com trust AD explicitamente configurado pelo host, caso contrário é `indeterminate`. CDN/proxy permanece `indeterminate` até existir fonte host-owned versionada; não se infere por CNAME/IP.
+- Para M3, feed durável de lifecycle Domain/Hosting aprovado pelo Core (ou reconciliação com semântica oficial equivalente), sem usar Notification Dispatcher como event bus. `monitor_inventory` e o scheduler oficial cobrem M2.5; emissão precisa de task/worker identity e entitlement aprovados e revalidados no Core.
+- Políticas `notification_events` aprovadas no Notification Dispatcher para as notificações SSL. Declarar eventos no manifesto não ativa publicação ou entrega.
+- Capacidade de operações do gestor nativo, tipada e auditada: Caddy/Certbot mantém a sua própria renovação; o worker não duplica esses mecanismos. Emissão automática deve usar ACME staging num domínio descartável, limites/idempotência/reconciliação e uma rota autorizada que não confira ao plugin acesso mutável genérico. Sem grants ou capability de emissão não há tentativa de issue/renew.
+- Depois da emissão staging, confirmar por probes autorizadas o fingerprint servido na origem e na borda pública separadamente, revalidar a relação Domain→Hosting→Server e provar a resolução do alerta e notificação correspondente.
 
 Quando estes contratos estiverem disponíveis, o mesmo percurso deve ser repetido num domínio de laboratório dedicado. O teste sintético não deve ser apresentado como essa validação.
+
+## Estado dos gates
+
+| Gate | Estado atual | Evidência necessária para fechar |
+|---|---|---|
+| Fluxo funcional sintético de oito passos | Passa localmente | `test_full_synthetic_lab_domain_dns_alert_staging_origin_resolution_flow`; não chama ACME nem infraestrutura real |
+| DNS capability genérica | Candidata Core, revista localmente | Aprovação host/catalog separada e testes de composição DEV |
+| Inventário real Caddy/Certbot | Não operacional | Producer/source real, transporte validado e provas Linux de isolamento |
+| Catálogo e publicação M2.5 | Não aprovado nem publicado | Aprovação Atlas da distribuição/port keys/scopes, artefacto final e plano reversível DEV |
+| Feed, notificações e emissão M3 | Não ativos | Contratos Core/Dispatcher/gestor nativo aprovados e ensaio E2E staging em domínio descartável |
