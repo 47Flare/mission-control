@@ -15,6 +15,7 @@ class HostBundleValidationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         lock = (root / "requirements-linux-cp311.lock").read_text(encoding="utf-8")
         self.assertIn("cffi==2.0.0 --hash=sha256:", lock)
+        self.assertIn("truststore==0.10.5 --hash=sha256:", lock)
 
     def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
         payload = b"locked==1.0 --hash=sha256:00\n"
