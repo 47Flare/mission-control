@@ -4,7 +4,7 @@ Plugin independente compatível com Plugin Contract 1.0 / Core API 1.1.0. Esta v
 
 ## Garantias nesta fase
 
-- Descoberta não associa certificados a contas, serviços ou clientes.
+- Descoberta não infere propriedade por hostname/SAN. A reconciliação pode associar observações apenas a Domain/Hosting/Server refs autorizadas e atuais do Core; a conta nunca é inferida nem persistida como autoridade local.
 - A store privada do plugin pode persistir `server_ref`, Domain/Hosting refs e revisões para reconciliação, mas não persiste `account_id` nem `service_id` como autoridade. Consultas de cliente revalidam a associação atual no Resource Registry aprovado e derivam o contexto da sessão.
 - A projeção pública contém apenas uma allowlist de metadados; não há modelo para chave privada.
 - O parser Caddy e os readers de snapshots não acedem ao host. O consumer Servers Manager reconhece apenas snapshots sanitizados com nomes de ficheiro fixos; falta o producer host-owned ligado a uma fonte Caddy versionada e comprovadamente read-only.
@@ -33,4 +33,4 @@ Execute os testes do package com `python -m unittest discover -s tests -p 'test_
 
 ## Pendências Atlas
 
-O catálogo DEV ainda não contém `ssl-manager`. Para M2.5 faltam aprovação host-owned das port keys/scopes, source Caddy/Certbot real, transporte autenticado testado contra essa source e prova Linux não-root de ACL/atomicidade. A capability DNS genérica Core `core.domain_dns_snapshot` está implementada numa branch Core candidata e revista localmente, mas aguarda integração/revisão host-owned e aprovação de catálogo; não conceder diretamente `core.dns_resolver`, que aceita nomes livres. Para M3 continuam pendentes o feed durável, capability de emissão/renovação, notificações oficiais e laboratório com domínio/servidor autorizados para ACME staging. Ver `docs/SSL_MANAGER_ATLAS_INTEGRATION_REQUEST.md`, `docs/SSL_MANAGER_M1.md` e `docs/SSL_MANAGER_M2_LAB_SCENARIO.md`.
+O catálogo DEV ainda não contém `ssl-manager`. Para M2.5 faltam aprovação host-owned das port keys/scopes, source Caddy/Certbot real, transporte autenticado testado contra essa source e prova Linux não-root de ACL/atomicidade. A capability DNS genérica Core `core.domain_dns_snapshot` está implementada numa branch Core candidata e foi revista a nível de código, mas não está integrada na release, catálogo ou DEV; não conceder diretamente `core.dns_resolver`, que aceita nomes livres. Para M3 continuam pendentes o feed durável, capability de emissão/renovação, notificações oficiais e laboratório com domínio/servidor autorizados para ACME staging. Ver `docs/SSL_MANAGER_ATLAS_INTEGRATION_REQUEST.md`, `docs/SSL_MANAGER_M1.md` e `docs/SSL_MANAGER_M2_LAB_SCENARIO.md`.
