@@ -204,3 +204,7 @@ A revisão da implementação Core candidate confirmou que `canonical_name` pode
 ## Verificação do artefacto SSL Manager — 30-11-2026
 
 Construí a wheel `47flare_ssl_manager-0.1.0-py3-none-any.whl` com build isolation, instalei-a num target temporário e confirmei import do package, manifesto `ssl-manager` versão `0.1.0` e task `monitor_inventory`. SHA-256 do artefacto temporário: `e6949d3dda5c45e25db85ffe7f3a19ea62028b5ecd26d22d55dd83d1f11d229e`. O target e wheel foram removidos depois da verificação. Isto prova empacotamento/instalação local, não aprovação do catálogo, instalação em DEV nem inventário operacional; mantêm-se os gates do producer Caddy/Certbot e ACL Linux.
+
+## Reconfirmação dos owners — 30-11-2026
+
+O owner Servers Manager confirmou que `feature/servers-manager-cert-inventory-provider` permanece em `1b2deedce4eef1af2b014e9de89357b7d3c7d153`, worktree limpa e sem source/producer Caddy/Certbot operacional, transporte host-owned instalado ou provas Linux ACL/non-root. `LocalCertificateSnapshotCollector` e `LocalCertbotSnapshotReader` continuam a consumir snapshots/fixtures; isso não demonstra descoberta real. O owner não acedeu nem instalou no CT 47001. O bloqueio M2.5 mantém-se na entrega Atlas/Core host-owned do binding/producer/UID/ACL/lifecycle e na aprovação da fonte observacional pelo owner Caddy. A wheel, testes e commits SSL locais permanecem preservados, sem catálogo ou DEV.
