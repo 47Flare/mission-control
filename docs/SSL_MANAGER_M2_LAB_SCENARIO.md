@@ -24,7 +24,7 @@ Consulta pública a 29-11-2026 para `47flare.com` e `core.47flare.com`; estes do
 - O apex respondeu com A `188.83.49.252`; não foi observada AAAA nem CAA. `core.47flare.com` é CNAME para `47flare.com`.
 - Google Public DNS DoH devolveu `AD=false` para A/DS dos nomes consultados; foi observado DS para o apex, mas o resolver não autenticou a resposta. Tratar DNSSEC como inconclusivo/anomalia a confirmar por provider autorizado e não tentar corrigir nesta missão.
 - A inspeção limitada de headers HTTPS mostrou `Via: 1.1 Caddy` em `47flare.com` e `Server: Caddy` em `core.47flare.com`; não apareceu marcador de CDN conhecida. A classificação de proxy/CDN permanece inconclusiva, pois headers e CNAME não excluem um proxy transparente.
-- A sonda TLS pública e o handshake read-only no CT 47001 apresentaram o mesmo fingerprint para cada domínio. O Caddy tem política de automação nativa que inclui ambos; Certbot não está instalado nesse CT.
+- Registo histórico M1: foi reportado o mesmo fingerprint na sonda TLS pública e no handshake ao CT 47001, e uma policy Caddy incluía os dois nomes; Certbot foi reportado ausente. O canal operacional atualmente documentado só autoriza o executor do CT 47000. Não repetir esta observação por outro meio nem tratá-la como estado atual validado; a comparação pública/origem tem de ser refeita por uma capability host-owned aprovada quando existir.
 
 Esta evidência ajuda a desenhar diagnósticos e confirma separação público/origem, mas não satisfaz o E2E sintético nem autoriza alterações nestes domínios.
 
@@ -54,3 +54,7 @@ Quando estes contratos estiverem disponíveis, o mesmo percurso deve ser repetid
 | Inventário real Caddy/Certbot | Não operacional | Producer/source real, transporte validado e provas Linux de isolamento |
 | Catálogo e publicação M2.5 | Não aprovado nem publicado | Aprovação Atlas da distribuição/port keys/scopes, artefacto final e plano reversível DEV |
 | Feed, notificações e emissão M3 | Não ativos | Contratos Core/Dispatcher/gestor nativo aprovados e ensaio E2E staging em domínio descartável |
+
+## Próxima ação operacional
+
+O bloqueio atual de M2.5 é específico: o único executor remoto documentado está limitado ao CT 47000, e não há canal aprovado para ler CT 47001. O owner host/Caddy tem de disponibilizar uma operação read-only limitada ou um relatório sanitizado de versão, source/storage público e ACL; depois o Atlas/Core owner prova o producer isolado em Linux não-root, a publicação atómica e a incapacidade de escrever ou ler chaves privadas. Até essa evidência e a revisão do transporte conjunto, não instalar nem ativar o catálogo SSL em DEV. Esta dependência não bloqueia trabalho local no consumer/UI nem exige contratos de emissão M3.
