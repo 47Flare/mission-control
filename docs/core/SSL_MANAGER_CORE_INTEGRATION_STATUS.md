@@ -49,7 +49,7 @@ Os testes sintéticos focados passaram (88 testes Core: worker reader, plugins/c
 Após revisão e aprovação, o catálogo DEV deverá aprovar separadamente para `ssl-manager`:
 
 1. Distribuição/manifesto e permissões de interface `ssl-manager:view`, `ssl-manager:diagnose` e `ssl-manager:verify`.
-2. Ports `core.plugin_storage`, `core.worker_resource_reader`, `core.dns_resolver` e `servers_manager.certificate_inventory.v1`.
+2. Ports M2.5: `core.plugin_storage`, `core.worker_resource_reader` e `servers_manager.certificate_inventory.v1`. Não incluir `core.dns_resolver`, que aceita hostname livre. O wrapper `core.domain_dns_snapshot` por `domain_ref` é capability Core genérica separada, também candidate e fora da autorização M2.5.
 3. `resource_read_types`: `server`, `hosting`, `domain`; `resource_read_relations`: as relações canónicas acima.
 4. Scope worker da tarefa `monitor_inventory`, pacote `ssl-manager:inventory`, serviço `ssl.hosting`, somente leitura e limite aprovado.
 5. Task periódica com intervalo/timeout compatíveis com o manifesto e estado Desired=Applied.
@@ -62,9 +62,9 @@ A observação TLS de origem é uma capability separada candidata `core.server_o
 
 O último estado reportado pelo Atlas durante esta revisão é o release `atlas-mcp-m2-core-e890fe3`, com oito plugins ativos e saudáveis. O branch `feature/ssl-core-integration` diverge desse release e contém alterações mais amplas; os commits são apenas fonte para integração seletiva, nunca um release substituto. A confirmação operacional do release e da composição SSL ainda depende do procedimento host-owned. Não foram alterados servidores, certificados, DNS, serviços ou catálogo nesta missão.
 
-O `git push origin feature/ssl-core-integration` foi repetido e voltou a falhar no Git Credential Helper (`NtCreateDirectoryObject ... 0xC0000022`), seguido de ausência de autenticação HTTPS. Como alternativa autenticada, o conector GitHub criou a branch remota `feature/ssl-core-integration` sobre `bf1ca98` e publicou um commit agregado de revisão `baf4cb72eb97649ff151785aa2dc74c922bf1f05`; o tree remoto coincide com o `HEAD` local `90cb936`. Os commits locais coerentes permanecem intactos; não houve force, merge ou deploy. Atualizações futuras requerem sincronização deliberada das histórias divergentes.
+O `git push origin feature/ssl-core-integration` foi repetido e voltou a falhar no Git Credential Helper (`NtCreateDirectoryObject ... 0xC0000022`), seguido de ausência de autenticação HTTPS. Pela integração GitHub autenticada, a branch remota foi avançada sem force para `492b665d03f75e7d89603970526a502259200735`; a tree remota recebeu o candidate M3 v2, fix da poda, runbook restore e os testes/documentação atuais. A história local coerente continua intacta e diverge da história agregada criada pelo connector; não houve merge ou deploy.
 
 Atlas preparou a branch de revisão `atlas/ssl-active-integration` diretamente sobre a release `e890fe3`, com o reader seletivo e auditoria obrigatória, sem feed M3 nem extensão DNS. No commit `350ed6e`, a bateria focada foi validada independentemente: 76 testes passaram; diff-check passou. A branch não foi publicada no DEV e o catálogo não foi ativado. A ausência do provider real continua a bloquear M2.5.
 
-Validação local desta branch: `compileall`, `git diff bf1ca98..HEAD --check` e 69 testes focados (DNS, worker reader/feed, scheduler, Resource Registry e Service Entitlements) passaram na execução mais recente. O teste do worker reader também cobre redelivery e dois acks concorrentes idempotentes. Uma tentativa mais ampla anterior encontrou erros em suites de catálogo de plugins/Maily e autenticação standalone; não há resultado de suite completa.
+Validação local atual desta branch: 88 testes focados (worker reader/feed, composição/plugins, scheduler, Resource Registry e Service Entitlements), `py_compile` e `git diff --check` passaram. DNS foi validado separadamente no branch Atlas (`df072c8`): 96 testes focados passaram, mas não houve consulta DNS real nem publicação. Estes resultados não provam integração operacional do SSL Manager em DEV.
 
