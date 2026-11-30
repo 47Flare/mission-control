@@ -22,6 +22,7 @@ from .plugin_distributions import (PluginDistributionError,
                                    read_verified_manifest,
                                    resolve_installed_plugin)
 from .plugins import PluginSource
+from .resource_authorization import PluginResourceAuthorizationPolicy
 
 
 # name, distribution, installed manifest, source manifest, entrypoint name,
@@ -70,6 +71,9 @@ class PluginDistributionSpec:
     initialize_on_startup: bool = True
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
+    # Host-owned administrative policies. These are deliberately separate
+    # from the plugin manifest and are never inferred from plugin declarations.
+    resource_authorization_policies: tuple[PluginResourceAuthorizationPolicy, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -116,6 +120,15 @@ class PluginDistributionSpec:
                        for item in self.resource_read_relations)
                 or len(set(self.resource_read_relations)) != len(self.resource_read_relations)):
             raise ValueError("plugin distribution spec has invalid resource relation scope")
+        if (not isinstance(self.resource_authorization_policies, tuple)
+                or any(not isinstance(policy, PluginResourceAuthorizationPolicy)
+                       or policy.plugin_id != self.name
+                       for policy in self.resource_authorization_policies)):
+            raise ValueError("plugin distribution spec has invalid resource authorization policy")
+        policy_keys = [(policy.service_key, policy.resource_type)
+                       for policy in self.resource_authorization_policies]
+        if len(set(policy_keys)) != len(policy_keys):
+            raise ValueError("plugin distribution spec has duplicate resource authorization policy")
         if type(self.initialize_on_startup) is not bool:
             raise ValueError("plugin distribution spec lifecycle flag must be boolean")
 
@@ -132,6 +145,16 @@ def _additional_spec_source(spec):
     manifest = _manifest_for_source(data, spec.name, spec.entry_point_value)
     if manifest is None:
         raise PluginDistributionError("approved plugin manifest does not match its host specification")
+    declared_resource_types = {item["id"] for item in manifest.resource_types}
+    for policy in spec.resource_authorization_policies:
+        if (policy.service_key not in manifest.services
+                or policy.resource_type not in declared_resource_types
+                or any(operation.permission not in manifest.permissions
+                       or not set(operation.required_permissions).issubset(
+                           set(manifest.permissions))
+                       for operation in policy.operations.values())):
+            raise PluginDistributionError(
+                "host resource authorization policy exceeds the approved plugin manifest")
     return PluginSource(
         manifest=manifest,
         loader=lambda: load_verified_plugin(resolve_installed_plugin(
