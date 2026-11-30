@@ -272,6 +272,35 @@ class DomainDnsContractTests(unittest.TestCase):
         self.assertTrue(all(item.answer_status == "unavailable" for item in result.answers))
         self.assertEqual(result.answers[0].error_code, "domain_dns_unavailable")
 
+    def test_dns_diagnostics_reject_inconsistent_canonical_and_caa_scope(self):
+        class MismatchedCanonical(self.Port):
+            def query(self, domain_ref, record_type, *, permission, context=None):
+                answer = DomainDnsContractTests._answer(
+                    self.domain_ref, record_type,
+                    {"A": ("198.51.100.10",), "AAAA": (), "CNAME": ()}[record_type])
+                answer.canonical_name = "other.example.test"
+                return answer
+
+        canonical = read_domain_dns_diagnostics(
+            MismatchedCanonical(self.DOMAIN_REF), domain_ref=self.DOMAIN_REF,
+            permission="ssl-manager:diagnose")
+        self.assertTrue(all(item.answer_status == "unavailable" for item in canonical.answers))
+
+        class MismatchedCaa(self.Port):
+            def query_caa_policy(self, domain_ref, *, permission, context=None,
+                                 max_ancestors=5):
+                result = super().query_caa_policy(
+                    domain_ref, permission=permission, context=context,
+                    max_ancestors=max_ancestors)
+                result.checked_names = ("other.example.test", "example.test")
+                return result
+
+        caa = read_domain_dns_diagnostics(
+            MismatchedCaa(self.DOMAIN_REF), domain_ref=self.DOMAIN_REF,
+            permission="ssl-manager:diagnose")
+        self.assertEqual(caa.caa_policy.policy_status, "unavailable")
+        self.assertEqual(caa.caa_policy.error_code, "domain_dns_unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

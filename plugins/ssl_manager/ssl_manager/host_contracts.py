@@ -179,7 +179,9 @@ def read_domain_dns_diagnostics(port: DomainDnsSnapshotPort | None, *,
         if getattr(raw, "record_type", None) != record_type:
             raise ValueError("DNS result type mismatch")
         query_name = dns_name(getattr(raw, "query_name", None), "query name")
-        dns_name(getattr(raw, "canonical_name", None), "canonical name")
+        canonical_name = dns_name(getattr(raw, "canonical_name", None), "canonical name")
+        if canonical_name != query_name:
+            raise ValueError("DNS canonical name mismatch")
         dnssec = getattr(raw, "dnssec_state", None)
         if dnssec not in {"secure", "indeterminate"}:
             raise ValueError("invalid DNSSEC state")
@@ -250,6 +252,8 @@ def read_domain_dns_diagnostics(port: DomainDnsSnapshotPort | None, *,
             raise ValueError("invalid checked CAA names")
         checked_names = tuple(dns_name(item, "checked name", allow_single=True)
                               for item in checked)
+        if checked_names[0] != caa_query_name:
+            raise ValueError("CAA ancestor search does not start at the Domain")
         policy_status = getattr(raw_caa, "policy_status", None)
         complete = getattr(raw_caa, "complete", None)
         if type(complete) is not bool or policy_status not in {"found", "not_found", "incomplete"}:
@@ -271,6 +275,8 @@ def read_domain_dns_diagnostics(port: DomainDnsSnapshotPort | None, *,
         }
         if not expected_policy[policy_status]:
             raise ValueError("CAA policy status conflicts with records")
+        if effective is not None and effective not in checked_names:
+            raise ValueError("CAA effective name was not checked")
         caa_policy = DomainCaaPolicySnapshot(
             caa_query_name, effective, checked_names, tuple(caa_records),
             policy_status, complete, caa_dnssec, caa_ttl)
