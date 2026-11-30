@@ -101,3 +101,13 @@ Estado observado após a janela de publicação:
 **Validação E2E ainda pendente:** o cliente externo compatível, com callback loopback, chegou ao consentimento real do Core e pede apenas `mcp:read`. O teste ainda aguarda aprovação explícita para selecionar exclusivamente as duas contas sintéticas SQL E2E A/B. Não foi emitido token nem executada chamada MCP real nesta sessão. Portanto login/consentimento, as cinco ferramentas contra dados DEV, isolamento A/B e revogação permanecem por comprovar; a missão não está concluída até esses passos serem executados e a revogação confirmar HTTP 401 posterior.
 
 Branch de integração: `integration/mission-control-mcp-m2-dev-20261130`, commit `bde35ee4e9902201896ddb19e6645064e8bfc59e`, confirmado no remoto. A correção de fixture de password está isolada em `fix/mc-password-recovery-test-fixture`, commit `18f034dcdf9edfd11fdaab2b2d4f076cff45e91e`.
+
+### Regressão de consentimento do browser e estado da publicação
+
+Uma nova tentativa real, já autorizada apenas para SQL E2E A/B, reproduziu HTTP 400 no POST de consentimento. O Core chegou ao handler OAuth e `Authlib` rejeitou a repetição dos parâmetros OAuth. A causa é o formulário sem `action`: o browser conserva os parâmetros OAuth do URL na query do POST e também os envia nos campos ocultos. O teste anterior usava POST sem query e não representava esse comportamento do browser.
+
+Correção mínima preparada: o formulário envia para `request.path`, sem query, mantendo os campos ocultos, CSRF e validações OAuth. Regressão adicionada reproduz o POST duplicado (400) e confirma que o formulário com destino explícito conclui o consentimento. `tests.test_core_external_oauth`: 20/20.
+
+Commit publicado: `1e5b6504e9bb84ffa207664e7643829a82a56d37`. A promoção pelo MC-DEVOPS-CORE-01 foi tentada contra a release esperada, mas o helper recusou antes do preflight e antes de criar backup/trocar `current`, porque falta o ficheiro de exclusão mútua existente que o contrato exige: `/run/lock/47flare-plugin-deploy.lock`. Não criei o lock nem usei outro executor. A verificação oficial imediatamente depois confirmou a release `atlas-mcp-mcp-read-scope-3dac037` inalterada, serviços ativos, health 200 e oito plugins Desired=Applied. A correção ainda não está publicada.
+
+Para retomar, o operador host-owned tem de restaurar o pré-requisito do lock global pelo procedimento de manutenção autorizado; depois repetir o promotor oficial, que cria backup e valida health/composição automaticamente. Até então, não repetir o consentimento no browser nem declarar o E2E operacional. O cliente Python local foi encerrado e não existe bearer ativo emitido por esta tentativa.
