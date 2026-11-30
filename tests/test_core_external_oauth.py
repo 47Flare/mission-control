@@ -254,6 +254,44 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(callback.get("state"), ["state-123"])
         return client_id, callback["code"][0]
 
+    def test_browser_consent_post_does_not_duplicate_oauth_query(self):
+        verifier = "b" * 48
+        redirect_uri = "http://127.0.0.1/callback"
+        client = self.client.post("/oauth/register", json={
+            "client_name": "Browser Consent Regression",
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(client.status_code, 201)
+        query = {"response_type": "code", "client_id": client.json["client_id"],
+                 "redirect_uri": redirect_uri, "scope": "mcp:read",
+                 "state": "browser-state", "code_challenge": self._challenge(verifier),
+                 "code_challenge_method": "S256",
+                 "resource": "https://core.test/mcp"}
+
+        page = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(page.status_code, 200)
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        form = dict(query, csrf=csrf, decision="allow", account_id=["account-a"])
+
+        # A form with no action POSTs back to the document URL, preserving the
+        # OAuth query while also submitting its hidden OAuth fields in the body.
+        duplicated = self.client.post("/oauth/authorize", query_string=query, data=form)
+        self.assertEqual(duplicated.status_code, 400)
+
+        page = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(page.status_code, 200)
+        action = re.search(rb'<form method=post action="([^\"]+)"', page.data)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.group(1), b"/oauth/authorize")
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        form["csrf"] = csrf
+        consent = self.client.post(action.group(1).decode(), data=form)
+        self.assertEqual(consent.status_code, 302)
+        self.assertEqual(parse_qs(urlsplit(consent.headers["Location"]).query).get("state"),
+                         ["browser-state"])
+
     def _token(self, client_id, code, verifier):
         response = self.client.post("/oauth/token", data={
             "grant_type": "authorization_code", "client_id": client_id,

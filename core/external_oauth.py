@@ -1222,11 +1222,12 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 <p>Destinos de redirecionamento registados para este cliente:</p>
 <ul>{% for uri in client.redirect_uris %}<li><code>{{ uri }}</code></li>{% endfor %}</ul>
 <p>A integração poderá consultar a identidade, contas, serviços, permissões e recursos selecionados.</p>
-<form method=post><input type=hidden name=csrf value=\"{{ csrf }}\">
+<form method=post action=\"{{ form_action }}\"><input type=hidden name=csrf value=\"{{ csrf }}\">
 {% for key, value in oauth_params %}<input type=hidden name=\"{{ key }}\" value=\"{{ value }}\">{% endfor %}
 {% for account in accounts %}<label><input type=checkbox name=account_id value=\"{{ account.id }}\">{{ account.name }}</label><br>{% endfor %}
 <button name=decision value=allow>Autorizar leitura</button><button name=decision value=deny>Recusar</button></form></main></html>""",
                 client=client, csrf=token,
+                form_action=request.path,
                 oauth_params=[(key, value) for key, value in request.args.items(multi=True)
                               if key not in {"account_id", "decision", "csrf"}],
                 accounts=[{"id": row.get("account_id", row.get("id")), "name": row["name"]}
