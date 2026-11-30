@@ -1319,4 +1319,3 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     app.extensions["47flare.external_oauth.server"] = server
     app.extensions["47flare.external_oauth.mcp_read_adapter"] = adapter
     return adapter
-
