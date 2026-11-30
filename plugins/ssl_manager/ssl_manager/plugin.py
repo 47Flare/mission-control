@@ -22,7 +22,7 @@ class SslManagerPlugin:
         })
         task_registry = getattr(context, "register_periodic_task", None)
         if callable(task_registry):
-            task_registry("monitor_expiry", self.monitor_expiry)
+            task_registry("monitor_inventory", self.monitor_inventory)
         context.add_menu_item({
             "key": "ssl-manager.home",
             "label": {"pt": "Certificados SSL", "en": "SSL certificates"},
@@ -101,14 +101,36 @@ class SslManagerPlugin:
     def shutdown(self, context) -> None:
         return None
 
-    def monitor_expiry(self):
-        """Worker callback; safe no-op until host-approved storage/monitor ports exist."""
+    def monitor_inventory(self):
+        """Reconcile read-only inventory through host-scoped worker capabilities.
+
+        The declared task is deliberately the same ID as the Core worker scope.
+        Until storage, the task-bound reader, and a host-approved inventory
+        reconciler are injected, the callback fails closed without side effects.
+        """
         services = getattr(self.context, "services", None)
         ports = getattr(services, "plugin_ports", {}) if services else {}
+        reader = ports.get("core.worker_resource_reader") if hasattr(ports, "get") else None
         monitor = ports.get("ssl_manager.monitor") if hasattr(ports, "get") else None
-        if monitor is None or getattr(self, "_storage", None) is None:
+        reconcile = getattr(monitor, "reconcile_inventory", None)
+        if (reader is None or not callable(reconcile)
+                or getattr(self, "_storage", None) is None):
             return {"status": "integration_unavailable", "checked": 0}
-        return monitor.check_due_certificates()
+        result = reconcile(reader=reader, storage=self._storage)
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            return result if isinstance(result, dict) else {
+                "status": "integration_unavailable", "checked": 0}
+        expiry = self._monitor_expiry(monitor)
+        return {"status": "ok", "checked": result.get("checked", 0),
+                "expiry": expiry}
+
+    @staticmethod
+    def _monitor_expiry(monitor):
+        """Run the expiry check only as a sub-step of full inventory reconciliation."""
+        check_due_certificates = getattr(monitor, "check_due_certificates", None)
+        if not callable(check_due_certificates):
+            return {"status": "integration_unavailable", "checked": 0}
+        return check_due_certificates()
 
     def emit_worker_notification(self, event_type: str, *, idempotency_key: str,
                                  payload: dict[str, object]):

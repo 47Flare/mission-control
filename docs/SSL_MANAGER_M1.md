@@ -76,7 +76,7 @@ O diagnóstico só classifica como causa confirmada o que a evidência demonstra
 ## Validação desta continuação
 
 - 39 testes sintéticos e de composição passam com Core em `feature/atlas-service-entitlements`, Flask 2.2.5 e cryptography 50.0.2 instalados de wheelhouse local aprovada.
-- O parser real Atlas aceita manifesto, permissions, 4 `notification_events` e tarefa periódica `monitor_expiry`.
+- Na versão validada à data, o parser real Atlas aceitou manifesto, permissions, 4 `notification_events` e a tarefa periódica então declarada `monitor_expiry`; a declaração atual M2.5 é `monitor_inventory`, pendente de nova validação/composição Atlas.
 - Testes Core confirmam autorização da página, ausência de account ID autoritativo em query, CSRF na rota POST de prova, migração privada idempotente e ausência de storage/worker fail-closed.
 - A wheel independente construiu offline com manifesto incluído; o artefacto final foi validado em instalação limpa, entry point e `pip check`.
 - Nenhum servidor, domínio público, API Caddy/Certbot, DNS, cliente real, ambiente DEV ou serviço partilhado foi alterado.

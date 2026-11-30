@@ -408,20 +408,61 @@ class CoreContractTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_initialize_uses_only_host_storage_and_worker_fails_closed_without_monitor(self):
+    def test_periodic_inventory_task_matches_manifest_and_fails_closed(self):
+        from types import SimpleNamespace
+        from ssl_manager.plugin import SslManagerPlugin
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "ssl_manager" / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual([task["id"] for task in manifest["periodic_tasks"]],
+                         ["monitor_inventory"])
+
+        registered = {}
+        class Context:
+            def register_periodic_task(self, task_id, handler):
+                registered[task_id] = handler
+            def add_blueprint(self, *_args, **_kwargs): pass
+            def add_menu_item(self, *_args, **_kwargs): pass
+
+        plugin = SslManagerPlugin()
+        plugin.register(Context())
+        self.assertEqual(set(registered), {"monitor_inventory"})
+        self.assertIs(registered["monitor_inventory"].__self__, plugin)
+        self.assertIs(registered["monitor_inventory"].__func__, SslManagerPlugin.monitor_inventory)
+
+        no_storage = SimpleNamespace(services=SimpleNamespace(plugin_ports={}))
+        plugin.initialize(no_storage)
+        self.assertEqual(plugin.monitor_inventory(), {"status": "integration_unavailable", "checked": 0})
+
+    def test_inventory_task_passes_only_scoped_reader_to_reconciler(self):
         from types import SimpleNamespace
         from ssl_manager.plugin import SslManagerPlugin
         class Storage:
             def __init__(self): self.migrations = None
             def migrate(self, migrations): self.migrations = migrations; return 1
+        class Reader: pass
+        class Monitor:
+            def __init__(self): self.reader = None; self.storage = None; self.expiry_called = False
+            def reconcile_inventory(self, *, reader, storage):
+                self.reader, self.storage = reader, storage
+                return {"status": "ok", "checked": 2}
+            def check_due_certificates(self):
+                self.expiry_called = True
+                return {"status": "ok", "checked": 2}
         storage = Storage()
-        context = SimpleNamespace(services=SimpleNamespace(plugin_ports={"core.plugin_storage": storage}))
+        reader, monitor = Reader(), Monitor()
+        context = SimpleNamespace(services=SimpleNamespace(plugin_ports={
+            "core.plugin_storage": storage,
+            "core.worker_resource_reader": reader,
+            "ssl_manager.monitor": monitor,
+        }))
         plugin = SslManagerPlugin()
         plugin.initialize(context)
         self.assertEqual(set(storage.migrations), {1, 2})
-        no_storage = SimpleNamespace(services=SimpleNamespace(plugin_ports={}))
-        plugin.initialize(no_storage)
-        self.assertEqual(plugin.monitor_expiry(), {"status": "integration_unavailable", "checked": 0})
+        self.assertEqual(plugin.monitor_inventory(), {
+            "status": "ok", "checked": 2, "expiry": {"status": "ok", "checked": 2}})
+        self.assertIs(monitor.reader, reader)
+        self.assertIs(monitor.storage, storage)
+        self.assertTrue(monitor.expiry_called)
 
 
 class PublicProbeTests(unittest.TestCase):
