@@ -83,3 +83,21 @@ As únicas ferramentas publicadas são `current_identity`, `available_accounts`,
 ## Limites da prova
 
 Testes sintéticos e health 200 não comprovam login Google/consentimento/isolamento real. Registar esses resultados separadamente após cliente externo real; não declarar missão concluída até a prova ponta-a-ponta estar feita.
+
+## Registo da publicação DEV — 2026-11-30
+
+Estado observado após a janela de publicação:
+
+- Core ativo: `atlas-mcp-mcp-read-scope-3dac037`. O overlay manteve a release corrente como base e integrou seletivamente o Core M2 e o filtro de recursos autorizados.
+- MCP ativo: `mcp-bde35ee`; unit `47flare-mission-control-mcp.service` em estado `active`; o healthcheck privado é executado por `ExecStartPost` no ambiente da própria unit.
+- Bundle instalado: SHA-256 `f535ec35853632bc16684bf3470ac896a9fafb3b662078f6479c909bfc3b7b39`; dois builds determinísticos produziram o mesmo digest. `pip check` não encontrou dependências quebradas.
+- Caddy foi validado e recarregado através do helper allowlisted. O backup é `mcp-caddy-20261130T042903Z-8dca38fd`.
+- Backups MCP: configuração Core/MCP `mcp-host-20261130T040324Z-ccd858d4` e instalação `mcp-host-20261130T042800Z-7e519605`.
+- Backups Core: `core-atlas-mcp-m2-core-e890fe3-20261130T033419Z` e `core-atlas-mcp-mcp-read-scope-3dac037-20261130T035534Z`, em `private-backups`; links de rollback correspondentes preservados pelo promotor.
+- Verificação operacional final: Core, worker, Gateway Host e Gateway Proxy ativos; health público Core 200 e Gateway 200; os oito plugins Desired=Applied, incluindo SQL Manager 0.7.24.
+- Discovery Authorization Server e Protected Resource Metadata respondem 200. O endpoint MCP sem bearer responde 401 com challenge de metadata, como esperado. A publicação está no domínio canónico `mc.47flare.com`.
+- Testes da publicação: bundle/runtime/Caddy 15/15; testes OAuth Core 19/19; compilação Python e `git diff --check` passaram. O teste de recuperação de password foi executado separadamente após corrigir uma fixture preexistente: 7/7.
+
+**Validação E2E ainda pendente:** o cliente externo compatível, com callback loopback, chegou ao consentimento real do Core e pede apenas `mcp:read`. O teste ainda aguarda aprovação explícita para selecionar exclusivamente as duas contas sintéticas SQL E2E A/B. Não foi emitido token nem executada chamada MCP real nesta sessão. Portanto login/consentimento, as cinco ferramentas contra dados DEV, isolamento A/B e revogação permanecem por comprovar; a missão não está concluída até esses passos serem executados e a revogação confirmar HTTP 401 posterior.
+
+Branch de integração: `integration/mission-control-mcp-m2-dev-20261130`, commit `bde35ee4e9902201896ddb19e6645064e8bfc59e`, confirmado no remoto. A correção de fixture de password está isolada em `fix/mc-password-recovery-test-fixture`, commit `18f034dcdf9edfd11fdaab2b2d4f076cff45e91e`.
