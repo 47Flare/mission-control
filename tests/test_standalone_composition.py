@@ -16,11 +16,16 @@ from core.plugins import PluginSource
 from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
                              _customer_storage_port_is_approved,
+                             _load_plugin_catalog,
+                             _resource_authorization_policies_for_specs,
                              _validate_standalone_imports,
                              _standalone_client_context,
                              _sql_gateway_policy_is_ready,
                              create_standalone_app,
                              initialize_standalone_instance)
+from core.plugin_sources import PluginDistributionSpec
+from core.resource_authorization import (PluginResourceAuthorizationPolicy,
+                                         ResourceOperationPolicy)
 
 
 class _LocalAuthStore:
@@ -143,6 +148,56 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_plugin_catalog_loads_explicit_host_resource_authorization_policies(self):
+        initialize_standalone_instance(self.root)
+        catalog = {"format": 1, "plugins": [{
+            "name": "synthetic-ledger",
+            "distribution_name": "47flare-synthetic-ledger",
+            "entry_point_name": "synthetic-ledger",
+            "entry_point_value": "synthetic_ledger:create_plugin",
+            "module_name": "synthetic_ledger",
+            "manifest_path": "synthetic_ledger/manifest.json",
+            "port_keys": ["core.resource_authorization"],
+            "initialize_on_startup": True,
+            "resource_read_types": ["financial-ledger"],
+            "resource_authorization_policies": [{
+                "service_key": "synthetic-ledger.books",
+                "resource_type": "financial-ledger",
+                "operations": {"ledger.read": {
+                    "permission": "ledger:read",
+                    "required_permissions": ["ledger:read"],
+                    "methods": ["GET"],
+                    "max_ttl_seconds": 60,
+                }},
+            }],
+        }]}
+        (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+
+        specs = _load_plugin_catalog(self.root)
+        self.assertEqual(len(specs), 1)
+        spec = specs[0]
+        self.assertEqual(spec.resource_read_types, ("financial-ledger",))
+        policy = spec.resource_authorization_policies[0]
+        self.assertEqual((policy.plugin_id, policy.service_key, policy.resource_type),
+                         ("synthetic-ledger", "synthetic-ledger.books", "financial-ledger"))
+        self.assertEqual(policy.operations["ledger.read"].permission, "ledger:read")
+        configured = _resource_authorization_policies_for_specs(specs)
+        self.assertEqual(configured["synthetic-ledger"], spec.resource_authorization_policies)
+        self.assertIn("sql-manager", configured)
+
+    def test_host_policy_config_rejects_duplicate_core_policy_owner(self):
+        policy = PluginResourceAuthorizationPolicy(
+            "sql-manager", "sql-manager.sql", "database", {
+                "view": ResourceOperationPolicy(
+                    "sql-manager:view", ("sql-manager:view",), ("POST",))})
+        spec = PluginDistributionSpec(
+            name="sql-manager", distribution_name="47flare-sql-manager-plugin",
+            entry_point_name="sql-manager", entry_point_value="sql_manager_plugin:create_plugin",
+            module_name="sql_manager_plugin", manifest_path="sql_manager_plugin/manifest.json",
+            resource_authorization_policies=(policy,))
+        with self.assertRaisesRegex(StandaloneConfigurationError, "conflicts with a Core policy"):
+            _resource_authorization_policies_for_specs((spec,))
+
     def test_customer_storage_allowlist_is_bindable_before_applied_state(self):
         manifest = manifest_from_mapping({
             "name": "sql-manager", "version": "0.7.21",

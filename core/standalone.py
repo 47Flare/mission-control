@@ -244,7 +244,8 @@ def _load_plugin_catalog(root: Path):
     for item in entries:
         required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
                     "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
-        optional = {"resource_read_types", "resource_read_relations"}
+        optional = {"resource_read_types", "resource_read_relations",
+                    "resource_authorization_policies"}
         if (not isinstance(item, dict) or not required.issubset(item)
                 or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
@@ -254,7 +255,42 @@ def _load_plugin_catalog(root: Path):
         read_relations = item.get("resource_read_relations", [])
         if not isinstance(read_types, list) or not isinstance(read_relations, list):
             raise StandaloneConfigurationError("standalone plugin resource scopes are invalid")
+        raw_policies = item.get("resource_authorization_policies", [])
+        if not isinstance(raw_policies, list) or len(raw_policies) > 32:
+            raise StandaloneConfigurationError("standalone plugin authorization policies are invalid")
         try:
+            from .resource_authorization import (
+                PluginResourceAuthorizationPolicy, ResourceOperationPolicy)
+            policies = []
+            for raw_policy in raw_policies:
+                if (not isinstance(raw_policy, dict)
+                        or set(raw_policy) != {"service_key", "resource_type", "operations"}
+                        or not isinstance(raw_policy["operations"], dict)
+                        or not 1 <= len(raw_policy["operations"]) <= 32):
+                    raise ValueError("resource_authorization_policy_invalid")
+                operations = {}
+                for operation_name, raw_operation in raw_policy["operations"].items():
+                    allowed_fields = {"permission", "required_permissions", "methods",
+                                      "gateway_methods", "max_ttl_seconds", "gateway_targets"}
+                    if (not isinstance(raw_operation, dict)
+                            or set(raw_operation) - allowed_fields
+                            or not {"permission", "required_permissions", "methods"}.issubset(
+                                raw_operation)
+                            or not isinstance(raw_operation["required_permissions"], list)
+                            or not isinstance(raw_operation["methods"], list)
+                            or not isinstance(raw_operation.get("gateway_methods", []), list)
+                            or not isinstance(raw_operation.get("gateway_targets", []), list)):
+                        raise ValueError("resource_authorization_operation_invalid")
+                    operations[operation_name] = ResourceOperationPolicy(
+                        permission=raw_operation["permission"],
+                        required_permissions=tuple(raw_operation["required_permissions"]),
+                        methods=tuple(raw_operation["methods"]),
+                        gateway_methods=tuple(raw_operation.get("gateway_methods", [])),
+                        max_ttl_seconds=raw_operation.get("max_ttl_seconds", 300),
+                        gateway_targets=tuple(raw_operation.get("gateway_targets", [])))
+                policies.append(PluginResourceAuthorizationPolicy(
+                    plugin_id=item["name"], service_key=raw_policy["service_key"],
+                    resource_type=raw_policy["resource_type"], operations=operations))
             specs.append(PluginDistributionSpec(
                 name=item["name"], distribution_name=item["distribution_name"],
                 entry_point_name=item["entry_point_name"],
@@ -262,12 +298,28 @@ def _load_plugin_catalog(root: Path):
                 manifest_path=item["manifest_path"], port_keys=tuple(item["port_keys"]),
                 initialize_on_startup=item["initialize_on_startup"],
                 resource_read_types=tuple(read_types),
-                resource_read_relations=tuple(read_relations)))
+                resource_read_relations=tuple(read_relations),
+                resource_authorization_policies=tuple(policies)))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
         raise StandaloneConfigurationError("standalone plugin catalog contains duplicate IDs")
     return tuple(specs)
+
+
+def _resource_authorization_policies_for_specs(plugin_specs):
+    """Combine fixed Core policies with policies explicitly supplied by host specs."""
+    from .resource_authorization import standalone_sql_manager_authorization_policy
+    policies = {"sql-manager": standalone_sql_manager_authorization_policy()}
+    for spec in plugin_specs:
+        configured = getattr(spec, "resource_authorization_policies", ())
+        if not configured:
+            continue
+        if spec.name in policies:
+            raise StandaloneConfigurationError(
+                "standalone resource authorization policy conflicts with a Core policy")
+        policies[spec.name] = configured
+    return policies
 
 
 def initialize_standalone_instance(instance_root: str | Path) -> Path:
@@ -575,9 +627,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
     from .resource_authorization import (
-        SQLiteResourceAuthorizationProvider,
-        standalone_sql_manager_authorization_policy)
-    sql_admin_policy = standalone_sql_manager_authorization_policy()
+        SQLiteResourceAuthorizationProvider)
 
     def resource_admin_authorize(identity, context, policy, operation, resource_id):
         decision = auth.services.authorization.authorize(AuthorizationRequest(
@@ -608,7 +658,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
     resource_authorization = SQLiteResourceAuthorizationProvider(
         root / "resource-authorizations.sqlite3",
-        policies={"sql-manager": sql_admin_policy},
+        policies=_resource_authorization_policies_for_specs(plugin_specs),
         identity=auth.services.identity,
         account_context_resolver=account_context,
         account_is_active=administration.account_is_active,

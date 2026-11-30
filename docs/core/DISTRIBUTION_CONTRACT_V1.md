@@ -82,7 +82,8 @@ Desde G60, a configuração do composition root pode acrescentar distribuições
 opcionais através de `core.PluginDistributionSpec` e
 `create_modular_dashboard_app(additional_plugin_specs=...)`. O host declara,
 fora do package do plugin, o ID, nome da distribuição, entry point, módulo,
-manifesto, capabilities `port_keys` e política de inicialização. Esta lista é
+manifesto, capabilities `port_keys`, scopes de leitura do Resource Registry,
+políticas administrativas de recurso e política de inicialização. Esta lista é
 uma aprovação local explícita; o package não pode criar nem ampliar a sua
 própria allowlist.
 
@@ -101,6 +102,17 @@ no processo offline de aquisição. `port_keys` são grants do host, não pedido
 autorizados pelo manifesto. O exemplo de configuração deve importar
 `PluginDistributionSpec` do Core instalado e fornecer valores revistos pelo
 administrador do host.
+
+No standalone DEV, a entrada privada do plugin em `plugins.json` pode também
+conter `resource_read_types`, `resource_read_relations` e
+`resource_authorization_policies`. Estes campos são opcionais e host-owned;
+não são lidos do manifesto nem do adapter do plugin. Uma política administrativa
+declara operações para um par exato `(service_key, resource_type)`; cada operação
+fixa permission, permissões exigidas, métodos e limites. O loader recusa políticas
+duplicadas e, depois de validar o manifesto da wheel, recusa service keys, tipos
+ou permissões que não estejam declarados pelo artefacto aprovado. A composição
+Core mantém políticas independentes por serviço/recurso, sem wildcard nem
+fallback. A remoção de uma política fecha a operação em novos pedidos.
 
 ## 3. Instalação, atualização e rollback
 

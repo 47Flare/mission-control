@@ -7,6 +7,9 @@ from flask import Blueprint
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.dashboard import create_modular_dashboard_app
 from core.plugin_distributions import PluginDistributionError
+from core.plugin_sources import _additional_spec_source
+from core.resource_authorization import (PluginResourceAuthorizationPolicy,
+                                         ResourceOperationPolicy)
 from core import PluginDistributionSpec
 
 
@@ -165,6 +168,43 @@ class G60PluginDistributionSpecTests(unittest.TestCase):
                 services=self.services,
                 additional_plugin_specs=(SPEC, other_id_same_module),
             )
+
+    def test_host_resource_policy_must_be_subset_of_verified_manifest(self):
+        manifest = {
+            **MANIFEST,
+            "services": ["example.books"],
+            "resource_registry": {"version": 1, "types": [
+                {"id": "ledger", "version": "1.0.0", "metadata": {}}],
+                "relations": []},
+            "permissions": ["example:read"],
+        }
+        operation = ResourceOperationPolicy(
+            permission="example:read", required_permissions=("example:read",),
+            methods=("GET",))
+        policy = PluginResourceAuthorizationPolicy(
+            plugin_id="example", service_key="example.books",
+            resource_type="ledger", operations={"ledger.read": operation})
+        spec = PluginDistributionSpec(**{
+            **SPEC.__dict__,
+            "resource_authorization_policies": (policy,),
+        })
+        verified = object()
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=verified), \
+             patch("core.plugin_sources.read_verified_manifest", return_value=manifest):
+            source = _additional_spec_source(spec)
+        self.assertEqual(source.manifest.services, ("example.books",))
+
+        invalid_policy = PluginResourceAuthorizationPolicy(
+            plugin_id="example", service_key="example.platform",
+            resource_type="ledger", operations={"ledger.read": operation})
+        invalid_spec = PluginDistributionSpec(**{
+            **SPEC.__dict__,
+            "resource_authorization_policies": (invalid_policy,),
+        })
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=verified), \
+             patch("core.plugin_sources.read_verified_manifest", return_value=manifest):
+            with self.assertRaisesRegex(PluginDistributionError, "exceeds the approved plugin manifest"):
+                _additional_spec_source(invalid_spec)
 
     def test_spec_rejects_unsafe_or_mismatched_metadata(self):
         with self.assertRaisesRegex(ValueError, "entry point/module mismatch"):
