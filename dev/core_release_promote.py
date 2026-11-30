@@ -492,7 +492,10 @@ def _worker_recovery_preflight() -> dict[str, object]:
     for service in (SERVICES[0], GATEWAY_HOST_UNIT, GATEWAY_PROXY_UNIT):
         if _run("systemctl", "is-active", service) != "active":
             _fail("worker_recovery_other_service_unhealthy")
-    if _run("systemctl", "is-active", SERVICES[1]) != "failed":
+    # `systemctl is-active` exits non-zero for an expected `failed` state;
+    # _run intentionally treats non-zero as an operation failure. Query the
+    # unit property instead so the preflight can classify the state safely.
+    if _run("systemctl", "show", SERVICES[1], "-p", "ActiveState", "--value") != "failed":
         _fail("worker_recovery_expected_failed_worker")
     if _run("systemctl", "show", SERVICES[1], "-p", "Result", "--value") != "exit-code":
         _fail("worker_recovery_failure_state_unverified")

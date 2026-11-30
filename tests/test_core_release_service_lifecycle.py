@@ -43,7 +43,9 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
                  "composition_prefix": "composition-a"}]
         def run(*args):
             if args[:2] == ("systemctl", "is-active"):
-                return "failed" if args[2] == PROMOTER.SERVICES[1] else "active"
+                return "active"
+            if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "ActiveState"):
+                return "failed"
             if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result"):
                 return "exit-code"
             if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "InvocationID"):
@@ -61,7 +63,9 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
         invocation = "0123456789abcdef0123456789abcdef"
         def run(*args):
             if args[:2] == ("systemctl", "is-active"):
-                return "failed" if args[2] == PROMOTER.SERVICES[1] else "active"
+                return "active"
+            if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "ActiveState"):
+                return "failed"
             if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result"):
                 return "exit-code"
             if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "InvocationID"):
@@ -81,8 +85,8 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
 
     def test_worker_recovery_preflight_rejects_missing_invocation_id(self):
         with patch.object(PROMOTER, "_run", side_effect=lambda *args: (
-                "failed" if args == ("systemctl", "is-active", PROMOTER.SERVICES[1])
-                else "active" if args[:2] == ("systemctl", "is-active")
+                "active" if args[:2] == ("systemctl", "is-active")
+                else "failed" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "ActiveState")
                 else "exit-code" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result")
                 else "")), \
                 patch.object(PROMOTER, "_healthy", return_value=True), \
@@ -93,8 +97,8 @@ class CoreReleaseServiceLifecycleTests(unittest.TestCase):
 
     def test_worker_recovery_preflight_rejects_other_worker_failures(self):
         with patch.object(PROMOTER, "_run", side_effect=lambda *args: (
-                "failed" if args == ("systemctl", "is-active", PROMOTER.SERVICES[1])
-                else "active" if args[:2] == ("systemctl", "is-active")
+                "active" if args[:2] == ("systemctl", "is-active")
+                else "failed" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "ActiveState")
                 else "exit-code" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "Result")
                 else "0123456789abcdef0123456789abcdef" if args[:5] == ("systemctl", "show", PROMOTER.SERVICES[1], "-p", "InvocationID")
                 else "RuntimeError: worker_import_error")), \
