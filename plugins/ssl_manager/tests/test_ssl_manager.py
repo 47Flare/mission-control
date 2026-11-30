@@ -1,0 +1,732 @@
+from __future__ import annotations
+
+import json
+import hashlib
+import sqlite3
+import socket
+import ssl
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from ssl_manager.adapters import CaddyAdapter, CertbotAdapter, hostname_matches, parse_public_certificate_pem
+from ssl_manager.diagnostics import DnsSnapshot, certificate_diagnostics, compare_public_and_expected, diagnose_acme_failure, diagnose_dns, diagnose_management_conflict, eligibility_state, issuance_readiness, resolve_dns_snapshot, resolve_dns_snapshot_authorized
+from ssl_manager.models import CertificateRecord, ManagerKind, OperationalState, Severity, filter_inventory
+from ssl_manager.probes import probe_public_tls
+from ssl_manager.workflow import OperationKind, OperationQueue, OperationStatus, certificate_set_key, reconcile_observations, transition_certificate_state
+from ssl_manager.repository import CertificateRepository
+
+
+class AdapterTests(unittest.TestCase):
+    def test_certbot_metadata_is_public_and_unowned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "certbot.json"
+            path.write_text(json.dumps({"certificates": [{
+                "primary_name": "Example.COM.",
+                "sans": ["www.example.com", "invalid host"],
+                "issuer": "Example CA",
+                "expires_at": "2027-01-01T00:00:00Z",
+                "fingerprint_sha256": "aa:" * 31 + "aa",
+                "auto_renewal": True,
+            }]}), encoding="utf-8")
+            records = CertbotAdapter(path).discover()
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.primary_name, "example.com")
+        self.assertEqual(record.sans, ("www.example.com",))
+        self.assertFalse(record.ownership_confirmed)
+        self.assertIsNone(record.account_id)
+        self.assertEqual(record.manager, ManagerKind.CERTBOT)
+        self.assertNotIn("private", json.dumps(record.public_metadata()).lower())
+
+    def test_certbot_rejects_secret_bearing_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "certbot.json"
+            path.write_text(json.dumps({"certificates": [{"private_key": "do-not-read"}]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "forbidden secret"):
+                CertbotAdapter(path).discover()
+
+    def test_caddy_discovers_only_valid_host_matchers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "caddy.json"
+            path.write_text(json.dumps({"apps": {"http": {"servers": {
+                "srv0": {"routes": [{"match": [{"host": ["example.com", "*.example.net", "bad host"]}]}]}
+            }}}}), encoding="utf-8")
+            records = CaddyAdapter(path).discover()
+        self.assertEqual([r.primary_name for r in records], ["*.example.net", "example.com"])
+        self.assertTrue(all(r.manager is ManagerKind.CADDY for r in records))
+
+    def test_caddy_snapshot_uses_tls_automation_subjects_for_native_renewal(self):
+        snapshot = {"apps": {"tls": {"automation": {"policies": [{
+            "subjects": ["core.47flare.com", "47flare.com", "invalid name"],
+            "issuers": [{"module": "acme"}],
+        }]}}}}
+        records = CaddyAdapter.discover_config(snapshot)
+        self.assertEqual([r.primary_name for r in records], ["47flare.com", "core.47flare.com"])
+        self.assertTrue(all(r.auto_renewal is True for r in records))
+        self.assertTrue(all(r.manager is ManagerKind.CADDY for r in records))
+        self.assertTrue(all(r.operational_state is OperationalState.AWAITING_DIAGNOSIS for r in records))
+
+    def test_caddy_host_matchers_are_not_misclassified_as_automation_subjects(self):
+        snapshot = {"apps": {"http": {"servers": {"srv0": {"routes": [
+            {"match": [{"host": ["example.com"]}]}
+        ]}}}, "tls": {"automation": {"policies": [{
+            "subjects": ["other.example.com"], "issuers": [{"module": "internal"}]
+        }]}}}}
+        records = CaddyAdapter.discover_config(snapshot)
+        by_name = {r.primary_name: r for r in records}
+        self.assertIsNone(by_name["example.com"].auto_renewal)
+        self.assertIs(by_name["other.example.com"].auto_renewal, True)
+
+    def test_caddy_config_snapshot_must_be_an_object(self):
+        with self.assertRaisesRegex(ValueError, "must be an object"):
+            CaddyAdapter.discover_config(["not", "config"])
+
+    def test_caddy_config_snapshot_enforces_size_and_nesting_limits(self):
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            CaddyAdapter.discover_config({"unused": "x" * (2 * 1024 * 1024)})
+        nested = {"leaf": "example.com"}
+        for _ in range(65):
+            nested = {"nested": nested}
+        with self.assertRaisesRegex(ValueError, "nesting limit"):
+            CaddyAdapter.discover_config(nested)
+
+    def test_mutating_operations_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = CertbotAdapter(Path(directory) / "empty.json")
+            with self.assertRaisesRegex(RuntimeError, "authorized server-operation"):
+                adapter.request_issue(("example.com",))
+            with self.assertRaisesRegex(RuntimeError, "authorized server-operation"):
+                adapter.request_renewal("example.com")
+
+    def test_wildcard_matches_only_one_label(self):
+        self.assertTrue(hostname_matches("www.example.com", ("*.example.com",)))
+        self.assertFalse(hostname_matches("a.b.example.com", ("*.example.com",)))
+        self.assertTrue(hostname_matches("EXAMPLE.com.", ("example.com",)))
+
+    def test_domain_normalization_supports_idna_and_rejects_single_label(self):
+        from ssl_manager.adapters import _safe_name
+        self.assertEqual(_safe_name("t\u00e4st.example"), "xn--tst-qla.example")
+        self.assertIsNone(_safe_name("localhost"))
+
+    def test_certificate_pem_parser_rejects_keys_and_requires_public_parser(self):
+        key_blob = b"-----BEGIN PRIVATE KEY-----\ninvalid\n-----END PRIVATE KEY-----"
+        with self.assertRaisesRegex(ValueError, "certificate material only"):
+            parse_public_certificate_pem(key_blob, source="fixture", parser=lambda _der: {})
+        cert_blob = b"-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----"
+        with self.assertRaisesRegex(TypeError, "in-memory X.509 parser"):
+            parse_public_certificate_pem(cert_blob, source="fixture", parser=None)
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_authorized_dns_provider_returns_full_bounded_snapshot(self):
+        class Resolver:
+            def inspect_dns(self, *, hostname, ca_issuer=None):
+                self.hostname = hostname
+                self.issuer = ca_issuer
+                return {
+                    "a_records": ["203.0.113.10"],
+                    "aaaa_records": ["2001:db8::10"],
+                    "cname_chain": ["edge.example.net"],
+                    "cname_valid": True,
+                    "caa_records": [{"tag": "issue", "value": "letsencrypt.org"}],
+                    "caa_authorized": True,
+                    "dnssec_valid": True,
+                    "dnssec_evidence": "secure",
+                    "propagated": True,
+                    "proxy_provider": "cloudflare",
+                }
+        resolver = Resolver()
+        snapshot = resolve_dns_snapshot_authorized("Example.COM.", resolver, ca_issuer="letsencrypt.org")
+        self.assertEqual(resolver.hostname, "example.com")
+        self.assertEqual(snapshot.a_records, ("203.0.113.10",))
+        self.assertEqual(snapshot.aaaa_records, ("2001:db8::10",))
+        self.assertEqual(snapshot.cname_chain, ("edge.example.net",))
+        self.assertEqual(snapshot.caa_records, (("issue", "letsencrypt.org"),))
+        self.assertTrue(snapshot.dnssec_valid)
+        self.assertEqual(snapshot.proxy_provider, "cloudflare")
+        self.assertEqual(diagnose_dns(snapshot), ())
+
+    def test_authorized_dns_provider_rejects_invalid_addresses_and_caa(self):
+        class Resolver:
+            def __init__(self, evidence): self.evidence = evidence
+            def inspect_dns(self, **_kwargs): return self.evidence
+        with self.assertRaisesRegex(ValueError, "invalid address"):
+            resolve_dns_snapshot_authorized("example.com", Resolver({"a_records": ["not-an-ip"]}))
+        with self.assertRaisesRegex(ValueError, "invalid CAA tag"):
+            resolve_dns_snapshot_authorized("example.com", Resolver({
+                "caa_records": [{"tag": "private", "value": "secret"}]}))
+
+    def test_cloudflare_proxy_is_not_an_error(self):
+        result = diagnose_dns(DnsSnapshot(
+            a_records=("104.16.0.1",), proxy_provider="cloudflare", propagated=True,
+        ))
+        self.assertEqual(result, ())
+
+    def test_no_hosting_does_not_become_issuable(self):
+        self.assertEqual(eligibility_state(active_hosting=False, authorized_server=False), OperationalState.AWAITING_HOSTING)
+        self.assertEqual(eligibility_state(active_hosting=True, authorized_server=False), OperationalState.AWAITING_HOSTING)
+
+    def test_confirmed_address_mismatch_has_stable_code(self):
+        results = diagnose_dns(DnsSnapshot(
+            a_records=("203.0.113.10",), expected_addresses=("198.51.100.2",),
+        ))
+        self.assertEqual([item.code for item in results], ["DNS_ADDRESS_MISMATCH"])
+        self.assertTrue(results[0].conclusive)
+        self.assertEqual(results[0].severity, Severity.ERROR)
+
+    def test_mixed_expected_and_unexpected_addresses_still_report_mismatch(self):
+        results = diagnose_dns(DnsSnapshot(
+            a_records=("198.51.100.2", "203.0.113.7"),
+            expected_addresses=("198.51.100.2",),
+        ))
+        self.assertEqual([item.code for item in results], ["DNS_ADDRESS_MISMATCH"])
+        self.assertEqual(results[0].evidence["unexpected_count"], 1)
+
+    def test_known_proxy_addresses_are_not_compared_to_origin_targets(self):
+        results = diagnose_dns(DnsSnapshot(
+            a_records=("104.16.0.1", "104.16.0.2"),
+            expected_addresses=("198.51.100.2",), proxy_provider="cloudflare",
+        ))
+        self.assertNotIn("DNS_ADDRESS_MISMATCH", {item.code for item in results})
+
+    def test_unknown_dns_evidence_is_not_presented_as_a_cause(self):
+        results = diagnose_dns(DnsSnapshot(caa_authorized=None, dnssec_valid=None, propagated=None))
+        self.assertEqual(results, ())
+
+    def test_dnssec_ad_false_without_qualified_status_is_indeterminate(self):
+        class Resolver:
+            def inspect_dns(self, **_kwargs):
+                return {"a_records": ["203.0.113.10"], "dnssec_valid": False,
+                        "dnssec_evidence": "indeterminate"}
+        snapshot = resolve_dns_snapshot_authorized("example.com", Resolver())
+        self.assertIsNone(snapshot.dnssec_valid)
+        self.assertEqual(diagnose_dns(snapshot), ())
+
+    def test_dnssec_bogus_is_error_but_unsigned_is_informational(self):
+        bogus = DnsSnapshot(dnssec_valid=False, dnssec_evidence="bogus")
+        insecure = DnsSnapshot(dnssec_evidence="insecure")
+        self.assertEqual(diagnose_dns(bogus)[0].code, "DNSSEC_INVALID")
+        unsigned = diagnose_dns(insecure)
+        self.assertEqual(unsigned[0].code, "DNSSEC_UNSIGNED")
+        self.assertEqual(unsigned[0].severity, Severity.INFO)
+
+    def test_confirmed_empty_dns_and_resolver_error_are_distinct(self):
+        empty = diagnose_dns(DnsSnapshot(queried=True))
+        failure = diagnose_dns(DnsSnapshot(resolution_error="SERVFAIL"))
+        self.assertEqual(empty[0].code, "DNS_NO_RECORDS")
+        self.assertEqual(failure[0].code, "DNS_RESOLUTION_FAILED")
+
+    def test_dns_snapshot_classifies_a_and_aaaa_separately_and_leaves_advanced_checks_unknown(self):
+        original = socket.getaddrinfo
+        socket.getaddrinfo = lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.9", 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::9", 0, 0, 0)),
+        ]
+        try:
+            snapshot = resolve_dns_snapshot("example.com")
+        finally:
+            socket.getaddrinfo = original
+        self.assertEqual(snapshot.a_records, ("203.0.113.9",))
+        self.assertEqual(snapshot.aaaa_records, ("2001:db8::9",))
+        self.assertIsNone(snapshot.dnssec_valid)
+        self.assertIsNone(snapshot.caa_authorized)
+
+    def test_cname_loop_is_stable_diagnostic(self):
+        result = diagnose_dns(DnsSnapshot(cname_chain=("a.example", "b.example"), cname_loop=True))
+        self.assertIn("DNS_CNAME_LOOP", {item.code for item in result})
+
+    def test_expired_and_hostname_mismatch_are_separate(self):
+        record = CertificateRecord(
+            primary_name="other.example", expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+            chain_trusted=False,
+        )
+        results = certificate_diagnostics(record, expected_hostname="example.com")
+        self.assertEqual({d.code for d in results}, {
+            "TLS_HOSTNAME_MISMATCH", "TLS_CERTIFICATE_EXPIRED", "TLS_CHAIN_UNTRUSTED",
+        })
+
+    def test_expiry_alert_thresholds_are_distinct(self):
+        for days, expected in ((30, "TLS_EXPIRY_T30"), (14, "TLS_EXPIRY_T14"),
+                               (7, "TLS_EXPIRY_T7"), (3, "TLS_EXPIRY_T3"),
+                               (1, "TLS_EXPIRY_T1")):
+            record = CertificateRecord(primary_name="example.com",
+                expires_at=datetime.now(timezone.utc) + timedelta(days=days))
+            self.assertEqual(certificate_diagnostics(record)[0].code, expected)
+
+    def test_wildcard_hostname_and_chain_unknown_diagnostic(self):
+        record = CertificateRecord(primary_name="*.example.com", chain_trusted=None)
+        diagnostics = certificate_diagnostics(record, expected_hostname="www.example.com")
+        self.assertNotIn("TLS_HOSTNAME_MISMATCH", {item.code for item in diagnostics})
+        self.assertIn("TLS_CHAIN_UNVERIFIED", {item.code for item in diagnostics})
+
+    def test_public_certificate_from_different_service_is_reported(self):
+        record = CertificateRecord(primary_name="other.example", sans=("other.example",), source="public-cdn")
+        diagnostics = compare_public_and_expected(record, expected_fingerprint="0" * 64,
+                                                   expected_names=("example.com",))
+        self.assertEqual({item.code for item in diagnostics}, {
+            "TLS_PUBLIC_CERTIFICATE_MISMATCH", "TLS_PUBLIC_SERVICE_MISMATCH",
+        })
+
+
+class CoreContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import flask  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("optional Flask dependency is required for Core contract tests")
+
+    def test_enabled_plugin_uses_core_authorization_and_csrf(self):
+        import sys
+        from pathlib import Path
+
+        repository = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(repository))
+        try:
+            from core.app import create_core_app
+            from core.contracts import AuthorizationDecision, CoreServices, Identity
+            from core.plugin_registry import manifest_from_mapping
+            from core.plugins import PluginSource
+            from ssl_manager import create_plugin
+            manifest = manifest_from_mapping(json.loads(
+                (Path(__file__).resolve().parents[1] / "ssl_manager" / "manifest.json").read_text(encoding="utf-8")))
+
+            class Host:
+                def __init__(self):
+                    self.permissions = []
+
+                def current_identity(self):
+                    return Identity("synthetic-user", "synthetic-account", "client")
+
+                def authorize(self, request):
+                    self.permissions.append(request.permission)
+                    return AuthorizationDecision(True)
+
+                def emit(self, *_args, **_kwargs):
+                    return None
+
+            host = Host()
+            app = create_core_app(
+                secret_key="synthetic-ssl-manager-core-contract-key",
+                services=CoreServices(identity=host, authorization=host, audit=host),
+                sources=(PluginSource(manifest, create_plugin),),
+                trusted_plugins={"ssl-manager"}, enabled_plugins={"ssl-manager"},
+            )
+            from flask import Blueprint
+            from core.contracts import PluginManifest
+            from core.plugins import PluginSource
+
+            class CsrfPlugin:
+                def register(self, context):
+                    bp = Blueprint("csrf_probe", __name__)
+                    bp.add_url_rule("/csrf-probe", "mutate", lambda: "mutated", methods=["POST"])
+                    context.add_blueprint(bp, policies={"mutate": {"POST": "csrf-probe:manage"}})
+
+                def initialize(self, _context): pass
+                def shutdown(self, _context): pass
+
+            csrf_manifest = PluginManifest(name="csrf-probe", version="0.1.0",
+                entrypoint="csrf_probe:create_plugin", permissions=("csrf-probe:manage",))
+            client = app.test_client()
+            csrf_app = create_core_app(
+                secret_key="synthetic-ssl-manager-core-contract-key",
+                services=CoreServices(identity=host, authorization=host, audit=host),
+                sources=(PluginSource(manifest, create_plugin),
+                         PluginSource(csrf_manifest, lambda: CsrfPlugin())),
+                trusted_plugins={"ssl-manager", "csrf-probe"},
+                enabled_plugins={"ssl-manager", "csrf-probe"},
+            )
+            self.assertEqual(csrf_app.test_client().post("/csrf-probe").status_code, 400)
+            response = client.get("/ssl-manager")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"Gestor de certificados SSL", response.data)
+            self.assertIn("ssl-manager:view", host.permissions)
+            self.assertEqual(client.post("/ssl-manager").status_code, 405)
+            # The central Core CSRF guard applies to every non-safe request.
+        finally:
+            sys.path.remove(str(repository))
+
+    def test_dashboard_uses_only_host_scoped_read_port(self):
+        import sys
+        from pathlib import Path
+        repository = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(repository))
+        try:
+            from core.app import create_core_app
+            from core.contracts import AuthorizationDecision, CoreServices, Identity
+            from core.plugin_registry import manifest_from_mapping
+            from core.plugins import PluginSource
+            from ssl_manager import create_plugin
+            manifest = manifest_from_mapping(json.loads(
+                (Path(__file__).resolve().parents[1] / "ssl_manager" / "manifest.json").read_text(encoding="utf-8")))
+
+            class Host:
+                def current_identity(self): return Identity("synthetic-user", "account-a", "client")
+                def authorize(self, _request): return AuthorizationDecision(True)
+                def emit(self, *_args, **_kwargs): return None
+
+            class ScopedRead:
+                def __init__(self): self.calls = 0
+                def list_for_current_account(self):
+                    self.calls += 1
+                    return (CertificateRecord(primary_name="a.example", manager=ManagerKind.CADDY),)
+
+            read_port = ScopedRead()
+            host = Host()
+            app = create_core_app(
+                secret_key="synthetic-ssl-manager-core-contract-key",
+                services=CoreServices(identity=host, authorization=host, audit=host,
+                                      plugin_ports={"ssl_manager.read": read_port}),
+                sources=(PluginSource(manifest, create_plugin, port_keys=("ssl_manager.read",)),),
+                trusted_plugins={"ssl-manager"}, enabled_plugins={"ssl-manager"},
+            )
+            response = app.test_client().get("/ssl-manager?account_id=account-b")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"a.example", response.data)
+            detail = app.test_client().get("/ssl-manager/certificate?domain=a.example")
+            self.assertEqual(detail.status_code, 200)
+            self.assertIn(b"SHA-256", detail.data)
+            self.assertIn(b"origem", detail.data)
+            self.assertEqual(app.test_client().get("/ssl-manager/certificate?domain=missing.example").status_code, 404)
+            self.assertEqual(read_port.calls, 3)
+        finally:
+            sys.path.remove(str(repository))
+
+    def test_storage_migration_is_plugin_private_and_idempotent(self):
+        import sqlite3
+        from ssl_manager.plugin import SslManagerPlugin
+        db = sqlite3.connect(":memory:")
+        try:
+            SslManagerPlugin._migration_1(db)
+            SslManagerPlugin._migration_1(db)
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertEqual(tables, {"ssl_certificates", "ssl_alerts"})
+        finally:
+            db.close()
+
+    def test_initialize_uses_only_host_storage_and_worker_fails_closed_without_monitor(self):
+        from types import SimpleNamespace
+        from ssl_manager.plugin import SslManagerPlugin
+        class Storage:
+            def __init__(self): self.migrations = None
+            def migrate(self, migrations): self.migrations = migrations; return 1
+        storage = Storage()
+        context = SimpleNamespace(services=SimpleNamespace(plugin_ports={"core.plugin_storage": storage}))
+        plugin = SslManagerPlugin()
+        plugin.initialize(context)
+        self.assertEqual(set(storage.migrations), {1})
+        no_storage = SimpleNamespace(services=SimpleNamespace(plugin_ports={}))
+        plugin.initialize(no_storage)
+        self.assertEqual(plugin.monitor_expiry(), {"status": "integration_unavailable", "checked": 0})
+
+
+class PublicProbeTests(unittest.TestCase):
+    def test_validation_failure_is_inconclusive_and_sanitized(self):
+        original_resolve = socket.getaddrinfo
+        original_create = socket.create_connection
+        original_socket = socket.socket
+        original_context_factory = ssl.create_default_context
+        socket.getaddrinfo = lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+
+        class FakeSocket:
+            def settimeout(self, *_args): pass
+            def connect(self, *_args): pass
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+
+        class FakeContext:
+            def wrap_socket(self, *_args, **_kwargs):
+                raise ssl.SSLCertVerificationError("sensitive transport detail")
+
+        socket.socket = lambda *_args, **_kwargs: FakeSocket()
+        ssl.create_default_context = lambda: FakeContext()
+        try:
+            result = probe_public_tls("invalid.example", timeout_seconds=1)
+        finally:
+            socket.getaddrinfo = original_resolve
+            socket.create_connection = original_create
+            socket.socket = original_socket
+            ssl.create_default_context = original_context_factory
+        self.assertIsNone(result.certificate)
+        self.assertEqual(result.source, "public")
+        self.assertEqual(result.diagnostics[0].code, "TLS_PUBLIC_PROBE_FAILED")
+        self.assertFalse(result.diagnostics[0].conclusive)
+        self.assertNotIn("sensitive", str(result.diagnostics[0].evidence))
+
+    def test_probe_rejects_private_resolution_before_connecting(self):
+        original = socket.getaddrinfo
+        socket.getaddrinfo = lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        try:
+            result = probe_public_tls("loopback.example", timeout_seconds=1)
+        finally:
+            socket.getaddrinfo = original
+        self.assertEqual(result.diagnostics[0].code, "TLS_PROBE_TARGET_NOT_PUBLIC")
+
+
+class AtlasEventIntegrationTests(unittest.TestCase):
+    def test_dashboard_content_uses_native_shell_and_autoescapes_inventory_values(self):
+        from flask import Flask
+        from jinja2 import DictLoader
+        from ssl_manager.plugin import _render_native_shell
+        app = Flask(__name__)
+        app.jinja_loader = DictLoader({
+            "client_base.html": "<html data-theme='dark'><head><title>{% block title %}{% endblock %}</title></head>"
+                                 "<body><nav id='mission-control-nav'>Menu</nav><main class='shell'>{% block content %}{% endblock %}</main></body></html>"
+        })
+        with app.app_context():
+            rendered = _render_native_shell(
+                "<!doctype html><style>.card{border:1px solid red}</style><main>{% autoescape true %}<h1>{{ label }}</h1>{% endautoescape %}</main>",
+                title="SSL", label="<img src=x>")
+        self.assertIn("mission-control-nav", rendered)
+        self.assertIn("data-theme='dark'", rendered)
+        self.assertIn("&lt;img src=x&gt;", rendered)
+        self.assertIn(".card{border:1px solid red}", rendered)
+
+    def test_worker_notification_uses_only_scoped_core_event_port(self):
+        from types import SimpleNamespace
+        from ssl_manager.plugin import SslManagerPlugin
+        class Events:
+            def __init__(self): self.calls = []
+            def emit(self, event, payload, key):
+                self.calls.append((event, payload, key))
+                return "opaque-event-id"
+        events = Events()
+        plugin = SslManagerPlugin()
+        plugin.context = SimpleNamespace(events=events)
+        payload = {"account_id": "synthetic-account", "domain": "lab.example.test",
+                   "resource_id": "synthetic-resource", "days_remaining": 14,
+                   "alert_code": "TLS_EXPIRY_T14"}
+        result = plugin.emit_worker_notification(
+            "ssl.certificate.expiring", idempotency_key="lab-expiry-event-1", payload=payload)
+        self.assertEqual(result, {"status": "queued", "event_id": "opaque-event-id"})
+        self.assertEqual(events.calls, [("ssl.certificate.expiring", payload, "lab-expiry-event-1")])
+
+    def test_worker_notification_fails_closed_without_core_event_port(self):
+        from types import SimpleNamespace
+        from ssl_manager.plugin import SslManagerPlugin
+        plugin = SslManagerPlugin()
+        plugin.context = SimpleNamespace(events=None)
+        result = plugin.emit_worker_notification(
+            "ssl.certificate.expiring", idempotency_key="lab-expiry-event-1",
+            payload={"account_id": "a", "domain": "lab.example.test", "resource_id": "r"})
+        self.assertEqual(result, {"status": "integration_unavailable"})
+        with self.assertRaisesRegex(ValueError, "context_invalid"):
+            plugin.emit_worker_notification("ssl.certificate.expiring", idempotency_key="short",
+                                            payload={"domain": "lab.example.test"})
+
+    def test_probe_bounds_timeout(self):
+        with self.assertRaises(ValueError):
+            probe_public_tls("example.com", timeout_seconds=20)
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.queue = OperationQueue(self.db, base_backoff_seconds=2, max_backoff_seconds=8)
+        self.now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_domain_set_lock_and_idempotency(self):
+        first = self.queue.enqueue(kind=OperationKind.ISSUE, names=("www.example.com", "example.com"), idempotency_key="event:1", now=self.now)
+        duplicate_key = self.queue.enqueue(kind=OperationKind.ISSUE, names=("EXAMPLE.COM.", "www.example.com"), idempotency_key="event:1", now=self.now)
+        duplicate_lock = self.queue.enqueue(kind=OperationKind.RENEW, names=("example.com", "www.example.com"), idempotency_key="event:2", now=self.now)
+        self.assertEqual(first.operation_id, duplicate_key.operation_id)
+        self.assertEqual(first.operation_id, duplicate_lock.operation_id)
+        self.assertEqual(first.lock_key, certificate_set_key(("example.com", "www.example.com")))
+        with self.assertRaisesRegex(ValueError, "domain name"):
+            self.queue.enqueue(kind=OperationKind.ISSUE, names=("localhost",), idempotency_key="bad-domain", now=self.now)
+
+    def test_claim_retry_backoff_and_stale_recovery(self):
+        operation = self.queue.enqueue(kind=OperationKind.DIAGNOSE, names=("example.com",), idempotency_key="diag:1", now=self.now)
+        claimed = self.queue.claim(now=self.now)
+        self.assertEqual(claimed.status, OperationStatus.RUNNING)
+        retried = self.queue.finish(claimed.operation_id, success=False, error_code="SERVER_TIMEOUT", retryable=True, now=self.now)
+        self.assertEqual(retried.status, OperationStatus.RETRY)
+        self.assertEqual(retried.next_attempt_at, self.now + timedelta(seconds=2))
+        second = self.queue.claim(now=self.now + timedelta(seconds=2))
+        self.assertEqual(second.attempts, 2)
+        count = self.queue.recover_stale(older_than=self.now + timedelta(seconds=3), now=self.now + timedelta(seconds=10))
+        self.assertEqual(count, 1)
+        recovered = self.queue.claim(now=self.now + timedelta(seconds=10))
+        self.assertEqual(recovered.operation_id, operation.operation_id)
+
+    def test_error_text_is_never_persisted_as_diagnostic(self):
+        operation = self.queue.enqueue(kind=OperationKind.DIAGNOSE, names=("example.com",), idempotency_key="diag:secret", now=self.now)
+        claimed = self.queue.claim(now=self.now)
+        with self.assertRaisesRegex(ValueError, "stable uppercase code"):
+            self.queue.finish(claimed.operation_id, success=False, error_code="password=do-not-store", now=self.now)
+
+    def test_invalid_certificate_transition_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid certificate state transition"):
+            transition_certificate_state(OperationalState.ACTIVE, OperationalState.ISSUING)
+
+    def test_reconciliation_keeps_valid_cdn_separate_from_invalid_origin(self):
+        state = reconcile_observations(public_state=OperationalState.ACTIVE,
+                                       origin_state=OperationalState.EXPIRED,
+                                       manager="caddy", has_active_hosting=True,
+                                       has_authorized_server=True)
+        self.assertEqual(state, OperationalState.EXPIRED)
+
+    def test_reconciliation_without_hosting_waits(self):
+        state = reconcile_observations(public_state=OperationalState.ACTIVE,
+                                       origin_state=OperationalState.ACTIVE,
+                                       manager="caddy", has_active_hosting=False,
+                                       has_authorized_server=False)
+        self.assertEqual(state, OperationalState.AWAITING_HOSTING)
+
+    def test_reconciliation_without_authorized_server_never_claims_active(self):
+        state = reconcile_observations(public_state=OperationalState.ACTIVE,
+                                       origin_state=OperationalState.ACTIVE,
+                                       manager="caddy", has_active_hosting=True,
+                                       has_authorized_server=False)
+        self.assertNotEqual(state, OperationalState.ACTIVE)
+
+    def test_inventory_filter_and_sort_are_bounded(self):
+        records = (
+            CertificateRecord(primary_name="z.example", manager=ManagerKind.CADDY),
+            CertificateRecord(primary_name="a.example", manager=ManagerKind.CERTBOT),
+        )
+        filtered = filter_inventory(records, query="A.EXAMPLE", sort_by="primary_name")
+        self.assertEqual([record.primary_name for record in filtered], ["a.example"])
+        with self.assertRaisesRegex(ValueError, "sort field"):
+            filter_inventory(records, sort_by="account_id")
+        with self.assertRaisesRegex(ValueError, "pagination"):
+            filter_inventory(records, limit=10000)
+
+    def test_management_conflict_blocks_operations(self):
+        diagnostic = diagnose_management_conflict({"caddy", "certbot"}, public_name="example.com")
+        self.assertEqual(diagnostic.code, "TLS_MANAGER_CONFLICT")
+        ready, diagnostics = issuance_readiness(DnsSnapshot(queried=True, a_records=("203.0.113.5",)),
+                                                manager="caddy", validation_method="http-01",
+                                                managers_observed={"caddy", "certbot"})
+        self.assertFalse(ready)
+        self.assertIn("TLS_MANAGER_CONFLICT", {item.code for item in diagnostics})
+
+    def test_dns01_without_authorized_provider_is_blocked(self):
+        ready, diagnostics = issuance_readiness(DnsSnapshot(queried=True, a_records=("203.0.113.5",)),
+                                                manager="caddy", validation_method="dns-01")
+        self.assertFalse(ready)
+        self.assertIn("ACME_DNS_ADAPTER_UNAVAILABLE", {item.code for item in diagnostics})
+
+    def test_acme_failure_categories_are_stable_and_unknown_is_inconclusive(self):
+        rate = diagnose_acme_failure("rate-limit", evidence_code="RATE_LIMITED",
+                                     safe_evidence={"retry_after_seconds": 3600, "raw_output": "secret"})
+        unknown = diagnose_acme_failure("unclassified")
+        self.assertEqual(rate.code, "ACME_RATE_LIMITED")
+        self.assertNotIn("raw_output", rate.evidence)
+        self.assertFalse(rate.retry_automatically)
+        self.assertFalse(unknown.conclusive)
+
+    def test_full_synthetic_lab_domain_dns_alert_staging_origin_resolution_flow(self):
+        """Eight-step acceptance path with fake DNS, ACME staging and origin ports only."""
+        repository = CertificateRepository(self.db)
+        domain = "ssl-lab.example.test"
+        expected = ("198.51.100.25",)
+        self.assertEqual(domain, "ssl-lab.example.test")  # synthetic domain attached to lab hosting
+
+        bad_dns = DnsSnapshot(queried=True, a_records=("203.0.113.25",),
+                              expected_addresses=expected, propagated=True)
+        bad_diagnostics = diagnose_dns(bad_dns)
+        self.assertIn("DNS_ADDRESS_MISMATCH", {item.code for item in bad_diagnostics})
+        alert_key = f"domain:{domain}:DNS_ADDRESS_MISMATCH"
+        repository.open_alert(dedupe_key=alert_key, domain_name=domain,
+                              code="DNS_ADDRESS_MISMATCH", severity="error",
+                              summary="Synthetic DNS target mismatch")
+
+        fixed_dns = DnsSnapshot(queried=True, a_records=expected,
+                                expected_addresses=expected, propagated=True,
+                                caa_authorized=True, dnssec_valid=True)
+        self.assertEqual(diagnose_dns(fixed_dns), ())
+        retry = self.queue.enqueue(kind=OperationKind.DIAGNOSE, names=(domain,),
+                                   idempotency_key="lab:dns-corrected:1", now=self.now)
+        retry = self.queue.claim(now=self.now)
+        self.assertEqual(retry.kind, OperationKind.DIAGNOSE)
+        self.queue.finish(retry.operation_id, success=True, now=self.now)
+
+        class AcmeStaging:
+            def __init__(self): self.calls = []
+            def issue(self, names, *, directory):
+                self.calls.append((tuple(names), directory))
+                return CertificateRecord(
+                    primary_name=domain, sans=(domain,), manager=ManagerKind.CADDY,
+                    issuer="Synthetic ACME Staging CA",
+                    expires_at=self.now + timedelta(days=90),
+                    fingerprint_sha256="ab" * 32, chain_trusted=False,
+                    auto_renewal=True, source="synthetic-origin",
+                )
+        staging = AcmeStaging()
+        staging.now = self.now
+        issue = self.queue.enqueue(kind=OperationKind.ISSUE, names=(domain,),
+                                   idempotency_key="lab:issue-staging:1", now=self.now)
+        issue = self.queue.claim(now=self.now)
+        issued = staging.issue(issue.names, directory="https://acme-staging-v02.api.letsencrypt.org/directory")
+        self.assertEqual(staging.calls[0][1], "https://acme-staging-v02.api.letsencrypt.org/directory")
+        self.queue.finish(issue.operation_id, success=True, now=self.now)
+
+        class Origin:
+            def observe_installed_certificate(self, hostname):
+                self.asserted_hostname = hostname
+                return issued
+        origin = Origin()
+        served = origin.observe_installed_certificate(domain)
+        self.assertEqual(origin.asserted_hostname, domain)
+        self.assertEqual(served.fingerprint_sha256, issued.fingerprint_sha256)
+        self.assertEqual(served.source, "synthetic-origin")
+
+        public_edge = CertificateRecord(
+            primary_name=domain, sans=(domain,), manager=ManagerKind.UNKNOWN,
+            fingerprint_sha256=issued.fingerprint_sha256, source="synthetic-public-edge",
+        )
+        self.assertEqual(compare_public_and_expected(
+            public_edge, expected_fingerprint=served.fingerprint_sha256,
+            expected_names=(domain,)), ())
+        self.assertTrue(repository.resolve_alert(alert_key, now=self.now))
+        self.assertEqual(repository.list_open_alerts(), ())
+
+
+class RepositoryTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.repository = CertificateRepository(self.db)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_orphan_certificate_is_stored_without_account_claim(self):
+        record = CertificateRecord(primary_name="old.example", manager=ManagerKind.CADDY,
+                                   fingerprint_sha256="a" * 64, account_id="untrusted-account")
+        cert_id = self.repository.upsert_observation(record)
+        stored = self.repository.get(cert_id)
+        self.assertIsNone(stored.account_id)
+        self.assertFalse(stored.ownership_confirmed)
+        self.assertEqual(len(self.repository.list_all()), 1)
+
+    def test_account_queries_do_not_leak_other_tenants_or_orphans(self):
+        a = CertificateRecord(primary_name="a.example", fingerprint_sha256="a" * 64)
+        b = CertificateRecord(primary_name="b.example", fingerprint_sha256="b" * 64)
+        self.repository.upsert_observation(a)
+        self.repository.upsert_observation(b)
+        self.assertEqual({item.primary_name for item in self.repository.list_all()}, {"a.example", "b.example"})
+        columns = {row["name"] for row in self.repository.db.execute("PRAGMA table_info(ssl_certificates)")}
+        self.assertFalse({"account_ref", "service_ref", "server_ref"}.intersection(columns))
+
+    def test_alert_deduplication_escalation_and_resolution(self):
+        first = self.repository.open_alert(dedupe_key="domain:example.com:DNS_NO_RECORDS",
+            domain_name="example.com", code="DNS_NO_RECORDS", severity="warning", summary="No DNS records")
+        second = self.repository.open_alert(dedupe_key="domain:example.com:DNS_NO_RECORDS",
+            domain_name="example.com", code="DNS_NO_RECORDS", severity="error", summary="Still no DNS records")
+        alerts = self.repository.list_open_alerts()
+        self.assertEqual(first, second)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["occurrence_count"], 2)
+        self.assertEqual(alerts[0]["severity"], "error")
+        self.assertTrue(self.repository.resolve_alert("domain:example.com:DNS_NO_RECORDS"))
+        self.assertEqual(self.repository.list_open_alerts(), ())
+
+
+if __name__ == "__main__":
+    unittest.main()

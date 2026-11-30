@@ -1,0 +1,66 @@
+{
+  "name": "ssl-manager",
+  "version": "0.1.0",
+  "entrypoint": "ssl_manager:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "permissions": ["ssl-manager:view", "ssl-manager:diagnose", "ssl-manager:verify"],
+  "services": ["ssl.hosting"],
+  "features": ["certificate-inventory", "certificate-diagnostics", "certificate-expiry-alerts"],
+  "events": [
+    "ssl.certificate.expiring",
+    "ssl.certificate.issuance_failed",
+    "ssl.certificate.renewal_failed",
+    "ssl.certificate.problem_resolved"
+  ],
+  "notification_events": [
+    {
+      "event": "ssl.certificate.expiring",
+      "permission": "ssl-manager:view",
+      "service_key": "ssl.hosting",
+      "severity": "warning",
+      "title": {"pt": "Certificado SSL próximo de expirar", "en": "SSL certificate expiring soon"},
+      "body_fields": ["domain", "resource_id", "days_remaining", "alert_code"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "ssl.certificate.issuance_failed",
+      "permission": "ssl-manager:diagnose",
+      "service_key": "ssl.hosting",
+      "severity": "critical",
+      "title": {"pt": "Falha ao ativar SSL", "en": "SSL activation failed"},
+      "body_fields": ["domain", "resource_id", "alert_code", "retryable"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "ssl.certificate.renewal_failed",
+      "permission": "ssl-manager:diagnose",
+      "service_key": "ssl.hosting",
+      "severity": "critical",
+      "title": {"pt": "Falha ao renovar certificado SSL", "en": "SSL certificate renewal failed"},
+      "body_fields": ["domain", "resource_id", "alert_code", "retryable"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "ssl.certificate.problem_resolved",
+      "permission": "ssl-manager:diagnose",
+      "service_key": "ssl.hosting",
+      "severity": "success",
+      "title": {"pt": "Problema SSL resolvido", "en": "SSL issue resolved"},
+      "body_fields": ["domain", "resource_id", "alert_code"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    }
+  ],
+  "periodic_tasks": [
+    {"id": "monitor_expiry", "interval_seconds": 3600, "timeout_seconds": 300}
+  ]
+}
