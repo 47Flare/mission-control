@@ -6,51 +6,54 @@
 
 ## Estado host verificado a 2026-11-30
 
-Consulta read-only ao deployment/Core em CT 47000 e à projeção sanitizada do catálogo: release ativa `atlas-pending-permissions-readonly-fba5068`; Core e worker ativos, oito plugins Desired=Applied=Active. O contrato genérico `core.plugin_storage` existe no código/release, mas o catálogo ativo só o aprova para Domain Watcher, Maily e SQL Manager; não há source/spec para `ssl-manager`. `core.events` está aprovado para Domain Watcher, não SSL Manager. O worker/scheduler executa tasks declaradas, mas não há identidade worker `inventory-only` aprovada para SSL Manager. `events`/Dispatcher é publicação de notificações, não consumer feed Domain→Hosting.
+Atlas comunicou release DEV atual `atlas-mcp-m2-core-e890fe3`, com oito plugins ativos/saudáveis; a branch Core SSL diverge e só pode ser integrada seletivamente. Isto não confirma que a distribuição SSL ou as propostas abaixo estejam no catálogo/runtime. O contrato genérico `core.plugin_storage` existe no Core, mas a aprovação específica SSL depende do catálogo host-owned. O worker/scheduler executa tasks declaradas, porém a identidade/scope `inventory-only` SSL continua candidate e em revisão.
 
 O caminho para habilitar a distribuição é uma alteração host-owned ao catálogo/spec ativo, seguida de recomposição e verificação; o package não pode autoaprovar as suas `port_keys`. Não fiz alteração ao catálogo/serviços. Os contratos abaixo estão preparados para revisão Atlas/Servers Manager.
 
 ## M2.5 — inventário operacional read-only
 
-M2.5 é independente de emissão. Usa `core.plugin_storage`, tarefa de leitura periódica e duas operações Servers Manager read-only. Não declara nem recebe permissões de issue/renew. O SSL Manager não consulta SSH, shell, Caddy Admin API diretamente, disco do CT, SQLite de outro plugin ou caminhos de certificado.
+M2.5 é independente de emissão. A proposta usa `core.plugin_storage`, task `monitor_inventory` de reconciliação completa periódica (sem feed/cursor de alterações nesta primeira fase) e uma capability Servers Manager read-only. Scope candidato: serviço ativo `ssl.hosting`, package capability `ssl-manager:inventory` (`resource_type="*"`), Registry types `server`, `hosting`, `domain`, relações `servers-manager.server.hosts_hosting` e `domain-watcher.domain.hosted_on`, com `max_results=500`. Não declara grants issue/renew, `core.events` ou notificações; `ssl-manager:view`, `ssl-manager:diagnose` e `ssl-manager:verify` são declarativas e sem grants por omissão. O SSL Manager não consulta SSH, shell, Caddy Admin API diretamente, disco do CT, SQLite de outro plugin ou caminhos de certificado.
 
 ### Portas propostas
 
-Capability (nome de trabalho): port key estável `servers_manager.certificate_inventory.v1`, aprovada pelo host em `PluginSource.port_keys` e injetada em `CoreServices.plugin_ports`. O Servers Manager confirmou que não há provider equivalente nem SDK para exportar/injetar esta porta atualmente. `context.server_certificates` só será adicionado com extensão tipada do SDK; até lá, consumidor deve obter a chave do mapa host-injetado e falhar fechado.
+Capability candidate de inventário: port key `servers_manager.certificate_inventory.v1`, com operação fixa `server.certificate_inventory.read.v1`, injetada apenas pelo host no contexto autorizado do worker. O schema candidate `servers-manager-certificate-source-v1` foi atualizado no Servers Manager em `612ff72e0ac882af7eeff19e16c2421854c4b6ad`; ainda não existe source adapter remoto nem provider runtime aprovado/publicado.
 
 ```python
-context.server_certificates.inventory(
+inventory(
     server_ref: str,
     authorized_domain_refs: tuple[str, ...],
-    managers: tuple[str, ...] = ("caddy", "certbot"),
     cursor: str | None = None,
-    limit: int = 100,
-) -> InventoryPage
-
-context.server_certificates.probe_origin(
-    server_ref: str,
-    domain_ref: str,
-) -> ServedCertificateObservation
+    limit: int = 100,  # máximo 100
+) -> PublicInventoryResponse
 ```
 
-`authorized_domain_refs` são resolvidos e autorizados pelo Core no mesmo Hosting/Server antes da chamada. A capability filtra SANs/config names à interseção autorizada por conta. Metadados globais do certificado partilhado (fingerprint/validade) só são devolvidos após política explícita do host; caso contrário devolve apenas indicação de certificado partilhado. `probe_origin` recebe `domain_ref`; o Core deriva SNI e confirma Domain→Hosting→Server. A capability liga ao endpoint associado ao `server_ref`, nunca aceita hostname, IP, porta ou socket do browser. Handshake TLS apenas read-only.
+`authorized_domain_refs` são resolvidos e autorizados pelo Core no mesmo Hosting/Server antes da chamada. O request interno do host também leva `package_capability`, `resource_scope`, `scope_proof`, deadline e revisions; o plugin não os cria. O agente devolve `CertificateInventoryPage`; o host valida e projeta `PublicInventoryResponse`, mapeando `manager_errors` para `errors`, removendo `request_id` e expondo apenas refs/names/metadados allowlisted. O Core filtra SANs e nomes de configuração pela interseção autorizada e não aceita selector de gestor fornecido pelo browser. A resposta pública não inclui Domain refs; o plugin associa nomes projetados a nomes canónicos dos Domains já resolvidos no Registry e guarda apenas bindings por refs e revisions, sem inferir account ownership. Metadados globais de certificado partilhado dependem de política explícita do host. A task reconcilia periodicamente toda a scope aprovada; não há feed nesta fase.
+
+A observação TLS na origem é uma capability separada e candidate `core.server_origin_tls_probe.v1`, exclusivamente para pedido autenticado e permissão `ssl-manager:diagnose`, nunca para task worker:
+
+```python
+probe_origin(server_ref: str, domain_ref: str) -> ServedCertificateObservation
+```
+
+O Core revalida Domain→Hosting→Server e o binding do destino, deriva SNI/endpoint e liga apenas ao servidor associado. Não aceita hostname, IP, porta, socket, HTTP payload, redirect, DNS/CDN probe ou destino arbitrário do plugin/browser. Limites candidate: timeout 3 s, rate limit por server/domínio, concorrência 1 e auditoria sanitizada. Se a separação method-level não for garantida, manter esta probe fora da capability de inventário. O plugin deixa a probe desativada por omissão até aprovação e injeção host-owned. O contrato é apenas candidato, não publicado.
 
 ### Request/response do inventário
 
-Pedido JSON canónico:
+Pedido conceptual ao plugin (o envelope host-to-agent mais completo está no schema Servers Manager e nunca é montado pelo plugin):
 
 ```json
 {
   "schema_version": 1,
+  "operation": "server.certificate_inventory.read.v1",
   "server_ref": "srv_opaque_from_registry",
   "authorized_domain_refs": ["domain_opaque_authorized"],
-  "managers": ["caddy", "certbot"],
+  "manager_ids": ["caddy", "certbot"],
   "cursor": null,
   "limit": 100
 }
 ```
 
-Resposta de exemplo (os identificadores/domínios são fictícios):
+Resposta projetada ao plugin (os identificadores/domínios são fictícios; distinta da página agente→host):
 
 ```json
 {
@@ -59,6 +62,7 @@ Resposta de exemplo (os identificadores/domínios são fictícios):
   "observed_at": "2026-11-30T12:00:00Z",
   "next_cursor": null,
   "partial": false,
+  "status": "complete",
   "items": [
     {
       "manager_id": "caddy",
@@ -78,7 +82,8 @@ Resposta de exemplo (os identificadores/domínios são fictícios):
       "configured_binding_state": "matches_certificate",
       "source_observed_at": "2026-11-30T12:00:00Z"
     }
-  ]
+  ],
+  "errors": []
 }
 ```
 
@@ -119,15 +124,15 @@ O fingerprint/issuer/validade aqui descrevem o certificado servido pela origem n
 1. A capability é invocável apenas por distribuição SSL Manager aprovada pelo host, não pelo nome importável do módulo.
 2. Em pedido cliente, descobrir `domain`, `hosting` e `server` com `context.resources.discover(type, permission="ssl-manager:view")`. Para cada Domain, obter Hosting pela relação `domain-watcher.domain.hosted_on`; para Servers, usar a relação canónica `servers-manager.server.hosts_hosting` (Server → Hosting). `related()` só percorre arestas de saída: listar Servers autorizados e cruzar os Hosting refs atuais, sem inventar Hosting → Server. Cada tipo/relação requer `resource_read_types`/`resource_read_relations` aprovados.
 3. O Core revalida sessão, conta/membership/service ativos e `ssl-manager:view` nos endpoints origem/destino de cada relação. `servers:view` ou `hosting:view` não substituem a permission declarada pelo SSL Manager. Para Superadmin, resolver conta por `core.account_context` com `admin:accounts:view`, mantendo scopes Registry aprovados.
-4. Em tarefa periódica, o worker comum atual não oferece leitor de Resource Registry account-scoped. O Atlas deve definir um contexto/capability worker read-only que enumere contas apenas por associação ativa `ssl.hosting`, confira tarefa/plugin/composição aprovada, permita `discover/related` só nos tipos/relações allowlisted e revalide associação antes de cada chamada. Não forjar identidade Superadmin nem aceitar account/service/ownership vindo de evento.
+4. O Atlas aceitou a correspondência técnica do task ID `monitor_inventory` para M2.5. O scope candidate usa serviço ativo `ssl.hosting`, package capability `ssl-manager:inventory` (`resource_type="*"`), tipos `server`, `hosting`, `domain`, relações `servers-manager.server.hosts_hosting` e `domain-watcher.domain.hosted_on`, `max_results=500`, e reconciliação periódica completa sem feed na primeira fase. Não forjar identidade Superadmin nem aceitar account/service/ownership vindo de evento.
    - Contrato proposto: port key estável `core.worker_resource_reader`, contrato versionado `WORKER_RESOURCE_READER_V1`, capability object criada pelo composition root e entregue apenas ao handler exato da task aprovada. Não é `Identity(role=worker)` nem depende de sessão humana.
-   - Enumerar apenas contas com serviço `ssl.hosting` ativo e entitlement de produto de inventário ativo (nome a confirmar no manifesto/Atlas). A permission request `ssl-manager:view` é declarada para UI de utilizador; no worker a authority é account-level entitlement, não grant de utilizador nem associação de serviço isolada.
+   - Enumerar apenas contas com serviço `ssl.hosting` ativo e package capability `ssl-manager:inventory`; a permission de UI `ssl-manager:view` não é autoridade do worker.
    - O callback não recebe `account_id`, `service_id`, permission, task ID nem hostname como autoridade. O Core deriva refs opacas e revalida por chamada: plugin/distribution, task enabled, composition Desired=Applied, serviço/entitlement, conta, resource, época/provider, tipos e relações. Auditoria com actor técnico plugin/task/composition e IDs pseudonimizados. Só read, sem shell/paths ou refs de emissão.
    - Exemplo: wrapper host entrega reader limitado ao `monitor_inventory`; handler chama `resources.discover("server")`, consulta relação Server→Hosting aprovada e descobre Domains autorizados. Core resolve Domains/Hosting/Servers e os respectivos SANs; o provider de inventário recebe apenas os `authorized_domain_refs` do Hosting/Server selecionado e devolve nomes filtrados. O host rejeita task/plugin/ref fora do contexto.
 5. Antes e depois da recolha, o Core revalida associação ativa e entitlement de inventário/origem; refs revogados deixam de ser consultáveis. Permissões sugeridas: `ssl-manager:view`; `ssl-manager:diagnose` apenas para expor detalhes de diagnóstico. Entitlements de produto ficam por aprovar pelo Atlas.
 6. Uma associação por certificado faz-se por SAN individual comparado com nomes de Domain resources canonizados pelo Core, depois de confirmar as relações Registry ativas Domain→Hosting e Server→Hosting. Matching do hostname só localiza candidato; não concede account/service ownership. Um SAN ligado a duas contas só aparece em cada contexto após autorização Core correspondente.
 7. A storage usada é a `core.plugin_storage` privada aprovada. Guardar snapshots públicos com `observed_at`, refs opacas, fingerprint, SANs e origem. Nunca persistir autorização como cache; revalidar em cada leitura. Retenção proposta: snapshots atuais e histórico limitado por política host.
-8. Scheduler proposto: tarefa read-only `monitor_inventory`, máximo 100 certificados por página, timeout 30 s por servidor, intervalo configurável pelo host (default proposto 3600 s), backoff e idempotência por `(server_ref, manager_id, certificate_ref, fingerprint)`.
+8. Scheduler proposto: tarefa read-only `monitor_inventory`, até 100 items por página e `max_results=500` por scope, timeout e intervalo aprovados pelo host, full reconciliation sem feed nesta fase. Cursor é apenas de paginação na chamada ao provider, não um cursor de change feed.
 
 Erros estruturados, sem saída do sistema: `NOT_AUTHORIZED`, `RESOURCE_REVOKED`, `SERVER_UNAVAILABLE`, `MANAGER_UNAVAILABLE`, `PARTIAL_RESULT`, `CURSOR_INVALID`, `LIMIT_EXCEEDED`. Não converter falha de recolha em ausência de certificado.
 
@@ -175,7 +180,7 @@ Exemplo de evento de domínio, sujeito a aprovação de feed Core (não é `noti
 }
 ```
 
-O consumidor persiste por `event_id` antes do ack e reconsulta Registry para obter associações/nomes atuais. Rejeita `account_id`, servidor, comandos, paths e grants escolhidos pelo emitente. A notificação só usa eventos declarados e `context.events.emit`; destinatários permanecem no Dispatcher/Core.
+Este feed pertence a uma fase futura e não integra M2.5. Nesta primeira fase não se consome feed de alterações e não se emitem notificações nem se injeta `core.events`.
 
 ## Capability DNS genérica proposta ao Core (fora da aprovação M2.5)
 
@@ -183,16 +188,16 @@ Nome de trabalho `core.dns_snapshot`; contrato versionado `DNS_SNAPSHOT_V1`, reu
 
 Host controla timeout, batch e cache. A porta é estritamente read-only, sem aceitar nameserver/endereço DNS fornecido pelo chamador, e os scopes limitam os nomes às relações autorizadas. Resultado parcial nunca vira NODATA. A resposta `AD=false` sem qualificação não demonstra `bogus`.
 
-## Resposta de revisão Servers Manager
+## Estado dos contracts após revisão Atlas
 
-O agente Servers Manager confirmou que o schema pode ser adotado como contrato read-only v1 sujeito a aprovação Atlas, e propôs exatamente a port key `servers_manager.certificate_inventory.v1` em `PluginSource.port_keys`, injetada pelo composition root. Não existe provider equivalente, executor de ligação, nem extensão SDK que permita criá-lo hoje sem inventar API; nenhuma alteração foi feita à sua worktree ou ao CT. O agente recomenda `ssl-manager:view` para inventário e `ssl-manager:diagnose` para probe/detalhes, separados da autorização Registry/worker.
+Atlas aceitou tecnicamente o task ID `monitor_inventory` e o scope candidate descrito acima. O Servers Manager documentou a proposta `servers_manager.certificate_inventory.v1` / `server.certificate_inventory.read.v1` para inventário e `core.server_origin_tls_probe.v1` para probe autenticada separada. Ainda não existe source adapter remoto nem canal autorizado ao CT; estes nomes e shapes são candidates host-owned, não ports publicadas. Nada foi catalogado nem publicado.
 
-O adapter host-owned deve ler só certificados públicos pela abstração de storage Caddy configurável, parsear X.509/SAN e fingerprint DER, usar refs opacas (HMAC interno se necessária estabilidade de lineage) e não expor paths, nomes de ficheiros, chaves ou configuração bruta. Testes requeridos: isolamento A/B, relações/serviço ativos, revogação, permission recusada, porta ausente, paginação/parcial, SAN partilhado, wildcard, configured-only/certificate-only, Certbot ausente, validade separada de cadeia e probe a recusar Domain não autorizado/endpoint controlado pelo cliente.
+O adapter host-owned deve ler só certificados públicos por abstrações de storage, calcular SHA-256 no host, parsear X.509/SAN e usar refs opacas. Só envia metadados/fingerprint; DER/PEM/chaves e configuração bruta não atravessam a port. Testes requeridos: isolamento de contas, relações/serviço/entitlement ativos, revogação, permission recusada, capability ausente, paginação/partial/cursor, SAN partilhado, wildcard, configured-only/certificate-only, Certbot ausente e validade separada de cadeia. A probe separada deve exigir `ssl-manager:diagnose`, negar Domain/Server não autorizado e não aceitar endpoints controlados pelo cliente.
 
 ## Sequência de pedidos
 
-1. Atlas: aprovar a port key/distribution e injetar capability host-owned; depois Servers Manager implementa o provider auditado de inventário e `probe_origin(domain_ref)`, exclusivamente read-only nesta entrega.
+1. Atlas: rever o scope/capabilities e aprovar seletivamente a composição. Servers Manager precisa implementar o provider read-only de inventário; a probe separada só será implementada/ativada após aprovação explícita.
 2. Atlas/Core: implementar/rever `WORKER_RESOURCE_READER_V1` sob `core.worker_resource_reader`; confirmar entitlement account-level de inventário ativo, storage privada, scheduler read-only e scopes Registry. Manter permission UI e entitlements M3 separados.
-3. Atlas/Core: proposta DNS genérica é dependência separada, fora da aprovação M2.5; feed durável Domain/Hosting é dependência M3.
+3. Atlas/Core: DNS genérico fica fora do catálogo M2.5 até existir wrapper `domain_ref`; não aprovar `core.dns_resolver` por um nome/string livre. DNSSEC mantém `indeterminate` por omissão; CDN sem fonte explícita não é aprovada. Feed durável Domain/Hosting é dependência de fase futura.
 4. Depois de M2.5 passar testes de autorização/isolation e recolher snapshots do CT 47001 sem alteração, pedir revisão e aprovação Atlas para publicar em DEV read-only.
 5. A publicação read-only não ativa nem autoriza `certificate_operation.v1`, emissão, renovação, hooks ou alteração de certificados existentes.

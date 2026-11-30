@@ -5,9 +5,19 @@
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "permissions": ["ssl-manager:view", "ssl-manager:diagnose", "ssl-manager:verify"],
-  "services": ["ssl.hosting"],
-  "features": ["certificate-inventory", "certificate-diagnostics", "certificate-expiry-alerts"],
+  "permissions": [
+    "ssl-manager:view",
+    "ssl-manager:diagnose",
+    "ssl-manager:verify"
+  ],
+  "services": [
+    "ssl.hosting"
+  ],
+  "features": [
+    "certificate-inventory",
+    "certificate-diagnostics",
+    "certificate-expiry-alerts"
+  ],
   "events": [
     "ssl.certificate.expiring",
     "ssl.certificate.issuance_failed",
@@ -61,6 +71,10 @@
     }
   ],
   "periodic_tasks": [
-    {"id": "monitor_inventory", "interval_seconds": 3600, "timeout_seconds": 300}
+    {
+      "id": "monitor_inventory",
+      "interval_seconds": 3600,
+      "timeout_seconds": 300
+    }
   ]
 }

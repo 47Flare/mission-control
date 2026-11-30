@@ -3,14 +3,32 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from flask import Blueprint, abort, current_app, render_template_string, request
 from jinja2 import TemplateNotFound
 
+from .diagnostics import certificate_diagnostics
+from .host_contracts import read_authorized_inventory
 from .models import ManagerKind, OperationalState, filter_inventory
+from .repository import CertificateRepository
+
+
+@dataclass(frozen=True)
+class _InventoryViewRecord:
+    certificate_id: str
+    record: object
+
+    def __getattr__(self, name):
+        return getattr(self.record, name)
 
 
 class SslManagerPlugin:
+    _SERVER_HOSTS_HOSTING = "servers-manager.server.hosts_hosting"
+    _DOMAIN_HOSTED_ON = "domain-watcher.domain.hosted_on"
+    _MAX_INVENTORY_ITEMS = 500
+    _MAX_INVENTORY_PAGES = 500
+
     def register(self, context) -> None:
         self.context = context
         blueprint = Blueprint("ssl_manager", __name__)
@@ -36,7 +54,11 @@ class SslManagerPlugin:
         if self._storage is not None:
             # The host binds this port to the approved plugin ID and private
             # data directory. Migrations never access the Core database.
-            self._storage.migrate({1: self._migration_1, 2: self._migration_2})
+            self._storage.migrate({
+                1: self._migration_1,
+                2: self._migration_2,
+                3: self._migration_3,
+            })
 
     @staticmethod
     def _migration_1(db) -> None:
@@ -98,60 +120,221 @@ class SslManagerPlugin:
         """)
         db.execute("CREATE INDEX IF NOT EXISTS ssl_observations_server ON ssl_certificate_observations(server_ref,observed_at)")
 
+    @staticmethod
+    def _migration_3(db) -> None:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS ssl_certificate_domain_bindings (
+                observation_id TEXT NOT NULL,
+                domain_ref TEXT NOT NULL,
+                hosting_ref TEXT NOT NULL,
+                server_ref TEXT NOT NULL,
+                domain_revision INTEGER NOT NULL,
+                hosting_revision INTEGER NOT NULL,
+                server_revision INTEGER NOT NULL,
+                observed_at TEXT NOT NULL,
+                PRIMARY KEY(observation_id,domain_ref,hosting_ref,server_ref),
+                FOREIGN KEY(observation_id) REFERENCES ssl_certificate_observations(observation_id) ON DELETE CASCADE
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS ssl_domain_bindings_server ON ssl_certificate_domain_bindings(server_ref,domain_ref,hosting_ref)")
+
     def shutdown(self, context) -> None:
         return None
 
     def monitor_inventory(self):
-        """Reconcile read-only inventory through host-scoped worker capabilities.
-
-        The declared task is deliberately the same ID as the Core worker scope.
-        Until storage, the task-bound reader, and a host-approved inventory
-        reconciler are injected, the callback fails closed without side effects.
-        """
+        """Run local read-only reconciliation with three host-injected contracts."""
         services = getattr(self.context, "services", None)
         ports = getattr(services, "plugin_ports", {}) if services else {}
         reader = ports.get("core.worker_resource_reader") if hasattr(ports, "get") else None
-        monitor = ports.get("ssl_manager.monitor") if hasattr(ports, "get") else None
-        reconcile = getattr(monitor, "reconcile_inventory", None)
-        if (reader is None or not callable(reconcile)
-                or getattr(self, "_storage", None) is None):
+        source = ports.get("servers_manager.certificate_inventory.v1") if hasattr(ports, "get") else None
+        storage = getattr(self, "_storage", None)
+        if (reader is None or not callable(getattr(source, "inventory", None))
+                or storage is None or not callable(getattr(storage, "connect", None))):
             return {"status": "integration_unavailable", "checked": 0}
-        result = reconcile(reader=reader, storage=self._storage)
-        if not isinstance(result, dict) or result.get("status") != "ok":
-            return result if isinstance(result, dict) else {
-                "status": "integration_unavailable", "checked": 0}
-        expiry = self._monitor_expiry(monitor)
-        return {"status": "ok", "checked": result.get("checked", 0),
-                "expiry": expiry}
+        return self._reconcile_inventory(reader, source, storage)
+
+    def _reconcile_inventory(self, reader, source, storage):
+        """Resolve current Core relations, read bounded pages, then commit atomically."""
+        servers = tuple(reader.discover("server"))
+        domains = tuple(reader.discover("domain"))
+        hosting_by_server: dict[str, dict[str, object]] = {}
+        servers_by_account_hosting: dict[tuple[str, str], set[str]] = {}
+        for server in servers:
+            server_ref = self._resource_ref(server, "server")
+            account_id = getattr(server, "account_id", None)
+            if not isinstance(account_id, str) or not account_id:
+                raise ValueError("worker_server_scope_invalid")
+            server_revision = self._resource_revision(server)
+            hosting_refs = {}
+            for hosting in reader.related(server_ref, self._SERVER_HOSTS_HOSTING):
+                hosting_ref = self._resource_ref(hosting, "hosting")
+                if getattr(hosting, "account_id", None) != account_id:
+                    continue
+                hosting_refs[hosting_ref] = self._resource_revision(hosting)
+                servers_by_account_hosting.setdefault((account_id, hosting_ref), set()).add(server_ref)
+            hosting_by_server[server_ref] = {"account_id": account_id,
+                                             "revision": server_revision,
+                                             "hostings": hosting_refs}
+
+        domain_bindings_by_server: dict[str, dict[str, dict[str, object]]] = {
+            server_ref: {} for server_ref in hosting_by_server}
+        for domain in domains:
+            domain_ref = self._resource_ref(domain, "domain")
+            account_id = getattr(domain, "account_id", None)
+            if not isinstance(account_id, str) or not account_id:
+                raise ValueError("worker_domain_scope_invalid")
+            domain_revision = self._resource_revision(domain)
+            domain_names = self._canonical_domain_names(domain)
+            for hosting in reader.related(domain_ref, self._DOMAIN_HOSTED_ON):
+                hosting_ref = self._resource_ref(hosting, "hosting")
+                if getattr(hosting, "account_id", None) != account_id:
+                    continue
+                for server_ref in servers_by_account_hosting.get((account_id, hosting_ref), ()):
+                    server_scope = hosting_by_server[server_ref]
+                    domain_bindings_by_server[server_ref][domain_ref] = {
+                        "hosting_revision": server_scope["hostings"][hosting_ref],
+                        "server_revision": server_scope["revision"],
+                        "domain_revision": domain_revision,
+                        "hosting_ref": hosting_ref,
+                        "canonical_names": domain_names,
+                    }
+
+        scans = []
+        total_items = 0
+        total_pages = 0
+        partial = False
+        for server_ref in sorted(hosting_by_server):
+            domain_refs = tuple(sorted(domain_bindings_by_server[server_ref]))
+            cursor = None
+            seen_cursors = set()
+            observations = []
+            while True:
+                total_pages += 1
+                if total_pages > self._MAX_INVENTORY_PAGES:
+                    return {"status": "limit_exceeded", "checked": total_items}
+                page = read_authorized_inventory(
+                    source, server_ref=server_ref,
+                    authorized_domain_refs=domain_refs, cursor=cursor, limit=100)
+                if not domain_refs and page.items:
+                    raise ValueError("inventory_returned_without_authorized_domains")
+                total_items += len(page.items)
+                if total_items > self._MAX_INVENTORY_ITEMS:
+                    return {"status": "limit_exceeded", "checked": total_items}
+                partial = partial or page.partial
+                for item in page.items:
+                    if item.record is not None:
+                        reported_names = set(item.configured_names) | set(item.certificate_sans)
+                        matched_domain_refs = tuple(sorted(
+                            domain_ref for domain_ref, binding in
+                            domain_bindings_by_server[server_ref].items()
+                            if self._inventory_names_match_domain(
+                                reported_names, binding["canonical_names"])))
+                        if not matched_domain_refs:
+                            raise ValueError("inventory_item_has_no_authorized_domain_match")
+                        bindings = []
+                        for domain_ref in matched_domain_refs:
+                            binding = domain_bindings_by_server[server_ref].get(domain_ref)
+                            if binding is None:
+                                raise ValueError("inventory_domain_relation_not_current")
+                            bindings.append((domain_ref, binding["hosting_ref"],
+                                             binding["domain_revision"],
+                                             binding["hosting_revision"],
+                                             binding["server_revision"]))
+                        observations.append((item.record, matched_domain_refs,
+                                             tuple(bindings), page.observed_at))
+                next_cursor = page.next_cursor
+                if next_cursor is None:
+                    break
+                if next_cursor == cursor or next_cursor in seen_cursors:
+                    raise ValueError("inventory_cursor_repeated")
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+            scans.append((server_ref, observations))
+
+        if partial:
+            return {"status": "partial", "checked": total_items,
+                    "servers": len(scans)}
+
+        connection = storage.connect()
+        checked_records = 0
+        expiry_findings = 0
+        try:
+            repository = CertificateRepository(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            for server_ref, observations in scans:
+                current_ids = []
+                current_bindings = []
+                for record, _domain_refs, bindings, observed_at in observations:
+                    _certificate_id, observation_id = repository.record_server_observation(
+                        record, server_ref=server_ref, source="manager_inventory",
+                        observed_at=observed_at, sni=record.primary_name, _commit=False)
+                    current_ids.append(observation_id)
+                    current_bindings.extend(
+                        (observation_id, domain_ref, hosting_ref, domain_revision,
+                         hosting_revision, server_revision, observed_at.isoformat())
+                        for domain_ref, hosting_ref, domain_revision,
+                            hosting_revision, server_revision in bindings)
+                    checked_records += 1
+                    expiry_findings += sum(
+                        diagnostic.code in {"TLS_CERTIFICATE_EXPIRED"}
+                        or diagnostic.code.startswith("TLS_EXPIRY_T")
+                        for diagnostic in certificate_diagnostics(record))
+                repository.supersede_missing_server_inventory_observations(
+                    server_ref, current_ids, _commit=False)
+                repository.replace_server_inventory_bindings(
+                    server_ref, current_bindings, _commit=False)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return {"status": "ok", "checked": checked_records,
+                "items": total_items, "servers": len(scans),
+                "expiry_findings": expiry_findings}
 
     @staticmethod
-    def _monitor_expiry(monitor):
-        """Run the expiry check only as a sub-step of full inventory reconciliation."""
-        check_due_certificates = getattr(monitor, "check_due_certificates", None)
-        if not callable(check_due_certificates):
-            return {"status": "integration_unavailable", "checked": 0}
-        return check_due_certificates()
+    def _resource_ref(resource, expected_type):
+        if getattr(resource, "type", None) != expected_type:
+            raise ValueError("worker_resource_type_mismatch")
+        resource_ref = getattr(resource, "id", None)
+        if not isinstance(resource_ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", resource_ref):
+            raise ValueError("worker_resource_ref_invalid")
+        return resource_ref
 
-    def emit_worker_notification(self, event_type: str, *, idempotency_key: str,
-                                 payload: dict[str, object]):
-        """Publish through Atlas's scoped event outbox; never choose recipients.
+    @staticmethod
+    def _resource_revision(resource):
+        revision = getattr(resource, "revision", None)
+        if type(revision) is not int or revision < 0:
+            raise ValueError("worker_resource_revision_invalid")
+        return revision
 
-        The host validates the declared notification policy, active account,
-        active `ssl.hosting` association and resource before dispatch. This
-        helper does not write to the event store or Notification Dispatcher.
-        """
-        events = getattr(self.context, "events", None)
-        if (not isinstance(payload, dict)
-                or not isinstance(payload.get("account_id"), str)
-                or not isinstance(payload.get("domain"), str)
-                or not isinstance(payload.get("resource_id"), str)
-                or not isinstance(idempotency_key, str)
-                or not 8 <= len(idempotency_key) <= 128):
-            raise ValueError("worker_notification_context_invalid")
-        if events is None or not callable(getattr(events, "emit", None)):
-            return {"status": "integration_unavailable"}
-        event_id = events.emit(event_type, payload, idempotency_key)
-        return {"status": "queued", "event_id": event_id}
+    @staticmethod
+    def _canonical_domain_names(resource):
+        """Return only canonical names supplied by the Core Registry resource."""
+        values = getattr(resource, "canonical_names", None)
+        if values is None:
+            values = (getattr(resource, "canonical_name", None),
+                      getattr(resource, "name", None))
+        if isinstance(values, str):
+            values = (values,)
+        if not isinstance(values, (tuple, list, set, frozenset)):
+            raise ValueError("worker_domain_names_invalid")
+        names = set()
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            name = value.strip().rstrip(".").lower()
+            if name and re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
+                names.add(name)
+        if not names:
+            raise ValueError("worker_domain_names_invalid")
+        return frozenset(names)
+
+    @staticmethod
+    def _inventory_names_match_domain(reported_names, canonical_names):
+        """Bind only an exact projected name to an exact Registry domain name."""
+        return bool(set(reported_names).intersection(canonical_names))
 
     @staticmethod
     def require_service_entitlement(context, *, service_key: str, permission: str,
@@ -167,17 +350,11 @@ class SslManagerPlugin:
         return limits
 
     def index(self):
-        identity_service = getattr(self.context.services, "identity", None)
-        identity = identity_service.current_identity() if identity_service and hasattr(identity_service, "current_identity") else None
         settings = getattr(self.context, "settings", None)
         language = settings.get("language", "pt") if settings and hasattr(settings, "get") else "pt"
         title = "SSL Manager" if language == "en" else "Gestor de certificados SSL"
-        read_port = self.context.services.plugin_ports.get("ssl_manager.read")
-        all_records = ()
-        if read_port is not None and identity is not None:
-            # The host-owned port must derive the selected account from Core.
-            # The plugin never accepts account IDs from URL/query/body.
-            all_records = tuple(read_port.list_for_current_account())
+        entries = self._authorized_inventory_entries()
+        all_records = entries or ()
         query = request.args.get("q", "")[:120]
         state_value = request.args.get("state", "")[:40]
         manager_value = request.args.get("manager", "")[:40]
@@ -198,7 +375,7 @@ class SslManagerPlugin:
         english = str(language).lower().startswith("en")
         message = ((f"{len(records)} certificate(s) in the selected account."
                     if english else f"{len(records)} certificado(s) na conta selecionada.")
-                   if read_port is not None else
+                   if entries is not None else
                    ("Awaiting approved certificate inventory integration."
                     if english else "A aguardar integração aprovada do inventário de certificados."))
         return _render_native_shell(
@@ -214,20 +391,15 @@ class SslManagerPlugin:
         )
 
     def detail(self):
-        identity_service = getattr(self.context.services, "identity", None)
-        identity = identity_service.current_identity() if identity_service and hasattr(identity_service, "current_identity") else None
-        read_port = self.context.services.plugin_ports.get("ssl_manager.read")
-        domain = request.args.get("domain", "")[:253]
-        if not domain or read_port is None or identity is None:
+        certificate_id = request.args.get("certificate_id", "")[:32]
+        if not re.fullmatch(r"[a-f0-9]{32}", certificate_id):
             abort(404)
-        # The adapter resolves account ownership from Core context. A domain in
-        # the URL is only a lookup key and never an authorization claim.
-        getter = getattr(read_port, "get_for_current_account", None)
-        record = getter(domain=domain) if callable(getter) else next(
-            (item for item in read_port.list_for_current_account()
-             if item.primary_name.casefold() == domain.casefold()), None)
-        if record is None:
+        entries = self._authorized_inventory_entries()
+        entry = next((item for item in entries or ()
+                      if item.certificate_id == certificate_id), None)
+        if entry is None:
             abort(404)
+        record = entry.record
         settings = getattr(self.context, "settings", None)
         language = settings.get("language", "pt") if settings and hasattr(settings, "get") else "pt"
         english = str(language).lower().startswith("en")
@@ -236,6 +408,84 @@ class SslManagerPlugin:
             lang="en" if english else "pt-PT", english=english, record=record,
             title=("Certificate details" if english else "Detalhe do certificado"),
         )
+
+    def _current_resource_bindings(self):
+        """Revalidate every stored ref and relation with the current user context."""
+        resources = getattr(self.context, "resources", None)
+        if resources is None:
+            return None
+        get = getattr(resources, "get", None)
+        related = getattr(resources, "related", None)
+        if not callable(get) or not callable(related):
+            return None
+        permission = "ssl-manager:view"
+        storage = getattr(self, "_storage", None)
+        if storage is None or not callable(getattr(storage, "connect", None)):
+            return None
+        connection = storage.connect()
+        try:
+            repository = CertificateRepository(connection)
+            rows = repository.db.execute(
+                "SELECT DISTINCT domain_ref,hosting_ref,server_ref,domain_revision,"
+                "hosting_revision,server_revision FROM ssl_certificate_domain_bindings"
+            ).fetchall()
+        finally:
+            connection.close()
+        bindings = set()
+        for row in rows:
+            domain_ref, hosting_ref, server_ref = row["domain_ref"], row["hosting_ref"], row["server_ref"]
+            domain = get(domain_ref, permission=permission)
+            hosting = get(hosting_ref, permission=permission)
+            server = get(server_ref, permission=permission)
+            if (domain is None or hosting is None or server is None
+                    or self._resource_ref(domain, "domain") != domain_ref
+                    or self._resource_ref(hosting, "hosting") != hosting_ref
+                    or self._resource_ref(server, "server") != server_ref):
+                continue
+            domain_account = getattr(domain, "account_id", None)
+            if (not isinstance(domain_account, str) or not domain_account
+                    or getattr(hosting, "account_id", None) != domain_account
+                    or getattr(server, "account_id", None) != domain_account):
+                continue
+            if (self._resource_revision(domain) != row["domain_revision"]
+                    or self._resource_revision(hosting) != row["hosting_revision"]
+                    or self._resource_revision(server) != row["server_revision"]):
+                continue
+            domain_hostings = tuple(related(domain_ref, self._DOMAIN_HOSTED_ON,
+                                            permission=permission))
+            server_hostings = tuple(related(server_ref, self._SERVER_HOSTS_HOSTING,
+                                            permission=permission))
+            if (not any(self._resource_ref(item, "hosting") == hosting_ref
+                        for item in domain_hostings)
+                    or not any(self._resource_ref(item, "hosting") == hosting_ref
+                               for item in server_hostings)):
+                continue
+            bindings.add((domain_ref, hosting_ref, server_ref))
+        return tuple(sorted(bindings))
+
+    def _authorized_inventory_entries(self):
+        """Read private observations only after Core revalidates current refs."""
+        storage = getattr(self, "_storage", None)
+        bindings = self._current_resource_bindings()
+        if storage is None or bindings is None or not callable(getattr(storage, "connect", None)):
+            return None
+        connection = storage.connect()
+        try:
+            repository = CertificateRepository(connection)
+            rows = repository.list_authorized_domain_observations(bindings)
+            entries = []
+            seen = set()
+            for row in rows:
+                certificate_id = row["certificate_id"]
+                if certificate_id in seen:
+                    continue
+                record = repository.get(certificate_id)
+                if record is not None:
+                    entries.append(_InventoryViewRecord(certificate_id, record))
+                    seen.add(certificate_id)
+            return tuple(entries)
+        finally:
+            connection.close()
 
 
 _PAGE_SHELL = """<!doctype html><html lang='{{ lang }}'><head><meta charset='utf-8'>
@@ -281,7 +531,7 @@ _INVENTORY_TEMPLATE = """
 {% for value in states %}<option value="{{ value }}" {% if state_filter==value %}selected{% endif %}>{{ value|replace('_',' ') }}</option>{% endfor %}</select>
 <button type="submit">{{ 'Filter' if english else 'Filtrar' }}</button></form>{% endif %}
 <section class="card"><div class="table-wrap"><table><thead><tr><th>{{ 'Domain' if english else 'Domínio' }}</th><th>{{ 'Manager' if english else 'Gestor' }}</th><th>{{ 'Issuer' if english else 'Emissor' }}</th><th>{{ 'Expires' if english else 'Expiração' }}</th><th>{{ 'Renewal' if english else 'Renovação' }}</th><th>{{ 'State' if english else 'Estado' }}</th></tr></thead><tbody>
-{% for record in records %}<tr><td><a href="/ssl-manager/certificate?domain={{ record.primary_name|urlencode }}">{{ record.primary_name }}</a></td><td><span class="badge">{{ record.manager.value }}</span></td><td>{{ record.issuer or '—' }}</td><td>{{ record.expires_at or '—' }}</td><td>{{ ('Automatic' if english else 'Automática') if record.auto_renewal else (('Unknown' if english else 'Desconhecida') if record.auto_renewal is none else ('Manual' if english else 'Manual')) }}</td><td>{{ record.operational_state.value|replace('_',' ') }}</td></tr>
+{% for record in records %}<tr><td><a href="/ssl-manager/certificate?certificate_id={{ record.certificate_id|urlencode }}">{{ record.primary_name }}</a></td><td><span class="badge">{{ record.manager.value }}</span></td><td>{{ record.issuer or '—' }}</td><td>{{ record.expires_at or '—' }}</td><td>{{ ('Automatic' if english else 'Automática') if record.auto_renewal else (('Unknown' if english else 'Desconhecida') if record.auto_renewal is none else ('Manual' if english else 'Manual')) }}</td><td>{{ record.operational_state.value|replace('_',' ') }}</td></tr>
 {% else %}<tr><td colspan="6" class="muted">{{ 'No certificates match this view.' if english else 'Não existem certificados nesta vista.' }}</td></tr>{% endfor %}</tbody></table></div></section>
 {% if has_next %}<nav class="toolbar"><a class="button" href="/ssl-manager?q={{ q|urlencode }}&manager={{ manager_filter|urlencode }}&state={{ state_filter|urlencode }}&offset={{ next_offset }}">{{ 'Load more' if english else 'Carregar mais' }}</a></nav>{% endif %}{% endautoescape %}</main></body></html>"""
 

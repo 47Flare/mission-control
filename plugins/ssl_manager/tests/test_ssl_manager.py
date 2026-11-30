@@ -290,6 +290,7 @@ class CoreContractTests(unittest.TestCase):
             from core.plugin_registry import manifest_from_mapping
             from core.plugins import PluginSource
             from ssl_manager import create_plugin
+            import tempfile
             manifest = manifest_from_mapping(json.loads(
                 (Path(__file__).resolve().parents[1] / "ssl_manager" / "manifest.json").read_text(encoding="utf-8")))
 
@@ -348,7 +349,7 @@ class CoreContractTests(unittest.TestCase):
         finally:
             sys.path.remove(str(repository))
 
-    def test_dashboard_uses_only_host_scoped_read_port(self):
+    def test_dashboard_revalidates_registry_bindings_and_isolates_accounts(self):
         import sys
         from pathlib import Path
         repository = Path(__file__).resolve().parents[4]
@@ -367,30 +368,86 @@ class CoreContractTests(unittest.TestCase):
                 def authorize(self, _request): return AuthorizationDecision(True)
                 def emit(self, *_args, **_kwargs): return None
 
-            class ScopedRead:
-                def __init__(self): self.calls = 0
-                def list_for_current_account(self):
-                    self.calls += 1
-                    return (CertificateRecord(primary_name="a.example", manager=ManagerKind.CADDY),)
+            server = type("Resource", (), {"id": "srv_a", "type": "server", "account_id": "account-a", "revision": 2})()
+            hosting = type("Resource", (), {"id": "hosting_a", "type": "hosting", "account_id": "account-a", "revision": 3})()
+            domain = type("Resource", (), {"id": "domain_a", "type": "domain", "account_id": "account-a", "revision": 4,
+                                            "canonical_name": "a.example"})()
+            cert = CertificateRecord(primary_name="a.example", manager=ManagerKind.CADDY,
+                                     fingerprint_sha256="a" * 64, source="manager_inventory")
+            storage_dir = tempfile.TemporaryDirectory()
+            database_path = Path(storage_dir.name) / "ssl.sqlite3"
+            connection = sqlite3.connect(database_path)
+            repository_store = __import__("ssl_manager.repository", fromlist=["CertificateRepository"]).CertificateRepository
+            repo = repository_store(connection)
+            _, observation_id = repo.record_server_observation(cert, server_ref="srv_a", source="manager_inventory")
+            repo.replace_server_inventory_bindings("srv_a", ((observation_id, "domain_a", "hosting_a", 4, 3, 2,
+                                                                 datetime.now(timezone.utc).isoformat()),))
+            class Storage:
+                def connect(self): return sqlite3.connect(database_path)
+                def migrate(self, migrations):
+                    db = self.connect()
+                    try:
+                        for version in sorted(migrations): migrations[version](db)
+                    finally:
+                        db.close()
+            storage = Storage()
 
-            read_port = ScopedRead()
+            class RegistryView:
+                def __init__(self): self.detached = False; self.transferred = False; self.permissions = []
+                def get(self, resource_ref, *, permission):
+                    self.permissions.append(permission)
+                    if self.detached: return None
+                    if resource_ref == "srv_a": return server
+                    if resource_ref == "hosting_a": return hosting
+                    if resource_ref == "domain_a":
+                        return type("Resource", (), {"id": "domain_a", "type": "domain",
+                            "account_id": "account-b" if self.transferred else "account-a",
+                            "revision": 5 if self.transferred else 4,
+                            "canonical_name": "a.example"})()
+                    return None
+                def related(self, resource_ref, relation_type, *, permission):
+                    self.permissions.append(permission)
+                    if self.detached: return ()
+                    if self.transferred: return ()
+                    return (hosting,)
+            view = RegistryView()
+            class Registry:
+                def for_plugin(self, _plugin_id, _manifest, **_kwargs): return view
+                def synchronize_lifecycle(self, _states): return None
             host = Host()
             app = create_core_app(
                 secret_key="synthetic-ssl-manager-core-contract-key",
                 services=CoreServices(identity=host, authorization=host, audit=host,
-                                      plugin_ports={"ssl_manager.read": read_port}),
-                sources=(PluginSource(manifest, create_plugin, port_keys=("ssl_manager.read",)),),
+                                      resource_registry=Registry(),
+                                      plugin_ports={"core.plugin_storage": storage}),
+                sources=(PluginSource(manifest, create_plugin, port_keys=("core.plugin_storage",),
+                                      resource_read_types=("server", "hosting", "domain"),
+                                      resource_read_relations=("servers-manager.server.hosts_hosting",
+                                                               "domain-watcher.domain.hosted_on")),),
                 trusted_plugins={"ssl-manager"}, enabled_plugins={"ssl-manager"},
             )
             response = app.test_client().get("/ssl-manager?account_id=account-b")
             self.assertEqual(response.status_code, 200)
             self.assertIn(b"a.example", response.data)
-            detail = app.test_client().get("/ssl-manager/certificate?domain=a.example")
+            db = storage.connect()
+            from ssl_manager.repository import CertificateRepository
+            certificate_id = CertificateRepository(db).list_server_observations(("srv_a",))[0]["certificate_id"]
+            db.close()
+            detail = app.test_client().get("/ssl-manager/certificate?certificate_id=" + certificate_id)
             self.assertEqual(detail.status_code, 200)
             self.assertIn(b"SHA-256", detail.data)
             self.assertIn(b"origem", detail.data)
-            self.assertEqual(app.test_client().get("/ssl-manager/certificate?domain=missing.example").status_code, 404)
-            self.assertEqual(read_port.calls, 3)
+            self.assertEqual(app.test_client().get("/ssl-manager/certificate?certificate_id=" + "0" * 32).status_code, 404)
+            view.transferred = True
+            self.assertNotIn(b"a.example", app.test_client().get("/ssl-manager?account_id=account-a").data)
+            self.assertEqual(app.test_client().get("/ssl-manager/certificate?certificate_id=" + certificate_id).status_code, 404)
+            view.transferred = False
+            view.detached = True
+            self.assertEqual(app.test_client().get("/ssl-manager/certificate?certificate_id=" + certificate_id).status_code, 404)
+            self.assertTrue(view.permissions)
+            self.assertEqual(set(view.permissions), {"ssl-manager:view"})
+            connection.close()
+            storage_dir.cleanup()
         finally:
             sys.path.remove(str(repository))
 
@@ -403,8 +460,14 @@ class CoreContractTests(unittest.TestCase):
             SslManagerPlugin._migration_1(db)
             SslManagerPlugin._migration_2(db)
             SslManagerPlugin._migration_2(db)
+            SslManagerPlugin._migration_3(db)
+            SslManagerPlugin._migration_3(db)
+            SslManagerPlugin._migration_3(db)
+            SslManagerPlugin._migration_3(db)
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertEqual(tables, {"ssl_certificates", "ssl_alerts", "ssl_certificate_observations"})
+            self.assertEqual(tables, {"ssl_certificates", "ssl_alerts",
+                                      "ssl_certificate_observations",
+                                      "ssl_certificate_domain_bindings"})
         finally:
             db.close()
 
@@ -415,6 +478,8 @@ class CoreContractTests(unittest.TestCase):
                               .read_text(encoding="utf-8"))
         self.assertEqual([task["id"] for task in manifest["periodic_tasks"]],
                          ["monitor_inventory"])
+        self.assertEqual(len(manifest["events"]), 4)
+        self.assertEqual(len(manifest["notification_events"]), 4)
 
         registered = {}
         class Context:
@@ -433,36 +498,112 @@ class CoreContractTests(unittest.TestCase):
         plugin.initialize(no_storage)
         self.assertEqual(plugin.monitor_inventory(), {"status": "integration_unavailable", "checked": 0})
 
-    def test_inventory_task_passes_only_scoped_reader_to_reconciler(self):
+    def test_inventory_task_uses_only_three_host_contracts_and_reconciles_locally(self):
         from types import SimpleNamespace
         from ssl_manager.plugin import SslManagerPlugin
         class Storage:
-            def __init__(self): self.migrations = None
-            def migrate(self, migrations): self.migrations = migrations; return 1
-        class Reader: pass
-        class Monitor:
-            def __init__(self): self.reader = None; self.storage = None; self.expiry_called = False
-            def reconcile_inventory(self, *, reader, storage):
-                self.reader, self.storage = reader, storage
-                return {"status": "ok", "checked": 2}
-            def check_due_certificates(self):
-                self.expiry_called = True
-                return {"status": "ok", "checked": 2}
-        storage = Storage()
-        reader, monitor = Reader(), Monitor()
-        context = SimpleNamespace(services=SimpleNamespace(plugin_ports={
+            def __init__(self):
+                self.migrations = None
+                self.directory = tempfile.TemporaryDirectory()
+                self.path = Path(self.directory.name) / "plugin.sqlite3"
+            def connect(self):
+                return sqlite3.connect(self.path, isolation_level=None)
+            def migrate(self, migrations):
+                self.migrations = migrations
+                db = self.connect()
+                try:
+                    db.execute("BEGIN EXCLUSIVE")
+                    for version in sorted(migrations):
+                        migrations[version](db)
+                    db.commit()
+                finally:
+                    db.close()
+                return max(migrations)
+
+        server = SimpleNamespace(id="srv_a", type="server", account_id="account_a", revision=2)
+        hosting = SimpleNamespace(id="hosting_a", type="hosting", account_id="account_a", revision=3)
+        domain = SimpleNamespace(id="domain_a", type="domain", account_id="account_a", revision=4,
+                                 canonical_name="lab.example.test")
+        class Reader:
+            def __init__(self): self.calls = []
+            def discover(self, resource_type):
+                self.calls.append(("discover", resource_type))
+                return {"server": (server,), "domain": (domain,)}[resource_type]
+            def related(self, resource_ref, relation_type):
+                self.calls.append(("related", resource_ref, relation_type))
+                return (hosting,)
+        observed = datetime.now(timezone.utc)
+        expiry = observed + timedelta(days=10)
+        inventory_page = {
+            "schema_version": 1,
+            "server_ref": "srv_a",
+            "observed_at": observed.isoformat(),
+            "next_cursor": None,
+            "partial": False, "status": "complete", "errors": [],
+            "items": [{
+                "manager_id": "caddy", "manager_instance_ref": "manager_a",
+                "certificate_ref": "certificate_a", "lineage_ref": None,
+                "configured_names": ["lab.example.test"],
+                "certificate_sans": ["lab.example.test"],
+                "configuration_state": "active", "artifact_state": "present",
+                "renewal": {"mode": "native_automatic", "state": "scheduled",
+                            "next_attempt_at": None},
+                "issuer": "Example ACME", "not_before": (observed - timedelta(days=30)).isoformat(),
+                "not_after": expiry.isoformat(), "fingerprint_sha256": "a" * 64,
+                "chain_status": "valid", "configured_binding_state": "matches_certificate",
+                "source_observed_at": observed.isoformat(),
+            }],
+        }
+        class InventorySource:
+            def __init__(self): self.calls = []
+            def inventory(self, **kwargs):
+                self.calls.append(kwargs)
+                return inventory_page
+
+        requested_ports = []
+        class Ports(dict):
+            def get(self, key, default=None):
+                requested_ports.append(key)
+                if key not in {"core.plugin_storage", "core.worker_resource_reader",
+                               "servers_manager.certificate_inventory.v1"}:
+                    raise AssertionError(f"unapproved port requested: {key}")
+                return super().get(key, default)
+
+        storage, reader, source = Storage(), Reader(), InventorySource()
+        context = SimpleNamespace(services=SimpleNamespace(plugin_ports=Ports({
             "core.plugin_storage": storage,
             "core.worker_resource_reader": reader,
-            "ssl_manager.monitor": monitor,
-        }))
+            "servers_manager.certificate_inventory.v1": source,
+        })))
         plugin = SslManagerPlugin()
         plugin.initialize(context)
-        self.assertEqual(set(storage.migrations), {1, 2})
+        self.assertEqual(set(storage.migrations), {1, 2, 3})
         self.assertEqual(plugin.monitor_inventory(), {
-            "status": "ok", "checked": 2, "expiry": {"status": "ok", "checked": 2}})
-        self.assertIs(monitor.reader, reader)
-        self.assertIs(monitor.storage, storage)
-        self.assertTrue(monitor.expiry_called)
+            "status": "ok", "checked": 1, "items": 1,
+            "servers": 1, "expiry_findings": 1})
+        self.assertEqual(source.calls, [{"server_ref": "srv_a",
+                                        "authorized_domain_refs": ("domain_a",),
+                                        "cursor": None, "limit": 100}])
+        self.assertEqual(set(requested_ports), {
+            "core.plugin_storage", "core.worker_resource_reader",
+            "servers_manager.certificate_inventory.v1"})
+        from ssl_manager.repository import CertificateRepository
+        db = storage.connect()
+        try:
+            repository = CertificateRepository(db)
+            persisted = repository.list_all()
+            self.assertEqual(len(persisted), 1)
+            self.assertIsNone(persisted[0].account_id)
+            rows = repository.list_server_observations(("srv_a",))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["source"], "manager_inventory")
+            bound = repository.list_authorized_domain_observations((("domain_a", "hosting_a", "srv_a"),))
+            self.assertEqual(len(bound), 1)
+            self.assertEqual((bound[0]["domain_revision"], bound[0]["hosting_revision"],
+                              bound[0]["server_revision"]), (4, 3, 2))
+        finally:
+            db.close()
+            storage.directory.cleanup()
 
 
 class PublicProbeTests(unittest.TestCase):
@@ -508,7 +649,7 @@ class PublicProbeTests(unittest.TestCase):
         self.assertEqual(result.diagnostics[0].code, "TLS_PROBE_TARGET_NOT_PUBLIC")
 
 
-class AtlasEventIntegrationTests(unittest.TestCase):
+class NativeShellIntegrationTests(unittest.TestCase):
     def test_dashboard_content_uses_native_shell_and_autoescapes_inventory_values(self):
         from flask import Flask
         from jinja2 import DictLoader
@@ -526,38 +667,6 @@ class AtlasEventIntegrationTests(unittest.TestCase):
         self.assertIn("data-theme='dark'", rendered)
         self.assertIn("&lt;img src=x&gt;", rendered)
         self.assertIn(".card{border:1px solid red}", rendered)
-
-    def test_worker_notification_uses_only_scoped_core_event_port(self):
-        from types import SimpleNamespace
-        from ssl_manager.plugin import SslManagerPlugin
-        class Events:
-            def __init__(self): self.calls = []
-            def emit(self, event, payload, key):
-                self.calls.append((event, payload, key))
-                return "opaque-event-id"
-        events = Events()
-        plugin = SslManagerPlugin()
-        plugin.context = SimpleNamespace(events=events)
-        payload = {"account_id": "synthetic-account", "domain": "lab.example.test",
-                   "resource_id": "synthetic-resource", "days_remaining": 14,
-                   "alert_code": "TLS_EXPIRY_T14"}
-        result = plugin.emit_worker_notification(
-            "ssl.certificate.expiring", idempotency_key="lab-expiry-event-1", payload=payload)
-        self.assertEqual(result, {"status": "queued", "event_id": "opaque-event-id"})
-        self.assertEqual(events.calls, [("ssl.certificate.expiring", payload, "lab-expiry-event-1")])
-
-    def test_worker_notification_fails_closed_without_core_event_port(self):
-        from types import SimpleNamespace
-        from ssl_manager.plugin import SslManagerPlugin
-        plugin = SslManagerPlugin()
-        plugin.context = SimpleNamespace(events=None)
-        result = plugin.emit_worker_notification(
-            "ssl.certificate.expiring", idempotency_key="lab-expiry-event-1",
-            payload={"account_id": "a", "domain": "lab.example.test", "resource_id": "r"})
-        self.assertEqual(result, {"status": "integration_unavailable"})
-        with self.assertRaisesRegex(ValueError, "context_invalid"):
-            plugin.emit_worker_notification("ssl.certificate.expiring", idempotency_key="short",
-                                            payload={"domain": "lab.example.test"})
 
     def test_probe_bounds_timeout(self):
         with self.assertRaises(ValueError):
@@ -814,6 +923,25 @@ class RepositoryTests(unittest.TestCase):
         current = self.repository.list_server_observations(("srv_after_transfer",))
         self.assertEqual([row["server_ref"] for row in current], ["srv_after_transfer"])
         self.assertEqual(self.repository.list_server_observations(()), ())
+
+    def test_domain_binding_requires_exact_registry_refs_after_transfer_or_detach(self):
+        cert = CertificateRecord(primary_name="lab.example.test", manager=ManagerKind.CADDY,
+                                 fingerprint_sha256="7" * 64, source="manager_inventory")
+        _, observation_id = self.repository.record_server_observation(
+            cert, server_ref="srv_a", source="manager_inventory")
+        self.repository.replace_server_inventory_bindings(
+            "srv_a", ((observation_id, "domain_a", "hosting_a", 4, 3, 2,
+                       datetime.now(timezone.utc).isoformat()),))
+        self.assertEqual(len(self.repository.list_authorized_domain_observations(
+            (("domain_a", "hosting_a", "srv_a"),))), 1)
+        # A transfer changes the Domain ref; a detach changes the relation tuple.
+        self.assertEqual(self.repository.list_authorized_domain_observations(
+            (("domain_b", "hosting_b", "srv_b"),)), ())
+        self.assertEqual(self.repository.list_authorized_domain_observations(
+            (("domain_a", "hosting_b", "srv_a"),)), ())
+        self.repository.replace_server_inventory_bindings("srv_a", ())
+        self.assertEqual(self.repository.list_authorized_domain_observations(
+            (("domain_a", "hosting_a", "srv_a"),)), ())
 
     def test_same_manager_certificate_on_multiple_servers_keeps_both_inventories(self):
         cert = CertificateRecord(primary_name="shared.example.test", manager=ManagerKind.CADDY,

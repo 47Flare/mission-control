@@ -57,6 +57,19 @@ class CertificateRepository:
                 FOREIGN KEY(certificate_id) REFERENCES ssl_certificates(certificate_id)
             );
             CREATE INDEX IF NOT EXISTS ssl_observations_server ON ssl_certificate_observations(server_ref,observed_at);
+            CREATE TABLE IF NOT EXISTS ssl_certificate_domain_bindings (
+                observation_id TEXT NOT NULL,
+                domain_ref TEXT NOT NULL,
+                hosting_ref TEXT NOT NULL,
+                server_ref TEXT NOT NULL,
+                domain_revision INTEGER NOT NULL,
+                hosting_revision INTEGER NOT NULL,
+                server_revision INTEGER NOT NULL,
+                observed_at TEXT NOT NULL,
+                PRIMARY KEY(observation_id,domain_ref,hosting_ref,server_ref),
+                FOREIGN KEY(observation_id) REFERENCES ssl_certificate_observations(observation_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS ssl_domain_bindings_server ON ssl_certificate_domain_bindings(server_ref,domain_ref,hosting_ref);
             CREATE TABLE IF NOT EXISTS ssl_alerts (
                 alert_id TEXT PRIMARY KEY,
                 dedupe_key TEXT NOT NULL UNIQUE,
@@ -118,7 +131,8 @@ class CertificateRepository:
 
     def record_server_observation(self, record: CertificateRecord, *, server_ref: str,
                                   source: str, observed_at: datetime | None = None,
-                                  sni: str | None = None) -> tuple[str, str]:
+                                  sni: str | None = None,
+                                  _commit: bool = True) -> tuple[str, str]:
         """Persist metadata plus its server observation, without account ownership.
 
         The caller must obtain `server_ref` from an authorized Core resource
@@ -156,11 +170,102 @@ class CertificateRepository:
                     observed_at=excluded.observed_at, observation_state='current', metadata_json=excluded.metadata_json
             """, (observation_id, certificate_id, server_ref, source, normalized_sni,
                   moment, json.dumps(metadata, sort_keys=True)))
-            self.db.commit()
+            if _commit:
+                self.db.commit()
         except Exception:
-            self.db.rollback()
+            if _commit:
+                self.db.rollback()
             raise
         return certificate_id, observation_id
+
+    def supersede_missing_server_inventory_observations(
+            self, server_ref: str, current_observation_ids: Iterable[str], *,
+            _commit: bool = True) -> int:
+        """Mark absent inventory observations stale only after a complete scan."""
+        if not isinstance(server_ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", server_ref):
+            raise ValueError("invalid server resource reference")
+        observation_ids = tuple(dict.fromkeys(current_observation_ids))
+        if (len(observation_ids) > 500
+                or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value)
+                       for value in observation_ids)):
+            raise ValueError("invalid current observation IDs")
+        if observation_ids:
+            placeholders = ",".join("?" for _ in observation_ids)
+            cursor = self.db.execute(
+                "UPDATE ssl_certificate_observations SET observation_state='superseded' "
+                "WHERE server_ref=? AND source='manager_inventory' "
+                f"AND observation_state='current' AND observation_id NOT IN ({placeholders})",
+                (server_ref, *observation_ids),
+            )
+        else:
+            cursor = self.db.execute(
+                "UPDATE ssl_certificate_observations SET observation_state='superseded' "
+                "WHERE server_ref=? AND source='manager_inventory' AND observation_state='current'",
+                (server_ref,),
+            )
+        if _commit:
+            self.db.commit()
+        return cursor.rowcount
+
+    def replace_server_inventory_bindings(self, server_ref: str, bindings, *,
+                                          _commit: bool = True) -> int:
+        """Replace domain/hosting associations for one completed server scan."""
+        if not isinstance(server_ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", server_ref):
+            raise ValueError("invalid server resource reference")
+        normalized = tuple(dict.fromkeys(bindings))
+        if len(normalized) > 5000:
+            raise ValueError("too many server inventory bindings")
+        for row in normalized:
+            if (not isinstance(row, tuple) or len(row) != 7
+                    or not isinstance(row[0], str) or not re.fullmatch(r"[a-f0-9]{32}", row[0])
+                    or any(not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", ref)
+                           for ref in row[1:3])
+                    or any(type(revision) is not int or revision < 0 for revision in row[3:6])
+                    or not isinstance(row[6], str) or len(row[6]) > 64):
+                raise ValueError("invalid server inventory binding")
+        self.db.execute("DELETE FROM ssl_certificate_domain_bindings WHERE server_ref=?",
+                        (server_ref,))
+        if normalized:
+            self.db.executemany("""
+                INSERT INTO ssl_certificate_domain_bindings
+                    (observation_id,domain_ref,hosting_ref,server_ref,
+                     domain_revision,hosting_revision,server_revision,observed_at)
+                VALUES(?,?,?,?,?,?,?,?)
+            """, ((observation_id, domain_ref, hosting_ref, server_ref,
+                   domain_revision, hosting_revision, server_revision, observed_at)
+                  for observation_id, domain_ref, hosting_ref, domain_revision,
+                      hosting_revision, server_revision, observed_at in normalized))
+        if _commit:
+            self.db.commit()
+        return len(normalized)
+
+    def list_authorized_domain_observations(self, authorized_bindings) -> tuple[dict[str, object], ...]:
+        """Read only observations whose Domain/Hosting/Server refs are freshly authorized."""
+        bindings = tuple(dict.fromkeys(authorized_bindings))
+        if len(bindings) > 5000:
+            raise ValueError("too many authorized resource bindings")
+        for binding in bindings:
+            if (not isinstance(binding, tuple) or len(binding) != 3
+                    or any(not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", ref)
+                           for ref in binding)):
+                raise ValueError("invalid authorized resource binding")
+        if not bindings:
+            return ()
+        clauses = " OR ".join(
+            "(b.domain_ref=? AND b.hosting_ref=? AND b.server_ref=?)"
+            for _ in bindings)
+        parameters = tuple(value for domain_ref, hosting_ref, server_ref in bindings
+                           for value in (domain_ref, hosting_ref, server_ref))
+        rows = self.db.execute(f"""
+            SELECT o.*,b.domain_ref,b.hosting_ref,b.server_ref,
+                   b.domain_revision,b.hosting_revision,b.server_revision,b.observed_at AS binding_observed_at
+            FROM ssl_certificate_observations o
+            JOIN ssl_certificate_domain_bindings b ON b.observation_id=o.observation_id
+            WHERE o.source='manager_inventory' AND o.observation_state='current'
+              AND ({clauses})
+            ORDER BY o.observed_at DESC,o.observation_id
+        """, parameters).fetchall()
+        return tuple(dict(row) for row in rows)
 
     def list_server_observations(self, authorized_server_refs: Iterable[str], *,
                                  include_history: bool = False) -> tuple[dict[str, object], ...]:

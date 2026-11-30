@@ -14,8 +14,8 @@
 Solicita-se ao Atlas:
 
 1. Reservar `ssl-manager` no catálogo privado do host, `47flare-ssl-manager`, módulo `ssl_manager` e `ssl_manager/manifest.json`.
-2. Definir permissões suportadas: `ssl-manager:view`, `ssl-manager:diagnose`, `ssl-manager:verify`, `ssl-manager:issue`, `ssl-manager:renew`, `ssl-manager:policy`, `ssl-manager:admin`, `ssl-manager:inventory:global`. O plugin não reclama que os grants estejam atribuídos por omissão.
-3. Confirmar service entitlement IDs genéricos para `ssl.included`, `ssl.issue`, `ssl.renew`, `ssl.origin_inventory` e `ssl.diagnostics`; o host valida entitlement em cada operação e também para worker. A vista `core.service_entitlements` disponível na branch é autenticada por pedido e não constitui autorização de worker.
+2. Para M2.5, reconhecer somente as permissões declarativas `ssl-manager:view`, `ssl-manager:diagnose` e `ssl-manager:verify`, sem concessão por omissão. Grants de emissão/renovação/admin/global pertencem a fases futuras e não estão no manifesto atual.
+3. Para M2.5, derivar o scope pelo serviço ativo `ssl.hosting` e package capability `ssl-manager:inventory` no contexto worker aprovado. A vista `core.service_entitlements` de pedido autenticado não constitui autorização de worker. Entitlements e grants de emissão/renovação ficam para fase futura.
 4. Não ativar a distribuição até revisão de wheel, allowlist de source e atribuição de `port_keys`/Registry scopes pelo composition root.
 
 ## Porta de recurso/conta
@@ -42,37 +42,32 @@ Propõe-se uma capability Core host-owned, read-only, que devolva por nome/tipo 
 
 ## Worker e storage
 
-O Notification Dispatcher (`atlas-notification-dispatcher-00eeb25`) está publicado no DEV e declarações `notification_events` são suportadas. O worker de plugins também tem release DEV documentada, mas a tarefa deste plugin não está no catálogo/Desired/Applied. A extensão de storage privado e scheduler está implementada no branch Atlas, mas requer source/port approval e confirmação da composição aplicada. Solicita-se aprovar storage privado `ssl-manager` com migrations transacionais. O worker deve:
+O Notification Dispatcher e o worker de plugins existem no DEV, mas M2.5 não pede nem injeta `core.events` e não publica notificações. A extensão de storage privado e scheduler requer aprovação host-owned e confirmação da composição aplicada. Para M2.5, o worker deve:
 
 - executar separado do processo Web, com heartbeat, timeout, claim atómico e recuperação de lease;
-- chamar handlers com identidade de serviço `ssl-manager-worker`, permission/entitlement explícitos e scope limitado por hosting;
+- chamar apenas `monitor_inventory` com package capability `ssl-manager:inventory`, serviço `ssl.hosting` ativo e scope Registry aprovado;
 - suportar lock por conjunto canónico de nomes e operation idempotency key;
 - jamais executar script/argumento vindo do evento ou browser;
-- auditar pedidos, aprovação, início, resultado e reconciliação com `operation_id`, sem secrets nem output bruto do subprocesso;
+- auditar reconciliação e resultado sanitizado, sem secrets nem output bruto;
 - passar lista fechada de argumentos ao adaptador Servers Manager e limitar duração, saída e número de nomes.
 
 O `OperationQueue` do package é apenas prova de semântica SQLite local e não deve ser montado como worker host.
 
 ### Identidade de worker e entitlements
 
-O `core.service_entitlements.limits_for_service(...)` publicado é uma vista de pedido autenticado: requer identidade Core atual e `ClientContext` válido. Não serve para um worker background e o plugin não deve falsificar sessão ou enumerar contas. Para tarefas periódicas, solicita-se um contexto worker service identity que entregue uma referência de conta derivada do recurso, valide associação ativa, entitlement/permission e revogação antes de cada operação, e permita emitir notificação usando a associação `service_key`. A única task declarada é `monitor_inventory`; sem reader, storage e reconciler host-approved, não executa inventário nem ações externas.
+O `core.service_entitlements.limits_for_service(...)` publicado é uma vista de pedido autenticado e não é autoridade do worker. Para M2.5, o Core deriva contas pelo serviço ativo `ssl.hosting` e valida a package capability `ssl-manager:inventory` (`resource_type="*"`); não aceita conta fornecida pelo plugin. A task usa reader task/composition-bound e revalida serviço, entitlement, refs e scopes antes das chamadas. A única task é `monitor_inventory`, sem feed nesta fase; sem reader, storage e reconciler host-approved, falha fechada.
 
-## Porta de operações Servers Manager
+## M3 — operação Servers Manager futura, fora da M2.5
 
-Solicita-se uma capability host-owned e por plugin, versão 1, semelhante a:
+As operações de emissão/renovação/verify não integram o scope atualmente revisto. Para uma fase futura, pode ser proposta uma capability separada, com grants e entitlements próprios:
 
-- `certificate_inventory(server_ref, manager_ids=("caddy", "certbot"), limit=...)` → allowlist de metadados públicos e resultado sanitizado;
 - `certificate_operation(server_ref, action="issue"|"renew"|"verify", manager_id=..., names=..., lineage_ref=..., operation_id=..., staging=True)` → operação tipada e auditoria.
 
 Não pode aceitar comandos shell/caminhos do plugin/browser. O executor do servidor deve usar identidade least-privilege e expor modo read-only separado das ações. O plugin nunca recebe ficheiros `.key`, password, private key, Caddy admin API pública, nem configuração completa a reescrever.
 
-## Notificações e auditoria
+## Eventos e notificações — fora da M2.5
 
-O manifesto do SSL Manager já declara `notification_events` tipado e os quatro IDs de evento. O host continua a ter de aprovar distribuição, service key `ssl.hosting`, permissões e composição aplicada. `resource_field` usa `resource_id` opaco do Registry para silenciamento; o domínio é um campo de apresentação separado e nunca é tratado como ID de recurso.
-
-O worker cria/atualiza alerta local e publica referência/diagnóstico sanitizado; nunca escolhe email/destinatário do payload.
-
-Eventos declarados nesta versão: `ssl.certificate.expiring`, `ssl.certificate.issuance_failed`, `ssl.certificate.renewal_failed` e `ssl.certificate.problem_resolved`. O projeto local de alerta também distingue expiração, conflito de gestores e outros diagnósticos; esses casos não são ainda eventos Dispatcher declarados.
+M2.5 conserva no manifesto a declaração candidate de `events`/`notification_events` para a evolução M3, mas não injeta `core.events` nem emite notificações nesta fase. A declaração não é autorização de catálogo nem grant; eventuais alertas/notificações exigem revisão própria do Atlas numa fase posterior.
 
 ## Cenários de aceitação do host
 
@@ -137,5 +132,9 @@ O manifesto passa atualmente o parser real do Core em `feature/atlas-service-ent
 - Correção no repository: inventários de gestor agora têm identidade por servidor mesmo quando fingerprint/gestor são iguais, preservando inventários partilhados sem last-writer overwrite; observações de origem podem continuar deduplicadas pela identidade do certificado e isoladas por server/SNI. 64 testes passaram e wheel instalada em venv passou `pip check` e 64 testes. SHA-256 atual da wheel: `0e584205b836f4107ef718fae3ab12eb388136d8352ad5dd8a1f3b06cf0d2dbc`.
 - Referência Core atual para revisão do worker: branch local `feature/ssl-core-integration`, HEAD `158a87e`. Este commit corrige a composição para o PluginManager receber o provider `.for_plugin()` e injetar apenas a vista scoped; inclui teste de composição real do PluginManager. Foram reportados 62 testes Core focados aprovados. As alterações continuam em revisão pelo Atlas; não foram integradas nem publicadas em DEV. O reader depende da capability `ssl-manager:inventory` (`resource_type="*"`), serviço `ssl.hosting` ativo, scopes/types/relations aprovados pelo host e revalidação task/composition-bound. Esta referência não substitui a aprovação do catálogo nem a capability read-only do provider Servers Manager, que continua pendente.
 - Atualização Core posterior: HEAD local `a27bf64` acrescenta um feed candidate de recursos com eventos `core.resource.updated` além de attach/detach/revoke, bootstrap de cursor antes do scan e 70 testes reportados. O feed continua candidate/local e sujeito à revisão Atlas; a política de retenção da outbox permanece por decidir, pelo que não se assume garantia de replay/retention operacional. Não está integrado nem publicado.
-- Atualização Servers Manager: foi documentado em branch paralela o contrato candidate `core.server_certificate_source.v1` e a operação fixa `server.certificate_inventory.read.v1`. Ainda não existe source adapter remoto nem canal autorizado para consultar o CT; por isso não há inventário runtime real ligado ao SSL Manager. Os nomes e shapes também dependem de revisão/aprovação host-owned. Nenhuma destas alterações foi publicada em DEV; aprovação do catálogo SSL e autorização da capability continuam pendentes.
+- Atualização Servers Manager: commit candidate `612ff72e0ac882af7eeff19e16c2421854c4b6ad` atualiza `docs/schemas/servers-manager-certificate-source-v1.schema.json`. O envelope distingue request, página do agente, projeção pública e erro; inclui `package_capability/resource_scope`, exemplos com schema/value, mapeia `manager_errors` para `errors` e não transporta DER/PEM no DTO. Port key candidate `servers_manager.certificate_inventory.v1`; ainda não há source adapter remoto nem canal autorizado ao CT, portanto não existe inventário runtime real ligado ao SSL Manager. O schema continua candidate e não publicado.
 - Alinhamento de task M2.5: o manifesto declara apenas `monitor_inventory`, e `register()` regista o handler com o mesmo ID, alinhado ao worker scope Core proposto. O handler exige reader task-bound, storage privada e método de reconciliação; falha fechado se qualquer dependência não estiver injetada. A verificação de expiração é somente uma sub-etapa interna depois da reconciliação do inventário, nunca uma task/scoped capability separada. Este alinhamento local não aprova a composição/catálogo: Atlas review e provider remoto do Servers Manager continuam pendentes.
+- Revisão Atlas posterior: a correspondência técnica `monitor_inventory` foi aceite para M2.5. Scope candidato: `ssl.hosting` ativo; package capability `ssl-manager:inventory` (`resource_type="*"`); Registry types `server`, `hosting`, `domain`; relações `servers-manager.server.hosts_hosting` e `domain-watcher.domain.hosted_on`; `max_results=500`; sem feed, grants issue/renew, `core.events` ou notificações nesta fase. `ssl-manager:view`, `ssl-manager:diagnose` e `ssl-manager:verify` permanecem declarativas, sem concessão por omissão.
+- Contrato candidate do Servers Manager: `servers_manager.certificate_inventory.v1`, operação fixa `server.certificate_inventory.read.v1`, com `inventory(server_ref, authorized_domain_refs, cursor=None, limit<=100)`. O host gera scope proof e valida contexto task-bound; o agente devolve page e host produz `PublicInventoryResponse` (`errors`, sem `request_id`, sem DER/PEM). SSL Manager associa os nomes projetados apenas a nomes canónicos de Domains e persiste refs/revisions após resolver relações atuais; nomes não provam ownership. Ainda falta source adapter/provider real e revisão final de isolamento/cursor; não catalogar nem publicar até à wheel final alinhada e provider tipado real.
+- A probe de origem, se aprovada, é capability separada `core.server_origin_tls_probe.v1`, apenas em pedido autenticado com `ssl-manager:diagnose`; assinatura candidate `probe_origin(server_ref, domain_ref)`. Core deriva binding/SNI/endpoint. Limites candidate: 3 s, rate limit por servidor/domínio, concorrência 1, auditoria sanitizada; sem hostname/IP/porta/payload HTTP/redirect/DNS/CDN arbitrários. Continua desativada e nunca entra na task worker. DNS fica fora do catálogo M2.5 até existir wrapper por `domain_ref`; DNSSEC indeterminado por omissão e CDN sem fonte explícita não aprovada.
+- Alinhamento do consumidor SSL ao schema `612ff72`: `PublicInventoryResponse` exige `status`, `partial`, `errors`, cursor e page limit; rejeita campos não allowlisted e nunca aceita refs de Domain adicionadas pelo manager. O binding usa correspondência exata com nomes canónicos entregues pelo Registry apenas depois de relation lookup; wildcard não cria associação automática. A UI revalida cada triplet Domain/Hosting/Server e permissão em cada pedido, pelo que detach/transfer deixa dados inacessíveis. Testes locais focados passaram 70/70 em 30-11; provider real, validação de cursor pelo host e catalogação ainda pendentes.

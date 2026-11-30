@@ -64,7 +64,7 @@ O diagnóstico só classifica como causa confirmada o que a evidência demonstra
 | HTTPS público/CDN e origem | Parcial | Sonda pública e handshake read-only na origem CT 47001 foram observados separadamente para `47flare.com` e `core.47flare.com`; nos dois casos o fingerprint servido na origem coincidiu com o público e a validação TLS passou. Esta leitura pontual não é inventário Caddy nem substitui uma porta reutilizável aprovada do Servers Manager. TLS CDN-origem continua não observado. |
 | Cloudflare/CDN | Parcial | Proxy não é automaticamente erro; resultado público é fonte separada. TLS CDN-origem não observável sem integração de servidor/CDN. |
 | Estados, idempotência, lock, backoff e recuperação | Implementado como referência local | Máquina de estados, nomes normalizados antes de queue, lock SHA-256 por conjunto, retry/backoff e stale claim recovery; não conectada ao worker Atlas. |
-| Monitorização e alertas | Parcial | Thresholds 30/14/7/3/1 e dedupe/escalada/resolução local. Scheduler, storage e Notification Dispatcher DEV têm contratos publicados; helper usa `context.events.emit`, mas falta source/ports approval, provider de descobertas/contexto worker e wiring do monitor. |
+| Monitorização e alertas | Parcial | Thresholds e dedupe são lógica local. M2.5 pede apenas reconciliação periódica read-only `monitor_inventory`; sem feed nem `core.events`/notificações nesta fase. Reader, storage, provider e composição continuam pendentes de aprovação. |
 | Interface | Parcial | Inventário PT/EN filtrável/paginado e detalhe no shell nativo `client_base.html`; observações pública/origem permanecem distintas, mas o endpoint de origem ainda não está ligado. |
 | Permissões e isolamento | Parcial | PluginManager real valida GET authorization e CSRF do Core; repository possui consultas account-scoped e testes A/B. Service Entitlements v1 é user/context-scoped, sem identidade worker para operação automática. |
 | Segurança/SSRF/segredos | Parcial | FQDN/IDNA validados; destino só global, IP fixado contra rebinding, TLS normal, sem shell/SSH; falta host operation port e revisão Atlas. |
@@ -76,7 +76,7 @@ O diagnóstico só classifica como causa confirmada o que a evidência demonstra
 ## Validação desta continuação
 
 - 39 testes sintéticos e de composição passam com Core em `feature/atlas-service-entitlements`, Flask 2.2.5 e cryptography 50.0.2 instalados de wheelhouse local aprovada.
-- Na versão validada à data, o parser real Atlas aceitou manifesto, permissions, 4 `notification_events` e a tarefa periódica então declarada `monitor_expiry`; a declaração atual M2.5 é `monitor_inventory`, pendente de nova validação/composição Atlas.
+- Na versão validada à data, o parser real Atlas aceitou manifesto, permissions, 4 `notification_events` e a tarefa então declarada `monitor_expiry`; esses eventos pertencem à evolução M3. O manifesto M2.5 declara somente a tarefa `monitor_inventory`; as declarações M3 são mantidas como candidates no manifesto e não são emitidas nem autorizadas por omissão.
 - Testes Core confirmam autorização da página, ausência de account ID autoritativo em query, CSRF na rota POST de prova, migração privada idempotente e ausência de storage/worker fail-closed.
 - A wheel independente construiu offline com manifesto incluído; o artefacto final foi validado em instalação limpa, entry point e `pip check`.
 - Nenhum servidor, domínio público, API Caddy/Certbot, DNS, cliente real, ambiente DEV ou serviço partilhado foi alterado.
@@ -91,7 +91,7 @@ O diagnóstico só classifica como causa confirmada o que a evidência demonstra
 - Leitura dos relatórios locais do Atlas DEV confirmou releases de `core.plugin_storage`, composição scheduler/worker e Notification Dispatcher. O `core.service_entitlements` disponível está documentado como user-context scoped; não é, por si só, identidade de worker.
 - Foi enviada coordenação aos threads Atlas, Servers Manager e Domainer. Servers Manager confirmou que não existe executor de ligações. Domainer confirmou `context.events.emit` para publicação de notificações, sem feed subscrevível; Registry oferece relação Domain→Hosting, não change feed. Atlas foi contactado para confirmar a composição/port keys compatíveis; resposta pendente.
 - Adapter Caddy: `CaddyAdapter.discover_config` interpreta snapshots fornecidos pelo host, incluindo nomes em políticas de automação TLS; só marca renovação nativa quando o nome consta de `subjects`. Limita snapshots a 2 MiB, 100 000 nós e 64 níveis. Não faz chamadas de rede nem lê storage. A implementação de descoberta em runtime depende da capability Servers Manager.
-- Interface: lista filtrável por domínio/gestor/estado, paginação e detalhe por domínio; list/detail consultam apenas a porta `ssl_manager.read` já scoped pelo host.
+- Interface (estado inicial, substituído pela composição M2.5): a proposta anterior usava `ssl_manager.read`; o código atual não tem essa port. Lista/detalhe revalidam `context.resources` com `ssl-manager:view` em cada pedido e filtram bindings privados por refs Domain/Hosting/Server atuais. Detach/transfer torna a observação inacessível. Provider real continua indisponível.
 - DNS: `resolve_dns_snapshot_authorized` valida e limita evidência fornecida por uma porta host-approved para A/AAAA/CNAME/CAA/DNSSEC/CDN. Não adivinha CAA/DNSSEC; requer decisão efetiva do resolver. DNSSEC separa `secure`, `insecure`, `bogus`, `indeterminate` e `unsupported`; AD=false sem estado qualificado não gera falso erro. O default do sistema continua apenas em A/AAAA.
 - DNS read-only: Google Public DNS DoH observou A no apex, CNAME de `core` para o apex e nenhuma resposta AAAA/CAA para ambos. DS foi observado para o apex, mas `AD=false` nas respostas A/DS; o relatório do laboratório regista isto como inconclusivo/anomalia a confirmar, sem propor alteração DNS. Headers HTTPS mostraram um hop Caddy e nenhum marcador evidente de CDN.
 - Notification Dispatcher: helper de publicação via `context.events.emit` já usa a API Core tipada e falha fechado quando a porta está ausente. A tarefa não produz eventos até existir provider de descobertas/contexto autorizado.
@@ -105,9 +105,9 @@ O diagnóstico só classifica como causa confirmada o que a evidência demonstra
 
 ## Próximos passos sequenciais
 
-1. Obter a confirmação Atlas de source/port approvals para `core.plugin_storage`, `core.events`, `core.resources` e scheduler na release DEV ativa.
+1. Obter revisão Atlas e aprovação seletiva de `core.plugin_storage`, `core.worker_resource_reader` e scopes Registry para `monitor_inventory` na release DEV ativa; `core.events` está fora da M2.5.
 2. Integrar reconciliação Domain→Hosting via Registry (até haver change feed), com identidade worker/entitlement account-scoped.
 3. Integrar a capability read-only do Servers Manager para inventário Caddy/Certbot, lineage e configuração de renovação; a comparação pontual de TLS público/origem já foi feita, mas necessita de porta reutilizável e auditada.
 4. Ligar a deteção DNS real A/AAAA/CNAME/CAA/DNSSEC/CDN ao provider oficial.
 5. Aprovar integração no host e repetir o fluxo num domínio/servidor dedicados de laboratório com ACME staging real.
-6. Confirmar alertas/notificações no Mission Control e resolução automática no E2E Atlas DEV.
+6. Manter alertas/notificações fora da M2.5; qualquer entrega futura exige revisão e aprovação próprias.
