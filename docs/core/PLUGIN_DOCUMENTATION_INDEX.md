@@ -25,6 +25,10 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Navegação, menu, pesquisa e cartão | Implementado no shell modular | `add_menu_item`; só entradas ativas e autorizadas aparecem |
 | Configurações tipadas por plugin | Implementado no standalone | `configuration_schema`, formulário Core com CSRF/autorização, SQLite privada, segredos cifrados e vista namespaced só para o plugin ativo |
 | Resource Registry / descoberta entre plugins | Implementado e publicado no standalone DEV (`atlas-resource-registry-798cde5`) | Store privado, manifesto opcional e vista provider-scoped; scopes de consumo continuam decisão do host. Validado com testes sintéticos; sem plugin especializado integrado nem API REST |
+| Worker Resource Reader por tarefa | Candidate em `feature/ssl-core-integration`; revisão Atlas pendente | `core.worker_resource_reader` deriva contas por associação/entitlement, prende ao callback e composição e revalida reads; auditoria HMAC obrigatória. Ver `WORKER_RESOURCE_READER_V1.md`; catálogo DEV não aprovado |
+| Resource Change Feed para lifecycle | Candidate v2, fora da branch ativa | Feed durável transacional com retenção, cursor, resync e restore epoch. Ver `RESOURCE_CHANGE_FEED_V2_PROPOSAL.md`; não é event bus nem requisito M2.5 |
+| Restore epoch do Resource Registry | Runbook candidato, host approval pendente | `CORE_REGISTRY_RESTORE_EPOCH` obriga novo snapshot após restore parcial; procedimento systemd candidato em `RESOURCE_REGISTRY_RESTORE_EPOCH_RUNBOOK_CANDIDATE.md`; não aplicado no DEV |
+| DNS snapshot por Registry Domain | Candidate em `atlas/ssl-active-integration`; aprovação de catálogo pendente | `core.domain_dns_snapshot` aceita `domain_ref`, deriva nome no Core, qualifica DNSSEC e mantém proxy `indeterminate`. Ver `DOMAIN_DNS_SNAPSHOT_V1.md` |
 | Leituras do Resource Registry em contexto Superadmin por conta | Implementado nesta branch; publicação DEV pendente | `discover`, `get`, `related` e `discover_services` aceitam o contexto devolvido por `core.account_context`; revalidação por pedido, scope host-owned e auditoria. Ver `PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md` |
 | Pacotes e serviços Core | Implementado na Fase B | versões, associações e validação; serviço não provisiona |
 | Features/capabilities do manifesto para pacotes | Implementado na composição modular e agora carregável no standalone | a descoberta só aceita distribuição e spec aprovados pelo host |
@@ -48,3 +52,4 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 - Testes de distribuição e remoção: `sdk/tests/`.
 
 O exemplo Core2 foi instalado, ativado e removido no standalone DEV; a referência exata desta prova consta em `docs/core/releases/atlas-reference-plugin-standalone.md`.
+
