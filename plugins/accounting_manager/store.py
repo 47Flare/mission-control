@@ -109,6 +109,13 @@ class AccountingStore:
                 for sql in statement.split(";"):
                     if sql.strip():
                         db.execute(sql)
+            entry_columns = {item["name"] for item in db.execute(
+                "PRAGMA table_info(accounting_entries)").fetchall()}
+            if "reverses_entry_id" not in entry_columns:
+                db.execute("ALTER TABLE accounting_entries ADD COLUMN reverses_entry_id TEXT")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS accounting_entries_one_reversal
+                ON accounting_entries(tenant_account_id,ledger_scope,reverses_entry_id)
+                WHERE reverses_entry_id IS NOT NULL""")
             if not row:
                 db.execute("INSERT INTO accounting_schema(version) VALUES (?)", (_SCHEMA_VERSION,))
             else:
