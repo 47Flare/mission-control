@@ -151,9 +151,9 @@ class StorageMigrationTests(unittest.TestCase):
     def test_migration_is_explicit_sequential_and_versioned(self):
         store = AccountingStore.for_testing(self.path)
         self.assertFalse(self.path.exists())
-        self.assertEqual(store.migrate(), 6)
+        self.assertEqual(store.migrate(), 7)
         with closing(store._storage.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
             self.assertIsNotNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
 
@@ -170,7 +170,7 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
             db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 6)
+        self.assertEqual(upgraded.migrate(), 7)
         loaded = AccountingService(upgraded).list_entries(scope)
         self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
 

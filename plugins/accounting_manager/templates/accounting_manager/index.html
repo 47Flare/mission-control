@@ -25,6 +25,7 @@
   <nav class="am-tabs" aria-label="Accounting Manager">
   {% for key, pair in labels.items() %}<a class="{{ 'active' if key == section else '' }}" href="{{ url_for('accounting_manager.section', section=key, lang=language, account_id=scope.tenant_account_id, ledger_scope=scope.ledger_scope.value) }}">{{ pair[language] }}</a>{% endfor %}
   </nav>
+  {% if is_superadmin and section == 'overview' %}<p class="toolbar"><a class="button-link" href="{{ url_for('accounting_manager.provision_setup', account_id=scope.tenant_account_id, ledger_scope=scope.ledger_scope.value, lang=language) }}">{{ 'Preparar livros' if language == 'pt' else 'Set up ledgers' }}</a></p>{% endif %}
 
   {% if not ready %}
   <section class="card empty-state"><div class="empty-icon">＋</div>

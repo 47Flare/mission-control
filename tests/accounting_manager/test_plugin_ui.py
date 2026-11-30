@@ -300,6 +300,187 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             connection.close()
         self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
 
+    def _superadmin_session(self):
+        self.identity.role = "superadmin"
+        with self.client.session_transaction() as cookie:
+            cookie["standalone_gateway_binding"] = "synthetic-admin-session"
+            cookie["standalone_session_version"] = 7
+
+    def _provision_page(self, scope="tenant_books"):
+        response = self.client.get(
+            f"/dashboard/accounting/provision?account_id=acct-a&ledger_scope={scope}")
+        self.assertEqual(response.status_code, 200)
+        token = re.search(rb'name="csrf_token" value="([^\"]+)"', response.data).group(1).decode()
+        key = re.search(rb'name="idempotency_key" value="([^\"]+)"', response.data).group(1).decode()
+        return response, token, key
+
+    def _provision_post(self, token, key, *, scope="tenant_books", **extra):
+        data = {"csrf_token": token, "account_id": "acct-a", "ledger_scope": scope,
+                "idempotency_key": key, "confirm_provision": "yes", **extra}
+        return self.client.post("/dashboard/accounting/provision", data=data)
+
+    def test_explicit_superadmin_provisioning_is_post_only_idempotent_and_role_scoped(self):
+        self._superadmin_session()
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        with patch.object(plugin_context.resources, "register",
+                          wraps=plugin_context.resources.register) as register:
+            page, token, key = self._provision_page()
+            self.assertIn(b"unprovisioned", page.data)
+            self.assertIn(b"Provisionar livro", page.data)
+            self.assertEqual(register.call_count, 0)
+            self.assertEqual(self.client.get(
+                "/dashboard/accounting/provision?account_id=acct-a&ledger_scope=tenant_books").status_code, 200)
+            self.assertEqual(register.call_count, 0)
+            self.assertEqual([item["key"] for item in self.manager.menus],
+                             ["accounting-manager.home"])
+            response = self._provision_post(token, key)
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(register.call_count, 1)
+            resource_count = self.registry._connect()
+            try:
+                self.assertEqual(resource_count.execute(
+                    "SELECT COUNT(*) FROM core_resources WHERE account_id='acct-a' AND status='active'"
+                ).fetchone()[0], 1)
+            finally:
+                resource_count.close()
+            # Exact replay is safe and cannot mint another Registry incarnation.
+            replay = self._provision_post(token, key)
+            self.assertEqual(replay.status_code, 303)
+            self.assertEqual(register.call_count, 1)
+        binding = self.manager._instances["accounting-manager"][0]._existing_service().store.ledger_binding(
+            FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
+        self.assertEqual(binding["state"], "active")
+        self.assertTrue(binding["resource_id"].startswith("res_"))
+
+    def test_provisioning_recovers_core_success_local_commit_failure_with_same_tuple(self):
+        self._superadmin_session()
+        _page, token, key = self._provision_page()
+        plugin, plugin_context = self.manager._instances["accounting-manager"]
+        original_complete = plugin._existing_service().store.complete_ledger_provision
+        with patch.object(plugin_context.resources, "register",
+                          wraps=plugin_context.resources.register) as register:
+            complete_attempts = 0
+            def fail_first_completion(*args, **kwargs):
+                nonlocal complete_attempts
+                complete_attempts += 1
+                if complete_attempts == 1:
+                    raise RuntimeError("local commit interrupted")
+                return original_complete(*args, **kwargs)
+            with patch.object(plugin._existing_service().store, "complete_ledger_provision",
+                               side_effect=fail_first_completion):
+                first = self._provision_post(token, key)
+                self.assertEqual(first.status_code, 303)
+                scope = FinancialScope("acct-a", LedgerScope.TENANT_BOOKS)
+                original_operation = plugin._existing_service().store.ledger_binding(scope)["operation_id"]
+                pending_page = self.client.get(first.headers["Location"])
+                self.assertEqual(pending_page.status_code, 200)
+                self.assertIn(b"ready_to_bind", pending_page.data)
+                saved_key = re.search(rb'name="idempotency_key" value="([^\"]+)"',
+                                      pending_page.data).group(1).decode()
+                self.assertEqual(saved_key, key)
+                retry_token = re.search(rb'name="csrf_token" value="([^\"]+)"',
+                                         pending_page.data).group(1).decode()
+                retry = self._provision_post(retry_token, saved_key)
+                self.assertEqual(retry.status_code, 303)
+                self.assertEqual(register.call_count, 1)
+        scope = FinancialScope("acct-a", LedgerScope.TENANT_BOOKS)
+        binding = plugin._existing_service().store.ledger_binding(scope)
+        self.assertEqual(binding["state"], "active")
+        self.assertEqual(binding["operation_id"], original_operation)
+        self.assertIsNone(plugin._existing_service().store.pending_ledger_provision(scope))
+
+    def test_failed_or_revoked_registry_provisioning_stays_fail_closed(self):
+        self._superadmin_session()
+        _page, token, key = self._provision_page()
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        with patch.object(plugin_context.resources, "register",
+                          side_effect=RuntimeError("synthetic registry unavailable")) as register:
+            failed = self._provision_post(token, key)
+            self.assertEqual(failed.status_code, 303)
+            page = self.client.get(failed.headers["Location"])
+            self.assertIn(b"pending", page.data)
+            self.assertNotIn(b'class="provision-form"', page.data)
+            retry = self._provision_post(token, key)
+            self.assertEqual(retry.status_code, 303)
+            self.assertEqual(register.call_count, 1)
+        self.assertEqual(self.client.get("/dashboard/accounting?account_id=acct-a").status_code, 403)
+
+    def test_revoked_binding_cannot_be_reincarnated_by_setup_or_crafted_post(self):
+        # A successfully bound resource that is later revoked cannot be
+        # implicitly reincarnated by setup GET or a crafted POST.
+        self._superadmin_session()
+        _page, token, key = self._provision_page()
+        successful = self._provision_post(token, key)
+        self.assertEqual(successful.status_code, 303)
+        scope = FinancialScope("acct-a", LedgerScope.TENANT_BOOKS)
+        binding = self.manager._instances["accounting-manager"][0]._existing_service().store.ledger_binding(scope)
+        self._revoke_ledger_resource(binding["resource_id"])
+        page = self.client.get("/dashboard/accounting/provision?account_id=acct-a&ledger_scope=tenant_books")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"unavailable", page.data)
+        self.assertNotIn(b'class="provision-form"', page.data)
+        count = self.registry._connect()
+        try:
+            before = count.execute("SELECT COUNT(*) FROM core_resources WHERE account_id='acct-a'").fetchone()[0]
+        finally:
+            count.close()
+        blocked = self._provision_post(token, key,
+                                       confirm_new_incarnation="yes")
+        self.assertEqual(blocked.status_code, 303)
+        count = self.registry._connect()
+        try:
+            after = count.execute("SELECT COUNT(*) FROM core_resources WHERE account_id='acct-a'").fetchone()[0]
+            self.assertEqual(after, before)
+            self.assertEqual(count.execute(
+                "SELECT COUNT(*) FROM core_resources WHERE account_id='acct-a' AND status='revoked'"
+            ).fetchone()[0], 1)
+        finally:
+            count.close()
+
+    def test_provision_idempotency_tuple_and_concurrent_operation_id(self):
+        from concurrent.futures import ThreadPoolExecutor
+        store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
+        scope = FinancialScope("acct-a", LedgerScope.TENANT_BOOKS)
+        arguments = {"service_key": "accounting-manager.tenant-books",
+                     "service_id": "svc-acct-a-tenant-books", "actor_ref": "principal:admin-a",
+                     "idempotency_key": "ledger-concurrent-key-001"}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _n: store.begin_ledger_provision(scope, **arguments), range(8)))
+        operation_ids = {row["operation_id"] for row in results}
+        self.assertEqual(len(operation_ids), 1)
+        operation = next(iter(operation_ids))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = list(pool.map(lambda _n: store.mark_registry_provision_attempt(scope, operation), range(2)))
+        self.assertEqual(sorted(claims), [False, True])
+        for changed in (
+            {**arguments, "actor_ref": "principal:admin-b"},
+            {**arguments, "service_key": "accounting-manager.platform-billing",
+             "service_id": "svc-acct-a-platform-billing"},
+            {**arguments, "new_incarnation": True},
+        ):
+            with self.subTest(changed=changed):
+                with self.assertRaisesRegex(ValueError, "ledger_provision_idempotency_conflict"):
+                    store.begin_ledger_provision(scope, **changed)
+        with self.assertRaisesRegex(ValueError, "ledger_provision_idempotency_conflict"):
+            store.begin_ledger_provision(FinancialScope("acct-b", LedgerScope.TENANT_BOOKS),
+                **{**arguments, "service_id": "svc-acct-b-tenant-books"})
+        concurrent_scope = FinancialScope("acct-b", LedgerScope.TENANT_BOOKS)
+        def begin_with_key(key):
+            try:
+                result = store.begin_ledger_provision(concurrent_scope,
+                    **{**arguments, "idempotency_key": key,
+                       "service_id": "svc-acct-b-tenant-books"})
+                return ("ok", result["operation_id"])
+            except ValueError as exc:
+                return ("error", str(exc))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            race = list(pool.map(begin_with_key,
+                ("ledger-independent-key-002", "ledger-independent-key-003")))
+        self.assertEqual(sum(result[0] == "ok" for result in race), 1)
+        self.assertEqual(sum(result == ("error", "ledger_provision_in_progress")
+                             for result in race), 1)
+        self.assertEqual(len({result[1] for result in race if result[0] == "ok"}), 1)
+
     def tearDown(self):
         self.manager.shutdown()
         self.temp.cleanup()
@@ -327,7 +508,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.2")
+        self.assertEqual(parsed.version, "0.1.3")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -339,7 +520,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
         finally:
             connection.close()
 
@@ -347,7 +528,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         handle = self.storage_provider.for_plugin("accounting-manager")
         connection = handle.connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
             self.assertIsNotNone(connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
         finally:
@@ -388,7 +569,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
         self.assertEqual(self.events.pending(), pending)
         reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
-        self.assertEqual(reopened_store.migrate(), 6)
+        self.assertEqual(reopened_store.migrate(), 7)
         durable = AccountingService(reopened_store).list_entries(
             FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
         self.assertEqual(len(durable), 1)
@@ -398,6 +579,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "/dashboard/accounting?account_id=acct-b").status_code, 403)
         self.assertEqual(self.client.get(
             "/dashboard/accounting?ledger_scope=platform_internal").status_code, 403)
+        self.assertEqual(self.client.get(
+            "/dashboard/accounting/provision?account_id=acct-a").status_code, 403)
 
     def test_host_selected_account_b_books_do_not_show_account_a_entries(self):
         self._provision_client_ledgers()

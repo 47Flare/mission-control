@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.2
+# Accounting Manager 0.1.3
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -8,13 +8,19 @@ The installable runtime requires the host ports listed below. It never accepts a
 
 | Host port | Use |
 | --- | --- |
-| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–6 |
+| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–7 |
 | `core.account_context` | Revalidated Superadmin account context |
 | `core.service_entitlements` | Numeric limits for the active account service |
 | `core.resource_authorization` | Per-request Superadmin grant for a `financial-ledger` scope |
 | `core.events` | Idempotent enqueue of sanitized client-context events into the Core event outbox |
 
 The plugin also uses Core-scoped `context.resources.resolve_service_id(...)` and `discover(...)`, request authorization, `context.services.audit.emit(...)`, and the Core plugin CSRF guard. Services are `accounting-manager.tenant-books` and `accounting-manager.platform-billing`. The trusted `PluginDistributionSpec` must separately approve `resource_read_types=("financial-ledger",)`; the adapter and manifest do not grant that capability. Every request discovers existing active resources using the validated account context and permission, then requires exactly one Registry row matching provider, resolved service ID and `ledger_scope`. It authorizes with the opaque `res_...` ID. Ordinary GET/POST requests never register or recreate a revoked resource. Missing, duplicate, inactive or mismatched rows fail closed and require explicit host provisioning/review.
+
+## Explicit ledger setup
+
+The Superadmin-only `/dashboard/accounting/provision` screen is linked from the Accounting Overview for Superadmins; it does not add a new manifest navigation capability. Its explicit, CSRF-protected POST prepares the empty local ledger binding and associates its host Registry resource. GET never calls `register`. Setup requires a revalidated active account context, route authorization for `accounting:manage`, active service association, numeric service entitlements, and a sanitized host audit event. The local binding and pending Registry operation are committed first; the provider's idempotent `register` is then called once using a stable external reference, and a separate local transaction records its opaque resource ID. Because those are independent stores, local state stays pending if the Core call succeeds but the final local commit fails. The next explicit POST can reconcile only when Core discovery returns the same active resource and it carries the original idempotency key/actor/action/service/scope tuple. Concurrent requests share one operation ID and a compare-and-set allows only one Registry call.
+
+The current Core discovery contract returns active resources only and cannot distinguish `revoked` from missing/inactive. The plugin therefore blocks retries when no active resource can be confirmed, and never offers or accepts a new-incarnation action. A previously bound revoked resource stays unavailable until Atlas performs host-owned reconciliation. For an account/scope that has never been bound locally, active-only discovery also cannot prove that the Registry has no historical revoked row; initial setup is an explicit Superadmin action and relies on host provider semantics and DEV account readiness. If Atlas requires proof that no historical incarnation exists before first registration, Core must expose a host-authorized status/reconciliation contract; the plugin does not inspect Registry storage directly.
 
 ## Financial scopes
 

@@ -10,11 +10,12 @@ from contextlib import contextmanager
 from pathlib import Path
 import re
 import sqlite3
+import json
 
 from .scope import FinancialScope
 
 
-_SCHEMA_VERSION = 6
+_SCHEMA_VERSION = 7
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -150,8 +151,41 @@ def _migration_6(db):
     """)
 
 
+def _migration_7(db):
+    _run_sql(db, """
+        CREATE TABLE IF NOT EXISTS accounting_ledger_bindings (
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            service_key TEXT NOT NULL, service_id TEXT NOT NULL,
+            resource_id TEXT, state TEXT NOT NULL
+                CHECK(state IN ('pending','active','unavailable')),
+            operation_id TEXT NOT NULL, registry_attempted INTEGER NOT NULL DEFAULT 0
+                CHECK(registry_attempted IN (0,1)),
+            previous_resource_id TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(tenant_account_id,ledger_scope),
+            UNIQUE(resource_id));
+        CREATE TABLE IF NOT EXISTS accounting_registry_provision_outbox (
+            operation_id TEXT PRIMARY KEY,
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            service_key TEXT NOT NULL, service_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL, actor_ref TEXT NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('provision','new_incarnation')),
+            previous_resource_id TEXT,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending','completed')),
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at TEXT,
+            UNIQUE(idempotency_key));
+        CREATE INDEX IF NOT EXISTS accounting_registry_provision_pending
+            ON accounting_registry_provision_outbox(status,created_at);
+    """)
+
+
 MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3,
-              4: _migration_4, 5: _migration_5, 6: _migration_6}
+              4: _migration_4, 5: _migration_5, 6: _migration_6,
+              7: _migration_7}
 
 
 class _LocalTestStorage:
@@ -241,3 +275,154 @@ class AccountingStore:
                 "categories": db.execute("SELECT count(*) FROM accounting_categories WHERE tenant_account_id=? AND ledger_scope=?", (tenant, ledger)).fetchone()[0],
                 "entries": db.execute("SELECT count(*) FROM accounting_entries WHERE tenant_account_id=? AND ledger_scope=?", (tenant, ledger)).fetchone()[0],
             }
+
+    def ledger_binding(self, scope: FinancialScope):
+        from contextlib import closing
+        tenant, ledger = self.validate_scope(scope)
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT * FROM accounting_ledger_bindings
+                WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchone()
+            return dict(row) if row else None
+
+    def pending_ledger_provision(self, scope: FinancialScope):
+        """Return the durable retry tuple for this ledger, if an operation is pending."""
+        from contextlib import closing
+        tenant, ledger = self.validate_scope(scope)
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT o.* FROM accounting_registry_provision_outbox o
+                JOIN accounting_ledger_bindings b ON b.operation_id=o.operation_id
+                WHERE o.tenant_account_id=? AND o.ledger_scope=? AND o.status='pending'
+                ORDER BY o.created_at DESC LIMIT 1""", (tenant, ledger)).fetchone()
+            return dict(row) if row else None
+
+    def validate_ledger_provision_idempotency(self, scope: FinancialScope, *,
+            service_key: str, service_id: str, actor_ref: str,
+            idempotency_key: str, action: str = "provision"):
+        """Reject key reuse across a different account/scope/actor/action/service tuple."""
+        tenant, ledger = self.validate_scope(scope)
+        if action not in {"provision", "new_incarnation"}:
+            raise ValueError("ledger_provision_request_invalid")
+        from contextlib import closing
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT * FROM accounting_registry_provision_outbox
+                WHERE idempotency_key=?""", (idempotency_key,)).fetchone()
+        if row is None:
+            return None
+        if (row["tenant_account_id"] != tenant or row["ledger_scope"] != ledger
+                or row["service_key"] != service_key or row["service_id"] != service_id
+                or row["actor_ref"] != actor_ref or row["action"] != action):
+            raise ValueError("ledger_provision_idempotency_conflict")
+        return dict(row)
+
+    def begin_ledger_provision(self, scope: FinancialScope, *, service_key: str,
+                               service_id: str, actor_ref: str,
+                               idempotency_key: str, new_incarnation: bool = False):
+        """Durably prepare local ledger provisioning before calling Core Registry."""
+        import uuid
+        tenant, ledger = self.validate_scope(scope)
+        if (not service_key.startswith("accounting-manager.") or not service_id
+                or not actor_ref or len(actor_ref) > 200
+                or not isinstance(idempotency_key, str)
+                or not re.fullmatch(r"[A-Za-z0-9._:-]{12,200}", idempotency_key)):
+            raise ValueError("ledger_provision_request_invalid")
+        with self.transaction() as db:
+            row = db.execute("""SELECT * FROM accounting_ledger_bindings
+                WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchone()
+            expected_action = "new_incarnation" if new_incarnation else "provision"
+            replay = db.execute("""SELECT * FROM accounting_registry_provision_outbox
+                WHERE idempotency_key=?""", (idempotency_key,)).fetchone()
+            if replay is not None:
+                if (replay["tenant_account_id"] != tenant or replay["ledger_scope"] != ledger
+                        or replay["service_key"] != service_key or replay["service_id"] != service_id
+                        or replay["actor_ref"] != actor_ref or replay["action"] != expected_action):
+                    raise ValueError("ledger_provision_idempotency_conflict")
+                if replay["status"] == "completed":
+                    return {**dict(row), "operation_id": replay["operation_id"],
+                            "already_active": True}
+                return {**dict(row), "operation_id": replay["operation_id"],
+                        "already_active": False, "needs_explicit_incarnation": False}
+            if row is not None and (row["service_key"] != service_key
+                                    or row["service_id"] != service_id):
+                raise ValueError("ledger_service_binding_mismatch")
+            if new_incarnation:
+                # Active-only discovery cannot prove that a missing row was revoked.
+                raise ValueError("registry_revocation_status_unavailable")
+            if row is not None and row["state"] == "pending":
+                raise ValueError("ledger_provision_in_progress")
+            if row is not None and row["state"] == "active" and not new_incarnation:
+                return {**dict(row), "already_active": True}
+            if row is not None and row["registry_attempted"] and not new_incarnation:
+                return {**dict(row), "needs_explicit_incarnation": True}
+            if row is not None and row["resource_id"] and not new_incarnation:
+                return {**dict(row), "needs_explicit_incarnation": True}
+
+            operation_id = "ledger-provision-" + uuid.uuid4().hex
+            action = expected_action
+            previous = row["resource_id"] if row is not None else None
+            db.execute("""INSERT INTO accounting_registry_provision_outbox
+                (operation_id,tenant_account_id,ledger_scope,service_key,service_id,
+                 idempotency_key,actor_ref,action,previous_resource_id)
+                VALUES(?,?,?,?,?,?,?,?,?)""", (operation_id, tenant, ledger,
+                service_key, service_id, idempotency_key, actor_ref, action, previous))
+            if row is None:
+                db.execute("""INSERT INTO accounting_ledger_bindings
+                    (tenant_account_id,ledger_scope,service_key,service_id,state,
+                     operation_id,registry_attempted)
+                    VALUES(?,?,?,?, 'pending', ?, 0)""",
+                    (tenant, ledger, service_key, service_id, operation_id))
+            elif new_incarnation:
+                db.execute("""UPDATE accounting_ledger_bindings SET resource_id=NULL,
+                    previous_resource_id=COALESCE(resource_id,previous_resource_id),
+                    state='pending',operation_id=?,registry_attempted=0,
+                    updated_at=CURRENT_TIMESTAMP WHERE tenant_account_id=? AND ledger_scope=?""",
+                    (operation_id, tenant, ledger))
+            db.execute("""INSERT INTO accounting_audit
+                (tenant_account_id,ledger_scope,actor_ref,action,record_ref,detail_json)
+                VALUES(?,?,?,?,?,?)""", (tenant, ledger, actor_ref,
+                "ledger.registry.provision_requested", operation_id,
+                json.dumps({"service_key": service_key, "action":
+                    "new_incarnation" if new_incarnation else "provision",
+                    "previous_resource_id": previous}, sort_keys=True)))
+            result = db.execute("""SELECT * FROM accounting_ledger_bindings
+                WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchone()
+            return {**dict(result), "operation_id": operation_id,
+                    "already_active": False, "needs_explicit_incarnation": False}
+
+    def mark_registry_provision_attempt(self, scope: FinancialScope, operation_id: str):
+        tenant, ledger = self.validate_scope(scope)
+        with self.transaction() as db:
+            changed = db.execute("""UPDATE accounting_ledger_bindings SET
+                registry_attempted=1,updated_at=CURRENT_TIMESTAMP
+                WHERE tenant_account_id=? AND ledger_scope=? AND operation_id=?
+                AND state='pending' AND registry_attempted=0""",
+                (tenant, ledger, operation_id)).rowcount
+            if changed == 1:
+                db.execute("""UPDATE accounting_registry_provision_outbox
+                    SET attempt_count=attempt_count+1 WHERE operation_id=? AND status='pending'""",
+                    (operation_id,))
+            return changed == 1
+
+    def complete_ledger_provision(self, scope: FinancialScope, *, operation_id: str,
+                                  resource_id: str, actor_ref: str):
+        tenant, ledger = self.validate_scope(scope)
+        if not isinstance(resource_id, str) or not resource_id.startswith("res_"):
+            raise ValueError("registry_resource_id_invalid")
+        with self.transaction() as db:
+            row = db.execute("""SELECT * FROM accounting_ledger_bindings
+                WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchone()
+            if row is None or row["operation_id"] != operation_id:
+                raise ValueError("ledger_provision_operation_mismatch")
+            if row["resource_id"] and row["resource_id"] != resource_id:
+                raise ValueError("ledger_resource_incarnation_mismatch")
+            db.execute("""UPDATE accounting_ledger_bindings SET resource_id=?,state='active',
+                registry_attempted=0,previous_resource_id=NULL,updated_at=CURRENT_TIMESTAMP
+                WHERE tenant_account_id=? AND ledger_scope=?""",
+                (resource_id, tenant, ledger))
+            db.execute("""UPDATE accounting_registry_provision_outbox
+                SET status='completed',completed_at=CURRENT_TIMESTAMP WHERE operation_id=?""",
+                (operation_id,))
+            db.execute("""INSERT INTO accounting_audit
+                (tenant_account_id,ledger_scope,actor_ref,action,record_ref,detail_json)
+                VALUES(?,?,?,?,?,?)""", (tenant, ledger, actor_ref,
+                "ledger.registry.provisioned", resource_id,
+                json.dumps({"operation_id": operation_id}, sort_keys=True)))

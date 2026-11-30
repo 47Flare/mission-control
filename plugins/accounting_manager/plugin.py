@@ -7,10 +7,10 @@ from pathlib import Path
 from collections.abc import Mapping
 import csv
 import hashlib
-import hmac
 import io
 import json
 import re
+import secrets
 
 from flask import (Blueprint, Response, abort, after_this_request, g, make_response,
                    redirect, render_template, request, url_for)
@@ -50,6 +50,8 @@ class AccountingManagerPlugin:
                               template_folder="templates", static_folder="static")
         blueprint.add_url_rule("/accounting", "overview", self.overview, methods=["GET"])
         blueprint.add_url_rule("/accounting/<section>", "section", self.section, methods=["GET"])
+        blueprint.add_url_rule("/accounting/provision", "provision_setup", self.provision_setup, methods=["GET"])
+        blueprint.add_url_rule("/accounting/provision", "provision_ledger", self.provision_ledger, methods=["POST"])
         blueprint.add_url_rule("/accounting/initialize", "initialize_storage", self.initialize_storage, methods=["POST"])
         blueprint.add_url_rule("/accounting/entries", "create_entry", self.create_entry, methods=["POST"])
         blueprint.add_url_rule("/accounting/parties", "create_party", self.create_party, methods=["POST"])
@@ -63,6 +65,8 @@ class AccountingManagerPlugin:
         context.add_blueprint(blueprint, url_prefix="/dashboard", policies={
             "static": "accounting:read",
             "overview": "accounting:read", "section": "accounting:read",
+            "provision_setup": {"GET": "accounting:manage"},
+            "provision_ledger": {"POST": "accounting:manage"},
             "initialize_storage": {"POST": "accounting:manage"},
             "create_entry": {"POST": "accounting:manage"},
             "create_party": {"POST": "accounting:manage"},
@@ -102,7 +106,8 @@ class AccountingManagerPlugin:
         endpoint = (request.endpoint or "").rsplit(".", 1)[-1]
         return {
             "static": "accounting:read", "overview": "accounting:read",
-            "section": "accounting:read", "initialize_storage": "accounting:manage",
+            "section": "accounting:read", "provision_setup": "accounting:manage",
+            "provision_ledger": "accounting:manage", "initialize_storage": "accounting:manage",
             "create_entry": "accounting:manage", "create_party": "accounting:manage",
             "create_category": "accounting:manage", "update_category": "accounting:manage",
             "update_settings": "accounting:manage", "record_payment": "accounting:payments_manage",
@@ -150,6 +155,215 @@ class AccountingManagerPlugin:
     def _actor_ref(identity):
         digest = hashlib.sha256(identity.subject_id.encode("utf-8", "replace")).hexdigest()
         return "principal:" + digest
+
+    def _provision_access(self, account_id, ledger):
+        """Authorize explicit Superadmin provisioning before any local/Core write."""
+        services = self._context.services
+        identity = services.identity.current_identity()
+        if identity is None or identity.authenticated is not True or identity.role != "superadmin":
+            abort(403)
+        ports = getattr(services, "plugin_ports", {})
+        if not isinstance(ports, Mapping):
+            abort(503)
+        resolver = ports.get("core.account_context")
+        if not callable(resolver) or not isinstance(account_id, str) or not account_id.strip():
+            abort(403)
+        try:
+            client = resolver(account_id.strip())
+        except Exception:
+            client = None
+        if (client is None or getattr(client, "access_account_id", None) != account_id.strip()
+                or getattr(client, "owner_account_id", None) != account_id.strip()):
+            abort(403)
+        permission = "accounting:manage"
+        service_key = self._service_key(ledger)
+        resources = getattr(self._context, "resources", None)
+        entitlements = ports.get("core.service_entitlements")
+        if resources is None or entitlements is None:
+            abort(503)
+        try:
+            service_id = resources.resolve_service_id(
+                service_key, permission=permission, context=client)
+            if not service_id:
+                abort(403)
+            limits = entitlements.limits_for_service(
+                service_key, permission=permission, context=client)
+            if not isinstance(limits, Mapping):
+                abort(503)
+            from core.contracts import AuthorizationRequest
+            decision = services.authorization.authorize(AuthorizationRequest(
+                identity=identity, permission=permission, client=client,
+                resource_id=service_id, resource_type="service"))
+            if getattr(decision, "allowed", False) is not True:
+                abort(403)
+        except Exception as exc:
+            if getattr(exc, "code", None) in (403, 503):
+                raise
+            abort(403)
+        return {"identity": identity, "client": client,
+                "scope": FinancialScope(account_id.strip(), ledger),
+                "service_key": service_key, "service_id": service_id,
+                "permission": permission, "limits": limits,
+                "actor_ref": self._actor_ref(identity)}
+
+    def _emit_provision_audit(self, access, operation, result):
+        fields = {"category": "operations", "result": result, "severity": "info",
+                  "metadata": {"operation": operation,
+                               "service": access["service_key"],
+                               "state": access["scope"].ledger_scope.value}}
+        try:
+            self._context.services.audit.emit(
+                "financial_operation", fields, context=access["client"])
+        except Exception:
+            abort(503)
+
+    def _provision_registry_resources(self, access):
+        try:
+            rows = self._context.resources.discover("financial-ledger",
+                permission=access["permission"], context=access["client"])
+        except Exception:
+            abort(503)
+        return [row for row in rows
+            if getattr(row, "provider_id", None) == "accounting-manager"
+            and getattr(row, "account_id", None) == access["scope"].tenant_account_id
+            and isinstance(getattr(row, "metadata", None), Mapping)]
+
+    def provision_setup(self):
+        if self._database is None:
+            abort(503)
+        raw_scope = request.args.get("ledger_scope", LedgerScope.TENANT_BOOKS.value)
+        try:
+            ledger = LedgerScope(raw_scope)
+        except ValueError:
+            abort(400)
+        access = self._provision_access(request.args.get("account_id", ""), ledger)
+        binding = self._database.store.ledger_binding(access["scope"])
+        matches = [row for row in self._provision_registry_resources(access)
+                   if row.metadata.get("ledger_scope") == ledger.value]
+        state = "unprovisioned"
+        if len(matches) > 1:
+            state = "ambiguous"
+        elif matches and matches[0].service_id != access["service_id"]:
+            state = "service_mismatch"
+        elif binding and binding.get("resource_id"):
+            if (not matches or matches[0].id != binding["resource_id"]
+                    or binding["state"] != "active"):
+                state = "unavailable"
+        elif binding and binding.get("state") == "pending":
+            state = "ready_to_bind" if matches else "pending"
+        elif matches:
+            state = "ready_to_bind"
+        status = request.args.get("status", "")
+        allowed_status = {"provisioned", "already_active", "pending", "needs_confirmation",
+                          "blocked", "failed"}
+        if status not in allowed_status:
+            status = ""
+        pending = self._database.store.pending_ledger_provision(access["scope"])
+        retry_key = pending.get("idempotency_key") if pending else None
+        return render_template("accounting_manager/provision.html",
+            access=access, binding=binding, state=state, status=status,
+            language=self._locale(), idempotency_key=retry_key or
+                "ledger-" + secrets.token_urlsafe(24))
+
+    def provision_ledger(self):
+        if self._database is None:
+            abort(503)
+        try:
+            ledger = LedgerScope(request.form.get("ledger_scope", ""))
+        except ValueError:
+            abort(400)
+        access = self._provision_access(request.form.get("account_id", ""), ledger)
+        if request.form.get("confirm_provision") != "yes":
+            abort(400)
+        idempotency_key = request.form.get("idempotency_key", "")
+        if not re.fullmatch(r"ledger-[A-Za-z0-9._:-]{12,100}", idempotency_key):
+            abort(400)
+        new_incarnation = request.form.get("confirm_new_incarnation") == "yes"
+        self._emit_provision_audit(access,
+            "ledger.registry.new_incarnation_requested" if new_incarnation
+            else "ledger.registry.provision_requested", "recorded")
+        scope = access["scope"]
+        store = self._database.store
+        binding = store.ledger_binding(scope)
+        try:
+            store.validate_ledger_provision_idempotency(scope,
+                service_key=access["service_key"], service_id=access["service_id"],
+                actor_ref=access["actor_ref"], idempotency_key=idempotency_key,
+                action="new_incarnation" if new_incarnation else "provision")
+            discovered = [row for row in self._provision_registry_resources(access)
+                          if row.metadata.get("ledger_scope") == ledger.value]
+            if len(discovered) > 1:
+                raise ValueError("registry_resource_ambiguous")
+            if discovered and discovered[0].service_id != access["service_id"]:
+                raise ValueError("registry_service_mismatch")
+            if discovered:
+                resource = discovered[0]
+                if binding and binding.get("resource_id") and binding["resource_id"] != resource.id:
+                    raise ValueError("registry_incarnation_mismatch")
+                # Check the durable idempotency tuple even when the binding is
+                # already active, so reusing a key with a different actor/action/
+                # account/scope/service cannot be treated as a harmless replay.
+                prepared = store.begin_ledger_provision(scope,
+                    service_key=access["service_key"], service_id=access["service_id"],
+                    actor_ref=access["actor_ref"], idempotency_key=idempotency_key)
+                if prepared.get("needs_explicit_incarnation"):
+                    raise ValueError("registry_provision_retry_mismatch")
+                if (binding and binding.get("state") == "active"
+                        and binding.get("resource_id") == resource.id):
+                    result = "already_active"
+                else:
+                    operation = prepared["operation_id"]
+                    store.complete_ledger_provision(scope, operation_id=operation,
+                        resource_id=resource.id, actor_ref=access["actor_ref"])
+                    result = "provisioned"
+            else:
+                # ResourceRegistry.discover returns active resources only. A missing
+                # result cannot distinguish revoked from unavailable/stale, so never
+                # create a new incarnation for a previously bound/attempted ledger.
+                if binding and (binding.get("resource_id") or binding.get("registry_attempted")):
+                    raise ValueError("registry_revocation_status_unavailable")
+                if new_incarnation:
+                    raise ValueError("registry_revocation_status_unavailable")
+                prepared = store.begin_ledger_provision(scope,
+                    service_key=access["service_key"], service_id=access["service_id"],
+                    actor_ref=access["actor_ref"], idempotency_key=idempotency_key)
+                if prepared.get("already_active"):
+                    raise ValueError("registry_resource_unavailable")
+                if prepared.get("needs_explicit_incarnation"):
+                    raise ValueError("registry_reprovision_confirmation_required")
+                operation = prepared["operation_id"]
+                if not store.mark_registry_provision_attempt(scope, operation):
+                    raise ValueError("registry_provision_operation_changed")
+                external_ref = f"accounting-manager/financial-ledger/{ledger.value}"
+                resource = self._context.resources.register(
+                    scope.tenant_account_id, access["service_id"], "financial-ledger",
+                    external_ref, {"ledger_scope": ledger.value})
+                if (getattr(resource, "type", None) != "financial-ledger"
+                        or getattr(resource, "id", "").startswith("res_") is not True
+                        or getattr(resource, "account_id", None) != scope.tenant_account_id
+                        or getattr(resource, "provider_id", None) != "accounting-manager"
+                        or getattr(resource, "service_id", None) != access["service_id"]
+                        or getattr(resource, "status", None) != "active"
+                        or getattr(resource, "metadata", {}).get("ledger_scope") != ledger.value):
+                    raise ValueError("registry_resource_validation_failed")
+                store.complete_ledger_provision(scope, operation_id=operation,
+                    resource_id=resource.id, actor_ref=access["actor_ref"])
+                result = "provisioned"
+        except Exception as exc:
+            self._emit_provision_audit(access, "ledger.registry.provision_failed", "denied")
+            code = str(exc)
+            status = ("pending" if "attempted" in code or "status_unavailable" in code
+                      else "needs_confirmation" if "confirmation_required" in code
+                      or "unavailable" in code else "blocked")
+            return redirect(url_for("accounting_manager.provision_setup",
+                account_id=scope.tenant_account_id, ledger_scope=ledger.value,
+                status=status, lang=self._locale()), code=303)
+        self._emit_provision_audit(access,
+            "ledger.registry.provisioned" if result == "provisioned"
+            else "ledger.registry.provision_idempotent", "recorded")
+        return redirect(url_for("accounting_manager.provision_setup",
+            account_id=scope.tenant_account_id, ledger_scope=ledger.value,
+            status=result, lang=self._locale()), code=303)
 
     def _request_access(self):
         cached = getattr(g, "accounting_access", None)
@@ -220,6 +434,13 @@ class AccountingManagerPlugin:
                     abort(403)
             resource_id = self._resolve_financial_ledger_resource(
                 resources, account_id, service_id, ledger, permission, client)
+            binding = (self._database.store.ledger_binding(scope)
+                       if self._database is not None else None)
+            if binding and (binding.get("state") != "active"
+                            or binding.get("resource_id") != resource_id
+                            or binding.get("service_key") != service_key
+                            or binding.get("service_id") != service_id):
+                abort(403)
             grant = None
             operation = permission.replace(":", ".")
             if identity.role == "superadmin":

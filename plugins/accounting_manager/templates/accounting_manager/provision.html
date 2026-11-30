@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="{{ 'pt-PT' if language == 'pt' else 'en' }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ 'Preparar livros' if language == 'pt' else 'Set up ledgers' }} · Accounting Manager</title>
+  <link rel="stylesheet" href="{{ url_for('accounting_manager.static', filename='accounting.css') }}">
+</head>
+<body><main class="am-shell">
+  <header class="am-header"><div><p class="eyebrow">47FLARE · MISSION CONTROL</p>
+    <h1>{{ 'Preparar livro financeiro' if language == 'pt' else 'Set up financial ledger' }}</h1>
+    <p class="subtitle">{{ 'Ação administrativa explícita. Não cria movimentos financeiros.' if language == 'pt' else 'Explicit administrative action. Creates no financial entries.' }}</p></div>
+    <div class="locale"><a href="?lang=pt&account_id={{ access.scope.tenant_account_id }}&ledger_scope={{ access.scope.ledger_scope.value }}">PT</a><span>·</span><a href="?lang=en&account_id={{ access.scope.tenant_account_id }}&ledger_scope={{ access.scope.ledger_scope.value }}">EN</a></div>
+  </header>
+  <section class="card">
+    <h2>{{ 'Âmbito' if language == 'pt' else 'Scope' }}</h2>
+    <form method="get" class="filters">
+      <label>{{ 'Conta' if language == 'pt' else 'Account' }}<input required name="account_id" value="{{ access.scope.tenant_account_id }}"></label>
+      <label>{{ 'Livro' if language == 'pt' else 'Ledger' }}<select name="ledger_scope">
+        <option value="tenant_books" {{ 'selected' if access.scope.ledger_scope.value == 'tenant_books' else '' }}>tenant_books</option>
+        <option value="platform_customer" {{ 'selected' if access.scope.ledger_scope.value == 'platform_customer' else '' }}>platform_customer</option>
+        <option value="platform_internal" {{ 'selected' if access.scope.ledger_scope.value == 'platform_internal' else '' }}>platform_internal</option>
+      </select></label><input type="hidden" name="lang" value="{{ language }}"><button class="secondary">{{ 'Consultar' if language == 'pt' else 'Check' }}</button>
+    </form>
+    <p class="note">{{ 'Serviço associado' if language == 'pt' else 'Associated service' }}: <code>{{ access.service_key }}</code></p>
+    <p class="note">{{ 'Estado local/Registry' if language == 'pt' else 'Local/Registry state' }}: <strong>{{ state }}</strong></p>
+    {% if binding and binding.resource_id %}<p class="note">Registry ID: <code>{{ binding.resource_id }}</code></p>{% endif %}
+  </section>
+
+  {% if status %}<section class="card provision-status {{ 'provision-error' if status in ['blocked','pending','needs_confirmation','failed'] else 'provision-success' }}" role="status" aria-live="polite">
+    {% if status == 'provisioned' %}<p>{{ 'Livro local preparado e recurso associado no Registry.' if language == 'pt' else 'Local ledger prepared and Registry resource associated.' }}</p>
+    {% elif status == 'already_active' %}<p>{{ 'Este livro já estava preparado. Nenhum recurso foi criado.' if language == 'pt' else 'This ledger was already set up. No resource was created.' }}</p>
+    {% elif status == 'pending' %}<p>{{ 'A operação local ficou pendente. O Core só expõe recursos ativos; não repetimos o registo para evitar uma nova incarnation. Contacta o Atlas para reconciliar o estado.' if language == 'pt' else 'The local operation remains pending. Core exposes active resources only; registration was not repeated to avoid a new incarnation. Ask Atlas to reconcile the state.' }}</p>
+    {% elif status == 'needs_confirmation' %}<p>{{ 'É necessária reconciliação host-owned antes de continuar.' if language == 'pt' else 'Host-owned reconciliation is required before continuing.' }}</p>
+    {% else %}<p>{{ 'Não foi possível preparar o livro. Nenhuma operação financeira foi realizada.' if language == 'pt' else 'The ledger could not be set up. No financial operation was performed.' }}</p>{% endif %}
+  </section>{% endif %}
+
+  {% if state in ['unprovisioned','ready_to_bind'] %}
+  <section class="card">
+    <h2>{{ 'Provisionar livro' if language == 'pt' else 'Provision ledger' }}</h2>
+    <p>{{ 'O Core valida novamente a conta, permissão, serviço e entitlement. A ação cria apenas o vínculo do livro vazio; não importa dados.' if language == 'pt' else 'Core revalidates the account, permission, service and entitlement. This creates only the empty ledger binding; it imports no data.' }}</p>
+    <form method="post" action="{{ url_for('accounting_manager.provision_ledger') }}" class="provision-form">
+      <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
+      <input type="hidden" name="account_id" value="{{ access.scope.tenant_account_id }}">
+      <input type="hidden" name="ledger_scope" value="{{ access.scope.ledger_scope.value }}">
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <label class="confirm-check"><input required type="checkbox" name="confirm_provision" value="yes">{{ 'Confirmo o provisionamento explícito deste livro para a conta selecionada.' if language == 'pt' else 'I confirm explicit provisioning of this ledger for the selected account.' }}</label>
+      <button class="primary" data-loading-pt="A processar…" data-loading-en="Working…">{{ 'Provisionar livro' if language == 'pt' else 'Provision ledger' }}</button>
+    </form>
+    <p class="note">{{ 'O Registry é outra store: a operação local fica numa outbox pendente até haver confirmação. Recursos revogados não são recriados automaticamente.' if language == 'pt' else 'The Registry is a separate store: the local operation remains in a pending outbox until confirmed. Revoked resources are never recreated automatically.' }}</p>
+  </section>
+  {% elif state in ['unavailable','pending','ambiguous','service_mismatch'] %}
+  <section class="card provision-error" role="alert">
+    {% if state == 'unavailable' or state == 'pending' %}<p>{{ 'O livro já foi associado ou a operação chegou a tentar o Registry, mas não existe um recurso ativo confirmável. A API atual não distingue revoked de outros estados indisponíveis; por segurança, não será criado outro ID. Pede reconciliação explícita ao Atlas.' if language == 'pt' else 'The ledger was previously associated or Registry registration was attempted, but no active resource can be confirmed. The current API cannot distinguish revoked from other unavailable states; a new ID will not be created. Ask Atlas for explicit reconciliation.' }}</p>
+    {% elif state == 'ambiguous' %}<p>{{ 'Existem vários recursos ativos para este livro. A operação está bloqueada para revisão host-owned.' if language == 'pt' else 'Multiple active resources exist for this ledger. The operation is blocked for host-owned review.' }}</p>
+    {% else %}<p>{{ 'O recurso ativo está associado a outro serviço. A operação está bloqueada.' if language == 'pt' else 'The active resource is associated with another service. The operation is blocked.' }}</p>{% endif %}
+  </section>
+  {% endif %}
+</main>
+<script>
+document.querySelectorAll('.provision-form').forEach(form => form.addEventListener('submit', () => {
+  const button = form.querySelector('button');
+  button.disabled = true;
+  button.textContent = button.dataset['loading' + (document.documentElement.lang.startsWith('pt') ? 'Pt' : 'En')];
+}));
+</script>
+</body></html>
