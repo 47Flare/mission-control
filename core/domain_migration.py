@@ -19,13 +19,15 @@ class DomainOwnershipMigrationService:
     """Superadmin control plane and plugin-scoped migration snapshot port."""
 
     def __init__(self, store, *, registry_path, identity, authorization,
-                 plugin_is_active, service_is_active, plugin_host_hook=None, audit=None):
+                 plugin_is_active, service_is_active, resource_is_active=None,
+                 plugin_host_hook=None, audit=None):
         self._store = store
         self._registry_path = registry_path
         self._identity = identity
         self._authorization = authorization
         self._plugin_is_active = plugin_is_active
         self._service_is_active = service_is_active
+        self._resource_is_active = resource_is_active
         self._plugin_host_hook = plugin_host_hook
         self._audit_sink = audit
 
@@ -63,11 +65,25 @@ class DomainOwnershipMigrationService:
             raise DomainOwnershipError("domain_migration_plan_integrity_failure")
         if (plan.get("operation_id") != operation_id or plan.get("snapshot_id") != snapshot_id
                 or type(plan.get("manual_review_count")) is not int
-                or plan["manual_review_count"] != 0
+                or plan["manual_review_count"] < 0
                 or not isinstance(plan.get("blocked_reason_counts"), dict)
                 or any(type(value) is not int or value != 0
                        for value in plan["blocked_reason_counts"].values())):
             raise DomainOwnershipError("domain_migration_plan_requires_review")
+        decisions = self._store.list_migration_crosswalk_resolutions(snapshot_id=snapshot_id)
+        resolution_ids = sorted(item["resolution_id"] for item in decisions["resolutions"])
+        if decisions["revision"]:
+            supplied_ids = plan.get("crosswalk_resolution_ids")
+            if (plan.get("crosswalk_revision") != decisions["revision"]
+                    or not isinstance(supplied_ids, list)
+                    or any(not isinstance(value, str)
+                           or not re.fullmatch(r"dwr_[a-f0-9]{32}", value)
+                           for value in supplied_ids)
+                    or supplied_ids != sorted(set(supplied_ids))
+                    or supplied_ids != resolution_ids):
+                raise DomainOwnershipError("domain_migration_plan_crosswalk_stale")
+        elif plan.get("crosswalk_revision", 0) != 0 or plan.get("crosswalk_resolution_ids", []) != []:
+            raise DomainOwnershipError("domain_migration_plan_crosswalk_stale")
         candidates, targets = plan.get("candidates"), plan.get("target_rows")
         if (not isinstance(candidates, list) or not isinstance(targets, list)
                 or len(candidates) != len(targets)
@@ -177,6 +193,21 @@ class DomainOwnershipMigrationService:
                         or relation_row.get("status") != "active"
                         or source_resource.get("account_id") != account_id):
                     raise DomainOwnershipError("domain_migration_plan_registry_mismatch")
+        for decision in decisions["resolutions"]:
+            matches = [candidate for candidate in candidates
+                if candidate.get("source_ref") == decision["source_domain_id"]
+                and candidate.get("account_id") == decision["account_id"]
+                and candidate.get("canonical_domain") == decision["canonical_domain"]
+                and any(isinstance(link, dict)
+                    and link.get("plugin_id") == "domain-watcher"
+                    and link.get("resource_type") == "domain"
+                    and link.get("resource_id") == decision["resource_id"]
+                    and link.get("account_id") == decision["account_id"]
+                    for link in candidate.get("service_links", []))]
+            if len(matches) != 1:
+                raise DomainOwnershipError("domain_migration_plan_crosswalk_stale")
+        if plan["manual_review_count"] != 0:
+            raise DomainOwnershipError("domain_migration_plan_requires_review")
         return plan, manifest, sections
 
     def approve_import_plan(self, *, operation_id, snapshot_id, plan_digest):
@@ -443,6 +474,32 @@ class DomainOwnershipMigrationService:
         self._emit_audit(identity, "crosswalk_read", "success", count=len(result))
         return result
 
+    def crosswalk_resolutions(self, *, snapshot_id):
+        """Return the latest host decisions, never the decision reason text."""
+        identity = self._identity_and_authorize()
+        result = self._store.list_migration_crosswalk_resolutions(snapshot_id=snapshot_id)
+        self._emit_audit(identity, "crosswalk_resolutions_read", "success",
+                         count=len(result["resolutions"]))
+        return result
+
+    def resolve_crosswalk(self, *, snapshot_id, proposal_id, source_domain_id,
+                          account_id, resource_id, reason):
+        identity = self._identity_and_authorize()
+        if (self._plugin_is_active("domain-watcher") is not True
+                or not callable(self._resource_is_active)):
+            raise DomainOwnershipError("domain_migration_plugin_unavailable")
+        self._store._safe_reason(reason)
+        result = self._store.resolve_migration_crosswalk(
+            snapshot_id=snapshot_id, proposal_id=proposal_id,
+            source_domain_id=source_domain_id, account_id=account_id,
+            resource_id=resource_id, actor_id=identity.subject_id,
+            reason=reason, service_is_active=self._service_is_active,
+            resource_is_active=self._resource_is_active)
+        self._emit_audit(identity, "crosswalk_resolved", "accepted", count=1,
+            metadata={"resolution_id_hash": hashlib.sha256(
+                result["resolution_id"].encode()).hexdigest()[:24]})
+        return result
+
     def unfreeze_core_writer(self, *, operation_id, reason):
         identity = self._identity_and_authorize()
         self._store._safe_reason(reason)
@@ -493,6 +550,9 @@ class DomainOwnershipMigrationView:
 
     def staged_crosswalk(self, *, snapshot_id):
         return self._service.staged_crosswalk(snapshot_id=snapshot_id)
+
+    def crosswalk_resolutions(self, *, snapshot_id):
+        return self._service.crosswalk_resolutions(snapshot_id=snapshot_id)
 
     def approve_import_plan(self, *, operation_id, snapshot_id, plan_digest):
         return self._service.approve_import_plan(operation_id=operation_id,

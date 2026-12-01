@@ -97,7 +97,10 @@ class DomainMigrationTests(unittest.TestCase):
         self.service = DomainOwnershipMigrationService(self.store,
             registry_path=self.registry_path, identity=_Identity(),
             authorization=_Authorization(), plugin_is_active=lambda plugin: plugin == "domain-watcher",
-            service_is_active=lambda *_: True, audit=self.audit)
+            service_is_active=lambda *_: True,
+            resource_is_active=lambda **values: self.registry.is_active_resource(
+                **values, active_plugin=lambda plugin: plugin == "domain-watcher"),
+            audit=self.audit)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -191,12 +194,63 @@ class DomainMigrationTests(unittest.TestCase):
              "account_id": "synthetic-b", "domain": "b.example.test", "resource_id": b.id},
         ]
         first = self.service.stage_crosswalk(snapshot_id=snapshot["snapshot_id"], proposals=proposals)
+        first_revision = port.crosswalk_resolutions(snapshot_id=snapshot["snapshot_id"])["revision"]
         self.assertEqual([item["state"] for item in first],
-                         ["pending_review", "rejected", "pending_review"])
+                         ["pending_review", "rejected", "rejected"])
         again = self.service.stage_crosswalk(snapshot_id=snapshot["snapshot_id"], proposals=[proposals[0]])
         self.assertEqual(first[0]["proposal_id"], again[0]["proposal_id"])
         self.assertEqual(first[0]["reason_code"], "candidate_validated")
         self.assertEqual(first[1]["reason_code"], "registry_resource_mismatch")
+        self.assertEqual(first[2]["reason_code"], "registry_resource_mismatch")
+        self.assertEqual(port.crosswalk_resolutions(
+            snapshot_id=snapshot["snapshot_id"])["revision"], first_revision)
+        port.report_writer_state(operation_id=operation_id, state="unfrozen")
+        self.service.unfreeze_core_writer(operation_id=operation_id,
+            reason="synthetic rollback reason")
+
+    def test_crosswalk_resolution_is_live_same_account_append_only_and_audited(self):
+        self.registry_identity.account = "synthetic-a"
+        resource = self.registry_view.register("synthetic-a", "svc-domain-a", "domain",
+            "resolve-domain", {"fqdn": "a.example.test"})
+        core_domain = self.store.associate_admin("synthetic-a", "a.example.test", "operator-a",
+            "synthetic setup reason", confirmed=True)
+        frozen = self.service.freeze_core_writer(reason="synthetic migration freeze")
+        operation_id = frozen["operation_id"]
+        port = self.service.for_plugin("domain-watcher")
+        port.report_writer_state(operation_id=operation_id, state="frozen")
+        snapshot = self.service.create_snapshot(operation_id=operation_id,
+            reason="synthetic snapshot reason")
+        proposal = self.service.stage_crosswalk(snapshot_id=snapshot["snapshot_id"], proposals=[{
+            "source_domain_id": core_domain["id"], "plugin_domain_id": "resolve-domain",
+            "account_id": "synthetic-a", "domain": "a.example.test",
+            "resource_id": resource.id}])[0]
+        initial = port.crosswalk_resolutions(snapshot_id=snapshot["snapshot_id"])
+        self.assertGreater(initial["revision"], 0)
+        self.assertEqual(initial["resolutions"], ())
+        with self.assertRaisesRegex(DomainOwnershipError, "domain_migration_registry_mismatch"):
+            self.service.resolve_crosswalk(snapshot_id=snapshot["snapshot_id"],
+                proposal_id=proposal["proposal_id"], source_domain_id=core_domain["id"],
+                account_id="synthetic-b", resource_id=resource.id,
+                reason="synthetic cross-account rejection")
+        linked = self.service.resolve_crosswalk(snapshot_id=snapshot["snapshot_id"],
+            proposal_id=proposal["proposal_id"], source_domain_id=core_domain["id"],
+            account_id="synthetic-a", resource_id=resource.id,
+            reason="synthetic explicit same-account mapping")
+        self.assertEqual(linked["state"], "linked")
+        updated = port.crosswalk_resolutions(snapshot_id=snapshot["snapshot_id"])
+        self.assertEqual(updated["revision"], initial["revision"] + 1)
+        self.assertEqual(updated["resolutions"][0]["resolution_id"], linked["resolution_id"])
+        self.assertNotIn("reason", updated["resolutions"][0])
+        audit = [fields for event, fields in self.audit.events
+            if event == "domain_ownership.migration_crosswalk_resolved"]
+        self.assertTrue(audit)
+        self.assertEqual(audit[-1]["result"], "accepted")
+        self.registry.synchronize_lifecycle({"domain-watcher": False})
+        with self.assertRaisesRegex(DomainOwnershipError, "domain_migration_registry_mismatch"):
+            self.service.resolve_crosswalk(snapshot_id=snapshot["snapshot_id"],
+                proposal_id=proposal["proposal_id"], source_domain_id=core_domain["id"],
+                account_id="synthetic-a", resource_id=resource.id,
+                reason="synthetic inactive provider rejection")
         port.report_writer_state(operation_id=operation_id, state="unfrozen")
         self.service.unfreeze_core_writer(operation_id=operation_id,
             reason="synthetic rollback reason")
@@ -213,6 +267,27 @@ class DomainMigrationTests(unittest.TestCase):
             json={"reason": "synthetic route test"})
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.get_json()["core_frozen"])
+        response = client.post(
+            "/dashboard/admin/core/domain-migration/snapshots/"
+            "dms_00000000000000000000000000000000/crosswalk/"
+            "dwp_00000000000000000000000000000000/resolve", json={})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "request_invalid")
+
+        class InvalidCSRF:
+            def validate_current_request(self):
+                return False
+        app.extensions["47flare.csrf"] = InvalidCSRF()
+        response = client.post(
+            "/dashboard/admin/core/domain-migration/snapshots/"
+            "dms_00000000000000000000000000000000/crosswalk/"
+            "dwp_00000000000000000000000000000000/resolve",
+            json={"source_domain_id": "dom_00000000000000000000000000000000",
+                  "account_id": "synthetic-a",
+                  "resource_id": "res_00000000000000000000000000000000",
+                  "reason": "synthetic route check"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "csrf_invalid")
 
     def test_dry_run_checksum_cannot_attest_import_or_retire_legacy_source(self):
         resource = self.registry_view.register("synthetic-a", "svc-domain-a", "domain",

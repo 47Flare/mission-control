@@ -730,6 +730,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         identity=auth.services.identity, authorization=auth.services.authorization,
         plugin_is_active=domain_ownership_plugin_active,
         service_is_active=administration.resource_service_is_active,
+        resource_is_active=lambda **values: resource_registry.is_active_resource(
+            **values, active_plugin=resource_plugin_active),
         plugin_host_hook=domain_migration_plugin_hook,
         audit=auth.services.audit)
     from .service_entitlements import AccountServiceEntitlements

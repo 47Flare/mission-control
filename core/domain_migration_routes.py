@@ -39,6 +39,10 @@ _SAFE_ERRORS = frozenset({
     "domain_migration_cutover_evidence_required",
     "domain_migration_import_readback_mismatch",
     "domain_migration_import_requires_readback",
+    "domain_migration_crosswalk_source_mismatch",
+    "domain_migration_registry_mismatch",
+    "domain_migration_crosswalk_ambiguous",
+    "domain_migration_plan_crosswalk_stale",
     "domain_ownership_provider_unavailable",
 })
 
@@ -160,6 +164,31 @@ def register_domain_migration_routes(app, service):
             return jsonify(proposals=service.staged_crosswalk(snapshot_id=snapshot_id))
         except Exception as exc:
             return _error(exc, 404)
+
+    @app.get("/dashboard/admin/core/domain-migration/snapshots/<snapshot_id>/crosswalk/resolutions")
+    def domain_migration_crosswalk_resolutions(snapshot_id):
+        _admin()
+        try:
+            return jsonify(service.crosswalk_resolutions(snapshot_id=snapshot_id))
+        except Exception as exc:
+            return _error(exc, 404)
+
+    @app.post("/dashboard/admin/core/domain-migration/snapshots/<snapshot_id>/crosswalk/<proposal_id>/resolve")
+    def domain_migration_resolve_crosswalk(snapshot_id, proposal_id):
+        _admin()
+        if not _csrf():
+            return jsonify(error="csrf_invalid"), 400
+        data = request.get_json(silent=True)
+        expected = {"source_domain_id", "account_id", "resource_id", "reason"}
+        if not isinstance(data, dict) or set(data) != expected:
+            return jsonify(error="request_invalid"), 400
+        try:
+            return jsonify(service.resolve_crosswalk(snapshot_id=snapshot_id,
+                proposal_id=proposal_id, source_domain_id=data["source_domain_id"],
+                account_id=data["account_id"], resource_id=data["resource_id"],
+                reason=data["reason"]))
+        except Exception as exc:
+            return _error(exc, 409)
 
     @app.post("/dashboard/admin/core/domain-migration/unfreeze")
     def domain_migration_unfreeze():

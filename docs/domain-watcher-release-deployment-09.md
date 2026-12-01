@@ -1,5 +1,7 @@
 # Domainer — Release & Deployment 09
 
+**Atualização:** os bloqueios de contrato Core e resolução de crosswalk foram trabalhados localmente em [`domain-consolidation-10a.md`](domain-consolidation-10a.md). A release ativa, os gates de publicação e a ausência de cutover continuam a ser lidos do relatório 10A mais recente.
+
 ## Resultado em 1 de dezembro de 2026
 
 **Estado:** promoção DEV retida por gates concretos. Não houve instalação, alteração de configuração host-owned, freeze, snapshot, migração ou cutover.

@@ -143,6 +143,28 @@ class _Run:
 
 
 class DomainMigrationEndToEndTests(unittest.TestCase):
+    def test_crosswalk_change_invalidates_an_approved_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            run = _Run(Path(temp))
+            operation_id, proposal = run.prepare_import()
+            # A newly staged mapping changes the decision set after this plan
+            # was approved and verified. Core must invalidate the old evidence.
+            core_rows = run.service.read_snapshot_page(
+                snapshot_id=proposal.snapshot_id, section="core_domains", limit=10)["rows"]
+            resource_rows = run.service.read_snapshot_page(
+                snapshot_id=proposal.snapshot_id, section="registry_resources", limit=10)["rows"]
+            source = next(row for row in core_rows if row["account_id"] == "synthetic-a")
+            target = next(row for row in resource_rows
+                if row["account_id"] == "synthetic-a" and row["resource_type"] == "domain")
+            staged = run.service.stage_crosswalk(snapshot_id=proposal.snapshot_id, proposals=[{
+                "source_domain_id": source["id"], "plugin_domain_id": target["external_ref"],
+                "account_id": "synthetic-a", "domain": "alpha.example.test",
+                "resource_id": target["id"]}])
+            self.assertEqual(staged[0]["state"], "pending_review")
+            with self.assertRaisesRegex(Exception, "domain_migration_plan_crosswalk_stale"):
+                run.port.assert_import_plan_approved(operation_id=operation_id,
+                    snapshot_id=proposal.snapshot_id, plan_digest=proposal.plan_digest)
+
     def test_import_verification_cutover_reads_and_single_writer_activation(self):
         with tempfile.TemporaryDirectory() as temp:
             run = _Run(Path(temp))

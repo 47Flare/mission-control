@@ -250,6 +250,7 @@ class DomainOwnershipStore:
                         CHECK(domainer_writer_active IN (0,1)),
                     legacy_read_retired INTEGER NOT NULL DEFAULT 0
                         CHECK(legacy_read_retired IN (0,1)),
+                    crosswalk_revision INTEGER NOT NULL DEFAULT 0 CHECK(crosswalk_revision>=0),
                     updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS core_domain_migration_snapshots (
@@ -293,6 +294,21 @@ class DomainOwnershipStore:
                 );
                 CREATE INDEX IF NOT EXISTS core_domain_migration_crosswalk_lookup
                     ON core_domain_migration_crosswalk_staging(snapshot_id,state,created_at);
+                CREATE TABLE IF NOT EXISTS core_domain_migration_crosswalk_resolutions (
+                    resolution_id TEXT PRIMARY KEY,
+                    snapshot_id TEXT NOT NULL REFERENCES core_domain_migration_snapshots(snapshot_id),
+                    proposal_id TEXT NOT NULL REFERENCES core_domain_migration_crosswalk_staging(proposal_id),
+                    source_domain_id TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    canonical_domain TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('linked')),
+                    actor_hash TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS core_domain_migration_crosswalk_resolution_lookup
+                    ON core_domain_migration_crosswalk_resolutions(snapshot_id,proposal_id,created_at);
                 CREATE TABLE IF NOT EXISTS core_domain_migration_import_plans (
                     plan_digest TEXT PRIMARY KEY,
                     operation_id TEXT NOT NULL,
@@ -307,7 +323,8 @@ class DomainOwnershipStore:
                     approved_by_hash TEXT NOT NULL,
                     approved_at TEXT NOT NULL,
                     verified_at TEXT,
-                    evidence_json TEXT
+                    evidence_json TEXT,
+                    crosswalk_revision INTEGER NOT NULL DEFAULT 0 CHECK(crosswalk_revision>=0)
                 );
             """)
             db.execute("""INSERT OR IGNORE INTO core_domain_migration_control
@@ -335,6 +352,14 @@ class DomainOwnershipStore:
                 db.execute("ALTER TABLE core_domain_migration_control ADD COLUMN "
                             "domainer_writer_active INTEGER NOT NULL DEFAULT 0 "
                             "CHECK(domainer_writer_active IN (0,1))")
+            if "crosswalk_revision" not in control_columns:
+                db.execute("ALTER TABLE core_domain_migration_control ADD COLUMN "
+                            "crosswalk_revision INTEGER NOT NULL DEFAULT 0 CHECK(crosswalk_revision>=0)")
+            plan_columns = {row["name"] for row in
+                db.execute("PRAGMA table_info(core_domain_migration_import_plans)")}
+            if "crosswalk_revision" not in plan_columns:
+                db.execute("ALTER TABLE core_domain_migration_import_plans ADD COLUMN "
+                            "crosswalk_revision INTEGER NOT NULL DEFAULT 0 CHECK(crosswalk_revision>=0)")
             # A legacy checksum is not evidence of a completed import. Clear
             # any value written by the old contract before it can authorize
             # retirement of the read source.
@@ -461,7 +486,7 @@ class DomainOwnershipStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision "
                 "FROM core_domain_migration_control WHERE singleton=1").fetchone()
             snapshot = db.execute("SELECT operation_id,complete,expires_at,checksum,event_watermark,"
                 "registry_audit_watermark FROM core_domain_migration_snapshots WHERE snapshot_id=?",
@@ -478,20 +503,23 @@ class DomainOwnershipStore:
                     or snapshot["event_watermark"] != event_watermark
                     or snapshot["registry_audit_watermark"] != registry_audit_watermark):
                 raise DomainOwnershipError("domain_migration_plan_snapshot_mismatch")
-            existing = db.execute("SELECT state,plan_json FROM core_domain_migration_import_plans "
+            existing = db.execute("SELECT state,plan_json,crosswalk_revision FROM core_domain_migration_import_plans "
                 "WHERE plan_digest=?", (plan_digest,)).fetchone()
             if existing is not None:
-                if existing["plan_json"] != plan_json or existing["state"] not in {"approved", "verified"}:
+                if (existing["plan_json"] != plan_json
+                        or existing["crosswalk_revision"] != control["crosswalk_revision"]
+                        or existing["state"] not in {"approved", "verified"}):
                     raise DomainOwnershipError("domain_migration_plan_conflict")
                 db.commit()
                 return {"plan_digest": plan_digest, "state": existing["state"]}
             db.execute("""INSERT INTO core_domain_migration_import_plans
                 (plan_digest,operation_id,snapshot_id,snapshot_checksum,event_watermark,
                  registry_audit_watermark,expected_target_digest,domain_count,plan_json,
-                 state,approved_by_hash,approved_at)
-                VALUES(?,?,?,?,?,?,?,?,?,'approved',?,?)""", (plan_digest, operation_id,
+                 state,approved_by_hash,approved_at,crosswalk_revision)
+                VALUES(?,?,?,?,?,?,?,?,?,'approved',?,?,?)""", (plan_digest, operation_id,
                 snapshot_id, snapshot_checksum, event_watermark, registry_audit_watermark,
-                expected_target_digest, domain_count, plan_json, actor_hash, now))
+                expected_target_digest, domain_count, plan_json, actor_hash, now,
+                control["crosswalk_revision"]))
             db.commit()
             return {"plan_digest": plan_digest, "state": "approved", "approved_at": now}
         except DomainOwnershipError:
@@ -528,9 +556,9 @@ class DomainOwnershipStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision "
                 "FROM core_domain_migration_control WHERE singleton=1").fetchone()
-            plan = db.execute("SELECT state,expected_target_digest,domain_count "
+            plan = db.execute("SELECT state,expected_target_digest,domain_count,crosswalk_revision "
                 "FROM core_domain_migration_import_plans "
                 "WHERE plan_digest=? AND operation_id=? AND snapshot_id=?",
                 (plan_digest, operation_id, snapshot_id)).fetchone()
@@ -538,7 +566,8 @@ class DomainOwnershipStore:
                     or control["operation_id"] != operation_id
                     or control["plugin_writer_state"] != "frozen"):
                 raise DomainOwnershipError("domain_migration_writers_not_frozen")
-            if plan is None or plan["state"] not in {"approved", "verified"}:
+            if (plan is None or plan["state"] not in {"approved", "verified"}
+                    or plan["crosswalk_revision"] != control["crosswalk_revision"]):
                 raise DomainOwnershipError("domain_migration_plan_not_approved")
             if not isinstance(evidence_json, str) or len(evidence_json) > 64_000:
                 raise DomainOwnershipError("domain_migration_import_evidence_invalid")
@@ -574,9 +603,9 @@ class DomainOwnershipStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,"
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision,"
                 "legacy_read_retired FROM core_domain_migration_control WHERE singleton=1").fetchone()
-            plan = db.execute("SELECT state FROM core_domain_migration_import_plans "
+            plan = db.execute("SELECT state,crosswalk_revision FROM core_domain_migration_import_plans "
                 "WHERE plan_digest=? AND operation_id=? AND snapshot_id=?",
                 (plan_digest, operation_id, snapshot_id)).fetchone()
             if (control is None or control["core_frozen"] != 1
@@ -584,7 +613,8 @@ class DomainOwnershipStore:
                     or control["plugin_writer_state"] != "frozen"
                     or control["legacy_read_retired"] == 1):
                 raise DomainOwnershipError("domain_migration_rollback_not_allowed")
-            if plan is None or plan["state"] not in {"approved", "verified"}:
+            if (plan is None or plan["state"] not in {"approved", "verified"}
+                    or plan["crosswalk_revision"] != control["crosswalk_revision"]):
                 raise DomainOwnershipError("domain_migration_plan_not_approved")
             db.execute("UPDATE core_domain_migration_import_plans SET state='rolled_back' "
                 "WHERE plan_digest=?", (plan_digest,))
@@ -613,21 +643,24 @@ class DomainOwnershipStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT core_frozen,operation_id,plugin_import_verified,"
-                "plugin_import_plan_digest,legacy_read_retired FROM core_domain_migration_control "
+                "plugin_import_plan_digest,legacy_read_retired,crosswalk_revision FROM core_domain_migration_control "
                              "WHERE singleton=1").fetchone()
             if row is None or row["core_frozen"] != 1 or row["operation_id"] != operation_id:
                 raise DomainOwnershipError("domain_migration_operation_mismatch")
             if state == "unfrozen" and row["legacy_read_retired"] == 1:
-                plan = db.execute("SELECT state FROM core_domain_migration_import_plans "
+                plan = db.execute("SELECT state,crosswalk_revision FROM core_domain_migration_import_plans "
                     "WHERE plan_digest=? AND operation_id=?",
                     (row["plugin_import_plan_digest"], operation_id)).fetchone()
-                if plan is None or plan["state"] != "verified" or row["plugin_import_verified"] != 1:
+                if (plan is None or plan["state"] != "verified"
+                        or plan["crosswalk_revision"] != row["crosswalk_revision"]
+                        or row["plugin_import_verified"] != 1):
                     raise DomainOwnershipError("domain_migration_cutover_evidence_required")
             elif state == "unfrozen" and row["plugin_import_verified"] == 1:
-                plan = db.execute("SELECT state FROM core_domain_migration_import_plans "
+                plan = db.execute("SELECT state,crosswalk_revision FROM core_domain_migration_import_plans "
                     "WHERE plan_digest=? AND operation_id=?",
                     (row["plugin_import_plan_digest"], operation_id)).fetchone()
-                if plan is None or plan["state"] != "rolled_back":
+                if (plan is None or plan["state"] != "rolled_back"
+                        or plan["crosswalk_revision"] != row["crosswalk_revision"]):
                     raise DomainOwnershipError("domain_migration_import_rollback_required")
             if state == "unfrozen" and row["legacy_read_retired"] == 1:
                 db.execute("UPDATE core_domain_migration_control SET plugin_writer_state='unfrozen',"
@@ -694,7 +727,7 @@ class DomainOwnershipStore:
                 raise DomainOwnershipError("domain_migration_registry_unavailable")
             db.execute("ATTACH DATABASE ? AS migration_registry", (str(registry_path),))
             db.execute("BEGIN IMMEDIATE")
-            control = db.execute("""SELECT core_frozen,operation_id,plugin_writer_state,
+            control = db.execute("""SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision,
                     plugin_parity_snapshot_id,plugin_parity_checksum,plugin_import_verified,
                     plugin_import_plan_digest,legacy_read_retired
                     FROM core_domain_migration_control WHERE singleton=1""").fetchone()
@@ -714,11 +747,13 @@ class DomainOwnershipStore:
                     or control["legacy_read_retired"]):
                 raise DomainOwnershipError("domain_migration_writers_not_frozen")
             plan = db.execute("""SELECT state,operation_id,snapshot_id,expected_target_digest,
+                    crosswalk_revision,
                     evidence_json FROM core_domain_migration_import_plans
                     WHERE plan_digest=?""", (control["plugin_import_plan_digest"],)).fetchone()
             if (plan is None or plan["state"] != "verified"
                     or plan["operation_id"] != operation_id
                     or plan["snapshot_id"] != snapshot_id
+                    or plan["crosswalk_revision"] != control["crosswalk_revision"]
                     or not plan["evidence_json"]):
                 raise DomainOwnershipError("domain_migration_import_evidence_required")
             try:
@@ -806,7 +841,7 @@ class DomainOwnershipStore:
         try:
             db.execute("ATTACH DATABASE ? AS migration_registry", (str(registry_path),))
             db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision "
                                  "FROM core_domain_migration_control WHERE singleton=1").fetchone()
             if (control is None or control["core_frozen"] != 1
                     or control["operation_id"] != operation_id
@@ -1048,7 +1083,7 @@ class DomainOwnershipStore:
                 "WHERE snapshot_id=?", (snapshot_id,)).fetchone()
             if snap is None or snap["complete"] != 1 or snap["expires_at"] <= now:
                 raise DomainOwnershipError("domain_migration_snapshot_unavailable")
-            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision "
                 "FROM core_domain_migration_control WHERE singleton=1").fetchone()
             if (control is None or control["core_frozen"] != 1
                     or control["operation_id"] != snap["operation_id"]
@@ -1065,6 +1100,7 @@ class DomainOwnershipStore:
                 value = json.loads(row["payload_json"])
                 registry_rows[value["id"]] = value
             output = []
+            changes_before_staging = db.total_changes
             for value in normalized:
                 reason = "candidate_validated"
                 state = "pending_review"
@@ -1085,6 +1121,7 @@ class DomainOwnershipStore:
                         or resource.get("status") != "active"
                         or resource.get("provider_active") is not True
                         or resource.get("provider_epoch_current") is not True
+                        or resource.get("external_ref") != value["plugin_domain_id"]
                         or resource.get("metadata", {}).get("fqdn") != value["domain"]
                         or not service_active):
                     state, reason = "rejected", "registry_resource_mismatch"
@@ -1110,9 +1147,11 @@ class DomainOwnershipStore:
                 output.append({"proposal_id": stored["proposal_id"],
                                "state": stored["state"],
                                "reason_code": stored["reason_code"]})
-            db.execute("UPDATE core_domain_migration_control SET plugin_parity_snapshot_id=NULL,"
-                "plugin_parity_checksum=NULL,plugin_parity_at=NULL,updated_at=? WHERE singleton=1",
-                (now,))
+            if db.total_changes > changes_before_staging:
+                db.execute("UPDATE core_domain_migration_control SET plugin_parity_snapshot_id=NULL,"
+                    "plugin_parity_checksum=NULL,plugin_parity_at=NULL,"
+                    "crosswalk_revision=crosswalk_revision+1,updated_at=? WHERE singleton=1",
+                    (now,))
             db.commit()
             return tuple(output)
         except DomainOwnershipError:
@@ -1120,6 +1159,135 @@ class DomainOwnershipStore:
             raise
         except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
             db.rollback()
+            raise DomainOwnershipError("domain_migration_crosswalk_unavailable") from None
+        finally:
+            db.close()
+
+    def resolve_migration_crosswalk(self, *, snapshot_id, proposal_id, source_domain_id,
+                                    account_id, resource_id, actor_id, reason,
+                                    service_is_active, resource_is_active):
+        """Append a host-reviewed link after revalidating its frozen snapshot and live Registry row."""
+        actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
+        reason = self._safe_reason(reason)
+        if (not re.fullmatch(r"dms_[a-f0-9]{32}", snapshot_id or "")
+                or not re.fullmatch(r"dwp_[a-f0-9]{32}", proposal_id or "")
+                or not re.fullmatch(r"dom_[a-f0-9]{32}", source_domain_id or "")
+                or not isinstance(account_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", account_id)
+                or not re.fullmatch(r"res_[a-f0-9]{32}", resource_id or "")
+                or not callable(service_is_active) or not callable(resource_is_active)):
+            raise DomainOwnershipError("domain_migration_crosswalk_invalid")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            snapshot = db.execute("SELECT operation_id,complete,expires_at FROM "
+                "core_domain_migration_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,crosswalk_revision "
+                "FROM core_domain_migration_control WHERE singleton=1").fetchone()
+            proposal = db.execute("SELECT source_domain_id,plugin_domain_id,account_id,canonical_domain "
+                "FROM core_domain_migration_crosswalk_staging WHERE proposal_id=? AND snapshot_id=?",
+                (proposal_id, snapshot_id)).fetchone()
+            if (snapshot is None or snapshot["complete"] != 1 or snapshot["expires_at"] <= now
+                    or control is None or control["core_frozen"] != 1
+                    or control["operation_id"] != snapshot["operation_id"]
+                    or control["plugin_writer_state"] != "frozen"):
+                raise DomainOwnershipError("domain_migration_writers_not_frozen")
+            if proposal is None:
+                raise DomainOwnershipError("domain_migration_crosswalk_invalid")
+            if proposal["source_domain_id"] != source_domain_id:
+                raise DomainOwnershipError("domain_migration_crosswalk_source_mismatch")
+            source = None
+            for row in db.execute("SELECT payload_json FROM core_domain_migration_snapshot_rows "
+                    "WHERE snapshot_id=? AND section='core_domains'", (snapshot_id,)):
+                value = json.loads(row["payload_json"])
+                if value.get("id") == source_domain_id:
+                    source = value
+                    break
+            resource = None
+            for row in db.execute("SELECT payload_json FROM core_domain_migration_snapshot_rows "
+                    "WHERE snapshot_id=? AND section='registry_resources'", (snapshot_id,)):
+                value = json.loads(row["payload_json"])
+                if value.get("id") == resource_id:
+                    resource = value
+                    break
+            domain = proposal["canonical_domain"]
+            if (source is None or source.get("state") != "active"
+                    or source.get("account_id") != account_id
+                    or source.get("canonical_domain") != domain
+                    or resource is None or resource.get("account_id") != account_id
+                    or resource.get("provider_id") != "domain-watcher"
+                    or resource.get("resource_type") != "domain"
+                    or resource.get("status") != "active"
+                    or resource.get("provider_active") is not True
+                    or resource.get("provider_epoch_current") is not True
+                    or resource.get("external_ref") != proposal["plugin_domain_id"]
+                    or resource.get("metadata", {}).get("fqdn") != domain):
+                raise DomainOwnershipError("domain_migration_registry_mismatch")
+            service_id = resource.get("service_id")
+            try:
+                valid_service = service_is_active(account_id, service_id, "domain-watcher") is True
+                valid_resource = resource_is_active(account_id=account_id,
+                    plugin_id="domain-watcher", service_id=service_id,
+                    resource_type="domain", resource_id=resource_id) is True
+            except Exception:
+                valid_service = valid_resource = False
+            if not valid_service or not valid_resource:
+                raise DomainOwnershipError("domain_migration_registry_mismatch")
+            duplicates = db.execute("""SELECT r.resolution_id FROM core_domain_migration_crosswalk_resolutions r
+                WHERE r.snapshot_id=? AND (r.resource_id=? OR r.source_domain_id=?)
+                  AND r.proposal_id<>?
+                  AND r.resolution_id=(SELECT x.resolution_id FROM core_domain_migration_crosswalk_resolutions x
+                    WHERE x.snapshot_id=r.snapshot_id AND x.proposal_id=r.proposal_id
+                    ORDER BY x.created_at DESC,x.rowid DESC LIMIT 1)""",
+                (snapshot_id, resource_id, source_domain_id, proposal_id)).fetchone()
+            if duplicates is not None:
+                raise DomainOwnershipError("domain_migration_crosswalk_ambiguous")
+            resolution_id = "dwr_" + uuid4().hex
+            db.execute("""INSERT INTO core_domain_migration_crosswalk_resolutions
+                (resolution_id,snapshot_id,proposal_id,source_domain_id,account_id,
+                 canonical_domain,resource_id,state,actor_hash,reason,created_at)
+                VALUES(?,?,?,?,?,?,?,'linked',?,?,?)""", (resolution_id, snapshot_id,
+                proposal_id, source_domain_id, account_id, domain, resource_id,
+                actor_hash, reason, now))
+            db.execute("UPDATE core_domain_migration_control SET plugin_parity_snapshot_id=NULL,"
+                "plugin_parity_checksum=NULL,plugin_parity_at=NULL,"
+                "crosswalk_revision=crosswalk_revision+1,updated_at=? WHERE singleton=1", (now,))
+            db.commit()
+            return {"resolution_id": resolution_id, "proposal_id": proposal_id,
+                    "state": "linked", "account_id": account_id,
+                    "canonical_domain": domain, "resource_id": resource_id}
+        except DomainOwnershipError:
+            db.rollback()
+            raise
+        except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+            db.rollback()
+            raise DomainOwnershipError("domain_migration_crosswalk_unavailable") from None
+        finally:
+            db.close()
+
+    def list_migration_crosswalk_resolutions(self, *, snapshot_id):
+        if not re.fullmatch(r"dms_[a-f0-9]{32}", snapshot_id or ""):
+            raise DomainOwnershipError("domain_migration_snapshot_unavailable")
+        db = self._connect()
+        try:
+            snapshot = db.execute("SELECT complete,expires_at FROM core_domain_migration_snapshots "
+                "WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+            if snapshot is None or snapshot["complete"] != 1 or snapshot["expires_at"] <= _stamp(self._clock()):
+                raise DomainOwnershipError("domain_migration_snapshot_unavailable")
+            control = db.execute("SELECT crosswalk_revision FROM core_domain_migration_control "
+                "WHERE singleton=1").fetchone()
+            latest = db.execute("""SELECT r.resolution_id,r.proposal_id,r.source_domain_id,
+                r.account_id,r.canonical_domain,r.resource_id,r.state,r.created_at
+                FROM core_domain_migration_crosswalk_resolutions r
+                WHERE r.snapshot_id=? AND r.resolution_id=(SELECT x.resolution_id
+                    FROM core_domain_migration_crosswalk_resolutions x
+                    WHERE x.snapshot_id=r.snapshot_id AND x.proposal_id=r.proposal_id
+                    ORDER BY x.created_at DESC,x.rowid DESC LIMIT 1)
+                ORDER BY r.proposal_id""", (snapshot_id,)).fetchall()
+            return {"revision": int(control["crosswalk_revision"] if control else 0),
+                    "resolutions": tuple(dict(row) for row in latest)}
+        except DomainOwnershipError:
+            raise
+        except sqlite3.Error:
             raise DomainOwnershipError("domain_migration_crosswalk_unavailable") from None
         finally:
             db.close()
