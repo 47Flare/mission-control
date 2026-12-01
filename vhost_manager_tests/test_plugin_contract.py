@@ -17,7 +17,7 @@ if "core" not in sys.modules:
     core_namespace.__path__ = [str(Path(__file__).resolve().parents[1] / "core")]
     sys.modules["core"] = core_namespace
 
-from core.assistant_actions import AssistantActionBroker, parse_assistant_action
+from core.assistant_actions import ActionDenied, AssistantActionBroker, parse_assistant_action
 from core.contracts import AuthorizationDecision, ClientContext, Identity
 
 
@@ -37,6 +37,14 @@ class PluginContractTests(unittest.TestCase):
         self.assertEqual((action["effect"], action["risk"], action["confirmation_required"]),
                          ("read", "medium", False))
         self.assertEqual(action["parameters"]["required"], ["config_format"])
+        self.assertEqual(manifest["services"], [])
+        self.assertEqual(manifest["resource_registry"]["types"], [])
+        self.assertFalse(any(item["effect"] == "write"
+                             for item in manifest["assistant_actions"]))
+        self.assertEqual(manifest["services"], [])
+        self.assertEqual(manifest["resource_registry"]["types"], [])
+        self.assertFalse(any(item["effect"] == "write"
+                             for item in manifest["assistant_actions"]))
 
     def test_registration_only_stages_the_declared_read_action(self):
         plugin = create_plugin()
@@ -174,16 +182,31 @@ class PluginContractTests(unittest.TestCase):
         output = broker.invoke(
             action.id, {"config_format": "caddyfile"}, resource_id=resource_id,
             idempotency_key="synthetic_request_0001")
+        repeated_read = broker.invoke(
+            action.id, {"config_format": "caddyfile"}, resource_id=resource_id,
+            idempotency_key="synthetic_request_0001")
 
         self.assertEqual(output["virtual_hosts"][0]["hostnames"], ["app.test"])
-        self.assertEqual(provider.read_snapshot.call_count, 1)
+        self.assertEqual(repeated_read, output)
+        # Core validates the key but does not deduplicate invocations; reads
+        # remain safe to repeat and no write/idempotency claim is implied.
+        self.assertEqual(provider.read_snapshot.call_count, 2)
         self.assertEqual(resources.get.call_args.kwargs["permission"], PERMISSION)
         self.assertTrue(all(request.permission == PERMISSION
                             and request.resource_id == resource_id
                             and request.resource_type == "server"
                             for request in auth.requests))
         self.assertEqual([event for event, _fields in audit.events],
-                         ["assistant_action_started", "assistant_action_executed"])
+                         ["assistant_action_started", "assistant_action_executed"] * 2)
+        self.assertTrue(all("resource_id" not in fields for _event, fields in audit.events))
+
+        broker.resource_check = lambda _kind, _ident, _client: False
+        self.assertEqual(broker.discover(), ())
+        with self.assertRaises(ActionDenied):
+            broker.invoke(
+                action.id, {"config_format": "caddyfile"}, resource_id=resource_id,
+                idempotency_key="synthetic_request_0002")
+        self.assertEqual(provider.read_snapshot.call_count, 2)
 
     def test_action_response_bounds_large_observation_lists(self):
         names = [SimpleNamespace(value=f"host-{index}.example") for index in range(101)]

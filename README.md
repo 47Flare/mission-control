@@ -12,6 +12,19 @@ O handler usa o ID opaco do recurso Core; volta a consultar `context.resources.g
 
 Não há ações mutáveis declaradas. Operações futuras de escrita terão IDs, capabilities e handlers separados, revalidação da autorização imediatamente antes do efeito, confirmação one-shot ligada ao recurso/parâmetros/chave e idempotência durável partilhada pelo host; o broker atual não fornece um ledger durável e a API de confirmação não tem endpoint operacional.
 
+## Inventário de operações MCP e garantias atuais
+
+| Capacidade | Estado/handler | Permission e escopo | Efeitos/garantias |
+|---|---|---|---|
+| Analisar configuração de um servidor | Implementada: `discover_configuration` → `DiscoveryEngine` → provider de snapshots | `vhost-manager:discover`; recurso Core ativo do tipo `server`, conta resolvida pelo Core | Apenas leitura. Exige chave de idempotência sintática do broker, mas repetição volta a executar a leitura. Sem confirmação, persistência ou escrita. |
+| Listar websites geridos | Não implementada | Sem permission/escopo para website | Não existe armazenamento ou entidade autoritativa de website neste plugin. |
+| Criar/editar/eliminar website ou virtual host | Não implementada | Sem capability de escrita | Sem efeito destrutivo implementado; não há handler, confirmação, ledger de idempotência ou outbox. |
+| Associar/desassociar website a domínio, cliente ou serviço | Não implementada | Sem capability ou relação pública | Não atribui ownership a partir de hostname nem altera associações do Core/Domainer/Servers Manager. |
+
+A permission declarada não concede grants. O Core decide autenticação, grant individual, entitlement do pacote, estado do plugin e autorização por recurso; o host também tem de aprovar `discover_configuration`, permitir a leitura de `server`, fornecer o snapshot provider e aprovar disponibilidade do serviço/pacote. `services` continua vazio porque não há serviço de negócio VHost registado. Fora do núcleo broker/permission, a chave de idempotência não é consumida pelo handler. A auditoria atual regista tentativa/resultado, ação e pseudónimos de ator/conta, mas não pseudónimo do recurso; a lacuna continua a bloquear ativação quando a política exige auditoria por recurso.
+
+Não existe fluxo de escrita neste branch, logo atomicidade transacional e outbox não são garantias aplicáveis nem implementadas. Antes de qualquer ação mutável futura, o Core/Atlas e o VHost Manager terão de definir um armazenamento canónico, autorização renovada imediatamente antes do efeito, confirmação one-shot, idempotência durável/concorrência, auditoria pseudonimizada do recurso e política de eventos/outbox atómica. Não inferir que o broker experimental atual fornece estas garantias.
+
 ## Estrutura
 
 - `vhost_manager/models.py`: DTOs imutáveis para snapshots, observações, relações e diagnósticos.
