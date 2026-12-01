@@ -73,7 +73,9 @@ class AssistantActionTests(unittest.TestCase):
                                      'synthetic', 'public')
         self.service.reply(TicketActor('admin-1', 'account-a', True), ticket.id,
                            'private note', internal=True)
-        result = self.actions.thread(parameters={}, principal=self.admin, resource_id=ticket.id)
+        with self.assertRaises(PermissionError):
+            self.actions.thread(parameters={}, principal=self.admin, resource_id=ticket.id)
+        result = self.actions.thread(parameters={}, principal=self.client_a, resource_id=ticket.id)
         self.assertEqual([item['body'] for item in result['messages']], ['public'])
 
     def test_concurrent_replay_commits_one_reply_and_rejects_changed_payload(self):
@@ -169,11 +171,10 @@ class AssistantActionTests(unittest.TestCase):
             self.actions.reply(**kwargs)
 
     def test_superadmin_role_alone_does_not_bypass_core_authorization(self):
-        self.authorization.denied.add(('admin-1', 'ticker:view', 'account-a'))
-        with self.assertRaises(PermissionError):
+        with self.assertRaisesRegex(PermissionError, 'superadmin_service_grant_unavailable'):
             self.actions.list_tickets(parameters={}, principal=self.admin)
 
-    def test_registration_is_optional_and_only_accepts_host_approved_ids(self):
+    def test_registration_allows_service_less_account_actions_only(self):
         class OldContext:
             pass
         self.assertEqual(register_assistant_actions(OldContext(), self.service), ())
@@ -183,10 +184,11 @@ class AssistantActionTests(unittest.TestCase):
                 self.registered = {}
             def register_assistant_action(self, action_id, handler):
                 self.registered[action_id] = handler
-                return action_id == 'ticket.read'
+                return action_id in {'ticket.list', 'ticket.create'}
         context = HostContext()
-        self.assertEqual(register_assistant_actions(context, self.service), ())
-        self.assertEqual(context.registered, {})
+        self.assertEqual(register_assistant_actions(context, self.service),
+                         ('ticket.list', 'ticket.create'))
+        self.assertEqual(set(context.registered), {'ticket.list', 'ticket.create'})
 
     def test_plugin_does_not_register_actions_when_disabled(self):
         from ticker_gateway.configuration import TickerConfig
@@ -218,8 +220,8 @@ class AssistantActionTests(unittest.TestCase):
         context = Context()
         plugin = TickerPlugin(config=TickerConfig(enabled=True), ticket_service=self.service)
         plugin.register(context)
-        self.assertEqual(context.registrations, [])
-        self.assertEqual(plugin.assistant_actions_registered, ())
+        self.assertEqual(context.registrations, ['ticket.list', 'ticket.create'])
+        self.assertEqual(plugin.assistant_actions_registered, ('ticket.list', 'ticket.create'))
 
     def test_manifest_uses_candidate_operation_scopes_strict_schemas_and_no_fabricated_service(self):
         import json
@@ -236,6 +238,9 @@ class AssistantActionTests(unittest.TestCase):
             self.assertIs(action['result_schema']['additionalProperties'], False)
             self.assertNotIn('service', action)  # Atlas has not published a Ticker service key.
             self.assertNotIn('confirmation_class', action)
+        account_actions = {action['id'] for action in manifest['assistant_actions']
+                           if action['scope'] == 'account'}
+        self.assertEqual(account_actions, {'ticket.list', 'ticket.create'})
 
 
 if __name__ == '__main__':

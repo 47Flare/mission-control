@@ -29,6 +29,21 @@ class TicketAssistantActions:
         if service is None:
             raise ValueError('ticket_service_required')
         self.service = service
+        from importlib.resources import files
+        self.manifest = json.loads(files(__package__).joinpath('manifest.json')
+                                   .read_text(encoding='utf-8'))
+        self.manifest_services = set(self.manifest.get('services', ()))
+        self.actions_by_id = {item['id']: item
+                              for item in self.manifest.get('assistant_actions', ())}
+
+    def _require_action_actor(self, actor, action_id):
+        if not actor.is_superadmin:
+            return
+        action_service = self.actions_by_id.get(action_id, {}).get('service')
+        if not action_service or action_service not in self.manifest_services:
+            # Superadmin resource grants are family-bound to a canonical service.
+            # A role alone cannot substitute for that grant.
+            raise PermissionError('superadmin_service_grant_unavailable')
 
     @staticmethod
     def actor(principal):
@@ -75,6 +90,7 @@ class TicketAssistantActions:
 
     def list_tickets(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.list')
         status, priority, query = (parameters.get('status'), parameters.get('priority'),
                                    parameters.get('query'))
         if status is not None and status not in STATUSES:
@@ -95,6 +111,7 @@ class TicketAssistantActions:
 
     def read_ticket(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.read')
         if not resource_id:
             raise ValueError('ticket_resource_required')
         ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
@@ -104,6 +121,7 @@ class TicketAssistantActions:
 
     def history(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.history')
         if not resource_id:
             raise ValueError('ticket_resource_required')
         ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
@@ -119,6 +137,7 @@ class TicketAssistantActions:
 
     def thread(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.thread')
         if not resource_id:
             raise ValueError('ticket_resource_required')
         ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
@@ -136,6 +155,7 @@ class TicketAssistantActions:
 
     def create_ticket(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.create')
         subject = self.service._text(parameters.get('title'), MAX_SUBJECT)
         body = self.service._text(parameters.get('body'), MAX_BODY)
         service_name = parameters.get('service', 'other')
@@ -175,6 +195,7 @@ class TicketAssistantActions:
 
     def reply(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.reply')
         if not resource_id:
             raise ValueError('ticket_resource_required')
         ticket = self._authorized_ticket(actor, resource_id, 'ticker:reply')
@@ -214,6 +235,7 @@ class TicketAssistantActions:
 
     def update(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.update')
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
         ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage')
@@ -276,6 +298,8 @@ class TicketAssistantActions:
 
     def _set_assignee(self, parameters, principal, resource_id, idempotency_key, *, assign):
         actor = self.actor(principal)
+        action_id = 'ticket.assign_to_self' if assign else 'ticket.unassign'
+        self._require_action_actor(actor, action_id)
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
         ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage')
@@ -284,7 +308,6 @@ class TicketAssistantActions:
         if not self.service.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
             raise PermissionError('authorization_denied')
         next_ref = self.service._identity_ref(actor.user_id) if assign else None
-        action_id = 'ticket.assign_to_self' if assign else 'ticket.unassign'
         payload = {'resource_id': ticket.id, 'assignee_ref': next_ref}
 
         def operation(db):
@@ -343,11 +366,11 @@ ACTION_IDS = (
 
 
 def register_assistant_actions(context, service):
-    """Register only actions bound to an officially declared Ticker service.
+    """Register safe service-less account actions; bind all others to a service.
 
-    The current Ticker manifest has no published service key. Until Atlas decides
-    whether these account-scoped actions require a catalog service, keeping the
-    handlers unregistered prevents an experimental host from exposing them.
+    Atlas permits client/account-scoped actions without a service association.
+    Resource-scoped actions require a service; Superadmin handlers independently
+    fail closed until an action has a canonical service for family-bound grants.
     """
     register = getattr(context, 'register_assistant_action', None)
     if not callable(register) or service is None:
@@ -359,8 +382,12 @@ def register_assistant_actions(context, service):
     handlers = TicketAssistantActions(service).handlers()
     accepted = []
     for action_id in ACTION_IDS:
-        action_service = declared.get(action_id, {}).get('service')
-        if not action_service or action_service not in services:
+        action = declared.get(action_id, {})
+        action_service = action.get('service')
+        if action_service:
+            if action_service not in services:
+                continue
+        elif action.get('scope') != 'account':
             continue
         if register(action_id, handlers[action_id]) is True:
             accepted.append(action_id)
