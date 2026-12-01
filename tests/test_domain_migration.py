@@ -241,6 +241,13 @@ class DomainMigrationTests(unittest.TestCase):
         self.assertEqual(updated["revision"], initial["revision"] + 1)
         self.assertEqual(updated["resolutions"][0]["resolution_id"], linked["resolution_id"])
         self.assertNotIn("reason", updated["resolutions"][0])
+        with closing(sqlite3.connect(self.store_path)) as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("UPDATE core_domain_migration_crosswalk_resolutions "
+                    "SET state='linked' WHERE resolution_id=?", (linked["resolution_id"],))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("DELETE FROM core_domain_migration_crosswalk_resolutions "
+                    "WHERE resolution_id=?", (linked["resolution_id"],))
         audit = [fields for event, fields in self.audit.events
             if event == "domain_ownership.migration_crosswalk_resolved"]
         self.assertTrue(audit)
