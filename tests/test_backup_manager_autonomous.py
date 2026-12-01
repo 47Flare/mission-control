@@ -159,6 +159,39 @@ class AutonomousBackupTests(unittest.TestCase):
         self.assertEqual(store.cleanup_expired(now=int(time.time()) + 61), 1)
         self.assertIsNone(store.metadata(expired, account_id="acct-a"))
 
+    def test_assistant_create_idempotency_reuses_archive_and_binds_operation(self):
+        store = PrivateArtifactStore(self.tmp / "assistant-idempotency-store")
+        payload = make_zip()
+        binding = {"action": "backup-manager.archives.create", "actor_id": "user-a",
+                   "account_id": "acct-a", "service_id": "svc-a", "site_id": "site-a",
+                   "database_ids": ["db-a"]}
+        options = dict(account_id="acct-a", service_id="svc-a", site_id="site-a",
+            database_ids=["db-a"], expires_at=int(time.time()) + 3600,
+            max_archive_bytes=len(payload), max_account_bytes=2 * len(payload),
+            max_global_bytes=2 * len(payload), max_artifacts=4,
+            idempotency_key="synthetic_action_request_0001", idempotency_binding=binding)
+        first = store.create(chunks=(payload,), **options)
+        second_stream_consumed = []
+
+        def duplicate_chunks():
+            second_stream_consumed.append(True)
+            yield payload
+
+        duplicate = store.create(chunks=duplicate_chunks(), **options)
+        self.assertEqual(duplicate, first)
+        self.assertEqual(second_stream_consumed, [])
+        self.assertEqual(store.count(account_id="acct-a"), 1)
+        changed_binding = {**binding, "site_id": "site-b"}
+        with self.assertRaisesRegex(ArtifactStoreError, "artifact_idempotency_conflict"):
+            store.create(**{**options, "chunks": (payload,),
+                            "idempotency_binding": changed_binding})
+        self.assertEqual(store.count(account_id="acct-a"), 1)
+        self.assertTrue(store.revoke(first, actor_id="synthetic-admin", reason="test"))
+        store.cleanup_expired(now=int(time.time()) + 10 * 365 * 86400)
+        with self.assertRaisesRegex(ArtifactStoreError, "artifact_idempotency_result_unavailable"):
+            store.create(chunks=(payload,), **options)
+        self.assertEqual(store.count(account_id="acct-a"), 0)
+
     def test_store_rejects_zip_slip_and_unlisted_database(self):
         store = PrivateArtifactStore(self.tmp / "archive-store")
         payload = io.BytesIO()

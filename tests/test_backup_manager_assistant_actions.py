@@ -82,8 +82,10 @@ class BackupManagerAssistantActionTests(unittest.TestCase):
                       else {"limit": 10} if action == "archives.list"
                       else {"archive_contents": "site_files_and_associated_sql"})
         return self.handlers[action](parameters=parameters, principal=self.principal,
+                                     client=self.client,
                                      resource_id=resource_id,
-                                     idempotency_key="synthetic_request_0001")
+                                     idempotency_key="synthetic_request_0001",
+                                     correlation_id="a" * 32)
 
     def test_manifest_declares_only_supported_client_actions_and_requires_confirmation_for_writes(self):
         data = json.loads((ROOT / "plugins" / "backup_manager" / "manifest.json").read_text())
@@ -126,6 +128,14 @@ class BackupManagerAssistantActionTests(unittest.TestCase):
         self.assertTrue(individual["download_requires_dashboard_authorization"])
         self.assertNotIn("content", individual)
         self.assertNotIn("path", individual)
+
+    def test_candidate_core_handler_context_must_match_live_client(self):
+        with self.assertRaises(PermissionError):
+            self.handlers["sites.list"](
+                parameters={"limit": 10, "offset": 0}, principal=self.principal,
+                client=ClientContext("synthetic-account-b", "synthetic-account-b"),
+                resource_id=None, idempotency_key="synthetic_request_0002",
+                correlation_id="b" * 32)
 
 
 if __name__ == "__main__":

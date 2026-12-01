@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
 from pathlib import Path
 import re
 import secrets
@@ -52,6 +54,12 @@ class PrivateArtifactStore:
             if "storage_service_id" not in columns:
                 db.execute("ALTER TABLE artifacts ADD COLUMN storage_service_id TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS artifacts_account ON artifacts(account_id,state,expires_at)")
+            db.execute("""CREATE TABLE IF NOT EXISTS action_requests (
+                account_id TEXT NOT NULL, key_hash TEXT NOT NULL, binding_hash TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('pending','completed','failed')),
+                archive_id TEXT, expires_at INTEGER NOT NULL,
+                PRIMARY KEY(account_id,key_hash))""")
+            db.execute("CREATE INDEX IF NOT EXISTS action_requests_expiry ON action_requests(expires_at)")
             db.commit()
         self._check_private(self.index, directory=False, allow_missing=False)
 
@@ -83,7 +91,8 @@ class PrivateArtifactStore:
                chunks, max_archive_bytes=1024**3, max_account_bytes=2 * 1024**3,
                max_global_bytes=8 * 1024**3, max_service_bytes=2 * 1024**3,
                max_artifacts=8,
-               before_publish=None, bundle=None, expected_layout=None):
+               before_publish=None, bundle=None, expected_layout=None,
+               idempotency_key=None, idempotency_binding=None):
         if not all(isinstance(value, str) and value for value in (account_id, service_id, site_id)):
             raise ArtifactStoreError("artifact_scope_invalid")
         if (type(max_archive_bytes) is not int or max_archive_bytes < 1
@@ -94,7 +103,20 @@ class PrivateArtifactStore:
             raise ArtifactStoreError("artifact_limit_invalid")
         if type(expires_at) is not int or expires_at <= int(time.time()):
             raise ArtifactStoreError("artifact_expiry_invalid")
-        import json
+        if (idempotency_key is None) != (idempotency_binding is None):
+            raise ArtifactStoreError("artifact_idempotency_invalid")
+        key_hash = binding_hash = None
+        if idempotency_key is not None:
+            if (not isinstance(idempotency_key, str) or not 16 <= len(idempotency_key) <= 128
+                    or not isinstance(idempotency_binding, dict)):
+                raise ArtifactStoreError("artifact_idempotency_invalid")
+            try:
+                binding_json = json.dumps(idempotency_binding, sort_keys=True,
+                                          separators=(",", ":"), ensure_ascii=True)
+            except (TypeError, ValueError):
+                raise ArtifactStoreError("artifact_idempotency_invalid") from None
+            key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+            binding_hash = hashlib.sha256(binding_json.encode("ascii")).hexdigest()
         artifact_id = secrets.token_urlsafe(32)
         filename = artifact_id + ".zip"
         temporary = self.root / (artifact_id + ".partial")
@@ -106,6 +128,35 @@ class PrivateArtifactStore:
             try:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM artifacts WHERE expires_at<=?", (now,))
+                # Successful operation keys are durable tombstones. This prevents a
+                # delayed Core retry from recreating a ZIP after its artifact expires
+                # or is revoked. Failed/pending claims are bounded to their TTL.
+                db.execute("DELETE FROM action_requests WHERE state!='completed' AND expires_at<=?",
+                           (now,))
+                if key_hash is not None:
+                    prior = db.execute("SELECT binding_hash,state,archive_id FROM action_requests "
+                                       "WHERE account_id=? AND key_hash=?",
+                                       (account_id, key_hash)).fetchone()
+                    if prior is not None:
+                        if prior["binding_hash"] != binding_hash:
+                            db.rollback()
+                            raise ArtifactStoreError("artifact_idempotency_conflict")
+                        if prior["state"] == "completed":
+                            existing = db.execute("SELECT id,filename,state,expires_at FROM artifacts "
+                                                  "WHERE id=? AND account_id=? AND state='ready'",
+                                                  (prior["archive_id"], account_id)).fetchone()
+                            if existing is not None and existing["expires_at"] > now:
+                                candidate = self.root / existing["filename"]
+                                if (candidate.parent.resolve() == self.root
+                                        and candidate.is_file() and not candidate.is_symlink()):
+                                    db.commit()
+                                    return existing["id"]
+                            db.rollback()
+                            raise ArtifactStoreError("artifact_idempotency_result_unavailable")
+                        db.rollback()
+                        raise ArtifactStoreError("artifact_idempotency_in_progress"
+                                                 if prior["state"] == "pending"
+                                                 else "artifact_idempotency_failed")
                 account = db.execute("SELECT COUNT(*) count,COALESCE(SUM(reserved_bytes),0) bytes FROM artifacts WHERE account_id=?",
                                      (account_id,)).fetchone()
                 global_bytes = db.execute("SELECT COALESCE(SUM(reserved_bytes),0) FROM artifacts").fetchone()[0]
@@ -123,6 +174,11 @@ class PrivateArtifactStore:
                             json.dumps(list(database_ids), separators=(",", ":")), filename,
                             max_archive_bytes, now, expires_at,
                             json.dumps(bundle, separators=(",", ":")) if bundle else None))
+                if key_hash is not None:
+                    db.execute("INSERT INTO action_requests(account_id,key_hash,binding_hash,state,archive_id,expires_at) "
+                               "VALUES(?,?,?,'pending',?,?)",
+                               (account_id, key_hash, binding_hash, artifact_id,
+                                max(expires_at, now + 86400)))
                 db.commit()
             finally:
                 db.close()
@@ -186,15 +242,26 @@ class PrivateArtifactStore:
             os.replace(temporary, final)
             self._check_private(final, directory=False)
             with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute("UPDATE artifacts SET state='ready',size_bytes=?,reserved_bytes=? WHERE id=? AND state='writing'",
                            (written, written, artifact_id))
+                if key_hash is not None:
+                    db.execute("UPDATE action_requests SET state='completed',expires_at=9223372036854775807 "
+                               "WHERE account_id=? "
+                               "AND key_hash=? AND state='pending' AND archive_id=?",
+                               (account_id, key_hash, artifact_id))
                 db.commit()
             return artifact_id
         except Exception:
             temporary.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
             with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM artifacts WHERE id=?", (artifact_id,))
+                if key_hash is not None:
+                    db.execute("UPDATE action_requests SET state='failed' WHERE account_id=? "
+                               "AND key_hash=? AND state='pending' AND archive_id=?",
+                               (account_id, key_hash, artifact_id))
                 db.commit()
             raise
 

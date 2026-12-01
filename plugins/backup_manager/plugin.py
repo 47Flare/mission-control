@@ -418,13 +418,17 @@ class BackupManagerPlugin:
                 or (not resource_required and resource_id is not None)):
             raise ValueError("backup_action_arguments_invalid")
 
-    def _action_scope(self, context, principal, *, resource_id=None, resource_type=None):
+    def _action_scope(self, context, principal, *, client=None, resource_id=None,
+                      resource_type=None):
+        candidate_client = client
         scope = _identity_scope(context)
         if scope is None:
             raise PermissionError("authentication_required")
         identity, client = scope
         supplied_identity = getattr(principal, "identity", None)
         supplied_client = getattr(principal, "client", None)
+        if candidate_client is not None and supplied_client != candidate_client:
+            raise PermissionError("backup_action_context_changed")
         if (supplied_identity is None or supplied_client is None
                 or getattr(supplied_identity, "authenticated", False) is not True
                 or getattr(supplied_identity, "subject_id", None) != identity.subject_id
@@ -440,11 +444,11 @@ class BackupManagerPlugin:
         return scope
 
     def _action_list_sites(self, context, *, parameters, principal, resource_id,
-                           idempotency_key):
-        del idempotency_key
+                           idempotency_key, client=None, correlation_id=None):
+        del idempotency_key, correlation_id
         self._action_parameters(parameters, resource_id, expected_keys={"limit", "offset"})
         try:
-            self._action_scope(context, principal)
+            self._action_scope(context, principal, client=client)
             limit = parameters["limit"]
             offset = parameters["offset"]
             if (type(limit) is not int or not 1 <= limit <= 100
@@ -461,11 +465,11 @@ class BackupManagerPlugin:
             raise
 
     def _action_list_archives(self, context, *, parameters, principal, resource_id,
-                              idempotency_key):
-        del idempotency_key
+                              idempotency_key, client=None, correlation_id=None):
+        del idempotency_key, correlation_id
         self._action_parameters(parameters, resource_id, expected_keys={"limit"})
         try:
-            scope = self._action_scope(context, principal)
+            scope = self._action_scope(context, principal, client=client)
             limit = parameters["limit"]
             if type(limit) is not int or not 1 <= limit <= 32:
                 raise ValueError("backup_action_limit_invalid")
@@ -489,15 +493,20 @@ class BackupManagerPlugin:
             raise
 
     def _action_create_site(self, context, *, parameters, principal, resource_id,
-                            idempotency_key):
-        del idempotency_key  # The host broker owns durable request deduplication.
+                            idempotency_key, client=None, correlation_id=None):
+        del correlation_id
         self._action_parameters(parameters, resource_id,
                                 expected_keys={"archive_contents"}, resource_required=True)
+        if (not isinstance(idempotency_key, str)
+                or not 16 <= len(idempotency_key) <= 128
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", idempotency_key)):
+            raise ValueError("backup_action_idempotency_invalid")
         if parameters["archive_contents"] != "site_files_and_associated_sql":
             raise ValueError("backup_action_contents_invalid")
         acquired = False
         try:
-            scope = self._action_scope(context, principal, resource_id=resource_id,
+            scope = self._action_scope(context, principal, client=client,
+                                       resource_id=resource_id,
                                        resource_type="site")
             if not isinstance(resource_id, str) or not _ID.fullmatch(resource_id):
                 raise LookupError("site_not_found")
@@ -507,7 +516,8 @@ class BackupManagerPlugin:
                                   operation="backup:create", resource_type="site",
                                   resource_id=resource_id)
                 raise ArtifactStoreError("artifact_concurrency_limit")
-            record = self._create_single_archive(context, resource_id, scope)
+            record = self._create_single_archive(context, resource_id, scope,
+                                                 idempotency_key=idempotency_key)
             return self._action_archive_result(record, backup_type="individual")
         except Exception as exc:
             self._audit_action_failure("backup.failed", "backup:create", exc,
@@ -517,7 +527,7 @@ class BackupManagerPlugin:
             if acquired:
                 self._slots.release()
 
-    def _create_single_archive(self, context, site_id, scope):
+    def _create_single_archive(self, context, site_id, scope, *, idempotency_key=None):
         chunks = None
         try:
             self._cleanup_task(measure_pending=False)
@@ -546,7 +556,22 @@ class BackupManagerPlugin:
                 max_account_bytes=self._config["max_account_bytes"],
                 max_service_bytes=self._config["max_service_bytes"],
                 max_global_bytes=self._config["max_global_bytes"],
-                max_artifacts=self._config["max_artifacts"], before_publish=before_publish)
+                max_artifacts=self._config["max_artifacts"], before_publish=before_publish,
+                idempotency_key=idempotency_key,
+                idempotency_binding=({
+                    "action": "backup-manager.archives.create",
+                    "actor_id": scope[0].subject_id,
+                    "account_id": scope[1].access_account_id,
+                    "service_id": site.service_id,
+                    "site_id": site.id,
+                    "database_ids": sorted(database_ids),
+                } if idempotency_key is not None else None))
+            # A replay can reuse an existing ready artefact. Re-check the live Registry
+            # graph after either path so the replay never revives stale authorization.
+            self._resolve_site(context, site_id, expected_database_ids=set(database_ids),
+                               expected_server_id=server.id)
+            if _identity_scope(context) != scope:
+                raise PermissionError("backup_scope_changed")
             record = self._store.metadata(artifact_id, account_id=scope[1].access_account_id)
             self._record_storage_measurement(context, record, scope[1].access_account_id)
             self._audit_event("backup.created", result="created", operation="backup:create",
