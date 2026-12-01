@@ -22,6 +22,7 @@ from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthSta
 GOOGLE_ISSUER = "https://accounts.google.com"
 GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
 AUTHLIB_GOOGLE_STATE_PREFIX = "_state_core_google_"
+GOOGLE_HTTP_TIMEOUT_SECONDS = 5.0
 
 
 def _clear_pending_google_authorizations():
@@ -65,7 +66,11 @@ def register_standalone_google(app, *, root, database_path, store, services,
         client_id=config["client_id"],
         client_secret=config["client_secret"],
         server_metadata_url=GOOGLE_ISSUER + "/.well-known/openid-configuration",
-        client_kwargs={"scope": "openid email profile"},
+        # Authlib otherwise performs synchronous discovery/token HTTP requests
+        # without a timeout. A stalled connect can exceed Gunicorn's worker
+        # timeout and turn a recoverable provider failure into HTTP 500.
+        client_kwargs={"scope": "openid email profile",
+                       "default_timeout": GOOGLE_HTTP_TIMEOUT_SECONDS},
     )
     backend = SQLiteOAuthStateStore(
         lambda: sqlite3.connect(database_path, timeout=5, isolation_level=None))
