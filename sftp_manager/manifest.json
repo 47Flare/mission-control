@@ -15,6 +15,63 @@
   ],
   "features": ["sftp.access.manage"],
   "services": ["sftp-manager", "sftp-manager.access"],
+  "assistant_actions": [
+    {
+      "id": "hosting.inventory",
+      "name": {"pt": "Consultar acessos SFTP", "en": "List SFTP accesses"},
+      "description": {
+        "pt": "Consulta os acessos SFTP do alojamento autorizado selecionado.",
+        "en": "Lists SFTP accesses for the selected authorized hosting."
+      },
+      "result": {
+        "pt": "Alojamento e acessos SFTP sem chaves nem referências administrativas.",
+        "en": "Hosting and SFTP accesses without keys or administrative references."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {"include_revoked": {"type": "boolean"}},
+        "required": [],
+        "additionalProperties": false
+      },
+      "capability": "sftp-manager:view",
+      "scope": "resource",
+      "resource_type": "hosting",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false,
+      "operation": "read",
+      "oauth_scope": "mcp:read",
+      "service": "sftp-manager.access",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "hosting_id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "name": {"type": "string", "maxLength": 160},
+          "endpoint": {"type": "string", "maxLength": 253},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "host_key_fingerprint": {"type": "string", "maxLength": 64},
+          "accesses": {
+            "type": "array", "minItems": 0, "maxItems": 100, "uniqueItems": false,
+            "items": {
+              "type": "object",
+              "properties": {
+                "registry_resource_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                "label": {"type": "string", "maxLength": 80},
+                "username": {"type": "string", "maxLength": 32},
+                "fingerprint": {"type": "string", "maxLength": 64},
+                "status": {"type": "string", "maxLength": 16, "enum": ["pending", "active", "revoking", "replacing", "revoked", "unknown"]}
+              },
+              "required": ["label", "username", "fingerprint", "status"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["hosting_id", "name", "accesses"],
+        "additionalProperties": false
+      }
+    }
+  ],
   "navigation": [{
     "key": "sftp-manager.home",
     "path": "/sftp-manager/",

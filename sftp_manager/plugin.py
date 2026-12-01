@@ -64,6 +64,12 @@ class SftpManagerPlugin:
         self._provided_bundle = self._bundle
         if isinstance(self._bundle, Mapping):
             self._set_manager(self._bundle)
+        # Optional SDK extension. The Core remains the authority for whether
+        # this declared action is approved and visible to an OAuth principal.
+        register_action = getattr(context, "register_assistant_action", None)
+        if callable(register_action):
+            from .assistant_actions import register_actions
+            register_actions(self, register_action)
 
         # Core's approved wheel loader uses a verified import hook. Its module
         # spec has the RECORD-verified origin, but Python intentionally does
