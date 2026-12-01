@@ -32,10 +32,22 @@ _SAFE_RESULTS = frozenset({
     "updated", "deleted", "failed", "pending", "applied", "recorded",
     "accepted", "rejected", "expired", "unavailable", "rotated",
     "disabled", "enabled", "consumed", "sent", "uncertain", "blocked",
+    "received", "validated", "built",
 })
 _STREAMS = frozenset({"audit", "log"})
 _SEVERITIES = frozenset({"debug", "info", "warning", "error", "critical"})
 _PLUGIN_METADATA_FIELDS = {
+    "oauth_stage": re.compile(r"^(?:consent_post_received|client_validated|client_validation_denied|consent_validated|authorization_code_issued|http_response_built|token_exchange|refresh_exchange)$"),
+    "redirect_target": re.compile(r"^(?:none|invalid|other|loopback_callback|external_https)$"),
+    "redirect_path": re.compile(r"^(?:none|other|callback|oauth_callback)$"),
+    "query_keys": re.compile(r"^(?:none|(?:code|error|iss|state)(?:,(?:code|error|iss|state))*)$"),
+    "correlation_source": re.compile(r"^(?:request|state|authorization_code|refresh_token|access_token)$"),
+    "state_present": re.compile(r"^(?:true|false)$"),
+    "state_matches": re.compile(r"^(?:true|false)$"),
+    "issuer_present": re.compile(r"^(?:true|false)$"),
+    "issuer_matches": re.compile(r"^(?:true|false)$"),
+    "code_present": re.compile(r"^(?:true|false)$"),
+    "error_present": re.compile(r"^(?:true|false)$"),
     "resource_type": re.compile(r"^[a-z][a-z0-9_-]{0,63}$"),
     "resource_hash": re.compile(r"^(?:sha256/)?[a-f0-9]{24,64}$"),
     "operation": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
@@ -47,6 +59,12 @@ _PLUGIN_METADATA_FIELDS = {
 }
 _PLUGIN_NUMERIC_FIELDS = {"status_code", "duration_ms", "count", "bytes"}
 _PLUGIN_METADATA_LABELS = {
+    "oauth_stage": "Etapa OAuth", "redirect_target": "Destino do redirect",
+    "redirect_path": "Caminho do callback", "query_keys": "Parâmetros presentes",
+    "correlation_source": "Origem da correlação", "state_present": "State presente",
+    "state_matches": "State validado", "issuer_present": "Issuer presente",
+    "issuer_matches": "Issuer validado", "code_present": "Code presente",
+    "error_present": "Erro OAuth presente",
     "resource_type": "Tipo de recurso", "resource_hash": "Hash do recurso",
     "operation": "Operação", "permission": "Permissão", "target": "Target",
     "service": "Serviço", "state": "Estado", "feature": "Função",

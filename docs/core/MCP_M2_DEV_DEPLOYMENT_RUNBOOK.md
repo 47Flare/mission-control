@@ -92,6 +92,16 @@ Interoperabilidade: usar Streamable HTTP para `https://mc.47flare.com/mcp`. O se
 
 Testes sintéticos e health 200 não comprovam login Google/consentimento/isolamento real. Registar esses resultados separadamente após cliente externo real; não declarar missão concluída até a prova ponta-a-ponta estar feita.
 
+### Diagnóstico OAuth com correlation ID
+
+Os eventos do Core usam um correlation ID estável derivado do parâmetro state OAuth por hash com namespace. O valor original do state não é persistido nem emitido. A correlação fica associada ao authorization code e aos tokens, permitindo acompanhar consentimento, emissão de code, troca/rotação de token e chamadas das ferramentas.
+
+O Core grava eventos sanitizados na auditoria existente standalone_auth_audit, consultável pela Central de Logs com filtro correlation. A telemetria diferencia receção do POST, validação do cliente, validação do consentimento, emissão do code, resposta HTTP e troca de token. Resultados negativos de CSRF/seleção também produzem etapa e motivo allowlisted. Não incluir tokens, code, verifier, cookies, state, query values, nomes de cliente, emails ou conteúdo de recursos.
+
+O access log Caddy é restrito a /oauth/authorize e /oauth/token. Regista o caminho permitido, método, status e correlation ID do header de resposta do Core; substitui a URI completa e remove todos os request/response headers, incluindo Location. Os campos oauth_stage, destino/caminho de redirect e nomes fixos das chaves de query vêm dos headers sanitizados do Core. Consultar por journalctl -u caddy; nunca recolher ou imprimir a URI completa, o header Location ou o body.
+
+Antes de qualquer novo consentimento, fazer uma sondagem sintética sem cliente registado nem consentimento. Confirmar que o mesmo correlation ID aparece no access log do Caddy e na Central de Logs, com o status e reason-code esperados, e que o contador de clientes DCR ativos não mudou. Só depois de provar a chegada de ambas as fontes se pode iniciar um teste OAuth autorizado. A página Caddy ativa não deve conter header_down, rewrite ou redirecionamento que altere /oauth/*. O reverse proxy padrão encaminha o status e os headers da resposta.
+
 ## Registo da publicação DEV — 2026-11-30
 
 Estado observado após a janela de publicação:

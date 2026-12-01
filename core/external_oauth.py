@@ -54,6 +54,21 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "strict")).hexdigest()
 
 
+def _oauth_flow_correlation_id(state: Any) -> str | None:
+    """Derive a stable, value-free flow reference from the OAuth state value.
+
+    OAuth state is high entropy and remains the client's secret correlation
+    input. Only a namespaced SHA-256 digest is persisted or emitted.
+    """
+    if not isinstance(state, str) or not state or len(state) > 2048:
+        return None
+    try:
+        material = b"47flare-mcp-oauth-flow-v1\0" + state.encode("utf-8", "strict")
+    except UnicodeError:
+        return None
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
 def _safe_redirect_uri(value: Any) -> bool:
     if not isinstance(value, str) or not value or len(value) > 2048:
         return False
@@ -144,6 +159,7 @@ class OAuthStore:
         self.refresh_reuse_audit = None
         self.authorization_code_reuse_audit = None
         self.client_lookup_diagnostic = None
+        self.authorization_code_issued_diagnostic = None
 
     def _connect(self):
         if not self.path.exists() or self.path.is_symlink():
@@ -166,7 +182,7 @@ class OAuthStore:
             db.execute("PRAGMA busy_timeout=5000")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 4:
+            if version > 5:
                 raise RuntimeError("external_oauth_schema_newer_than_code")
             if version == 0:
                 statements = [
@@ -226,6 +242,10 @@ class OAuthStore:
                 db.execute("CREATE INDEX oauth_tokens_authorization_code "
                            "ON oauth_tokens(authorization_code_hash)")
                 db.execute("PRAGMA user_version=4")
+                version = 4
+            if version < 5:
+                db.execute("ALTER TABLE oauth_codes ADD COLUMN flow_correlation_id TEXT")
+                db.execute("PRAGMA user_version=5")
             db.commit()
         except Exception:
             db.rollback()
@@ -399,14 +419,48 @@ class OAuthStore:
         if not isinstance(challenge, str) or method != "S256":
             raise ValueError("pkce_s256_required")
         account_ids = principal.account_ids
+        flow_correlation_id = _oauth_flow_correlation_id(
+            getattr(getattr(request_, "payload", None), "state", None))
         db = self._connect()
         try:
-            db.execute("INSERT INTO oauth_codes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)", (
+            db.execute("INSERT INTO oauth_codes(code_hash,client_id,subject_id,role,"
+                "session_version,session_hash,account_ids,scope,redirect_uri,code_challenge,"
+                "code_challenge_method,expires_at,consumed,flow_correlation_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)", (
                 _digest(raw_code), request_.client.client_id, principal.subject_id,
                 principal.role, principal.session_version, principal.session_hash,
                 json.dumps(account_ids),
                 request_.scope, request_.payload.redirect_uri, challenge, method,
-                int(self.clock()) + 300))
+                int(self.clock()) + 300, flow_correlation_id))
+        finally:
+            db.close()
+        diagnostic = self.authorization_code_issued_diagnostic
+        if callable(diagnostic) and flow_correlation_id:
+            diagnostic(flow_correlation_id)
+
+    def flow_correlation_for_code(self, raw_code):
+        if not isinstance(raw_code, str) or not 1 <= len(raw_code) <= 8192:
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT flow_correlation_id FROM oauth_codes WHERE code_hash=?",
+                             (_digest(raw_code),)).fetchone()
+            value = row["flow_correlation_id"] if row else None
+            return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+        finally:
+            db.close()
+
+    def flow_correlation_for_token(self, raw_token):
+        if not isinstance(raw_token, str) or not 1 <= len(raw_token) <= 8192:
+            return None
+        db = self._connect()
+        try:
+            row = db.execute(
+                "SELECT c.flow_correlation_id FROM oauth_tokens t "
+                "LEFT JOIN oauth_codes c ON c.code_hash=t.authorization_code_hash "
+                "WHERE t.token_hash=?", (_digest(raw_token),)).fetchone()
+            value = row["flow_correlation_id"] if row else None
+            return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
         finally:
             db.close()
 
@@ -568,7 +622,9 @@ class OAuthStore:
             return None
         db = self._connect()
         try:
-            sql = "SELECT * FROM oauth_tokens WHERE token_hash=?"
+            sql = ("SELECT t.*,c.flow_correlation_id FROM oauth_tokens t "
+                   "LEFT JOIN oauth_codes c ON c.code_hash=t.authorization_code_hash "
+                   "WHERE t.token_hash=?")
             args: tuple[Any, ...] = (_digest(raw_token),)
             if kind:
                 sql += " AND token_kind=?"
@@ -632,6 +688,7 @@ class OAuthPrincipal:
     account_ids: tuple[str, ...]
     family_id: str | None = None
     user_id: str = ""
+    flow_correlation_id: str | None = None
 
     def __post_init__(self):
         self.user_id = self.subject_id
@@ -672,7 +729,8 @@ class OAuthCode:
     def principal(self):
         return OAuthPrincipal(self.row["subject_id"], self.row["role"],
                               self.row["session_version"], self.row["session_hash"],
-                              tuple(json.loads(self.row["account_ids"])))
+                              tuple(json.loads(self.row["account_ids"])),
+                              flow_correlation_id=self.row.get("flow_correlation_id"))
 
 
 class OAuthToken:
@@ -689,7 +747,8 @@ class OAuthToken:
     def principal(self):
         return OAuthPrincipal(self.row["subject_id"], self.row["role"],
                               self.row["session_version"], self.row["session_hash"],
-                              tuple(json.loads(self.row["account_ids"])), self.family_id)
+                              tuple(json.loads(self.row["account_ids"])), self.family_id,
+                              flow_correlation_id=self.row.get("flow_correlation_id"))
 
 
 class CodeGrantMixin:
@@ -718,6 +777,7 @@ class _RequestPrincipal:
     scope: str
     expires_at: int
     family_id: str
+    flow_correlation_id: str | None = None
 
     @property
     def subject_id(self): return self.identity.subject_id
@@ -878,7 +938,8 @@ class MCPReadAdapter:
                                      token_row.row["session_hash"],
                                      tuple(json.loads(token_row.row["account_ids"])),
                                      token_row.client_id, token_row.row["scope"],
-                                     token_row.row["expires_at"], token_row.family_id)
+                                     token_row.row["expires_at"], token_row.family_id,
+                                     token_row.row.get("flow_correlation_id"))
         if role != "client":
             return None
         if (self.store.client_identity(subject_id, version) is None
@@ -890,7 +951,8 @@ class MCPReadAdapter:
                                  token_row.row["session_hash"],
                                  tuple(json.loads(token_row.row["account_ids"])),
                                  token_row.client_id, token_row.row["scope"],
-                                 token_row.row["expires_at"], token_row.family_id)
+                                 token_row.row["expires_at"], token_row.family_id,
+                                 token_row.row.get("flow_correlation_id"))
 
     def call(self, token_row, tool: str, arguments: dict):
         principal = self._live_principal(token_row)
@@ -922,7 +984,7 @@ class MCPReadAdapter:
                 identity, principal.session_version, principal.session_hash,
                 principal.account_ids,
                 principal.client_id, principal.scope, principal.expires_at,
-                principal.family_id))
+                principal.family_id, principal.flow_correlation_id))
             try:
                 if tool == "available_services":
                     output = self._services(identity, account_id)
@@ -1027,7 +1089,8 @@ class MCPReadAdapter:
                     category="authorization", severity="info",
                     account_ref=(hashlib.sha256(account_id.encode()).hexdigest()
                                  if account_id else None),
-                    correlation_id=secrets.token_hex(16), reason_code=None,
+                    correlation_id=(principal.flow_correlation_id
+                                    or secrets.token_hex(16)), reason_code=None,
                     metadata_json=json.dumps({"client_ref": hashlib.sha256(
                         principal.client_id.encode()).hexdigest(), "tool": tool},
                         separators=(",", ":")))
@@ -1157,16 +1220,28 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     @bp.before_request
     def oauth_request_correlation():
         g.external_oauth_correlation_id = secrets.token_hex(16)
+        g.external_oauth_correlation_source = "request"
 
     @bp.after_request
     def attach_oauth_correlation(response):
+        if (request.path == "/oauth/authorize"
+                and not getattr(g, "external_oauth_response_audited", False)):
+            log_authorization_response(
+                response, expected_state=request.values.get("state"))
         correlation_id = getattr(g, "external_oauth_correlation_id", None)
         if isinstance(correlation_id, str):
             response.headers["X-47Flare-Correlation-ID"] = correlation_id
         return response
 
+    def bind_flow_correlation(state, source="state"):
+        flow_id = _oauth_flow_correlation_id(state)
+        if flow_id:
+            g.external_oauth_correlation_id = flow_id
+            g.external_oauth_correlation_source = source
+        return flow_id
+
     def audit_oauth(event, result, *, client_id=None, account_id=None, category="oauth",
-                    reason_code=None, correlation_id=None):
+                    reason_code=None, correlation_id=None, metadata=None):
         allowed_reasons = {
             "rate_limited", "csrf_missing", "csrf_mismatch",
             "account_selection_empty", "account_selection_unavailable",
@@ -1180,6 +1255,28 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             correlation_id = getattr(g, "external_oauth_correlation_id", None)
         if not isinstance(correlation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", correlation_id):
             correlation_id = secrets.token_hex(16)
+        safe_metadata = {}
+        allowed_metadata = {
+            "oauth_stage", "redirect_target", "redirect_path", "query_keys",
+            "correlation_source", "state_present", "state_matches",
+            "issuer_present", "issuer_matches", "code_present", "error_present",
+        }
+        for key, value in (metadata.items() if isinstance(metadata, dict) else ()):
+            if key not in allowed_metadata:
+                continue
+            if key in {"state_present", "state_matches", "issuer_present",
+                       "issuer_matches", "code_present", "error_present"}:
+                if type(value) is bool:
+                    safe_metadata[key] = "true" if value else "false"
+            elif isinstance(value, str) and len(value) <= 128 and re.fullmatch(
+                    r"[a-z0-9_,/-]{1,128}", value):
+                safe_metadata[key] = value
+        if isinstance(metadata, dict) and type(metadata.get("status_code")) is int:
+            if 100 <= metadata["status_code"] <= 599:
+                safe_metadata["status_code"] = metadata["status_code"]
+        if isinstance(metadata, dict) and type(metadata.get("account_count")) is int:
+            if 0 <= metadata["account_count"] <= 100:
+                safe_metadata["count"] = metadata["account_count"]
         emit_structured = getattr(auth_store, "emit_plugin_event", None)
         if callable(emit_structured):
             emit_structured(occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1190,12 +1287,14 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                     if isinstance(account_id, str) else None,
                 correlation_id=correlation_id,
                 reason_code=reason_code,
-                metadata_json=json.dumps({"client_ref": hashlib.sha256(
-                    client_id.encode()).hexdigest()} if isinstance(client_id, str) else {},
-                    separators=(",", ":")))
+                metadata_json=json.dumps({**({"client_ref": hashlib.sha256(
+                    client_id.encode()).hexdigest()} if isinstance(client_id, str) else {}),
+                    **safe_metadata}, separators=(",", ":")))
         else:
             fields = {"actor_hash": "anonymous", "result": result,
                       "correlation_id": correlation_id}
+            if safe_metadata:
+                fields["metadata"] = safe_metadata
             if reason_code is not None:
                 fields["reason_code"] = reason_code
             if isinstance(client_id, str):
@@ -1266,6 +1365,7 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         return response
 
     def log_authorization_response(response, *, expected_state=None):
+        g.external_oauth_response_audited = True
         fields = _safe_authorization_response_fields(
             response, expected_state=expected_state,
             expected_issuer=issuer.rstrip("/"))
@@ -1274,6 +1374,40 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         current_app.logger.info(
             "mcp_oauth_authorization_response correlation_id=%s %s",
             correlation_id, safe_fields)
+
+        target = ("loopback_callback" if fields["callback_scheme"] == "http"
+                  and fields["callback_host"] in {"localhost", "127.0.0.1", "::1"}
+                  else "external_https" if fields["callback_scheme"] == "https"
+                  else fields["callback_scheme"] if fields["callback_scheme"] in {
+                      "invalid", "none", "other"} else "other")
+        path = (fields["callback_path"].lstrip("/")
+                if fields["callback_path"] in {"/callback", "/oauth/callback"}
+                else fields["callback_path"])
+        response.headers["X-47Flare-OAuth-Response-Stage"] = "http_response_built"
+        response.headers["X-47Flare-OAuth-Redirect-Target"] = target
+        response.headers["X-47Flare-OAuth-Redirect-Path"] = path
+        response.headers["X-47Flare-OAuth-Query-Keys"] = fields["query_keys"]
+        audit_oauth("auth.oauth_http_response_built",
+            "built" if 200 <= fields["response_status"] < 400 else "failed",
+            category="authentication", correlation_id=correlation_id,
+            metadata={"oauth_stage": "http_response_built",
+                      "status_code": fields["response_status"],
+                      "redirect_target": target, "redirect_path": path,
+                      "query_keys": fields["query_keys"],
+                      "state_present": fields["state_present"],
+                      "state_matches": fields["state_matches"],
+                      "issuer_present": fields["issuer_present"],
+                      "issuer_matches": fields["issuer_matches"],
+                      "code_present": fields["code_present"],
+                      "error_present": fields["error_present"],
+                      "correlation_source": getattr(
+                          g, "external_oauth_correlation_source", "request")})
+
+    oauth_store.authorization_code_issued_diagnostic = lambda flow_id: audit_oauth(
+        "auth.oauth_authorization_code_issued", "issued",
+        category="authentication", correlation_id=flow_id,
+        metadata={"oauth_stage": "authorization_code_issued",
+                  "correlation_source": "state"})
 
     oauth_store.refresh_reuse_audit = lambda client_id: audit_oauth(
         "oauth.refresh_reuse", "denied", client_id=client_id, category="token")
@@ -1387,6 +1521,14 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                 or request.method == "POST" and request.content_length is not None
                 and request.content_length > 16384):
             return "", 413
+        bind_flow_correlation(request.values.get("state"))
+        if request.method == "POST":
+            audit_oauth("auth.oauth_consent_post_received", "received",
+                category="authentication",
+                metadata={"oauth_stage": "consent_post_received",
+                          "correlation_source": "state" if getattr(
+                              g, "external_oauth_correlation_source", "") == "state"
+                              else "request"})
         if not rate("authorize", 20):
             abort(429)
         identity = identity_service.current_identity()
@@ -1432,9 +1574,17 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             audit_oauth("auth.oauth_consent_request", "denied",
                         client_id=request.values.get("client_id"),
                         category="authentication", reason_code=reason_code,
-                        correlation_id=correlation_id)
+                        correlation_id=correlation_id,
+                        metadata={"oauth_stage": "client_validation_denied",
+                                  "correlation_source": getattr(
+                                      g, "external_oauth_correlation_source", "request")})
             return "Pedido OAuth inválido.", 400
         client = grant.request.client
+        audit_oauth("auth.oauth_client_validation", "validated",
+            client_id=client.client_id, category="authentication",
+            metadata={"oauth_stage": "client_validated",
+                      "correlation_source": getattr(
+                          g, "external_oauth_correlation_source", "request")})
         accounts = allowed_accounts(identity)
         account_ids = {row.get("account_id", row.get("id")) for row in accounts}
         if request.method == "GET":
@@ -1463,6 +1613,12 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         expected_csrf = session.pop("external_oauth_csrf", "")
         if not expected_csrf or not hmac.compare_digest(expected_csrf, supplied_csrf):
             reason = "csrf_missing" if not expected_csrf or not supplied_csrf else "csrf_mismatch"
+            audit_oauth("auth.oauth_consent_validation", "denied",
+                client_id=client.client_id, category="authentication",
+                reason_code=reason,
+                metadata={"oauth_stage": "consent_validated",
+                          "correlation_source": getattr(
+                              g, "external_oauth_correlation_source", "request")})
             audit_oauth("oauth.consent", "denied", category="consent",
                         reason_code=reason)
             abort(400)
@@ -1470,6 +1626,11 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             from authlib.oauth2.rfc6749 import AccessDeniedError
             audit_oauth("oauth.consent", "denied",
                         client_id=grant.request.client.client_id, category="consent")
+            audit_oauth("auth.oauth_consent_validation", "denied",
+                client_id=client.client_id, category="authentication",
+                metadata={"oauth_stage": "consent_validated",
+                          "correlation_source": getattr(
+                              g, "external_oauth_correlation_source", "request")})
             try:
                 grant.create_authorization_response(grant.redirect_uri, None)
             except AccessDeniedError as exc:
@@ -1481,13 +1642,31 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                 return response
         chosen = tuple(sorted(set(request.form.getlist("account_id"))))
         if not chosen:
+            audit_oauth("auth.oauth_consent_validation", "denied",
+                client_id=client.client_id, category="authentication",
+                reason_code="account_selection_empty",
+                metadata={"oauth_stage": "consent_validated",
+                          "correlation_source": getattr(
+                              g, "external_oauth_correlation_source", "request")})
             audit_oauth("oauth.consent", "denied", client_id=client.client_id,
                         category="consent", reason_code="account_selection_empty")
             abort(403)
         if not set(chosen) <= account_ids:
+            audit_oauth("auth.oauth_consent_validation", "denied",
+                client_id=client.client_id, category="authentication",
+                reason_code="account_selection_unavailable",
+                metadata={"oauth_stage": "consent_validated",
+                          "correlation_source": getattr(
+                              g, "external_oauth_correlation_source", "request")})
             audit_oauth("oauth.consent", "denied", client_id=client.client_id,
                         category="consent", reason_code="account_selection_unavailable")
             abort(403)
+        audit_oauth("auth.oauth_consent_validation", "validated",
+            client_id=client.client_id, category="authentication",
+            metadata={"oauth_stage": "consent_validated",
+                      "account_count": len(chosen),
+                      "correlation_source": getattr(
+                          g, "external_oauth_correlation_source", "request")})
         grant_user = OAuthPrincipal(identity.subject_id, identity.role, version,
                                      session_hash, chosen)
         response = with_authorization_issuer(server.handle_response(
@@ -1504,6 +1683,16 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     def token():
         if request.content_length is not None and request.content_length > 16384:
             return jsonify({"error": "invalid_request"}), 413
+        grant_type = request.form.get("grant_type")
+        flow_id = (oauth_store.flow_correlation_for_code(request.form.get("code"))
+                   if grant_type == "authorization_code" else
+                   oauth_store.flow_correlation_for_token(request.form.get("refresh_token"))
+                   if grant_type == "refresh_token" else None)
+        if flow_id:
+            g.external_oauth_correlation_id = flow_id
+            g.external_oauth_correlation_source = (
+                "authorization_code" if grant_type == "authorization_code"
+                else "refresh_token")
         if not rate("token", 30):
             return jsonify({"error": "temporarily_unavailable"}), 429
         response = server.create_token_response()
@@ -1514,9 +1703,17 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             "oauth_client_not_registered", "oauth_client_revoked",
             "oauth_client_expired", "oauth_client_id_invalid"}
             else "oauth_client_authentication_failed") if error_code == "invalid_client" else None
-        audit_oauth("oauth.token_exchange", "allowed" if response.status_code == 200 else "denied",
-                    client_id=request.form.get("client_id"), category="token",
-                    reason_code=reason_code)
+        stage = ("token_exchange" if grant_type == "authorization_code"
+                 else "refresh_exchange" if grant_type == "refresh_token"
+                 else "token_exchange")
+        audit_oauth("auth.oauth_token_exchange",
+                    "allowed" if response.status_code == 200 else "denied",
+                    client_id=request.form.get("client_id"), category="authentication",
+                    reason_code=reason_code,
+                    metadata={"oauth_stage": stage,
+                              "status_code": response.status_code,
+                              "correlation_source": getattr(
+                                  g, "external_oauth_correlation_source", "request")})
         return response
 
     @bp.post("/oauth/revoke")
@@ -1526,13 +1723,20 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         if not rate("revoke", 30):
             return jsonify({"error": "temporarily_unavailable"}), 429
         raw = request.form.get("token", "")
+        flow_id = oauth_store.flow_correlation_for_token(raw)
+        if flow_id:
+            g.external_oauth_correlation_id = flow_id
+            g.external_oauth_correlation_source = "access_token"
         client = oauth_store.client(request.form.get("client_id", ""))
         item = oauth_store.token(raw) if raw else None
         if item and client and item.client_id == client.client_id:
             oauth_store.revoke_family(item.family_id)
-        audit_oauth("oauth.token_revoke", "allowed",
+        audit_oauth("auth.oauth_token_revoke", "allowed",
                     client_id=client.client_id if client else request.form.get("client_id"),
-                    category="revocation")
+                    category="authentication",
+                    metadata={"oauth_stage": "token_exchange",
+                              "correlation_source": getattr(
+                                  g, "external_oauth_correlation_source", "request")})
         return "", 200, {"Cache-Control": "no-store"}
 
     def require_oauth_admin():

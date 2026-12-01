@@ -137,6 +137,50 @@ class AuditCenterTests(unittest.TestCase):
             self.assertIn(reason, reasons)
         self.assertNotIn("raw-csrf-value-must-not-appear", reasons)
 
+    def test_oauth_diagnostic_is_durable_queryable_and_value_free(self):
+        flow_id = "a" * 32
+        metadata = {
+            "oauth_stage": "http_response_built",
+            "status_code": 302,
+            "redirect_target": "loopback_callback",
+            "redirect_path": "callback",
+            "query_keys": "code,iss,state",
+            "state_present": "true",
+            "state_matches": "true",
+            "issuer_present": "true",
+            "issuer_matches": "true",
+            "code_present": "true",
+            "error_present": "false",
+        }
+        with closing(sqlite3.connect(self.core)) as db:
+            for name, declaration in (
+                    ("stream", "TEXT"), ("source_plugin", "TEXT"),
+                    ("category", "TEXT"), ("severity", "TEXT"),
+                    ("account_ref", "TEXT"), ("correlation_id", "TEXT"),
+                    ("reason_code", "TEXT"), ("metadata_json", "TEXT")):
+                db.execute(f"ALTER TABLE standalone_auth_audit ADD COLUMN {name} {declaration}")
+            db.execute(
+                "INSERT INTO standalone_auth_audit"
+                "(occurred_at,event,actor_ref,result,stream,source_plugin,category,severity,"
+                "correlation_id,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("2026-11-28T11:59:00+00:00", "auth.oauth_http_response_built",
+                 "hashed-actor", "built", "audit", "mission-control-mcp",
+                 "authentication", "info", flow_id, __import__("json").dumps(metadata)))
+            db.commit()
+
+        result = self.center.query({"correlation": flow_id})
+        self.assertEqual(len(result["events"]), 1)
+        event = result["events"][0]
+        self.assertEqual(event["correlation_id"], flow_id)
+        self.assertEqual(event["plugin_id"], "mission-control-mcp")
+        details = dict(event["details"])
+        self.assertEqual(details["Etapa OAuth"], "http_response_built")
+        self.assertEqual(details["Código HTTP"], "302")
+        self.assertEqual(details["Destino do redirect"], "loopback_callback")
+        self.assertEqual(details["Parâmetros presentes"], "code,iss,state")
+        for value in ("oauth-code-secret", "oauth-state-secret", "token-secret"):
+            self.assertNotIn(value, repr(event))
+
     def test_account_filter_and_plugin_state_correlation(self):
         filtered = self.center.query({"account": "acct-a", "plugin": "sql-manager"})
         self.assertEqual(len(filtered["events"]), 1)

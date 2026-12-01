@@ -24,6 +24,7 @@ SITES = {
 BACKUPS = Path("/var/lib/47flare-mcp/caddy-backups")
 LOCK = Path("/run/lock/47flare-mcp-caddy.lock")
 MARKER = "# ATLAS-MCP-M2-ROUTES"
+OAUTH_DIAGNOSTIC_MARKER = "# ATLAS-MCP-OAUTH-DIAGNOSTICS"
 SAFE_BACKUP = re.compile(r"mcp-caddy-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
 
 
@@ -90,20 +91,64 @@ def additions(host: str) -> str:
     raise RouteUpdateError("caddy_host_not_allowlisted")
 
 
+def oauth_diagnostic_additions(host: str) -> str:
+    if host != "mc.47flare.com":
+        return ""
+    return f'''        {OAUTH_DIAGNOSTIC_MARKER} BEGIN
+        @oauth_diagnostics path /oauth/authorize /oauth/token
+        @not_oauth_diagnostics not path /oauth/authorize /oauth/token
+        log
+        log_skip @not_oauth_diagnostics
+        log_append @oauth_diagnostics <oauth_path {{http.request.uri.path}}
+        log_append @oauth_diagnostics oauth_flow_id {{http.response.header.X-47Flare-Correlation-ID}}
+        log_append @oauth_diagnostics oauth_stage {{http.response.header.X-47Flare-OAuth-Response-Stage}}
+        log_append @oauth_diagnostics oauth_redirect_target {{http.response.header.X-47Flare-OAuth-Redirect-Target}}
+        log_append @oauth_diagnostics oauth_redirect_path {{http.response.header.X-47Flare-OAuth-Redirect-Path}}
+        log_append @oauth_diagnostics oauth_query_keys {{http.response.header.X-47Flare-OAuth-Query-Keys}}
+        log {{
+            format filter {{
+                request>uri replace "/oauth-endpoint"
+                request>headers delete
+                request>remote_ip delete
+                request>client_ip delete
+                resp_headers delete
+            }}
+        }}
+        {OAUTH_DIAGNOSTIC_MARKER} END
+
+'''
+
+
 def patched_text(host: str, original: str) -> str:
     newline = "\r\n" if "\r\n" in original else "\n"
     normalized = original.replace("\r\n", "\n")
     if not normalized.startswith(host + " {\n"):
         raise RouteUpdateError("caddy_site_identity_mismatch")
-    if MARKER in normalized:
-        expected = additions(host)
-        if expected in normalized:
-            return normalized.replace("\n", newline)
-        raise RouteUpdateError("caddy_mcp_marker_conflict")
-    anchor = "        handle {\n            reverse_proxy 192.168.1.100:18770 {"
-    if normalized.count(anchor) != 1:
-        raise RouteUpdateError("caddy_expected_core_fallback_missing")
-    updated = normalized.replace(anchor, additions(host) + anchor, 1)
+    updated = normalized
+    if MARKER in updated:
+        expected_routes = additions(host)
+        if expected_routes not in updated:
+            raise RouteUpdateError("caddy_mcp_marker_conflict")
+    else:
+        anchor = "        handle {\n            reverse_proxy 192.168.1.100:18770 {"
+        if updated.count(anchor) != 1:
+            raise RouteUpdateError("caddy_expected_core_fallback_missing")
+        updated = updated.replace(anchor, additions(host) + anchor, 1)
+
+    diagnostic_block = oauth_diagnostic_additions(host)
+    if diagnostic_block:
+        if OAUTH_DIAGNOSTIC_MARKER in updated:
+            if diagnostic_block not in updated:
+                raise RouteUpdateError("caddy_oauth_diagnostic_marker_conflict")
+        else:
+            if re.search(r"(?m)^\s*(?:log|log_skip|log_append|log_level)\b", updated):
+                raise RouteUpdateError("caddy_access_logging_already_configured")
+            site_open = host + " {\n"
+            if updated.count(site_open) != 1:
+                raise RouteUpdateError("caddy_site_identity_mismatch")
+            updated = updated.replace(site_open, site_open + diagnostic_block, 1)
+    elif OAUTH_DIAGNOSTIC_MARKER in updated:
+        raise RouteUpdateError("caddy_oauth_diagnostic_host_conflict")
     return updated.replace("\n", newline)
 
 

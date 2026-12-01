@@ -16,6 +16,7 @@ from flask import Flask, Response, request
 
 from core.contracts import AuthorizationDecision, Identity
 from core.external_oauth import (MCPReadAdapter, OAuthStore,
+                                 _oauth_flow_correlation_id,
                                  _safe_authorization_response_fields,
                                  register_external_oauth)
 
@@ -340,6 +341,61 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertNotIn("state-123", output)
         self.assertNotIn("https://core.test", output)
 
+    def test_oauth_flow_correlation_spans_consent_code_response_and_token_exchange(self):
+        verifier = "v" * 48
+        state = "synthetic-high-entropy-state-7c3e1a"
+        expected_flow = _oauth_flow_correlation_id(state)
+        redirect_uri = "http://127.0.0.1:53179/callback"
+        registration = self.client.post("/oauth/register", json={
+            "client_name": "47Flare MCP DEV validation correlation",
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(registration.status_code, 201)
+        client_id = registration.json["client_id"]
+        query = {"response_type": "code", "client_id": client_id,
+                 "redirect_uri": redirect_uri, "scope": "mcp:read", "state": state,
+                 "code_challenge": self._challenge(verifier),
+                 "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
+        page = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(page.status_code, 200)
+        csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
+        consent = self.client.post("/oauth/authorize", data=dict(
+            query, csrf=csrf, decision="allow", account_id=["account-a"]))
+        self.assertEqual(consent.status_code, 302)
+        self.assertEqual(consent.headers["X-47Flare-Correlation-ID"], expected_flow)
+        callback = parse_qs(urlsplit(consent.headers["Location"]).query)
+        code = callback["code"][0]
+        token = self.client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": client_id,
+            "code": code, "redirect_uri": redirect_uri,
+            "code_verifier": verifier})
+        self.assertEqual(token.status_code, 200, token.get_data(as_text=True))
+        self.assertEqual(token.headers["X-47Flare-Correlation-ID"], expected_flow)
+        stages = {
+            "auth.oauth_consent_post_received": "consent_post_received",
+            "auth.oauth_client_validation": "client_validated",
+            "auth.oauth_consent_validation": "consent_validated",
+            "auth.oauth_authorization_code_issued": "authorization_code_issued",
+            "auth.oauth_http_response_built": "http_response_built",
+            "auth.oauth_token_exchange": "token_exchange",
+        }
+        captured = {}
+        for event, fields in self.audit.events:
+            if event in stages and fields.get("correlation_id") == expected_flow:
+                captured[event] = fields
+        self.assertEqual(set(captured), set(stages))
+        self.assertEqual({event: fields["metadata"]["oauth_stage"]
+                          for event, fields in captured.items()}, stages)
+        response_metadata = captured["auth.oauth_http_response_built"]["metadata"]
+        self.assertEqual(response_metadata["status_code"], 302)
+        self.assertEqual(response_metadata["redirect_target"], "loopback_callback")
+        self.assertEqual(captured["auth.oauth_token_exchange"]["result"], "allowed")
+        serialized = repr(captured)
+        for secret_value in (state, verifier, code, client_id, callback["iss"][0]):
+            self.assertNotIn(secret_value, serialized)
+
     def test_authorization_metadata_and_denial_redirect_advertise_issuer(self):
         metadata = self.client.get("/.well-known/oauth-authorization-server")
         self.assertEqual(metadata.status_code, 200)
@@ -415,9 +471,20 @@ class CoreExternalOAuthTests(unittest.TestCase):
         response = self.client.post("/oauth/authorize", data=dict(
             query, csrf=csrf + "x", decision="allow", account_id=["account-a"]))
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.audit.events[-1][0], "oauth.consent")
-        self.assertEqual(self.audit.events[-1][1]["reason_code"], "csrf_mismatch")
-        self.assertNotIn(csrf, repr(self.audit.events[-1]))
+        consent_denial = next((fields for event, fields in self.audit.events
+                               if event == "oauth.consent"
+                               and fields.get("reason_code") == "csrf_mismatch"), None)
+        self.assertIsNotNone(consent_denial)
+        stage_denial = next((fields for event, fields in self.audit.events
+                             if event == "auth.oauth_consent_validation"
+                             and fields.get("result") == "denied"), None)
+        self.assertIsNotNone(stage_denial)
+        self.assertEqual(stage_denial["reason_code"], "csrf_mismatch")
+        response_built = next((fields for event, fields in self.audit.events
+                               if event == "auth.oauth_http_response_built"
+                               and fields.get("metadata", {}).get("status_code") == 400), None)
+        self.assertIsNotNone(response_built)
+        self.assertNotIn(csrf, repr(self.audit.events))
 
     def test_admin_test_client_cleanup_revokes_grants_and_preserves_other_clients(self):
         verifier = "t" * 48
@@ -547,12 +614,23 @@ class CoreExternalOAuthTests(unittest.TestCase):
         accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(accounts.json, [{"account_id": "account-a", "name": "Account A"}])
+        permissions = self.client.post("/oauth/mcp/v1/tools/effective_permissions",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-a"})
+        self.assertEqual(permissions.status_code, 200)
+        self.assertTrue(any(item["permission"] == "servers:view"
+                            and item["effective"] is True for item in permissions.json))
 
         self.store.allowed = False
         services = self.client.post("/oauth/mcp/v1/tools/available_services",
             headers={"Authorization": "Bearer " + tokens["access_token"]},
             json={"account_id": "account-a"})
         self.assertEqual(services.status_code, 200)
+        revoked_permissions = self.client.post("/oauth/mcp/v1/tools/effective_permissions",
+            headers={"Authorization": "Bearer " + tokens["access_token"]},
+            json={"account_id": "account-a"})
+        self.assertEqual(revoked_permissions.status_code, 200)
+        self.assertEqual(revoked_permissions.json, [])
         self.assertEqual(services.json, [])
         self.store.allowed = True
 
@@ -933,7 +1011,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.allow("token", "ip-a:client-a", limit=0, window=10)
 
-    def test_schema_v2_is_upgraded_additively_to_v4(self):
+    def test_schema_v2_is_upgraded_additively_to_v5(self):
         path = __import__("pathlib").Path(self.root) / "upgrade.sqlite3"
         db = sqlite3.connect(path)
         try:
@@ -953,11 +1031,13 @@ class CoreExternalOAuthTests(unittest.TestCase):
         store.initialize_schema()
         db = sqlite3.connect(path)
         try:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertIn("last_used_at", {row[1] for row in db.execute(
                 "PRAGMA table_info(oauth_clients)")})
             self.assertIn("authorization_code_hash", {row[1] for row in db.execute(
                 "PRAGMA table_info(oauth_tokens)")})
+            self.assertIn("flow_correlation_id", {row[1] for row in db.execute(
+                "PRAGMA table_info(oauth_codes)")})
         finally:
             db.close()
 
@@ -1020,6 +1100,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
             data = response.get_json(silent=True) or {}
             if response.status_code != 200 or data.get("active") is not True:
                 return None
+            provider_state["client_id"] = data["client_id"]
             return AccessToken(token=token, client_id=data["client_id"],
                 scopes=data["scope"].split(), expires_at=data["exp"],
                 resource=data["aud"], subject=data["sub"], claims=data)
@@ -1069,18 +1150,42 @@ class CoreExternalOAuthTests(unittest.TestCase):
                     async with Client(transport) as client:
                         tools = await client.list_tools()
                         provider_state["access_token"] = storage.tokens.access_token
-                        result = await client.call_tool("current_identity", {})
-                        return [item.name for item in tools.tools], result
+                        results = {
+                            "current_identity": await client.call_tool(
+                                "current_identity", {}),
+                            "available_accounts": await client.call_tool(
+                                "available_accounts", {}),
+                            "available_services": await client.call_tool(
+                                "available_services", {"account_id": "account-a"}),
+                            "effective_permissions": await client.call_tool(
+                                "effective_permissions", {"account_id": "account-a"}),
+                            "authorized_resources": await client.call_tool(
+                                "authorized_resources", {"account_id": "account-a",
+                                    "resource_type": "core.server",
+                                    "permission": "servers:view"}),
+                        }
+                        denied_b = await client.call_tool("available_services",
+                            {"account_id": "account-b"})
+                        self.client.post("/oauth/revoke", data={
+                            "client_id": provider_state["client_id"],
+                            "token": provider_state["access_token"]})
+                        revoked = await client.call_tool("current_identity", {})
+                        return ([item.name for item in tools.tools], results,
+                                denied_b, revoked)
 
         from unittest.mock import patch
         with patch.object(CoreTokenVerifier, "verify_token", new=verify_with_live_core), \
              patch.object(CoreReadClient, "call", new=read_from_live_core):
-            names, result = __import__("asyncio").run(run_client())
+            names, results, denied_b, revoked = __import__("asyncio").run(run_client())
         self.assertEqual(names, ["current_identity", "available_accounts",
             "available_services", "effective_permissions", "authorized_resources"])
-        self.assertFalse(result.is_error)
-        self.assertEqual(core_results[-1], {"subject_id": "user-1", "role": "client",
-                                            "account_ids": ["account-a"]})
+        self.assertTrue(all(not result.is_error for result in results.values()))
+        self.assertEqual(core_results[0], {"subject_id": "user-1", "role": "client",
+                                           "account_ids": ["account-a"]})
+        self.assertEqual(core_results[1], [{"account_id": "account-a", "name": "Account A"}])
+        self.assertEqual([item["account_id"] for item in core_results[2]], ["account-a"])
+        self.assertTrue(denied_b.is_error)
+        self.assertTrue(revoked.is_error)
 
     def test_metadata_introspection_and_revocation_are_private_and_immediate(self):
         metadata = self.client.get("/.well-known/oauth-authorization-server")
