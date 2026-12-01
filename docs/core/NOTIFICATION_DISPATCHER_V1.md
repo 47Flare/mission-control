@@ -46,6 +46,20 @@ Em tarefa periódica, o SDK fornece o mesmo `emit`, mas só no processo worker d
 
 Revogar acesso ou desativar o serviço cancela entregas ainda pendentes para os pedidos seguintes. Não cancela uma transmissão SMTP que já esteja em curso.
 
+## Extensão candidata 1.1 (opt-in): elegibilidade financeira e audiência explícita
+
+Implementa `NOTIFICATION_DELIVERY_GUARD_CONTRACT_VERSION = 1.1.0`. A extensão só entra em vigor para um evento depois de o host aprovar explicitamente o guard, tipo Registry e audiência; eventos sem esses campos conservam a política anterior.
+
+Esta extensão é aditiva e requer aprovação host-owned por evento. Um manifesto pode declarar `delivery_guard`, `resource_type` e `admin_recipients`; a entrada correspondente em `plugins.json` tem de repetir os três valores exatamente. O tipo tem de existir em `resource_registry.types`. A declaração do plugin não aprova a si própria e não altera as políticas dos eventos existentes.
+
+Quando `delivery_guard` está aprovado, o Core exige também um recurso Registry ativo que corresponda exatamente a conta, plugin, associação de serviço, tipo e ID canónico. Antes de criar inbox e novamente imediatamente antes do handoff ao email, o worker chama o guard registado pelo plugin com contexto mínimo: evento, plugin, conta, tipo de evento, serviço, permissão, recurso canónico, referência opaca da notice e canal. Payload, montantes, endereços, mensagens e dados de clientes não são enviados ao guard. O plugin resolve a referência no seu próprio armazenamento e revalida o estado financeiro atual.
+
+O resultado é `NotificationEligibilityDecision(eligible, code)`. Os códigos aceites são enums allowlisted; exceções, recursos ausentes/inativos, referências inválidas, resultado não tipado ou guard não carregado recusam a entrega. O Core limita a execução do guard a 1 segundo e a duas verificações concorrentes; timeout ou saturação falham fechadamente e são apresentados como `guard_timeout`/`guard_busy`. Uma execução que exceda o prazo não autoriza a entrega; o callback tem de ser síncrono, read-only e limitado ao armazenamento local do plugin. A supressão é auditada e a consulta de estado por `context.events.notification_status(event_id)` devolve apenas estado agregado por canal e motivo sanitizado, depois de revalidar identidade de cliente, permissão, conta e serviço. A consulta não devolve destinatários nem payload. Os estados são `pending`, `processing`, `partial`, `accepted`, `suppressed`, `failed` ou `uncertain`; `accepted` não prova entrega final à caixa.
+
+`admin_recipients` é uma política do host, não uma escolha do plugin ou do payload. `none` resolve apenas clientes ativos com a permissão efetiva; `active_superadmins` resolve apenas Superadmins ativos; ausência da opção mantém a audiência legada (clientes autorizados e Superadmins ativos). A política financeira pode, assim, separar avisos de cliente e alertas administrativos em eventos e serviços próprios. Email continua globalmente desligado até autorização administrativa explícita.
+
+A verificação imediatamente antes da entrega reduz a janela de corrida, mas não é uma transação atómica com o ledger do plugin. Um pagamento que concorra exatamente entre o guard e a aceitação do canal ainda pode vencer a verificação. O sistema não promete exactly-once nem revogação de SMTP já iniciado; o plugin deve manter estado local distinto para rascunho, aceite pelo Core, cancelado/suprimido e falha, e tratar `uncertain` como inconclusivo.
+
 ## Preferências e administração
 
 Clientes autenticados podem consultar `/dashboard/notifications`, ler notificações e editar preferências em `/dashboard/notifications/preferences`. O âmbito da conta vem da sessão; parâmetros enviados pelo navegador não substituem esse contexto.

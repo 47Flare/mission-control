@@ -11,8 +11,11 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
+import threading
 import time
 from uuid import uuid4
+
+from .contracts import NotificationEligibilityContext, NotificationEligibilityDecision
 
 
 _CHANNELS = frozenset({"in_app", "email"})
@@ -153,10 +156,11 @@ class NotificationStore:
             self._audit(db, actor or "system:notification-worker", event, account_id,
                         notification_id, {"error_code": error} if error else {})
 
-    def audit_event(self, event, account_id, *, plugin_id="", event_type=""):
+    def audit_event(self, event, account_id, *, plugin_id="", event_type="", reason_code=""):
         with self.events._db() as db:
             self._audit(db, "system:notification-worker", event, account_id,
-                        details={"plugin": plugin_id, "type": event_type})
+                        details={"plugin": plugin_id, "type": event_type,
+                                 **({"reason_code": reason_code} if reason_code else {})})
 
     def is_muted(self, account_id, plugin_id, event_type, resource_id, channel):
         with self.events._db() as db:
@@ -307,7 +311,8 @@ class NotificationStore:
 
 class NotificationDispatcher:
     def __init__(self, event_store, notification_store, administration, mailer,
-                 *, policies, active_plugins, audit=None, max_attempts=8):
+                 *, policies, active_plugins, delivery_guards=None,
+                 resource_registry=None, active_plugin=None, audit=None, max_attempts=8):
         self.events = event_store
         self.store = notification_store
         self.administration = administration
@@ -316,6 +321,11 @@ class NotificationDispatcher:
                          for plugin_id, declarations in policies.items()
                          for item in declarations}
         self.active_plugins = frozenset(active_plugins)
+        self.delivery_guards = dict(delivery_guards or {})
+        self._guard_slots = threading.BoundedSemaphore(2)
+        self._guard_timeout_seconds = 1.0
+        self.resource_registry = resource_registry
+        self.active_plugin = active_plugin or (lambda plugin_id: plugin_id in self.active_plugins)
         self.audit = audit
         self.max_attempts = max_attempts
 
@@ -338,19 +348,44 @@ class NotificationDispatcher:
                 continue
             plugin_id, policy = plugin_policy
             if not self.administration.notification_service_active(
-                    event["account_id"], plugin_id, policy["service_key"]):
+                    event["account_id"], plugin_id, policy["service_key"],
+                    event.get("service_id") or None if policy.get("delivery_guard") else None):
                 self.events.fail(event["event_id"], "notification_service_inactive")
                 continue
             if event.get("permission") != policy["permission"]:
                 self.events.fail(event["event_id"], "event_permission_mismatch")
                 continue
-            recipients = self.administration.notification_recipients(
-                event["account_id"], policy["permission"])
+            eligible, reason = self._check_eligibility(
+                policy, event, plugin_id=plugin_id, channel="in_app")
+            if not eligible:
+                self.events.fail(event["event_id"], "notification_suppressed_" + reason)
+                self._audit_suppression(event["account_id"], plugin_id,
+                                         event["event_type"], policy, reason)
+                processed += 1
+                continue
+            if policy.get("admin_recipients") is None:
+                recipients = self.administration.notification_recipients(
+                    event["account_id"], policy["permission"])
+            else:
+                recipients = self.administration.notification_recipients(
+                    event["account_id"], policy["permission"],
+                    admin_recipients=policy["admin_recipients"])
             created = []
-            delivered = self.events.deliver(
-                event["event_id"], lambda item, p=policy, r=recipients:
-                    created.append(self.store._enqueue_event(
-                        item, p, r, email_enabled=self.store.email_enabled())))
+            def enqueue_if_still_eligible(item, p=policy, r=recipients, source=event):
+                # Revalidate after the outbox row is claimed and directly before
+                # inserting inbox/delivery records, closing the queueing window.
+                current, current_reason = self._check_eligibility(
+                    p, source, plugin_id=plugin_id, channel="in_app")
+                if not current:
+                    self.events.suppress_delivering(
+                        source["event_id"], "notification_suppressed_" + current_reason)
+                    self._audit_suppression(source["account_id"], plugin_id,
+                                            source["event_type"], p, current_reason)
+                    created.append(-1)
+                    return
+                created.append(self.store._enqueue_event(
+                    item, p, r, email_enabled=self.store.email_enabled()))
+            delivered = self.events.deliver(event["event_id"], enqueue_if_still_eligible)
             if delivered and created and created[0] == 0:
                 self.store.audit_event("notification.no_recipients", event["account_id"],
                                        plugin_id=plugin_id, event_type=event["event_type"])
@@ -364,6 +399,13 @@ class NotificationDispatcher:
             if delivery["plugin_id"] not in self.active_plugins:
                 self._delivery_state(delivery, "cancelled", "source_plugin_inactive")
                 continue
+            policy_pair = self.policies.get(delivery["event_type"])
+            if (policy_pair is None or policy_pair[0] != delivery["plugin_id"]
+                    or policy_pair[1].get("permission") != delivery["permission"]
+                    or policy_pair[1].get("service_key") != delivery["service_key"]):
+                self._delivery_state(delivery, "cancelled", "notification_policy_inactive")
+                continue
+            policy = policy_pair[1]
             if not self.administration.notification_service_active(
                     delivery["account_id"], delivery["plugin_id"], delivery["service_key"]):
                 self._delivery_state(delivery, "cancelled", "notification_service_inactive")
@@ -375,8 +417,13 @@ class NotificationDispatcher:
                                    delivery["event_type"], delivery["resource_id"], "email"):
                 self._delivery_state(delivery, "cancelled", "administratively_muted")
                 continue
-            current = self.administration.notification_recipients(
-                delivery["account_id"], delivery["permission"])
+            if policy.get("admin_recipients") is None:
+                current = self.administration.notification_recipients(
+                    delivery["account_id"], delivery["permission"])
+            else:
+                current = self.administration.notification_recipients(
+                    delivery["account_id"], delivery["permission"],
+                    admin_recipients=policy["admin_recipients"])
             recipient = next((item for item in current if item["id"] == delivery["recipient_id"]), None)
             if recipient is None:
                 self._delivery_state(delivery, "cancelled", "recipient_no_longer_authorized")
@@ -387,6 +434,14 @@ class NotificationDispatcher:
                 self._delivery_state(delivery, "cancelled", "recipient_preference_disabled")
                 continue
             if not self.events.claim_notification_delivery(delivery["id"]):
+                continue
+            event = self.events.notification_event_context(delivery["notification_id"])
+            eligible, reason = self._check_eligibility(
+                policy, event, plugin_id=delivery["plugin_id"], channel="email")
+            if not eligible:
+                self._delivery_state(delivery, "cancelled", "eligibility_" + reason)
+                self._audit_suppression(delivery["account_id"], delivery["plugin_id"],
+                                        delivery["event_type"], policy, reason)
                 continue
             attempts += 1
             result = self.mailer.send_notification(
@@ -407,6 +462,102 @@ class NotificationDispatcher:
             else:
                 self._delivery_state(delivery, "uncertain", error or "smtp_result_uncertain")
         return attempts
+
+    def _audit_suppression(self, account_id, plugin_id, event_type, policy, reason):
+        self.store.audit_event("notification.suppressed", account_id,
+                               plugin_id=plugin_id, event_type=event_type,
+                               reason_code=reason)
+        if self.audit is not None:
+            try:
+                self.audit.emit("notification.suppressed", {
+                    "category": "operations", "result": "blocked",
+                    "severity": "warning", "reason_code": reason,
+                    "metadata": {"service": policy.get("service_key", "notification")}})
+            except Exception:
+                # The durable notification audit above remains the fallback;
+                # never turn a suppression into a delivery because MC-LOGS is down.
+                pass
+
+    def _check_eligibility(self, policy, event, *, plugin_id, channel="in_app"):
+        guard_id = policy.get("delivery_guard") if isinstance(policy, dict) else None
+        if not guard_id:
+            return True, "eligible"
+        guard = self.delivery_guards.get(event.get("event_type")) if isinstance(event, dict) else None
+        if not callable(guard):
+            return False, "guard_unavailable"
+        try:
+            payload = event.get("payload")
+            if payload is None and isinstance(event.get("payload_json"), str):
+                payload = json.loads(event["payload_json"])
+            if not isinstance(payload, dict):
+                return False, "event_invalid"
+            service_id = event.get("service_id")
+            if not isinstance(service_id, str) or not service_id:
+                return False, "service_inactive"
+            notification_ref = payload.get("notification_ref")
+            if not isinstance(notification_ref, str) or not notification_ref or len(notification_ref) > 160:
+                return False, "invalid_reference"
+            resource_value = payload.get(policy.get("resource_field", ""), "")
+            resource_type = policy.get("resource_type")
+            if (not isinstance(resource_type, str) or not resource_type
+                    or not isinstance(resource_value, str) or not resource_value
+                    or self.resource_registry is None
+                    or not callable(getattr(self.resource_registry, "is_active_resource", None))
+                    or self.resource_registry.is_active_resource(
+                        account_id=event.get("account_id"), plugin_id=plugin_id,
+                        service_id=service_id, resource_type=resource_type,
+                        resource_id=resource_value, active_plugin=self.active_plugin) is not True):
+                return False, "resource_unavailable"
+            context = NotificationEligibilityContext(
+                event_id=str(event.get("event_id", "")), plugin_id=plugin_id,
+                account_id=str(event.get("account_id", "")),
+                event_type=str(event.get("event_type", "")),
+                service_key=str(policy.get("service_key", "")),
+                service_id=service_id,
+                permission=str(policy.get("permission", "")),
+                resource_id=resource_value,
+                notification_ref=notification_ref, channel=channel)
+            decision, guard_error = self._run_guard(guard, context)
+            if guard_error:
+                return False, guard_error
+        except Exception:
+            return False, "guard_error"
+        allowed_codes = {"eligible", "resource_closed", "resource_changed",
+                         "resource_unavailable", "service_inactive", "account_inactive",
+                         "expired", "invalid_reference"}
+        if (type(decision) is not NotificationEligibilityDecision
+                or type(decision.eligible) is not bool
+                or type(decision.code) is not str
+                or decision.code not in allowed_codes
+                or (decision.eligible and decision.code != "eligible")
+                or (not decision.eligible and decision.code == "eligible")):
+            return False, "guard_result_invalid"
+        return decision.eligible, decision.code
+
+    def _run_guard(self, guard, context):
+        """Run a trusted read-only guard with bounded concurrency and a deadline."""
+        if not self._guard_slots.acquire(blocking=False):
+            return None, "guard_busy"
+        completed = threading.Event()
+        result = {}
+        def invoke():
+            try:
+                result["decision"] = guard(context)
+            except Exception:
+                result["error"] = "guard_error"
+            finally:
+                self._guard_slots.release()
+                completed.set()
+        thread = threading.Thread(target=invoke, name="notification-eligibility-guard",
+                                  daemon=True)
+        try:
+            thread.start()
+        except Exception:
+            self._guard_slots.release()
+            return None, "guard_error"
+        if not completed.wait(self._guard_timeout_seconds):
+            return None, "guard_timeout"
+        return result.get("decision"), result.get("error")
 
     def _delivery_state(self, delivery, state, error=None, **kwargs):
         self.events.set_notification_delivery(delivery["id"], state, error, **kwargs)

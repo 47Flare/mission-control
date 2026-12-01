@@ -70,6 +70,7 @@ class SQLitePluginEventOutbox:
                 CREATE TABLE IF NOT EXISTS plugin_event_outbox(
                     event_id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
                     account_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                    service_id TEXT NOT NULL DEFAULT '',
                     permission TEXT NOT NULL DEFAULT '', idempotency_key TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     payload_hash TEXT NOT NULL, created_at REAL NOT NULL,
@@ -82,6 +83,8 @@ class SQLitePluginEventOutbox:
             columns = {row[1] for row in db.execute("PRAGMA table_info(plugin_event_outbox)")}
             if "permission" not in columns:
                 db.execute("ALTER TABLE plugin_event_outbox ADD COLUMN permission TEXT NOT NULL DEFAULT ''")
+            if "service_id" not in columns:
+                db.execute("ALTER TABLE plugin_event_outbox ADD COLUMN service_id TEXT NOT NULL DEFAULT ''")
         if os.name != "nt":
             self.path.chmod(0o600)
 
@@ -149,6 +152,16 @@ class SQLitePluginEventOutbox:
             db.execute("UPDATE plugin_event_outbox SET status='failed',last_error=? WHERE event_id=? AND status='pending'",
                        (code, event_id))
 
+    def suppress_delivering(self, event_id, code):
+        """Finish a claimed event as suppressed without exposing plugin data."""
+        if not isinstance(code, str) or not re.fullmatch(
+                r"notification_suppressed_[a-z][a-z0-9_]{0,79}", code):
+            code = "notification_suppressed_guard_result_invalid"
+        with self._db() as db:
+            return db.execute("UPDATE plugin_event_outbox SET status='failed',last_error=? "
+                              "WHERE event_id=? AND status='delivering'",
+                              (code, event_id)).rowcount == 1
+
     def pending_notifications(self, now, limit):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("notification_limit_invalid")
@@ -159,6 +172,92 @@ class SQLitePluginEventOutbox:
                 FROM core_notification_deliveries d JOIN core_notifications n ON n.id=d.notification_id
                 WHERE d.channel='email' AND d.state='queued' AND d.next_attempt<=?
                 ORDER BY d.next_attempt,n.created_at LIMIT ?""", (now, limit)).fetchall())
+
+    def notification_event_context(self, notification_id):
+        """Return the bounded original event context needed for a delivery guard."""
+        with self._db() as db:
+            row = db.execute("""SELECT e.event_id,e.plugin_id,e.account_id,e.event_type,
+                e.service_id,e.permission,e.payload_json FROM core_notifications n
+                JOIN plugin_event_outbox e ON e.event_id=n.event_id WHERE n.id=?""",
+                (notification_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        return {"event_id": row["event_id"], "plugin_id": row["plugin_id"],
+                "account_id": row["account_id"], "event_type": row["event_type"],
+                "service_id": row["service_id"], "permission": row["permission"],
+                "payload": payload}
+
+    def notification_status_for(self, *, plugin_id, account_id, event_id):
+        """Return only aggregate, allowlisted notification state for one event."""
+        with self._db() as db:
+            event = db.execute("""SELECT event_type,status,last_error FROM plugin_event_outbox
+                WHERE event_id=? AND plugin_id=? AND account_id=?""",
+                (event_id, plugin_id, account_id)).fetchone()
+            if event is None:
+                return None
+            rows = db.execute("""SELECT d.channel,d.state,d.last_error,COUNT(*) AS n
+                FROM core_notification_deliveries d
+                JOIN core_notifications n ON n.id=d.notification_id
+                WHERE n.event_id=? AND n.plugin_id=? AND n.account_id=?
+                GROUP BY d.channel,d.state,d.last_error""",
+                (event_id, plugin_id, account_id)).fetchall()
+            inbox_count = db.execute("""SELECT COUNT(*) FROM core_notifications
+                WHERE event_id=? AND plugin_id=? AND account_id=? AND in_app_enabled=1""",
+                (event_id, plugin_id, account_id)).fetchone()[0]
+        event_states = {"pending", "delivering", "delivered", "failed"}
+        event_state = event["status"] if event["status"] in event_states else "failed"
+        reason = None
+        if isinstance(event["last_error"], str) and event["last_error"].startswith(
+                "notification_suppressed_"):
+            candidate = event["last_error"][len("notification_suppressed_"):]
+            if candidate in {"guard_unavailable", "guard_busy", "guard_timeout",
+                             "event_invalid", "service_inactive",
+                             "invalid_reference", "resource_unavailable", "guard_error",
+                             "guard_result_invalid", "eligible", "resource_closed",
+                             "resource_changed", "account_inactive", "expired"}:
+                reason = candidate
+        elif event["last_error"] in {"notification_dispatch_failed",
+                                    "event_permission_mismatch", "plugin_inactive"}:
+            reason = event["last_error"]
+        channels = {}
+        if inbox_count:
+            channels["in_app"] = "accepted"
+        names = {"accepted", "queued", "sending", "cancelled", "failed", "uncertain", "disabled"}
+        email_states = set()
+        for row in rows:
+            if row["channel"] != "email":
+                continue
+            state = row["state"] if row["state"] in names else "failed"
+            email_states.add(state)
+        if email_states:
+            channels["email"] = next(iter(email_states)) if len(email_states) == 1 else "partial"
+        if event_state == "failed" and isinstance(event["last_error"], str) and event["last_error"].startswith(
+                "notification_suppressed_"):
+            overall = "suppressed"
+        elif event_state in {"pending", "delivering"}:
+            overall = "pending" if event_state == "pending" else "processing"
+        elif event_state == "failed":
+            overall = "failed"
+        elif channels and all(value == "accepted" for value in channels.values()):
+            overall = "accepted"
+        elif "partial" in channels.values() or "accepted" in channels.values():
+            overall = "partial"
+        elif any(value in {"queued", "sending"} for value in channels.values()):
+            overall = "processing" if "sending" in channels.values() else "pending"
+        elif any(value in {"failed", "uncertain"} for value in channels.values()):
+            overall = "failed" if "failed" in channels.values() else "uncertain"
+        elif any(value in {"cancelled", "disabled"} for value in channels.values()):
+            overall = "suppressed"
+        else:
+            overall = "accepted"
+        return {"event_type": event["event_type"], "state": overall,
+                "reason_code": reason, "channels": channels}
 
     def claim_notification_delivery(self, delivery_id):
         with self._db() as db:
@@ -241,12 +340,16 @@ class PluginEventView:
         if len(encoded.encode("utf-8")) > 16384:
             raise ValueError("event_payload_too_large")
         event_id = hashlib.sha256(f"{self._plugin_id}:{context.access_account_id}:{idempotency_key}".encode()).hexdigest()
+        service_id = ""
+        if notification_policy is not None and callable(self._resolve_service_id):
+            service_id = self._resolve_service_id(
+                context.access_account_id, notification_policy["service_key"], self._plugin_id) or ""
         digest = hashlib.sha256(json.dumps({"type": event_type, "payload": payload},
                                            ensure_ascii=False, sort_keys=True,
                                            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
         with self._store._db() as db:
-            db.execute("INSERT OR IGNORE INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (event_id,self._plugin_id,context.access_account_id,event_type,permission,
+            db.execute("INSERT OR IGNORE INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,service_id,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (event_id,self._plugin_id,context.access_account_id,event_type,service_id,permission,
                         idempotency_key,encoded,digest,time.time(),time.time()))
             row = db.execute("SELECT event_id,payload_hash FROM plugin_event_outbox WHERE plugin_id=? AND account_id=? AND idempotency_key=?", (self._plugin_id,context.access_account_id,idempotency_key)).fetchone()
         if row is None or row["payload_hash"] != digest:
@@ -257,6 +360,50 @@ class PluginEventView:
             except Exception:
                 pass
         return row["event_id"]
+
+    def notification_status(self, event_id):
+        """Poll a sanitized event status within the caller's authorized account."""
+        if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{64}", event_id):
+            raise ValueError("notification_status_reference_invalid")
+        event_row = None
+        try:
+            identity = self._identity.current_identity()
+        except RuntimeError:
+            identity = None
+        context = self._client_context()
+        if (identity is None or identity.authenticated is not True or identity.role != "client"
+                or not isinstance(context, ClientContext)
+                or self._account_is_active(context.access_account_id) is not True):
+            raise PermissionError("event_account_context_required")
+        with self._store._db() as db:
+            event_row = db.execute("""SELECT event_type,service_id,permission
+                FROM plugin_event_outbox WHERE event_id=? AND plugin_id=? AND account_id=?""",
+                (event_id, self._plugin_id, context.access_account_id)).fetchone()
+        if event_row is None:
+            return None
+        policy = self._notification_policies.get(event_row["event_type"])
+        if (policy is None or event_row["permission"] != policy.get("permission")
+                or not event_row["service_id"]
+                or not callable(self._service_is_active)
+                or self._service_is_active(context.access_account_id, event_row["service_id"],
+                                           self._plugin_id) is not True):
+            raise PermissionError("notification_status_forbidden")
+        decision = self._authorization.authorize(AuthorizationRequest(
+            identity=identity, permission=policy["permission"], client=context,
+            resource_id=context.access_account_id, resource_type="account"))
+        if getattr(decision, "allowed", False) is not True:
+            raise PermissionError("notification_status_forbidden")
+        status = self._store.notification_status_for(
+            plugin_id=self._plugin_id, account_id=context.access_account_id,
+            event_id=event_id)
+        if status is not None and self._audit is not None:
+            try:
+                self._audit.emit("plugin_notification_status_read", {
+                    "plugin": self._plugin_id, "event": event_row["event_type"],
+                    "account": context.access_account_id})
+            except Exception:
+                pass
+        return status
 
     def publish_from_worker(self, event_type, *, account_id, service_id,
                             idempotency_key, permission, payload):
@@ -305,8 +452,8 @@ class PluginEventView:
             {"type": event_type, "payload": payload}, ensure_ascii=False,
             sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
         with self._store._db() as db:
-            db.execute("INSERT OR IGNORE INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (event_id,self._plugin_id,account_id,event_type,permission,
+            db.execute("INSERT OR IGNORE INTO plugin_event_outbox(event_id,plugin_id,account_id,event_type,service_id,permission,idempotency_key,payload_json,payload_hash,created_at,next_attempt) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (event_id,self._plugin_id,account_id,event_type,service_id,permission,
                         idempotency_key,encoded,digest,time.time(),time.time()))
             row = db.execute("SELECT event_id,payload_hash FROM plugin_event_outbox WHERE plugin_id=? AND account_id=? AND idempotency_key=?",
                              (self._plugin_id,account_id,idempotency_key)).fetchone()

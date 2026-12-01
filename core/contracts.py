@@ -6,6 +6,7 @@ CORE_API_VERSION = "1.1.0"
 RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.1.0"
 PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
 DOMAIN_OWNERSHIP_CONTRACT_VERSION = "1.0.0"
+NOTIFICATION_DELIVERY_GUARD_CONTRACT_VERSION = "1.1.0"
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,30 @@ class AuthorizationDecision:
     allowed: bool
     reason: str = ""
     delegation_id: str | None = None
+
+
+@dataclass(frozen=True)
+class NotificationEligibilityContext:
+    """Minimal event context supplied to a host-approved delivery guard."""
+
+    event_id: str
+    plugin_id: str
+    account_id: str
+    event_type: str
+    service_key: str
+    service_id: str
+    permission: str
+    resource_id: str
+    notification_ref: str
+    channel: str
+
+
+@dataclass(frozen=True)
+class NotificationEligibilityDecision:
+    """Typed fail-closed result from an approved plugin eligibility guard."""
+
+    eligible: bool
+    code: str = "eligible"
 
 
 class IdentityService(Protocol):
@@ -263,9 +288,10 @@ class PluginAccountDirectory(Protocol):
 
 
 class PluginEventPublisher(Protocol):
-    """Publish one declared event for the currently authorized account."""
+    """Publish and inspect declared events within the current authorized account."""
     def publish(self, event_type: str, *, idempotency_key: str,
                 permission: str, payload: Mapping[str, Any]) -> str: ...
+    def notification_status(self, event_id: str) -> Mapping[str, Any] | None: ...
 
 
 class PeriodicTaskRegistration(Protocol):

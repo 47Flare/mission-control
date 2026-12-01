@@ -245,7 +245,8 @@ def _load_plugin_catalog(root: Path):
         required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
                     "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
         optional = {"resource_read_types", "resource_read_relations",
-                    "resource_authorization_policies", "platform_contexts"}
+                    "resource_authorization_policies", "platform_contexts",
+                    "notification_event_approvals"}
         if (not isinstance(item, dict) or not required.issubset(item)
                 or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
@@ -261,6 +262,9 @@ def _load_plugin_catalog(root: Path):
         raw_platform_contexts = item.get("platform_contexts", {})
         if not isinstance(raw_platform_contexts, dict) or len(raw_platform_contexts) > 16:
             raise StandaloneConfigurationError("standalone plugin platform contexts are invalid")
+        raw_notification_approvals = item.get("notification_event_approvals", {})
+        if not isinstance(raw_notification_approvals, dict) or len(raw_notification_approvals) > 100:
+            raise StandaloneConfigurationError("standalone plugin notification approvals are invalid")
         try:
             from .resource_authorization import (
                 PluginResourceAuthorizationPolicy, ResourceOperationPolicy)
@@ -303,7 +307,8 @@ def _load_plugin_catalog(root: Path):
                 resource_read_types=tuple(read_types),
                 resource_read_relations=tuple(read_relations),
                 resource_authorization_policies=tuple(policies),
-                platform_contexts=raw_platform_contexts))
+                platform_contexts=raw_platform_contexts,
+                notification_event_approvals=raw_notification_approvals))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
@@ -1004,6 +1009,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     dispatcher = NotificationDispatcher(
         event_outbox, notification_store, administration, mailer,
         policies=notification_policies, active_plugins=active_notification_plugins,
+        delivery_guards=manager.notification_delivery_guards,
+        resource_registry=resource_registry,
+        active_plugin=lambda plugin_id: manager.states.get(plugin_id) == "enabled",
         audit=auth.services.audit)
     app.extensions["47flare.notification_dispatcher"] = dispatcher
     from .notification_routes import register_notification_routes

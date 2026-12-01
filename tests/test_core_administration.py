@@ -130,6 +130,31 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.resource_service_id_for_key(
             "other-account", "domainer.domains", "domainer"))
 
+    def test_notification_superadmin_audience_is_explicit_and_host_selected(self):
+        account = self.add_account("Synthetic notification account")
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("""INSERT INTO core_users(id,username,display_name,email,role,
+                local_admin_id,status,created_at,updated_at)
+                VALUES('synthetic-superadmin','synthetic-admin','Synthetic admin',
+                       'admin@example.test','superadmin','synthetic-admin','active','now','now')""")
+            db.commit()
+        finally:
+            db.close()
+        legacy = self.store.notification_recipients(account, "accounting:payments_manage")
+        explicit = self.store.notification_recipients(
+            account, "accounting:payments_manage", admin_recipients="active_superadmins")
+        excluded = self.store.notification_recipients(
+            account, "accounting:payments_manage", admin_recipients="none")
+        self.assertIn("synthetic-superadmin", {item["id"] for item in legacy})
+        self.assertIn("synthetic-superadmin", {item["id"] for item in explicit})
+        self.assertNotIn("synthetic-superadmin", {item["id"] for item in excluded})
+        self.assertTrue(all(item["role"] == "superadmin" for item in explicit))
+        self.assertTrue(all(item["role"] == "client" for item in excluded))
+        with self.assertRaisesRegex(ValueError, "notification_admin_audience_invalid"):
+            self.store.notification_recipients(account, "accounting:payments_manage",
+                                               admin_recipients="all_users")
+
     def test_email_association_reuses_global_identity_and_adds_no_permissions(self):
         account_a, account_b = self.add_account("Synthetic A"), self.add_account("Synthetic B")
         first = self.store.mutate(self.actor, "membership_add_by_email", {

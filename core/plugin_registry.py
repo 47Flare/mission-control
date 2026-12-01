@@ -79,8 +79,11 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     seen_notification_events = set()
     for item in raw_notification_events:
         if (not isinstance(item, Mapping)
-                or set(item) != {"event", "permission", "service_key", "severity", "title", "body_fields",
-                                 "channels", "suppression_field", "resource_field"}
+                or set(item) - {"event", "permission", "service_key", "severity", "title", "body_fields",
+                                "channels", "suppression_field", "resource_field",
+                                "delivery_guard", "admin_recipients", "resource_type"}
+                or not {"event", "permission", "service_key", "severity", "title", "body_fields",
+                        "channels", "suppression_field", "resource_field"}.issubset(item)
                 or item.get("event") not in events
                 or item.get("event") in seen_notification_events
                 or item.get("permission") not in permissions
@@ -103,16 +106,29 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
                 or not isinstance(item.get("suppression_field"), str)
                 or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["suppression_field"])
                 or not isinstance(item.get("resource_field"), str)
-                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["resource_field"])):
+                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["resource_field"])
+                or ("delivery_guard" in item and (
+                    not isinstance(item["delivery_guard"], str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,119}", item["delivery_guard"])))
+                or ("admin_recipients" in item
+                    and item["admin_recipients"] not in {"none", "active_superadmins"})
+                or ("resource_type" in item and (
+                    not isinstance(item["resource_type"], str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", item["resource_type"])))
+                or ("delivery_guard" in item and "resource_type" not in item)):
             raise PluginManifestError("invalid notification event declaration")
-        notification_events.append({
+        normalized_notification = {
             "event": item["event"], "permission": item["permission"],
             "service_key": item["service_key"],
             "severity": item["severity"], "title": dict(item["title"]),
             "body_fields": tuple(item["body_fields"]), "channels": tuple(item["channels"]),
             "suppression_field": item["suppression_field"],
             "resource_field": item["resource_field"],
-        })
+        }
+        for optional in ("delivery_guard", "admin_recipients", "resource_type"):
+            if optional in item:
+                normalized_notification[optional] = item[optional]
+        notification_events.append(normalized_notification)
         seen_notification_events.add(item["event"])
     raw_tasks = data.get("periodic_tasks", [])
     if not isinstance(raw_tasks, list) or len(raw_tasks) > 50:
@@ -206,6 +222,11 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         resource_relations.append({"id": item["id"],
                                    "source_type": item["source_type"],
                                    "target_type": item["target_type"]})
+    declared_resource_type_ids = {item["id"] for item in resource_types}
+    if any(item.get("resource_type") is not None
+           and item["resource_type"] not in declared_resource_type_ids
+           for item in notification_events):
+        raise PluginManifestError("notification event resource type is not declared")
     navigation = data.get("navigation", [])
     if not isinstance(navigation, list) or len(navigation) > 100:
         raise PluginManifestError("invalid navigation")
