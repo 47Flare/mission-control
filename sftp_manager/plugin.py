@@ -419,20 +419,27 @@ class SftpManagerPlugin:
         except Exception:
             return self._unavailable()
 
-    def _access_limit(self, hosting, identity, permission):
+    def _access_limit(self, hosting, identity, permission, *, context=None):
         ports = getattr(self._context.services, "plugin_ports", {})
         entitlements = (ports.get("core.service_entitlements")
             if isinstance(ports, Mapping) else None)
         if entitlements is None or not callable(getattr(entitlements, "limits_for_service", None)):
             raise SftpManagerUnavailable("SFTP service entitlements are unavailable.",
                                          code="entitlements_port_unavailable")
-        context = self._account_context(hosting.client_id)
-        if context is None:
-            limits = entitlements.limits_for_service("sftp-manager.access",
-                permission=permission)
-        else:
+        if context is not None:
+            if getattr(context, "access_account_id", None) != hosting.client_id:
+                raise SftpManagerUnavailable("SFTP account context does not match the hosting.",
+                                             code="account_context_invalid")
             limits = entitlements.limits_for_service("sftp-manager.access",
                 permission=permission, context=context)
+        else:
+            session_context = self._account_context(hosting.client_id)
+            if session_context is None:
+                limits = entitlements.limits_for_service("sftp-manager.access",
+                    permission=permission)
+            else:
+                limits = entitlements.limits_for_service("sftp-manager.access",
+                    permission=permission, context=session_context)
         if not isinstance(limits, Mapping):
             raise SftpManagerUnavailable("SFTP service entitlement is invalid.",
                                          code="service_entitlement_invalid")

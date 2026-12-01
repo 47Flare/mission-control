@@ -11,6 +11,8 @@ from sftp_manager.assistant_actions import (
     register_actions,
 )
 from sftp_manager.contracts import SftpAccess, SftpHosting
+from sftp_manager.plugin import SftpManagerPlugin
+from sftp_manager.service import SftpManagerUnavailable
 from sftp_manager.registry_hosting import RegistryHostingResolver
 from core.contracts import Identity
 
@@ -183,3 +185,27 @@ def test_registration_exposes_no_unsupported_mutations():
     registered = {}
     register_actions(plugin, lambda action_id, handler: registered.setdefault(action_id, handler))
     assert tuple(registered) == ("hosting.inventory",)
+
+
+def test_synthetic_oauth_entitlement_call_uses_exact_service_permission_and_context():
+    calls = []
+
+    class Entitlements:
+        def limits_for_service(self, service_key, *, permission, context=None):
+            calls.append((service_key, permission, context))
+            if context is None:
+                raise AssertionError("OAuth entitlement reads must pass Core context")
+            return {"max_accesses": {"value": 1, "unit": "count"}}
+
+    plugin = SftpManagerPlugin()
+    client = SimpleNamespace(access_account_id="account-a")
+    plugin._context = SimpleNamespace(services=SimpleNamespace(plugin_ports={
+        "core.service_entitlements": Entitlements()}))
+    assert plugin._access_limit(_hosting(), Identity("user-a", None, "client"),
+        "sftp-manager:create", context=client) == 1
+    assert calls == [("sftp-manager.access", "sftp-manager:create", client)]
+
+    with pytest.raises(SftpManagerUnavailable):
+        plugin._access_limit(_hosting(), Identity("user-a", None, "client"),
+            "sftp-manager:create", context=SimpleNamespace(access_account_id="account-b"))
+    assert len(calls) == 1
