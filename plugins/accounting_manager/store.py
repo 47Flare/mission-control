@@ -15,7 +15,7 @@ import json
 from .scope import FinancialScope
 
 
-_SCHEMA_VERSION = 9
+_SCHEMA_VERSION = 10
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -259,9 +259,38 @@ def _migration_9(db):
     """)
 
 
+def _migration_10(db):
+    # Keep the original local hash for historical compatibility. Notification
+    # delivery guards must use the canonical host Registry ID instead.
+    columns = {row[1] for row in db.execute(
+        "PRAGMA table_info(accounting_notice_outbox)").fetchall()}
+    additions = {
+        "registry_resource_id": "TEXT",
+        "core_event_id": "TEXT",
+        "core_status": "TEXT",
+        "core_channels_json": "TEXT",
+        "core_status_checked_at": "TEXT",
+    }
+    for name, declaration in additions.items():
+        if name not in columns:
+            db.execute(f"ALTER TABLE accounting_notice_outbox ADD COLUMN {name} {declaration}")
+    _run_sql(db, """
+        UPDATE accounting_notice_outbox SET registry_resource_id=(
+            SELECT b.resource_id FROM accounting_ledger_bindings b
+            WHERE b.tenant_account_id=accounting_notice_outbox.tenant_account_id
+              AND b.ledger_scope=accounting_notice_outbox.ledger_scope
+              AND b.service_id=accounting_notice_outbox.service_id
+              AND b.state='active'
+        ) WHERE registry_resource_id IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS accounting_notice_core_event_unique
+            ON accounting_notice_outbox(core_event_id) WHERE core_event_id IS NOT NULL;
+    """)
+
+
 MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3,
               4: _migration_4, 5: _migration_5, 6: _migration_6,
-              7: _migration_7, 8: _migration_8, 9: _migration_9}
+              7: _migration_7, 8: _migration_8, 9: _migration_9,
+              10: _migration_10}
 
 
 class _LocalTestStorage:
@@ -358,6 +387,39 @@ class AccountingStore:
         with closing(self._connect()) as db:
             row = db.execute("""SELECT * FROM accounting_ledger_bindings
                 WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchone()
+            return dict(row) if row else None
+
+    def notice_guard_record(self, account_id: str, notice_id: str):
+        """Load a notice and its current receivable/binding facts by opaque ref."""
+        from contextlib import closing
+        if not isinstance(account_id, str) or not account_id or not isinstance(notice_id, str):
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT n.*,b.state AS binding_state,
+                    b.service_key,b.service_id AS bound_service_id,
+                    b.resource_id AS bound_resource_id,e.kind AS entry_kind,
+                    e.status AS entry_status,e.due_date AS entry_due_date,
+                    e.party_id AS entry_party_id,e.service_ref AS entry_service_ref,
+                    p.enabled AS policy_enabled,p.selector_type AS selector_type,
+                    p.selector_ref AS selector_ref,p.days_offset AS policy_days_offset,
+                    e.amount_minor-COALESCE((SELECT SUM(a.amount_minor)
+                        FROM accounting_payment_allocations a
+                        WHERE a.tenant_account_id=e.tenant_account_id
+                          AND a.ledger_scope=e.ledger_scope
+                          AND a.invoice_entry_id=e.entry_id),0)-COALESCE((SELECT SUM(r.amount_minor)
+                        FROM accounting_entries r WHERE r.tenant_account_id=e.tenant_account_id
+                          AND r.ledger_scope=e.ledger_scope AND r.reverses_entry_id=e.entry_id
+                          AND r.kind='refund' AND r.status='posted'),0) AS outstanding_minor
+                FROM accounting_notice_outbox n
+                JOIN accounting_entries e ON e.tenant_account_id=n.tenant_account_id
+                    AND e.ledger_scope=n.ledger_scope AND e.entry_id=n.entry_id
+                LEFT JOIN accounting_ledger_bindings b
+                    ON b.tenant_account_id=n.tenant_account_id AND b.ledger_scope=n.ledger_scope
+                LEFT JOIN accounting_reminder_policies p
+                    ON p.tenant_account_id=n.tenant_account_id
+                    AND p.ledger_scope=n.ledger_scope AND p.policy_id=n.policy_id
+                WHERE n.tenant_account_id=? AND n.notice_id=?""",
+                (account_id, notice_id)).fetchone()
             return dict(row) if row else None
 
     def active_ledger_bindings(self, *, limit: int = 500):

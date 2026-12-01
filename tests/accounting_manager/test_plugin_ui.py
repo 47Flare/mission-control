@@ -15,6 +15,8 @@ import tempfile
 from pathlib import Path
 import unittest
 from contextlib import closing
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from flask import Flask, session
@@ -30,6 +32,7 @@ from core.plugin_events import SQLitePluginEventOutbox
 from core.plugin_registry import manifest_from_mapping
 from core.plugin_storage import SQLitePluginStorageProvider
 from core.plugins import PluginManager
+from core.notifications import NotificationDispatcher, NotificationStore
 from core.resource_registry import SQLiteResourceRegistry
 from core.resource_authorization import (PluginResourceAuthorizationPolicy,
     ResourceAuthorizationDenied, ResourceOperationPolicy,
@@ -109,11 +112,17 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.admin_auth = LocalAuthStore(root / "core-administration.sqlite3",
             rate_limit_key=b"synthetic-accounting-core-key-32-bytes")
         self.admin_auth.initialize_schema()
-        self.administration = AdministrationStore(root / "core-administration.sqlite3")
+        self.admin_db_path = root / "core-administration.sqlite3"
+        self.administration = AdministrationStore(self.admin_db_path)
         self.administration.initialize_schema()
         actor = self.admin_auth.bootstrap_admin("accounting-test@example.invalid",
             "Synthetic-Accounting-Test-Only-Password-2040!")
+        self.admin_actor = actor
         self.administration.synchronize_local_admins()
+        with closing(sqlite3.connect(self.admin_db_path)) as db:
+            self.admin_user_id = db.execute(
+                "SELECT id FROM core_users WHERE role='superadmin' AND status='active' LIMIT 1"
+            ).fetchone()[0]
         now = "2026-11-30T00:00:00+00:00"
         with closing(sqlite3.connect(root / "core-administration.sqlite3")) as db:
             db.execute("BEGIN")
@@ -248,6 +257,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         manager_ref["manager"] = self.manager
         source = create_core_source(module_name="accounting_manager",
             platform_contexts={"accounting-manager.tenant-books": "acct-platform"})
+        approvals = {event["event"]: {
+            "delivery_guard": event["delivery_guard"],
+            "resource_type": event["resource_type"],
+            "admin_recipients": event["admin_recipients"]}
+            for event in source.manifest.notification_events}
+        source = replace(source, notification_event_approvals=approvals)
         self.manager.discover((source,))
         self.manager.activate(("accounting-manager",))
         self.app.jinja_env.globals["core_csrf_token"] = self.csrf.token
@@ -531,9 +546,63 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self._register_ledger_resource(account_id,
             "accounting-manager.platform-billing", "platform_customer")
 
+    def _active_core_service_and_ledger(self, account_id="acct-a"):
+        key = "accounting-manager.platform-billing"
+        catalog = self.administration.create_service_catalog_entry(
+            self.admin_actor, "Synthetic platform billing", "accounting",
+            plugin_id="accounting-manager", service_key=key)
+        service_id = self.administration.associate_catalog_service(
+            self.admin_actor, account_id, catalog)
+        self.administration.update_account_service(self.admin_actor, service_id,
+            {"status": "active", "reference": "synthetic-test"})
+        self.allowed_services[account_id] = [
+            ({**row, "id": service_id} if row["service_key"] == key else row)
+            for row in self.allowed_services[account_id]]
+        resource = self._register_ledger_resource(account_id, key, "platform_customer")
+        scope = FinancialScope(account_id, LedgerScope.PLATFORM_CUSTOMER)
+        store = self.manager._instances["accounting-manager"][0]._existing_service().store
+        binding = store.begin_ledger_provision(scope, service_key=key,
+            service_id=service_id, actor_ref="synthetic-admin",
+            idempotency_key="notification-ledger-" + account_id)
+        store.complete_ledger_provision(scope, operation_id=binding["operation_id"],
+            resource_id=resource.id, actor_ref="synthetic-admin")
+        return scope, resource, service_id
+
+    def _add_synthetic_billing_member(self, account_id="acct-a"):
+        user_id = "synthetic-billing-recipient-" + account_id
+        now = "2026-12-01T00:00:00+00:00"
+        with closing(sqlite3.connect(self.admin_db_path)) as db:
+            db.execute("INSERT INTO core_users(id,display_name,email,role,status,created_at,updated_at) "
+                "VALUES(?,?,?,'client','active',?,?)",
+                (user_id, "Synthetic Billing Contact", user_id + "@example.invalid", now, now))
+            db.execute("INSERT INTO core_memberships(user_id,account_id,role,created_at) "
+                "VALUES(?,?, 'member',?)", (user_id, account_id, now))
+            package_id = db.execute("""SELECT package_id FROM core_account_packages
+                WHERE account_id=? AND status='active' ORDER BY package_id LIMIT 1""",
+                (account_id,)).fetchone()[0]
+            db.execute("INSERT OR IGNORE INTO core_package_entitlements "
+                "(package_id,package_version,capability,resource_type,created_at) "
+                "VALUES(?,1,'accounting:read','*',?)", (package_id, now))
+            db.commit()
+        self.administration.grant_permission(self.admin_actor, user_id, account_id,
+                                             "accounting:read")
+        return user_id
+
+    def _notification_dispatcher(self, mailer):
+        notifications = NotificationStore(self.events)
+        dispatcher = NotificationDispatcher(self.events, notifications,
+            self.administration, mailer,
+            policies={"accounting-manager":
+                self.manager.sources["accounting-manager"].manifest.notification_events},
+            active_plugins={"accounting-manager"},
+            delivery_guards=self.manager.notification_delivery_guards,
+            resource_registry=self.registry,
+            active_plugin=lambda plugin: self.manager.states.get(plugin) == "enabled")
+        return notifications, dispatcher
+
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.7")
+        self.assertEqual(parsed.version, "0.1.9")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -542,8 +611,11 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(set(parsed.events), {
             "accounting-manager.revenue.recorded",
             "accounting-manager.expense.recorded",
-            "accounting-manager.payment.received"})
-        self.assertEqual(parsed.notification_events, ())
+            "accounting-manager.payment.received",
+            "accounting-manager.books.admin-alert",
+            "accounting-manager.billing.customer-notice",
+            "accounting-manager.billing.admin-alert"})
+        self.assertEqual(len(parsed.notification_events), 3)
         source = create_core_source(module_name="accounting_manager")
         self.assertEqual(source.resource_read_types, ("financial-ledger",))
         self.assertIn("core.platform_context", source.port_keys)
@@ -552,7 +624,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
         finally:
             connection.close()
 
@@ -560,7 +632,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         handle = self.storage_provider.for_plugin("accounting-manager")
         connection = handle.connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertIsNotNone(connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
         finally:
@@ -601,7 +673,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
         self.assertEqual(self.events.pending(), pending)
         reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
-        self.assertEqual(reopened_store.migrate(), 9)
+        self.assertEqual(reopened_store.migrate(), 10)
         durable = AccountingService(reopened_store).list_entries(
             FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
         self.assertEqual(len(durable), 1)
@@ -955,7 +1027,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         finally:
             stylesheet.close()
 
-    def test_manual_notice_stays_local_until_host_notification_contract_is_approved(self):
+    def test_manual_notice_publishes_to_core_and_guard_rechecks_payment_state(self):
         self._superadmin_session()
         resource = self._register_ledger_resource(
             "acct-a", "accounting-manager.platform-billing", "platform_customer")
@@ -986,15 +1058,246 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 303)
         self.assertEqual(service.outstanding(scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 7000)
-        self.assertEqual(plugin.flush_domain_events(), 1)
-        self.assertEqual(self.events.pending(event_types=(
+        self.assertEqual(plugin.flush_domain_events(), 2)
+        pending = self.events.pending(event_types=(
             "accounting-manager.billing.customer-notice",
-            "accounting-manager.books.customer-notice",
             "accounting-manager.billing.admin-alert",
-            "accounting-manager.books.admin-alert")), ())
+            "accounting-manager.books.admin-alert"))
+        self.assertEqual(len(pending), 1)
         history = service.notice_history(scope, entry_id=entry)
-        self.assertEqual(history[0]["state"], "pending")
+        self.assertEqual(history[0]["state"], "enqueued")
         self.assertEqual(history[0]["message"], "Synthetic edited notice preview")
+        self.assertEqual(history[0]["core_event_id"], pending[0]["event_id"])
+        self.assertEqual(history[0]["registry_resource_id"], resource.id)
+        policy = next(dict(item) for item in self.manager.sources["accounting-manager"].manifest.notification_events
+                      if item["event"] == pending[0]["event_type"])
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        dispatcher = NotificationDispatcher(self.events, NotificationStore(self.events),
+            self.administration, None, policies={"accounting-manager":
+                self.manager.sources["accounting-manager"].manifest.notification_events},
+            active_plugins={"accounting-manager"},
+            delivery_guards=self.manager.notification_delivery_guards,
+            resource_registry=self.registry,
+            active_plugin=lambda plugin: self.manager.states.get(plugin) == "enabled")
+        core_event = dict(pending[0])
+        self.assertEqual(dispatcher._check_eligibility(policy, core_event,
+            plugin_id="accounting-manager"), (True, "eligible"))
+        service.record_payment(scope, party_id=party, amount=Money(3500),
+            effective_date=date(2026, 12, 1), actor_ref="synthetic-admin",
+            idempotency_key="notice-partial-payment-1", allocations={entry: 3500})
+        self.assertEqual(dispatcher._check_eligibility(policy, core_event,
+            plugin_id="accounting-manager"), (True, "eligible"))
+        service.record_payment(scope, party_id=party, amount=Money(3500),
+            effective_date=date(2026, 12, 1), actor_ref="synthetic-admin",
+            idempotency_key="notice-final-payment-1", allocations={entry: 3500})
+        self.assertEqual(dispatcher._check_eligibility(policy, core_event,
+            plugin_id="accounting-manager"), (False, "resource_closed"))
+        self.identity.role = "client"
+        self.identity.account_id = "acct-a"
+        with self.app.test_request_context("/dashboard/accounting"):
+            status = plugin_context.events.notification_status(pending[0]["event_id"])
+        self.assertEqual(status["state"], "pending")
+        self.assertTrue(service.record_notice_core_status(scope, history[0]["notice_id"], status))
+        self.assertEqual(service.notice_history(scope, entry_id=entry)[0]["core_status"], "pending")
+        localized = self.client.get(
+            "/dashboard/accounting?ledger_scope=platform_customer&lang=pt")
+        self.assertEqual(localized.status_code, 200)
+        self.assertIn("Pendente".encode(), localized.data)
+
+    def test_d10_customer_and_d3_superadmin_run_through_core_with_capture_mailer(self):
+        self._superadmin_session()
+        scope, _resource, service_id = self._active_core_service_and_ledger()
+        customer_user = self._add_synthetic_billing_member()
+        self.administration.set_superadmin_email(
+            self.admin_user_id, "synthetic-superadmin@example.invalid")
+        plugin = self.manager._instances["accounting-manager"][0]
+        service = plugin._existing_service()
+        today = date.today()
+        self.assertEqual(service.seed_default_reminder_policies(
+            scope, actor_ref="synthetic-admin"), 2)
+        self.assertEqual(service.queue_due_reminders(scope, service_id=service_id,
+            as_of=today), 0, "suggested reminder rules start disabled")
+        for policy in service.reminder_policies(scope):
+            service.save_reminder_policy(scope, selector_type="global", selector_ref=None,
+                recipient_type=policy["recipient_type"], days_offset=policy["days_offset"],
+                enabled=True, actor_ref="synthetic-admin", policy_id=policy["policy_id"])
+        customer = service.add_party(scope, kind="customer", name="Synthetic customer",
+                                     actor_ref="synthetic-admin")
+        customer_entry = service.post_entry(scope, kind="revenue", amount=Money(10000),
+            effective_date=today, due_date=today.fromordinal(today.toordinal() + 10),
+            description="Synthetic D-10 renewal", actor_ref="synthetic-admin",
+            idempotency_key="notice-d10-entry-001", party_id=customer,
+            event_service_id=service_id)
+        admin_entry = service.post_entry(scope, kind="revenue", amount=Money(8000),
+            effective_date=today, due_date=today.fromordinal(today.toordinal() + 3),
+            description="Synthetic D-3 renewal", actor_ref="synthetic-admin",
+            idempotency_key="notice-d3-entry-001", party_id=customer,
+            event_service_id=service_id)
+        service.record_payment(scope, party_id=customer, amount=Money(2500),
+            effective_date=today, actor_ref="synthetic-admin",
+            idempotency_key="notice-partial-before-delivery", allocations={customer_entry: 2500})
+        self.assertEqual(service.queue_due_reminders(scope, service_id=service_id,
+            as_of=today), 2)
+        notices = service.notice_history(scope)
+        customer_notice = next(row for row in notices if row["entry_id"] == customer_entry)
+        admin_notice = next(row for row in notices if row["entry_id"] == admin_entry)
+        self.assertEqual((customer_notice["recipient_type"], customer_notice["days_delta"]),
+                         ("customer", 10))
+        self.assertEqual((admin_notice["recipient_type"], admin_notice["days_delta"]),
+                         ("admin", 3))
+        self.assertIn("10 dias", customer_notice["message"])
+        self.assertIn("3 dias", admin_notice["message"])
+        self.assertEqual(plugin.flush_domain_events(), 4)
+        self.assertEqual(plugin.flush_domain_events(), 0)
+
+        class CaptureMailer:
+            def __init__(self): self.calls = []
+            def send_notification(self, **kwargs):
+                self.calls.append(kwargs)
+                return SimpleNamespace(state="accepted", error_code=None)
+
+        mailer = CaptureMailer()
+        notifications, dispatcher = self._notification_dispatcher(mailer)
+        notifications.set_email_enabled("synthetic-test", True)
+        for event_type, user_id in (
+            ("accounting-manager.billing.customer-notice", customer_user),
+            ("accounting-manager.billing.admin-alert", self.admin_user_id),
+        ):
+            notifications.set_preference(user_id, "acct-a", "accounting-manager",
+                event_type, "email", True)
+        result = dispatcher.run_once(now=__import__("time").time() + 60)
+        self.assertEqual((result.events_processed, result.deliveries_attempted), (2, 2))
+        self.assertEqual({call["recipient"] for call in mailer.calls}, {
+            customer_user + "@example.invalid", "synthetic-superadmin@example.invalid"})
+        self.assertEqual(len(notifications.list_for_user(customer_user, "acct-a")), 1)
+        self.assertEqual(len(notifications.list_for_admin(self.admin_user_id)), 1)
+        self.assertEqual(plugin.flush_domain_events(), 0)
+        again = dispatcher.run_once(now=__import__("time").time() + 120)
+        self.assertEqual((again.events_processed, again.deliveries_attempted), (0, 0))
+        self.assertEqual(len(mailer.calls), 2)
+
+    def test_notice_suppressed_by_core_after_due_date_change_or_registry_revocation(self):
+        self._superadmin_session()
+        scope, resource, service_id = self._active_core_service_and_ledger()
+        plugin = self.manager._instances["accounting-manager"][0]
+        service = plugin._existing_service()
+        today = date.today()
+        party = service.add_party(scope, kind="customer", name="Synthetic suppressed customer",
+                                  actor_ref="synthetic-admin")
+
+        class CaptureMailer:
+            def __init__(self): self.calls = []
+            def send_notification(self, **kwargs):
+                self.calls.append(kwargs)
+                return SimpleNamespace(state="accepted", error_code=None)
+
+        mailer = CaptureMailer()
+        notifications, dispatcher = self._notification_dispatcher(mailer)
+        errors = []
+        for suffix in ("date", "registry"):
+            entry = service.post_entry(scope, kind="revenue", amount=Money(5000),
+                effective_date=today, due_date=today.fromordinal(today.toordinal() + 3),
+                description="Synthetic suppression test", actor_ref="synthetic-admin",
+                idempotency_key="notice-suppress-" + suffix, party_id=party,
+                event_service_id=service_id)
+            service.queue_manual_notice(scope, entry_id=entry, recipient_type="customer",
+                message="Synthetic reminder", as_of=today, service_id=service_id,
+                idempotency_key="manual-suppress-" + suffix, actor_ref="synthetic-admin")
+            self.assertEqual(plugin.flush_domain_events(), 2)
+            if suffix == "date":
+                with service.store.transaction() as db:
+                    db.execute("UPDATE accounting_entries SET due_date=? WHERE tenant_account_id=? "
+                        "AND ledger_scope=? AND entry_id=?",
+                        (today.fromordinal(today.toordinal() + 4).isoformat(),
+                         scope.tenant_account_id, scope.ledger_scope.value, entry))
+                dispatcher.run_once()
+                with self.events._db() as db:
+                    row = db.execute("SELECT last_error FROM plugin_event_outbox "
+                        "WHERE event_type='accounting-manager.billing.customer-notice' "
+                        "ORDER BY created_at LIMIT 1").fetchone()
+                errors.append(row["last_error"])
+            else:
+                self._revoke_ledger_resource(resource.id)
+                dispatcher.run_once()
+                with self.events._db() as db:
+                    row = db.execute("SELECT last_error FROM plugin_event_outbox "
+                        "WHERE event_type='accounting-manager.billing.customer-notice' "
+                        "ORDER BY created_at DESC LIMIT 1").fetchone()
+                errors.append(row["last_error"])
+        self.assertEqual(errors, ["notification_suppressed_resource_changed",
+                                  "notification_suppressed_resource_unavailable"])
+        self.assertEqual(notifications.list_for_admin(self.admin_user_id), ())
+        self.assertEqual(mailer.calls, [])
+
+    def test_settlement_before_core_delivery_and_permanent_mail_failure_are_visible(self):
+        self._superadmin_session()
+        scope, _resource, service_id = self._active_core_service_and_ledger()
+        customer_user = self._add_synthetic_billing_member()
+        self.administration.set_superadmin_email(
+            self.admin_user_id, "synthetic-superadmin@example.invalid")
+        plugin = self.manager._instances["accounting-manager"][0]
+        service = plugin._existing_service()
+        today = date.today()
+        party = service.add_party(scope, kind="customer", name="Synthetic delivery customer",
+                                  actor_ref="synthetic-admin")
+        settled_entry = service.post_entry(scope, kind="revenue", amount=Money(4000),
+            effective_date=today, due_date=today, description="Synthetic settled before dispatch",
+            actor_ref="synthetic-admin", idempotency_key="notice-settled-before-dispatch",
+            party_id=party, event_service_id=service_id)
+        failed_entry = service.post_entry(scope, kind="revenue", amount=Money(6000),
+            effective_date=today, due_date=today.fromordinal(today.toordinal() + 2),
+            description="Synthetic email failure", actor_ref="synthetic-admin",
+            idempotency_key="notice-email-failure-entry", party_id=party,
+            event_service_id=service_id)
+        settled_notice = service.queue_manual_notice(scope, entry_id=settled_entry,
+            recipient_type="customer", message="Synthetic settled reminder", as_of=today,
+            service_id=service_id, idempotency_key="manual-settled-before-dispatch",
+            actor_ref="synthetic-admin")
+        failed_notice = service.queue_manual_notice(scope, entry_id=failed_entry,
+            recipient_type="customer", message="Synthetic captured delivery failure", as_of=today,
+            service_id=service_id, idempotency_key="manual-email-failure",
+            actor_ref="synthetic-admin")
+        self.assertEqual(plugin.flush_domain_events(), 4)
+        service.record_payment(scope, party_id=party, amount=Money(4000),
+            effective_date=today, actor_ref="synthetic-admin",
+            idempotency_key="settle-before-core-dispatch", allocations={settled_entry: 4000})
+
+        class RejectingCaptureMailer:
+            def __init__(self): self.calls = []
+            def send_notification(self, **kwargs):
+                self.calls.append(kwargs)
+                return SimpleNamespace(state="permanent", error_code="synthetic_reject")
+
+        mailer = RejectingCaptureMailer()
+        notifications, dispatcher = self._notification_dispatcher(mailer)
+        notifications.set_email_enabled("synthetic-test", True)
+        notifications.set_preference(customer_user, "acct-a", "accounting-manager",
+            "accounting-manager.billing.customer-notice", "email", True)
+        dispatcher.run_once(now=__import__("time").time() + 60)
+        self.assertEqual(len(mailer.calls), 1)
+        self.assertEqual(mailer.calls[0]["recipient"], customer_user + "@example.invalid")
+        self.assertEqual(len(notifications.list_for_user(customer_user, "acct-a")), 1)
+        with self.events._db() as db:
+            event_rows = [dict(row) for row in db.execute(
+                "SELECT event_id,status,last_error,payload_json FROM plugin_event_outbox "
+                "WHERE event_type='accounting-manager.billing.customer-notice'").fetchall()]
+        by_ref = {json.loads(row["payload_json"])["notification_ref"]: row
+                  for row in event_rows}
+        self.assertEqual(by_ref[settled_notice]["last_error"],
+                         "notification_suppressed_resource_closed")
+        self.assertEqual(by_ref[failed_notice]["status"], "delivered")
+        self.identity.role = "client"
+        self.identity.account_id = "acct-a"
+        self.context = ClientContext("acct-a", "acct-a")
+        plugin_context = self.manager._instances["accounting-manager"][1]
+        with self.app.test_request_context("/dashboard/accounting"):
+            status = plugin_context.events.notification_status(by_ref[failed_notice]["event_id"])
+        self.assertEqual(status["state"], "partial")
+        self.assertTrue(service.record_notice_core_status(scope, failed_notice, status))
+        latest = next(row for row in service.notice_history(scope)
+                      if row["notice_id"] == failed_notice)
+        self.assertEqual(latest["core_status"], "partial")
+        self.assertEqual(json.loads(latest["core_channels_json"])["email"], "failed")
 
     def test_service_and_entitlement_revocations_fail_closed(self):
         self.allowed_services["acct-a"] = []

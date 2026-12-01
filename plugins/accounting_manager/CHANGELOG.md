@@ -1,3 +1,23 @@
+## 0.1.9
+
+- Complete Core notification delivery integration for D-10 customer and D-3 Superadmin reminders, explicit manual notices, guarded dispatch and sanitized Core status projection.
+- Keep all suggested reminder rules disabled until a Superadmin enables them; configured day offsets fire on the exact calendar day.
+- Add end-to-end Core dispatcher tests with synthetic account members, synthetic Superadmin email and capture/reject mailers; cover partial payment, settlement, due-date change, Registry revocation, retries and duplicate suppression.
+- Localize Core delivery/channel states in the customer and administrative UI; distinguish aggregate `partial` from final delivery.
+- Make migration 10 tolerate databases where some additive notification columns already exist.
+- Preserve the host limitation that Superadmins cannot poll `notification_status(event_id)`; admin alerts show local enqueue state only.
+
+## 0.1.8
+
+- Request three Core notifications: billing customer notice, billing Superadmin alert, and books Superadmin alert. Each requires explicit host approval; email remains controlled by Core global settings and recipient preferences.
+- Register the Core 1.1 notification eligibility guard only for matching host-approved events; it checks canonical Registry binding and current receivable, payment, due-date, policy and expiry state.
+- Publish reminder outbox rows idempotently through the host worker and retain local/Core status separately. Core `accepted` is not shown as final email delivery.
+- Add an optional disabled D-10 customer / D-3 Superadmin policy seed and editable policy controls. Automatic sends remain off until an administrator enables a rule.
+- Keep notices to external parties in autonomous tenant books local-only because those parties are not guaranteed Core identities.
+- Add migration 10 for canonical Registry resource references and sanitized Core event/status projections; preserve existing local notices.
+- Prepare exact host-owned event approvals and note that Superadmins cannot poll `notification_status(event_id)` through the current client-context API.
+
+
 ## 0.1.7
 
 - Give the plugin stylesheet a unique route at `/dashboard/accounting/assets/` so it does not collide with Core's `/dashboard/static/` handler.

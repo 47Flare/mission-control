@@ -189,6 +189,26 @@ class AccountingService:
                 (tenant, ledger)).fetchall()
             return [dict(row) for row in rows]
 
+    def seed_default_reminder_policies(self, scope: FinancialScope, *, actor_ref: str) -> int:
+        """Install suggested rules disabled; delivery requires explicit enablement."""
+        tenant, ledger = self.store.validate_scope(scope)
+        suggestions = [("default-admin-d3", "admin", 3)]
+        if scope.ledger_scope.value == "platform_customer":
+            suggestions.insert(0, ("default-customer-d10", "customer", 10))
+        inserted = 0
+        with self.store.transaction() as db:
+            for policy_id, recipient, days_offset in suggestions:
+                cursor = db.execute("""INSERT OR IGNORE INTO accounting_reminder_policies
+                    (tenant_account_id,ledger_scope,policy_id,selector_type,selector_ref,
+                     recipient_type,days_offset,enabled,message,updated_by)
+                    VALUES(?,?,?,'global',NULL,?,?,0,NULL,?)""",
+                    (tenant, ledger, policy_id, recipient, days_offset, actor_ref))
+                inserted += cursor.rowcount
+            if inserted:
+                self._audit(db, scope, actor_ref, "reminder.defaults_added", "global",
+                    {"count": inserted, "enabled": False})
+        return inserted
+
     def save_reminder_policy(self, scope: FinancialScope, *, selector_type: str,
                              selector_ref: str | None, recipient_type: str,
                              days_offset: int, enabled: bool, actor_ref: str,
@@ -263,24 +283,33 @@ class AccountingService:
 
     @staticmethod
     def _notice_event(scope, recipient_type):
-        # Local draft classification only. These values are deliberately not
-        # manifest event IDs and must never be published through Core.
         if recipient_type not in {"customer", "admin"}:
             raise ValueError("invalid notice recipient")
-        return ("local.notice." + recipient_type, "local.draft")
+        if scope.ledger_scope.value == "platform_customer":
+            kind = "customer-notice" if recipient_type == "customer" else "admin-alert"
+            permission = "accounting:read" if recipient_type == "customer" else "accounting:payments_manage"
+            return ("accounting-manager.billing." + kind, permission)
+        if recipient_type == "admin":
+            return ("accounting-manager.books.admin-alert", "accounting:payments_manage")
+        # A party in an autonomous tenant ledger is not necessarily a Core
+        # account member. Keep its customer notice local; never invent email.
+        return ("local.notice.customer", "local.draft")
 
     @staticmethod
-    def _notice_message(days_delta: int, due_date: str, *, language="pt", recipient_type="customer") -> str:
+    def _notice_message(days_delta: int, due_date: str, *, language="pt",
+                        recipient_type="customer", renewal=False) -> str:
+        subject_pt = "A renovação do serviço" if renewal else "O pagamento"
+        subject_en = "The service renewal" if renewal else "The payment"
         if days_delta > 0:
-            text = (f"Pagamento vence dentro de {days_delta} dias ({due_date})." if language == "pt"
-                    else f"Payment is due in {days_delta} days ({due_date}).")
+            text = (f"{subject_pt} vence dentro de {days_delta} dias ({due_date})." if language == "pt"
+                    else f"{subject_en} is due in {days_delta} days ({due_date}).")
         elif days_delta == 0:
-            text = (f"O pagamento vence hoje ({due_date})." if language == "pt"
-                    else f"Payment is due today ({due_date}).")
+            text = (f"{subject_pt} vence hoje ({due_date})." if language == "pt"
+                    else f"{subject_en} is due today ({due_date}).")
         else:
             overdue = abs(days_delta)
-            text = (f"Pagamento em atraso há {overdue} dias (vencimento {due_date})." if language == "pt"
-                    else f"Payment is {overdue} days overdue (due {due_date}).")
+            text = (f"{subject_pt} está em atraso há {overdue} dias (vencimento {due_date})." if language == "pt"
+                    else f"{subject_en} is {overdue} days overdue (due {due_date}).")
         if recipient_type == "admin":
             text = ("Alerta administrativo: " + text if language == "pt"
                     else "Administrative alert: " + text)
@@ -299,6 +328,13 @@ class AccountingService:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
             raise ValueError("invalid notice idempotency key")
         tenant, ledger = self.store.validate_scope(scope)
+        binding = self.store.ledger_binding(scope)
+        registry_resource_id = None
+        if (binding and binding.get("state") == "active"
+                and binding.get("service_id") == service_id
+                and isinstance(binding.get("resource_id"), str)
+                and binding["resource_id"].startswith("res_")):
+            registry_resource_id = binding["resource_id"]
         event_type, permission = self._notice_event(scope, recipient_type)
         resource_id = hashlib.sha256(f"{tenant}:{ledger}:{entry_id}".encode()).hexdigest()
         request = {"entry_id": entry_id, "policy_id": policy_id,
@@ -319,15 +355,148 @@ class AccountingService:
             db.execute("""INSERT INTO accounting_notice_outbox
                 (tenant_account_id,ledger_scope,notice_id,entry_id,policy_id,recipient_type,
                  event_type,permission,service_id,idempotency_key,request_digest,message,
-                 due_date,days_delta,resource_id,expires_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 due_date,days_delta,resource_id,registry_resource_id,expires_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (tenant, ledger, notice_id, entry_id, policy_id, recipient_type,
                  event_type, permission, service_id, idempotency_key, digest, message,
-                 due_date, days_delta, resource_id, expires_at))
+                 due_date, days_delta, resource_id, registry_resource_id, expires_at))
             self._audit(db, scope, actor_ref, "notice.draft_saved", notice_id,
                 {"entry_id": entry_id, "recipient_type": recipient_type,
                  "event_type": event_type, "days_delta": days_delta})
         return notice_id
+
+    def check_notice_eligibility(self, *, plugin_id: str, account_id: str,
+                                 event_type: str, service_key: str, service_id: str,
+                                 permission: str, resource_id: str,
+                                 notification_ref: str, channel: str,
+                                 event_specs: dict[str, dict[str, str]],
+                                 as_of: date) -> str:
+        """Return a Core allowlisted decision code after a local read-only check."""
+        from .scope import LedgerScope
+
+        spec = event_specs.get(event_type)
+        if (plugin_id != "accounting-manager" or spec is None
+                or not isinstance(account_id, str) or not account_id
+                or not isinstance(notification_ref, str)
+                or not notification_ref.startswith("notice-")
+                or len(notification_ref) > 160
+                or channel not in {"in_app", "email"}):
+            return "invalid_reference"
+        if (spec.get("service_key") != service_key
+                or spec.get("permission") != permission):
+            return "resource_changed"
+        record = self.store.notice_guard_record(account_id, notification_ref)
+        if record is None:
+            return "invalid_reference"
+        try:
+            ledger = LedgerScope(record["ledger_scope"])
+        except (ValueError, KeyError):
+            return "invalid_reference"
+        expected_key = {
+            LedgerScope.TENANT_BOOKS: "accounting-manager.tenant-books",
+            LedgerScope.PLATFORM_CUSTOMER: "accounting-manager.platform-billing",
+            LedgerScope.PLATFORM_INTERNAL: "accounting-manager.tenant-books",
+        }.get(ledger)
+        if (expected_key != service_key or record["service_key"] != service_key
+                or record["service_id"] != service_id
+                or record["recipient_type"] != spec.get("recipient_type")):
+            return "resource_changed"
+        if (record["binding_state"] != "active"
+                or record["bound_service_id"] != service_id
+                or record["bound_resource_id"] != resource_id
+                or record["registry_resource_id"] != resource_id):
+            return "resource_unavailable"
+        if record["state"] not in {"pending", "enqueued"}:
+            return "resource_closed"
+        if record["expires_at"] < as_of.isoformat():
+            return "expired"
+        if (record["entry_status"] != "posted" or record["entry_kind"] != "revenue"
+                or record["outstanding_minor"] <= 0):
+            return "resource_closed"
+        if not record["entry_due_date"] or record["entry_due_date"] != record["due_date"]:
+            return "resource_changed"
+        if (date.fromisoformat(record["entry_due_date"]) - as_of).days != record["days_delta"]:
+            return "resource_changed"
+        if record["policy_id"] != "manual":
+            if record["policy_enabled"] != 1:
+                return "resource_changed"
+            selector_type, selector_ref = record["selector_type"], record["selector_ref"]
+            matches = (selector_type == "global"
+                or selector_type == "customer" and selector_ref == record["entry_party_id"]
+                or selector_type == "service" and selector_ref == record["entry_service_ref"]
+                or selector_type == "entry" and selector_ref == record["entry_id"])
+            if (not matches or not isinstance(record["policy_days_offset"], int)
+                    or (date.fromisoformat(record["entry_due_date"]) - as_of).days
+                        != record["policy_days_offset"]):
+                return "resource_changed"
+        return "eligible"
+
+    def record_notice_core_event(self, scope: FinancialScope, notice_id: str,
+                                 event_id: str) -> bool:
+        """Link an idempotently published Core event to its local draft."""
+        if (not isinstance(event_id, str) or len(event_id) != 64
+                or any(ch not in "0123456789abcdef" for ch in event_id)):
+            raise ValueError("notification event ID is invalid")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            row = db.execute("""SELECT core_event_id,state FROM accounting_notice_outbox
+                WHERE tenant_account_id=? AND ledger_scope=? AND notice_id=?""",
+                (tenant, ledger, notice_id)).fetchone()
+            if row is None:
+                raise KeyError("notice not found")
+            if row["core_event_id"] and row["core_event_id"] != event_id:
+                raise IdempotencyConflict("notice already maps to another Core event")
+            if row["state"] not in {"pending", "enqueued"}:
+                return False
+            db.execute("""UPDATE accounting_notice_outbox SET core_event_id=?,state='enqueued',
+                enqueued_at=COALESCE(enqueued_at,CURRENT_TIMESTAMP),
+                attempt_count=attempt_count+1,last_error_code=NULL
+                WHERE tenant_account_id=? AND ledger_scope=? AND notice_id=?""",
+                (event_id, tenant, ledger, notice_id))
+            self._audit(db, scope, "worker:accounting", "notice.core_event_accepted",
+                notice_id, {"state": "pending"})
+            return True
+
+    def record_notice_core_status(self, scope: FinancialScope, notice_id: str,
+                                  status: dict) -> bool:
+        """Persist only the Core's sanitized aggregate state, never delivery payload."""
+        allowed_state = {"pending", "processing", "partial", "accepted",
+                         "suppressed", "failed", "uncertain"}
+        allowed_reason = {None, "guard_unavailable", "guard_busy", "guard_timeout",
+            "event_invalid", "service_inactive", "invalid_reference", "resource_unavailable",
+            "guard_error", "guard_result_invalid", "eligible", "resource_closed",
+            "resource_changed", "account_inactive", "expired", "notification_dispatch_failed",
+            "event_permission_mismatch", "plugin_inactive"}
+        channels = status.get("channels") if isinstance(status, dict) else None
+        if (not isinstance(status, dict) or status.get("state") not in allowed_state
+                or status.get("reason_code") not in allowed_reason
+                or not isinstance(channels, dict)
+                or any(key not in {"in_app", "email"} or value not in {
+                    "accepted", "queued", "sending", "cancelled", "failed",
+                    "uncertain", "disabled", "partial"}
+                    for key, value in channels.items())):
+            raise ValueError("Core notification status is invalid")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            prior = db.execute("""SELECT core_status,core_channels_json
+                FROM accounting_notice_outbox WHERE tenant_account_id=? AND ledger_scope=?
+                  AND notice_id=? AND core_event_id IS NOT NULL""",
+                (tenant, ledger, notice_id)).fetchone()
+            if prior is None:
+                return False
+            channels_json = json.dumps(channels, sort_keys=True)
+            cursor = db.execute("""UPDATE accounting_notice_outbox SET core_status=?,
+                core_channels_json=?,core_status_checked_at=CURRENT_TIMESTAMP
+                WHERE tenant_account_id=? AND ledger_scope=? AND notice_id=?
+                  AND core_event_id IS NOT NULL""",
+                (status["state"], channels_json,
+                 tenant, ledger, notice_id))
+            if cursor.rowcount and (prior["core_status"] != status["state"]
+                                    or prior["core_channels_json"] != channels_json):
+                self._audit(db, scope, "core:notification-status", "notice.core_status_updated",
+                    notice_id, {"state": status["state"],
+                                "reason": status["reason_code"]})
+            return cursor.rowcount == 1
 
     def queue_manual_notice(self, scope: FinancialScope, *, entry_id: str,
                             recipient_type: str, message: str, as_of: date,
@@ -337,16 +506,23 @@ class AccountingService:
             raise ValueError("invalid notice date")
         if recipient_type == "customer" and scope.ledger_scope.value == "platform_internal":
             raise ValueError("internal ledger cannot notify a customer")
+        message = self._optional_text(message, 240, "notice message")
+        if not message:
+            raise ValueError("notice message is required")
         tenant, ledger = self.store.validate_scope(scope)
         row = next((item for item in self.outstanding(scope, as_of=as_of)
                     if item["entry_id"] == entry_id), None)
         if row is None:
             raise KeyError("open receivable not found")
         days_delta = (date.fromisoformat(row["due_date"]) - as_of).days
+        # A retry on the same day with the same message maps to one notice and
+        # one Core event even if the form token was rotated on reload.
+        digest = hashlib.sha256(message.encode("utf-8")).hexdigest()[:24]
+        stable_key = f"manual:{tenant}:{ledger}:{entry_id}:{recipient_type}:{as_of.isoformat()}:{digest}"
         return self._queue_notice(scope, entry_id=entry_id, policy_id="manual",
             recipient_type=recipient_type, days_delta=days_delta,
             due_date=row["due_date"], message=message, service_id=service_id,
-            idempotency_key=idempotency_key, actor_ref=actor_ref,
+            idempotency_key=stable_key, actor_ref=actor_ref,
             expires_at=date.fromordinal(as_of.toordinal() + 7).isoformat())
 
     def notice_history(self, scope: FinancialScope, *, entry_id: str | None = None,
@@ -355,7 +531,8 @@ class AccountingService:
             raise ValueError("invalid notice history limit")
         tenant, ledger = self.store.validate_scope(scope)
         sql = """SELECT notice_id,entry_id,policy_id,recipient_type,event_type,message,due_date,
-            days_delta,state,attempt_count,last_error_code,created_at,enqueued_at
+            days_delta,state,attempt_count,last_error_code,created_at,enqueued_at,
+            registry_resource_id,core_event_id,core_status,core_channels_json,core_status_checked_at
             FROM accounting_notice_outbox WHERE tenant_account_id=? AND ledger_scope=?"""
         args: list[object] = [tenant, ledger]
         if entry_id:
@@ -412,12 +589,15 @@ class AccountingService:
                     if _specificity != top:
                         continue
                     trigger_date = due.toordinal() - policy["days_offset"]
-                    if as_of.toordinal() < trigger_date:
+                    # Offsets describe one exact reminder day, not every day
+                    # after that threshold. Late worker runs fail closed.
+                    if as_of.toordinal() != trigger_date:
                         continue
                     stable = f"auto:{item['entry_id']}:{policy['policy_id']}:{policy['days_offset']}"
                     message = policy.get("message") or self._notice_message(
                         days_delta, item["due_date"], language=language,
-                        recipient_type=recipient)
+                        recipient_type=recipient,
+                        renewal=bool(entry.get("recurring_key")))
                     try:
                         tenant, ledger = self.store.validate_scope(scope)
                         with closing(self.store._connect()) as db:
@@ -434,17 +614,24 @@ class AccountingService:
                     except IdempotencyConflict:
                         continue
         tenant, ledger = self.store.validate_scope(scope)
-        open_ids = {row["entry_id"] for row in self.outstanding(scope, as_of=as_of)}
+        open_items = {row["entry_id"]: row for row in self.outstanding(scope, as_of=as_of)}
+        current_policies = {row["policy_id"]: row for row in self.reminder_policies(scope)}
         with self.store.transaction() as db:
-            pending = db.execute("""SELECT notice_id,entry_id FROM accounting_notice_outbox
+            pending = db.execute("""SELECT notice_id,entry_id,policy_id,due_date FROM accounting_notice_outbox
                 WHERE tenant_account_id=? AND ledger_scope=? AND state='pending'""",
                 (tenant, ledger)).fetchall()
             for notice in pending:
-                if notice["entry_id"] not in open_ids:
+                item = open_items.get(notice["entry_id"])
+                reason = ("receivable_settled" if item is None else
+                          "due_date_changed" if item["due_date"] != notice["due_date"] else
+                          "policy_disabled" if notice["policy_id"] != "manual" and
+                            (notice["policy_id"] not in current_policies
+                             or not current_policies[notice["policy_id"]]["enabled"]) else None)
+                if reason:
                     db.execute("""UPDATE accounting_notice_outbox SET state='cancelled',
-                        last_error_code='receivable_settled' WHERE tenant_account_id=?
+                        last_error_code=? WHERE tenant_account_id=?
                         AND ledger_scope=? AND notice_id=? AND state='pending'""",
-                        (tenant, ledger, notice["notice_id"]))
+                        (reason, tenant, ledger, notice["notice_id"]))
             db.execute("""UPDATE accounting_notice_outbox SET state='cancelled',last_error_code='expired'
                 WHERE tenant_account_id=? AND ledger_scope=? AND state='pending' AND expires_at<?""",
                 (tenant, ledger, as_of.isoformat()))
@@ -455,13 +642,51 @@ class AccountingService:
             raise ValueError("invalid notice outbox limit")
         with closing(self.store._connect()) as db:
             rows = db.execute("""SELECT tenant_account_id,ledger_scope,notice_id,entry_id,event_type,
-                permission,service_id,idempotency_key,message,due_date,days_delta,resource_id,expires_at
+                permission,service_id,idempotency_key,message,due_date,days_delta,
+                registry_resource_id,expires_at
                 FROM accounting_notice_outbox WHERE state='pending'
                 ORDER BY created_at,notice_id LIMIT ?""", (limit,)).fetchall()
             return [dict(row) for row in rows]
 
+    def pending_notices(self, scope: FinancialScope, *, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("invalid notice outbox limit")
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT notice_id,entry_id,event_type,permission,service_id,
+                idempotency_key,message,due_date,days_delta,registry_resource_id,expires_at
+                FROM accounting_notice_outbox WHERE tenant_account_id=? AND ledger_scope=?
+                  AND state='pending' ORDER BY created_at,notice_id LIMIT ?""",
+                (tenant, ledger, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def latest_notices(self, scope: FinancialScope, *, recipient_type: str | None = None) -> dict[str, dict]:
+        if recipient_type not in {None, "customer", "admin"}:
+            raise ValueError("invalid notice recipient")
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            sql = """SELECT notice_id,core_event_id,entry_id,recipient_type,state,attempt_count,
+                last_error_code,created_at,enqueued_at,core_status,core_channels_json,
+                core_status_checked_at FROM accounting_notice_outbox
+                WHERE tenant_account_id=? AND ledger_scope=?"""
+            args: list[object] = [tenant, ledger]
+            if recipient_type:
+                sql += " AND recipient_type=?"
+                args.append(recipient_type)
+            sql += " ORDER BY created_at DESC,notice_id DESC"
+            rows = db.execute(sql, args).fetchall()
+            result = {}
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["core_channels"] = json.loads(item["core_channels_json"] or "{}")
+                except (TypeError, ValueError):
+                    item["core_channels"] = {}
+                result.setdefault(item["entry_id"], item)
+            return result
+
     def cancel_notice(self, scope: FinancialScope, notice_id: str, *, reason: str) -> bool:
-        if reason not in {"expired", "receivable_settled"}:
+        if reason not in {"expired", "receivable_settled", "due_date_changed", "policy_disabled"}:
             raise ValueError("invalid notice cancellation reason")
         tenant, ledger = self.store.validate_scope(scope)
         with self.store.transaction() as db:

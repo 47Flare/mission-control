@@ -151,9 +151,9 @@ class StorageMigrationTests(unittest.TestCase):
     def test_migration_is_explicit_sequential_and_versioned(self):
         store = AccountingStore.for_testing(self.path)
         self.assertFalse(self.path.exists())
-        self.assertEqual(store.migrate(), 9)
+        self.assertEqual(store.migrate(), 10)
         with closing(store._storage.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertIsNotNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
 
@@ -170,7 +170,7 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
             db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 9)
+        self.assertEqual(upgraded.migrate(), 10)
         loaded = AccountingService(upgraded).list_entries(scope)
         self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
 
@@ -222,6 +222,23 @@ class OperationalLedgerRegressionTests(OperationalLedgerTests):
             as_of=date(2026, 12, 10))
         self.assertEqual(self.service.notice_history(self.scope, entry_id=entry)[0]["state"], "cancelled")
 
+    def test_reminder_offset_fires_only_on_its_configured_day(self):
+        customer = self.service.add_party(self.scope, kind="customer",
+            name="Exact offset customer", actor_ref=self.actor)
+        entry = self.service.post_entry(self.scope, kind="revenue", amount=Money(3000),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 20),
+            description="Synthetic exact D-10 renewal", actor_ref=self.actor,
+            idempotency_key="exact-offset-entry-01", party_id=customer)
+        self.service.save_reminder_policy(self.scope, selector_type="global", selector_ref=None,
+            recipient_type="customer", days_offset=10, enabled=True,
+            actor_ref=self.actor, policy_id="exact-d10-policy")
+        self.assertEqual(self.service.queue_due_reminders(self.scope,
+            service_id="svc-platform-billing", as_of=date(2026, 12, 17)), 0)
+        self.assertEqual(self.service.notice_history(self.scope), [])
+        self.assertEqual(self.service.queue_due_reminders(self.scope,
+            service_id="svc-platform-billing", as_of=date(2026, 12, 10)), 1)
+        self.assertEqual(self.service.notice_history(self.scope, entry_id=entry)[0]["days_delta"], 10)
+
     def test_manual_notice_is_idempotent_audited_and_does_not_settle(self):
         customer = self.service.add_party(self.scope, kind="customer", name="Manual notice customer",
                                           actor_ref=self.actor)
@@ -236,13 +253,15 @@ class OperationalLedgerRegressionTests(OperationalLedgerTests):
         notice_id = self.service.queue_manual_notice(self.scope, **kwargs)
         self.assertEqual(self.service.queue_manual_notice(self.scope, **kwargs), notice_id)
         conflict = dict(kwargs, message="Changed message")
-        with self.assertRaises(IdempotencyConflict):
-            self.service.queue_manual_notice(self.scope, **conflict)
+        edited_notice_id = self.service.queue_manual_notice(self.scope, **conflict)
+        self.assertNotEqual(edited_notice_id, notice_id)
         with self.assertRaises(ValueError):
             self.service.queue_manual_notice(self.scope,
                 **dict(kwargs, idempotency_key="manual-notice-too-long", message="x" * 241))
         self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 6500)
-        self.assertEqual(self.service.notice_history(self.scope)[0]["state"], "pending")
+        self.assertEqual(len(self.service.notice_history(self.scope)), 2)
+        self.assertTrue(all(row["state"] == "pending"
+                            for row in self.service.notice_history(self.scope)))
         self.assertTrue(any(row["action"] == "notice.draft_saved" for row in self.service.audit_history(self.scope)))
 
     def test_payment_metadata_and_external_document_references_are_persisted(self):

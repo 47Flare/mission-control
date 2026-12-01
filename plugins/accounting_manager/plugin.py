@@ -38,6 +38,17 @@ _DEFAULT_CATEGORIES = {
     "Infraestrutura": "expense", "Licenças": "expense", "Domínios": "expense",
     "Serviços externos": "expense", "Outras despesas": "expense",
 }
+_NOTICE_EVENT_SPECS = {
+    "accounting-manager.books.admin-alert": {
+        "service_key": "accounting-manager.tenant-books",
+        "permission": "accounting:payments_manage", "recipient_type": "admin"},
+    "accounting-manager.billing.customer-notice": {
+        "service_key": "accounting-manager.platform-billing",
+        "permission": "accounting:read", "recipient_type": "customer"},
+    "accounting-manager.billing.admin-alert": {
+        "service_key": "accounting-manager.platform-billing",
+        "permission": "accounting:payments_manage", "recipient_type": "admin"},
+}
 
 
 class AccountingManagerPlugin:
@@ -72,6 +83,7 @@ class AccountingManagerPlugin:
         blueprint.add_url_rule("/accounting/reverse/<entry_id>", "reverse_entry", self.reverse_entry, methods=["POST"])
         blueprint.add_url_rule("/accounting/recurring", "generate_recurring", self.generate_recurring, methods=["POST"])
         blueprint.add_url_rule("/accounting/reminders", "save_reminder_policy", self.save_reminder_policy, methods=["POST"])
+        blueprint.add_url_rule("/accounting/reminders/defaults", "seed_reminder_policies", self.seed_reminder_policies, methods=["POST"])
         blueprint.add_url_rule("/accounting/reminders/<policy_id>/delete", "delete_reminder_policy", self.delete_reminder_policy, methods=["POST"])
         blueprint.add_url_rule("/accounting/notices/<entry_id>", "save_notice_draft", self.save_notice_draft, methods=["POST"])
         blueprint.add_url_rule("/accounting/export.csv", "export_csv", self.export_csv, methods=["GET"])
@@ -93,6 +105,7 @@ class AccountingManagerPlugin:
             "reverse_entry": {"POST": "accounting:manage"},
             "generate_recurring": {"POST": "accounting:manage"},
             "save_reminder_policy": {"POST": "accounting:manage"},
+            "seed_reminder_policies": {"POST": "accounting:manage"},
             "delete_reminder_policy": {"POST": "accounting:manage"},
             "save_notice_draft": {"POST": "accounting:payments_manage"},
             "export_csv": "accounting:reports_read",
@@ -101,6 +114,39 @@ class AccountingManagerPlugin:
             "label": {"pt": "Financeiro", "en": "Accounting"},
             "endpoint": "accounting_manager.overview", "permission": "accounting:read"})
         context.register_periodic_task("deliver-domain-events", self.flush_domain_events)
+        register_guard = getattr(context, "register_notification_delivery_guard", None)
+        if callable(register_guard):
+            # Only exact manifest events with matching host approval register
+            # a guard. A declaration here cannot grant its own approval.
+            for event_type in _NOTICE_EVENT_SPECS:
+                try:
+                    register_guard(event_type, self._notification_delivery_guard)
+                except ValueError as exc:
+                    if str(exc) != "notification_delivery_guard_not_approved":
+                        raise
+
+    def _notification_delivery_guard(self, eligibility):
+        from core.contracts import NotificationEligibilityDecision
+
+        if self._database is None:
+            return NotificationEligibilityDecision(False, "resource_unavailable")
+        try:
+            code = self._database.check_notice_eligibility(
+                plugin_id=eligibility.plugin_id,
+                account_id=eligibility.account_id,
+                event_type=eligibility.event_type,
+                service_key=eligibility.service_key,
+                service_id=eligibility.service_id,
+                permission=eligibility.permission,
+                resource_id=eligibility.resource_id,
+                notification_ref=eligibility.notification_ref,
+                channel=eligibility.channel,
+                event_specs=_NOTICE_EVENT_SPECS,
+                as_of=date.today())
+        except Exception:
+            # Guard contract is fail-closed and exposes no accounting details.
+            code = "resource_unavailable"
+        return NotificationEligibilityDecision(code == "eligible", code)
 
     def initialize(self, context):
         ports = getattr(context.services, "plugin_ports", {})
@@ -613,14 +659,95 @@ class AccountingManagerPlugin:
                     enqueued += 1
             except Exception:
                 self._database.mark_event_attempt(scope, event["event_id"])
-        # Reminder policies and notice drafts stay in plugin storage only.
-        # The host has not approved notification recipient semantics or a
-        # post-enqueue eligibility/cancellation contract, so never publish
-        # these rows through Core events in this version.
+        for notice in self._database.pending_notices_all(limit=100):
+            spec = _NOTICE_EVENT_SPECS.get(notice["event_type"])
+            if spec is None:
+                # External parties in autonomous books are not Core identities.
+                continue
+            scope = FinancialScope(notice["tenant_account_id"],
+                                   LedgerScope(notice["ledger_scope"]))
+            try:
+                binding = self._database.store.ledger_binding(scope)
+                if (notice["permission"] != spec["permission"]
+                        or not isinstance(notice["registry_resource_id"], str)
+                        or not binding or binding.get("state") != "active"
+                        or binding.get("service_key") != spec["service_key"]
+                        or binding.get("service_id") != notice["service_id"]
+                        or binding.get("resource_id") != notice["registry_resource_id"]):
+                    self._database.mark_notice_attempt(scope, notice["notice_id"],
+                        error_code="service_inactive")
+                    continue
+                payload = {"resource_id": notice["registry_resource_id"],
+                    "notification_ref": notice["notice_id"],
+                    "notifications_suppressed": False,
+                    "message": notice["message"], "due_date": notice["due_date"],
+                    "days_delta": notice["days_delta"]}
+                core_event_id = publish(notice["event_type"],
+                    account_id=notice["tenant_account_id"],
+                    service_id=notice["service_id"],
+                    idempotency_key=notice["idempotency_key"],
+                    permission=spec["permission"], payload=payload)
+                if self._database.record_notice_core_event(scope,
+                        notice["notice_id"], core_event_id):
+                    enqueued += 1
+            except Exception:
+                self._database.mark_notice_attempt(scope, notice["notice_id"])
         return enqueued
 
     def _existing_service(self):
         return self._database
+
+    def _refresh_customer_notice_status(self, scope, service):
+        """Poll only the authenticated client's own Core event status view."""
+        events = getattr(self._context, "events", None)
+        status_reader = getattr(events, "notification_status", None)
+        if not callable(status_reader):
+            return self._decorate_notice_statuses(
+                service.latest_notices(scope, recipient_type="customer"), self._locale())
+        latest = service.latest_notices(scope, recipient_type="customer")
+        for notice in latest.values():
+            event_id = notice.get("core_event_id")
+            if not event_id:
+                continue
+            try:
+                status = status_reader(event_id)
+                if status is not None:
+                    service.record_notice_core_status(scope, notice["notice_id"], status)
+            except Exception:
+                # Status is advisory; the Core dispatcher remains authoritative.
+                continue
+        return self._decorate_notice_statuses(
+            service.latest_notices(scope, recipient_type="customer"), self._locale())
+
+    @staticmethod
+    def _decorate_notice_statuses(notices, language):
+        labels = {
+            "queued": ("Na fila do Core", "Queued in Core"),
+            "pending": ("Pendente", "Pending"),
+            "processing": ("A processar", "Processing"),
+            "partial": ("Parcial", "Partial"),
+            "accepted": ("Aceite pelo Core", "Accepted by Core"),
+            "suppressed": ("Suprimido", "Suppressed"),
+            "failed": ("Falhou", "Failed"),
+            "uncertain": ("Inconclusivo", "Uncertain"),
+        }
+        channel_labels = {
+            "accepted": ("Aceite", "Accepted"), "queued": ("Na fila", "Queued"),
+            "sending": ("A enviar", "Sending"), "cancelled": ("Cancelado", "Cancelled"),
+            "failed": ("Falhou", "Failed"), "uncertain": ("Inconclusivo", "Uncertain"),
+            "disabled": ("Desativado", "Disabled"), "partial": ("Parcial", "Partial"),
+        }
+        for notice in notices.values():
+            state = notice.get("core_status")
+            if not state:
+                state = "queued" if notice.get("state") == "enqueued" else "prepared"
+            pair = labels.get(state, (("Preparado", "Prepared") if state == "prepared"
+                                      else (state, state)))
+            notice["core_status_label"] = pair[0 if language == "pt" else 1]
+            notice["core_channel_labels"] = {
+                channel: channel_labels.get(value, (value, value))[0 if language == "pt" else 1]
+                for channel, value in notice.get("core_channels", {}).items()}
+        return notices
 
     @staticmethod
     def _locale():
@@ -679,6 +806,7 @@ class AccountingManagerPlugin:
                 abort(404)
             billing = ManagementReports(service).customer_billing_projection(
                 scope, start=start, end=end, as_of=date.today()) if service else None
+            latest_notices = self._refresh_customer_notice_status(scope, service) if service else {}
             payment_reports = service.payment_reports(scope) if service else []
             self._record_host_audit("billing.read")
             payment_report_keys = {item["entry_id"]: "payment-report-" + secrets.token_urlsafe(24)
@@ -689,7 +817,8 @@ class AccountingManagerPlugin:
                 is_superadmin=access["identity"].role == "superadmin",
                 start=start.isoformat(), end=end.isoformat(), ready=service is not None,
                 today_iso=date.today().isoformat(), payment_report_keys=payment_report_keys,
-                billing=billing, payment_reports=payment_reports, status=status,
+                billing=billing, payment_reports=payment_reports,
+                latest_notices=latest_notices, status=status,
                 is_platform_internal=False)
         data = {"section": section, "labels": _LABELS, "language": language,
                 "scope": scope, "start": start.isoformat(), "end": end.isoformat(),
@@ -718,6 +847,8 @@ class AccountingManagerPlugin:
             data["audit"] = service.audit_history(scope)
             data["reminder_policies"] = service.reminder_policies(scope)
             data["notice_history"] = service.notice_history(scope)
+            data["latest_notices"] = self._decorate_notice_statuses(
+                service.latest_notices(scope), language)
             data["overview"] = ManagementReports(service).management_overview(
                 scope, as_of=date.today(), forecast_months=6)
             for values in data["overview"]["month_to_date"]["by_currency"].values():
@@ -747,13 +878,11 @@ class AccountingManagerPlugin:
                 for item in operational_items}
             data["notice_form_keys"] = {item["entry_id"]: "notice-" + secrets.token_urlsafe(24)
                 for item in operational_items}
-            latest_notice = {}
-            for notice in data["notice_history"]:
-                latest_notice.setdefault(notice["entry_id"], notice)
             for item in operational_items:
-                item["latest_notice"] = latest_notice.get(item["entry_id"])
+                item["latest_notice"] = data["latest_notices"].get(item["entry_id"])
                 item["notice_preview"] = service._notice_message(item["days_to_due"],
-                    item["due_date"], language=language, recipient_type="customer")
+                    item["due_date"], language=language, recipient_type="customer",
+                    renewal=bool(item.get("recurring_key")))
             data["open_total_by_currency"] = {}
             data["overdue_total_by_currency"] = {}
             for item in data["open_items"]:
@@ -1018,6 +1147,18 @@ class AccountingManagerPlugin:
         self._record_host_audit("reminder.policy_save")
         return self._redirect_section("settings")
 
+    def seed_reminder_policies(self):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        if access["identity"].role != "superadmin":
+            abort(403)
+        try:
+            self._require_service().seed_default_reminder_policies(scope, actor_ref=actor)
+        except ValueError:
+            abort(400)
+        self._record_host_audit("reminder.defaults_added")
+        return self._redirect_section("settings")
+
     def delete_reminder_policy(self, policy_id):
         scope, actor = self._identity_scope()
         access = self._request_access()
@@ -1048,7 +1189,9 @@ class AccountingManagerPlugin:
         except (ValueError, KeyError):
             abort(409)
         self._record_host_audit("billing.notice_draft_saved")
-        return self._redirect_section("overview", status="notice_draft_saved")
+        status = ("notice_queued" if scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER
+                  else "notice_draft_saved")
+        return self._redirect_section("overview", status=status)
 
     def export_csv(self):
         access = self._request_access()
