@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="{{ 'pt-PT' if language == 'pt' else 'en' }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ 'Acesso indisponível' if language == 'pt' else 'Access unavailable' }} · 47Flare</title>
+  <link rel="stylesheet" href="{{ url_for('accounting_manager.static', filename='accounting.css') }}">
+  <script src="/dashboard/preferences.js?v=20261111-dock1" defer></script>
+</head>
+<body><main class="am-shell"><header class="am-header"><div><p class="eyebrow">47FLARE · MISSION CONTROL</p><h1>{{ 'Finanças' if language == 'pt' else 'Finance' }}</h1></div><a class="button-link" href="/dashboard/">{{ 'Voltar ao Mission Control' if language == 'pt' else 'Back to Mission Control' }}</a></header><section class="card provision-error" role="alert"><h2>{{ 'Acesso não autorizado' if status == 403 and language == 'pt' else 'Access not authorized' if status == 403 else 'Serviço temporariamente indisponível' if language == 'pt' else 'Service temporarily unavailable' }}</h2><p>{{ 'A sua sessão ou o âmbito financeiro selecionado não tem autorização ativa. Confirme o contexto ou contacte o Superadmin.' if status == 403 and language == 'pt' else 'Your session or selected finance scope has no active authorization. Check the context or contact the Superadmin.' if status == 403 else 'O serviço não está disponível neste momento. Tente novamente mais tarde.' if language == 'pt' else 'The service is temporarily unavailable. Please try again later.' }}</p></section></main>{% include '_nav.html' %}</body></html>

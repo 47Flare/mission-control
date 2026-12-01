@@ -4,22 +4,22 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{ 'Preparar livros' if language == 'pt' else 'Set up ledgers' }} · Accounting Manager</title>
   <link rel="stylesheet" href="{{ url_for('accounting_manager.static', filename='accounting.css') }}">
+  <script src="/dashboard/preferences.js?v=20261111-dock1" defer></script>
 </head>
 <body><main class="am-shell">
   <header class="am-header"><div><p class="eyebrow">47FLARE · MISSION CONTROL</p>
     <h1>{{ 'Preparar livro financeiro' if language == 'pt' else 'Set up financial ledger' }}</h1>
     <p class="subtitle">{{ 'Ação administrativa explícita. Não cria movimentos financeiros.' if language == 'pt' else 'Explicit administrative action. Creates no financial entries.' }}</p></div>
-    <div class="locale"><a href="?lang=pt&account_id={{ access.scope.tenant_account_id }}&ledger_scope={{ access.scope.ledger_scope.value }}">PT</a><span>·</span><a href="?lang=en&account_id={{ access.scope.tenant_account_id }}&ledger_scope={{ access.scope.ledger_scope.value }}">EN</a></div>
+    <div class="locale"><a href="?lang=pt{% if not access.is_platform_internal %}&account_id={{ access.scope.tenant_account_id }}{% endif %}&ledger_scope={{ access.scope.ledger_scope.value }}">PT</a><span>·</span><a href="?lang=en{% if not access.is_platform_internal %}&account_id={{ access.scope.tenant_account_id }}{% endif %}&ledger_scope={{ access.scope.ledger_scope.value }}">EN</a></div>
   </header>
   <section class="card">
     <h2>{{ 'Âmbito' if language == 'pt' else 'Scope' }}</h2>
     <form method="get" class="filters">
-      <label>{{ 'Conta' if language == 'pt' else 'Account' }}<input required name="account_id" value="{{ access.scope.tenant_account_id }}"></label>
+      {% if access.is_platform_internal %}<input type="hidden" name="ledger_scope" value="platform_internal"><p class="context-badge">{{ 'Finanças internas 47Flare' if language == 'pt' else '47Flare internal finance' }}</p>{% else %}<label>{{ 'Conta' if language == 'pt' else 'Account' }}<input required name="account_id" value="{{ access.scope.tenant_account_id }}"></label>
       <label>{{ 'Livro' if language == 'pt' else 'Ledger' }}<select name="ledger_scope">
         <option value="tenant_books" {{ 'selected' if access.scope.ledger_scope.value == 'tenant_books' else '' }}>tenant_books</option>
         <option value="platform_customer" {{ 'selected' if access.scope.ledger_scope.value == 'platform_customer' else '' }}>platform_customer</option>
-        <option value="platform_internal" {{ 'selected' if access.scope.ledger_scope.value == 'platform_internal' else '' }}>platform_internal</option>
-      </select></label><input type="hidden" name="lang" value="{{ language }}"><button class="secondary">{{ 'Consultar' if language == 'pt' else 'Check' }}</button>
+      </select></label>{% endif %}<input type="hidden" name="lang" value="{{ language }}"><button class="secondary">{{ 'Consultar' if language == 'pt' else 'Check' }}</button>
     </form>
     <p class="note">{{ 'Serviço associado' if language == 'pt' else 'Associated service' }}: <code>{{ access.service_key }}</code></p>
     <p class="note">{{ 'Estado local/Registry' if language == 'pt' else 'Local/Registry state' }}: <strong>{{ state }}</strong></p>
@@ -40,7 +40,7 @@
     <p>{{ 'O Core valida novamente a conta, permissão, serviço e entitlement. A ação cria apenas o vínculo do livro vazio; não importa dados.' if language == 'pt' else 'Core revalidates the account, permission, service and entitlement. This creates only the empty ledger binding; it imports no data.' }}</p>
     <form method="post" action="{{ url_for('accounting_manager.provision_ledger') }}" class="provision-form">
       <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
-      <input type="hidden" name="account_id" value="{{ access.scope.tenant_account_id }}">
+      {% if not access.is_platform_internal %}<input type="hidden" name="account_id" value="{{ access.scope.tenant_account_id }}">{% endif %}
       <input type="hidden" name="ledger_scope" value="{{ access.scope.ledger_scope.value }}">
       <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
       <label class="confirm-check"><input required type="checkbox" name="confirm_provision" value="yes">{{ 'Confirmo o provisionamento explícito deste livro para a conta selecionada.' if language == 'pt' else 'I confirm explicit provisioning of this ledger for the selected account.' }}</label>
@@ -56,6 +56,7 @@
   </section>
   {% endif %}
 </main>
+{% include '_nav.html' %}
 <script>
 document.querySelectorAll('.provision-form').forEach(form => form.addEventListener('submit', () => {
   const button = form.querySelector('button');

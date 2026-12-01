@@ -16,3 +16,8 @@
 - Require the trusted host composition to approve `resource_read_types=("financial-ledger",)` explicitly.
 - Add actual Core Registry ownership, revoked-resource non-recreation and `platform-billing` worker service-revalidation coverage.
 - No new financial features; approval and installation remain host-owned.
+
+## 0.1.4
+- Added a host-bound internal 47Flare finance context, separate from customer billing and tenant books.
+- Preserved per-resource Core authorization and rejected browser-selected account IDs for internal finance.
+- Restored the global Mission Control shell on Accounting pages and integrated authorization errors.

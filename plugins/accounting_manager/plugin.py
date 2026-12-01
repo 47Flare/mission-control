@@ -14,6 +14,7 @@ import secrets
 
 from flask import (Blueprint, Response, abort, after_this_request, g, make_response,
                    redirect, render_template, request, url_for)
+from werkzeug.exceptions import HTTPException
 
 from . import AccountingService, AccountingStore, FinancialScope, LedgerScope, ManagementReports, Money
 
@@ -48,6 +49,11 @@ class AccountingManagerPlugin:
         self._context = context
         blueprint = Blueprint("accounting_manager", __name__,
                               template_folder="templates", static_folder="static")
+        @blueprint.errorhandler(HTTPException)
+        def accounting_http_error(error):
+            status = error.code if isinstance(error.code, int) else 500
+            return render_template("accounting_manager/error.html",
+                status=status, language=self._locale()), status
         blueprint.add_url_rule("/accounting", "overview", self.overview, methods=["GET"])
         blueprint.add_url_rule("/accounting/<section>", "section", self.section, methods=["GET"])
         blueprint.add_url_rule("/accounting/provision", "provision_setup", self.provision_setup, methods=["GET"])
@@ -88,10 +94,12 @@ class AccountingManagerPlugin:
         storage = ports.get("core.plugin_storage") if isinstance(ports, Mapping) else None
         entitlements = ports.get("core.service_entitlements") if isinstance(ports, Mapping) else None
         accounts = ports.get("core.account_context") if isinstance(ports, Mapping) else None
+        platform_context = ports.get("core.platform_context") if isinstance(ports, Mapping) else None
         resources = getattr(context, "resources", None)
         resource_auth = ports.get("core.resource_authorization") if isinstance(ports, Mapping) else None
         events = getattr(context, "events", None)
         if (storage is None or entitlements is None or not callable(accounts)
+                or not callable(getattr(platform_context, "resolve", None))
                 or resources is None or resource_auth is None or events is None):
             raise RuntimeError("Accounting Manager host ports are incomplete")
         self._database = AccountingService(AccountingStore(storage))
@@ -122,7 +130,7 @@ class AccountingManagerPlugin:
         if ledger == LedgerScope.PLATFORM_CUSTOMER:
             return "accounting-manager.platform-billing"
         if ledger == LedgerScope.PLATFORM_INTERNAL:
-            return "accounting-manager.tenant-books"
+            return "accounting-manager.platform-internal"
         abort(403)
 
     @staticmethod
@@ -156,6 +164,32 @@ class AccountingManagerPlugin:
         digest = hashlib.sha256(identity.subject_id.encode("utf-8", "replace")).hexdigest()
         return "principal:" + digest
 
+    @staticmethod
+    def _superadmin_context(account_id, ledger, ports):
+        """Resolve a tenant account or the private host-bound platform account."""
+        if ledger == LedgerScope.PLATFORM_INTERNAL:
+            if isinstance(account_id, str) and account_id.strip():
+                abort(403)
+            provider = ports.get("core.platform_context")
+            resolve = getattr(provider, "resolve", None)
+            if not callable(resolve):
+                abort(503)
+            client = resolve("accounting-manager.platform-internal")
+            access_id = getattr(client, "access_account_id", None)
+            if (client is None or not isinstance(access_id, str) or not access_id
+                    or getattr(client, "owner_account_id", None) != access_id
+                    or getattr(client, "delegated", False) is not True):
+                abort(403)
+            return client
+        resolver = ports.get("core.account_context")
+        if not callable(resolver) or not isinstance(account_id, str) or not account_id.strip():
+            abort(403)
+        client = resolver(account_id.strip())
+        if (client is None or getattr(client, "access_account_id", None) != account_id.strip()
+                or getattr(client, "owner_account_id", None) != account_id.strip()):
+            abort(403)
+        return client
+
     def _provision_access(self, account_id, ledger):
         """Authorize explicit Superadmin provisioning before any local/Core write."""
         services = self._context.services
@@ -165,16 +199,8 @@ class AccountingManagerPlugin:
         ports = getattr(services, "plugin_ports", {})
         if not isinstance(ports, Mapping):
             abort(503)
-        resolver = ports.get("core.account_context")
-        if not callable(resolver) or not isinstance(account_id, str) or not account_id.strip():
-            abort(403)
-        try:
-            client = resolver(account_id.strip())
-        except Exception:
-            client = None
-        if (client is None or getattr(client, "access_account_id", None) != account_id.strip()
-                or getattr(client, "owner_account_id", None) != account_id.strip()):
-            abort(403)
+        client = self._superadmin_context(account_id, ledger, ports)
+        account_id = getattr(client, "access_account_id", None)
         permission = "accounting:manage"
         service_key = self._service_key(ledger)
         resources = getattr(self._context, "resources", None)
@@ -201,10 +227,11 @@ class AccountingManagerPlugin:
                 raise
             abort(403)
         return {"identity": identity, "client": client,
-                "scope": FinancialScope(account_id.strip(), ledger),
+                "scope": FinancialScope(account_id, ledger),
                 "service_key": service_key, "service_id": service_id,
                 "permission": permission, "limits": limits,
-                "actor_ref": self._actor_ref(identity)}
+                "actor_ref": self._actor_ref(identity),
+                "is_platform_internal": ledger == LedgerScope.PLATFORM_INTERNAL}
 
     def _emit_provision_audit(self, access, operation, result):
         fields = {"category": "operations", "result": result, "severity": "info",
@@ -236,7 +263,7 @@ class AccountingManagerPlugin:
             ledger = LedgerScope(raw_scope)
         except ValueError:
             abort(400)
-        access = self._provision_access(request.args.get("account_id", ""), ledger)
+        access = self._provision_access(request.args.get("account_id"), ledger)
         binding = self._database.store.ledger_binding(access["scope"])
         matches = [row for row in self._provision_registry_resources(access)
                    if row.metadata.get("ledger_scope") == ledger.value]
@@ -272,7 +299,7 @@ class AccountingManagerPlugin:
             ledger = LedgerScope(request.form.get("ledger_scope", ""))
         except ValueError:
             abort(400)
-        access = self._provision_access(request.form.get("account_id", ""), ledger)
+        access = self._provision_access(request.form.get("account_id"), ledger)
         if request.form.get("confirm_provision") != "yes":
             abort(400)
         idempotency_key = request.form.get("idempotency_key", "")
@@ -356,13 +383,15 @@ class AccountingManagerPlugin:
                       else "needs_confirmation" if "confirmation_required" in code
                       or "unavailable" in code else "blocked")
             return redirect(url_for("accounting_manager.provision_setup",
-                account_id=scope.tenant_account_id, ledger_scope=ledger.value,
+                account_id=(None if ledger == LedgerScope.PLATFORM_INTERNAL
+                            else scope.tenant_account_id), ledger_scope=ledger.value,
                 status=status, lang=self._locale()), code=303)
         self._emit_provision_audit(access,
             "ledger.registry.provisioned" if result == "provisioned"
             else "ledger.registry.provision_idempotent", "recorded")
         return redirect(url_for("accounting_manager.provision_setup",
-            account_id=scope.tenant_account_id, ledger_scope=ledger.value,
+            account_id=(None if ledger == LedgerScope.PLATFORM_INTERNAL
+                        else scope.tenant_account_id), ledger_scope=ledger.value,
             status=result, lang=self._locale()), code=303)
 
     def _request_access(self):
@@ -377,16 +406,19 @@ class AccountingManagerPlugin:
         if not isinstance(ports, Mapping):
             abort(503)
         permission = self._permission_for_request()
+        raw_scope = request.values.get("ledger_scope", "")
+        if not raw_scope:
+            raw_scope = ("platform_internal" if identity.role == "superadmin"
+                         else "tenant_books")
+        try:
+            ledger = LedgerScope(raw_scope)
+        except ValueError:
+            abort(403)
         if identity.role == "superadmin":
-            selected_account = request.values.get("account_id", "").strip()
-            resolver = ports.get("core.account_context")
-            if not selected_account or not callable(resolver):
-                abort(403)
-            client = resolver(selected_account)
-            if client is None or getattr(client, "access_account_id", None) != selected_account:
-                abort(403)
+            client = self._superadmin_context(
+                request.values.get("account_id"), ledger, ports)
         else:
-            if identity.role != "client":
+            if identity.role != "client" or ledger == LedgerScope.PLATFORM_INTERNAL:
                 abort(403)
             resolver = getattr(services, "client_context", None)
             client = resolver() if callable(resolver) else None
@@ -401,15 +433,6 @@ class AccountingManagerPlugin:
                 or not isinstance(owner_id, str) or not owner_id):
             abort(403)
         if identity.role == "client" and identity.account_id != owner_id:
-            abort(403)
-        raw_scope = request.values.get("ledger_scope", "")
-        if not raw_scope:
-            raw_scope = ("platform_internal" if identity.role == "superadmin" else "tenant_books")
-        try:
-            ledger = LedgerScope(raw_scope)
-        except ValueError:
-            abort(403)
-        if identity.role != "superadmin" and ledger == LedgerScope.PLATFORM_INTERNAL:
             abort(403)
         scope = FinancialScope(account_id, ledger)
         service_key = self._service_key(ledger)
@@ -461,7 +484,8 @@ class AccountingManagerPlugin:
                   "resource_id": resource_id,
                   "permission": permission, "operation": operation,
                   "limits": limits_by_key, "grant": grant,
-                  "actor_ref": self._actor_ref(identity)}
+                  "actor_ref": self._actor_ref(identity),
+                  "is_platform_internal": ledger == LedgerScope.PLATFORM_INTERNAL}
         g.accounting_access = access
         if not getattr(g, "accounting_finalizer_registered", False):
             g.accounting_finalizer_registered = True
@@ -482,7 +506,9 @@ class AccountingManagerPlugin:
                     except Exception:
                         pass
                     if not valid:
-                        response = make_response("Forbidden", 403)
+                        response = make_response(render_template(
+                            "accounting_manager/error.html", status=403,
+                            language=self._locale()), 403)
                 elif identity.role == "client" and self._database is not None:
                     self._publish_pending_events(access)
                 return response
@@ -613,9 +639,10 @@ class AccountingManagerPlugin:
                 section=section, language=language, scope=scope,
                 is_superadmin=access["identity"].role == "superadmin",
                 start=start.isoformat(), end=end.isoformat(), ready=service is not None,
-                billing=billing)
+                billing=billing, is_platform_internal=False)
         data = {"section": section, "labels": _LABELS, "language": language,
                 "scope": scope, "start": start.isoformat(), "end": end.isoformat(),
+                "is_platform_internal": scope.ledger_scope == LedgerScope.PLATFORM_INTERNAL,
                 "is_superadmin": access["identity"].role == "superadmin",
                 "service": service, "ready": service is not None,
                 "categories": [], "parties": [], "entries": [], "overview": None,
@@ -843,7 +870,8 @@ class AccountingManagerPlugin:
     def _redirect_section(self, section):
         scope, _actor = self._identity_scope()
         return redirect(url_for("accounting_manager.section", section=section,
-            account_id=scope.tenant_account_id,
+            account_id=(None if scope.ledger_scope == LedgerScope.PLATFORM_INTERNAL
+                        else scope.tenant_account_id),
             ledger_scope=scope.ledger_scope.value))
 
 

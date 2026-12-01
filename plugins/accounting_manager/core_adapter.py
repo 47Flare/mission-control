@@ -7,6 +7,7 @@ from pathlib import Path
 PORT_KEYS = (
     "core.plugin_storage",
     "core.account_context",
+    "core.platform_context",
     "core.service_entitlements",
     "core.resource_authorization",
     "core.events",
@@ -17,7 +18,7 @@ def load_manifest():
     return json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
 
 
-def create_core_source(*, module_name="accounting_manager"):
+def create_core_source(*, module_name="accounting_manager", platform_contexts=None):
     registry = import_module("core.plugin_registry")
     manager = import_module("core.plugins")
     manifest = registry.manifest_from_mapping(load_manifest())
@@ -27,4 +28,5 @@ def create_core_source(*, module_name="accounting_manager"):
 
     return manager.PluginSource(manifest=manifest, loader=lazy_loader,
         port_keys=PORT_KEYS, initialize_on_startup=True,
-        resource_read_types=("financial-ledger",))
+        resource_read_types=("financial-ledger",),
+        platform_contexts=platform_contexts or {})
