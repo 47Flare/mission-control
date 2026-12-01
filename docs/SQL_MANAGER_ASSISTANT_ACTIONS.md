@@ -22,9 +22,25 @@ Todas declaram `service=sql-manager.sql`. As ações de base usam referência `d
 | `database.delete` | recurso `database` | `sql-manager:delete` | `delete` | crítica, confirmação explícita do nome |
 | `user.delete` | conta/serviço ativo | `sql-manager:delete` | `delete` | crítica, confirmação explícita do nome |
 
+Para o catálogo MCP, o Core exige `mcp:read` em todas as chamadas e adicionalmente `mcp:write` para `create/update` ou `mcp:delete` para `delete`. O parser Core atual não tem um `confirmation_class`: o nível disponível é `risk` (`low/high/critical`) combinado com `confirmation_required`. As cinco escritas declaram confirmação obrigatória; o Core apresenta a confirmação ligada ao ator, à conta, ao recurso e aos parâmetros. A lista seguinte é apenas uma proposta de revisão do host, não uma allowlist ativa:
+
+| ID candidato | Scope OAuth | Recurso recebido | Risco/confirm. Core | Regra operacional do handler |
+|---|---|---|---|---|
+| `sql-manager.database.list` | `mcp:read` | `database` | `low` / não | Uma linha para o único recurso autorizado por invocação; Core enumera/autoriza recursos. |
+| `sql-manager.database.detail` | `mcp:read` | `database` | `low` / não | Só metadados básicos da referência canónica. |
+| `sql-manager.user.list` | `mcp:read` | nenhum (conta) | `low` / não | Só cliente; Superadmin recusado; nomes limitados ao provider da conta. |
+| `sql-manager.database.privileges.list` | `mcp:read` | `database` | `low` / não | Privilégios efetivos para um utilizador validado na base autorizada. |
+| `sql-manager.database.create` | `mcp:write` | nenhum (conta) | `high` / sim | Só cliente; entitlement Core `databases` count obrigatório, quota aplicada antes do provisionamento e registo canónico. |
+| `sql-manager.database.privileges.set` | `mcp:write` | `database` | `high` / sim | Só allowlist de privilégios de base; sem grants globais. |
+| `sql-manager.database.privileges.revoke` | `mcp:write` | `database` | `high` / sim | Revoga utilizador/base selecionados. |
+| `sql-manager.database.delete` | `mcp:delete` | `database` | `critical` / sim | Confirma nome exato; cliente apenas; Registry invalidado após sucesso SQL. |
+| `sql-manager.user.delete` | `mcp:delete` | nenhum (conta) | `critical` / sim | Confirma nome exato; cliente/provider valida prefixo; sem Superadmin. |
+
+Procedimentos reutilizados no plugin: `SqlManagerService.get_database_metadata`, `list_users`, `get_database_privileges`, `create_database`, `set_database_privileges`, `revoke_database_access`, `delete_database` e `delete_user`. As rotas Web continuam a aplicar as políticas Core e CSRF no `flare_sql_manager.__init__`; os handlers MCP reutilizam a mesma camada de serviço e acrescentam a validação de contexto/recurso recebida do broker. As ações resource-scoped aceitam exatamente uma referência `database`; não há parâmetros de conta/servidor, lista de referências cruzadas ou operação cross-account.
+
 As ações reutilizam `SqlManagerService`, a camada usada pelas rotas Web. Não recebem `account_id`, servidor, host, credenciais ou identidade como autoridade nos argumentos. A quota de `database.create` é lida através de `core.service_entitlements.limits_for_service("sql-manager.sql", permission="sql-manager:view")`, disponível no contexto OAuth request-scoped do Core em 4cad3d3. A capability da ação e o permission usado na consulta de limites são autorizações distintas; ambos têm de estar aprovados. Sem limite `count` válido, a criação falha fechada. O limite do provider também é aplicado e a criação passa pelo lock de provisionamento do provider.
 
-A criação de utilizadores SQL, definição/rotação de passwords e apresentação de passwords não estão expostas como Assistant Actions. Os schemas/resultados não contêm campos de password, secret, token, credencial ou autoridade de conta.
+A criação de utilizadores SQL, definição/rotação de passwords e apresentação de passwords não estão expostas como Assistant Actions. Também não se expõem SQL arbitrário, phpMyAdmin/Gateway, credenciais, endpoints, configuração SSH, operações sem provider suportado, nem operações envolvendo múltiplas contas. Os schemas/resultados não contêm campos de password, secret, token, credencial ou autoridade de conta.
 
 ## Writes, recibos e aprovação do host
 
@@ -56,7 +72,7 @@ Como MariaDB não permite transacionar estes DDL/DCL com uma store externa, essa
 
 Antes de aprovar leituras: aprovar individualmente os IDs necessários, serviço e scopes OAuth; garantir que a política Core aplica membership/grants para clientes e Resource Authorization family-bound por conta/recurso/operação para Superadmin. O papel Superadmin por si só não concede acesso. O plugin repete a validação do Registry e do mapeamento confiável do servidor. Operações destrutivas (`database.delete`, `user.delete`) continuam indisponíveis para Superadmin neste candidate, porque os contratos atuais do plugin não suportam escrita administrativa no Registry.
 
-O Core mantém ledger/idempotência de invocações e auditoria. O plugin emite os eventos SQL pelo `context.services.audit` e torna falhas de auditoria obrigatória visíveis. Não cria base de logs/outbox paralela. O ledger Core não substitui o recibo de negócio do provider.
+O Core mantém ledger/idempotência de invocações e auditoria. O plugin emite os eventos SQL pelo `context.services.audit` e torna falhas de auditoria obrigatória visíveis. Não cria base de logs/outbox paralela. A aprovação host deve começar vazia; só leituras podem ser consideradas após revisão dos grants/scopes e do fluxo Core. O ledger Core não substitui o recibo de negócio do provider e as ações de escrita não podem ser aprovadas enquanto o adapter real não disponibilizar a fachada de operação/reconciliação acordada.
 
 ## Validação local
 
