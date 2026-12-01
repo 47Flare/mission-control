@@ -368,10 +368,11 @@ class PrivateArtifactStore:
             raise ArtifactStoreError("artifact_path_invalid")
         return info.st_size
 
-    def list_metadata(self, *, account_id, limit=32):
+    def list_metadata(self, *, account_id, limit=32, cleanup=True):
         if not isinstance(account_id, str) or not account_id or type(limit) is not int or not 1 <= limit <= 32:
             return []
-        self.cleanup_expired()
+        if cleanup:
+            self.cleanup_expired()
         with closing(self._connect()) as db:
             rows = db.execute("SELECT * FROM artifacts WHERE account_id=? AND state='ready' AND expires_at>? "
                               "ORDER BY created_at DESC LIMIT ?",

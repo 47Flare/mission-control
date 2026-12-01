@@ -473,13 +473,13 @@ class BackupManagerPlugin:
             limit = parameters["limit"]
             if type(limit) is not int or not 1 <= limit <= 32:
                 raise ValueError("backup_action_limit_invalid")
-            self._cleanup_task(measure_pending=False)
             archives = []
             for record in self._store.list_metadata(account_id=scope[1].access_account_id,
-                                                    limit=limit):
+                                                    limit=limit, cleanup=False):
                 try:
                     summary = self._authorized_archive_summary(
-                        context, record, scope[1].access_account_id)
+                        context, record, scope[1].access_account_id,
+                        record_measurement=False)
                     summary["created_at"] = summary["created_at"].isoformat()
                     summary["expires_at"] = summary["expires_at"].isoformat()
                     archives.append(summary)
@@ -646,7 +646,8 @@ class BackupManagerPlugin:
             if callable(close_chunks):
                 close_chunks()
 
-    def _authorized_archive_summary(self, context, record, account_id):
+    def _authorized_archive_summary(self, context, record, account_id, *,
+                                    record_measurement=True):
         bundle_json = record.get("bundle_json")
         if bundle_json:
             bundle = json.loads(bundle_json)
@@ -683,7 +684,8 @@ class BackupManagerPlugin:
         # A missing ZIP is never presented as a zero-byte measured archive.
         if measured_bytes is None or measured_bytes != record.get("size_bytes"):
             raise LookupError("archive_file_unavailable")
-        self._record_storage_measurement(context, record, account_id)
+        if record_measurement:
+            self._record_storage_measurement(context, record, account_id)
         return {"id": record["id"], "label": site_label, "site_labels": site_labels,
                 "type": backup_type, "site_count": site_count,
                 "database_count": database_count, "size_bytes": measured_bytes,

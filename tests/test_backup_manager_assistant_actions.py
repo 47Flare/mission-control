@@ -27,10 +27,12 @@ class AuditRecorder:
 class StoreRecorder:
     def __init__(self):
         self.account_queries = []
+        self.rows = []
 
-    def list_metadata(self, *, account_id, limit=32):
+    def list_metadata(self, *, account_id, limit=32, cleanup=True):
         self.account_queries.append((account_id, limit))
-        return []
+        self.cleanup_options = getattr(self, "cleanup_options", []) + [cleanup]
+        return self.rows[:limit]
 
 
 class BackupManagerAssistantActionTests(unittest.TestCase):
@@ -107,6 +109,21 @@ class BackupManagerAssistantActionTests(unittest.TestCase):
         self.assertEqual(self._invoke("sites.list")["sites"][0]["id"], "site-a")
         self.assertEqual(self._invoke("archives.list"), {"archives": []})
         self.assertEqual(self.store.account_queries, [("synthetic-account-a", 10)])
+
+    def test_archive_history_action_does_not_run_cleanup_or_publish_measurements(self):
+        self.store.rows = [{"id": "archive-a"}]
+        self.plugin._cleanup_task = Mock()
+        self.plugin._authorized_archive_summary = Mock(return_value={
+            "id": "archive-a", "created_at": datetime(2026, 12, 1, 10, tzinfo=timezone.utc),
+            "expires_at": datetime(2026, 12, 1, 11, tzinfo=timezone.utc),
+        })
+        result = self._invoke("archives.list")
+        self.assertEqual(result["archives"][0]["id"], "archive-a")
+        self.assertEqual(self.store.cleanup_options, [False])
+        self.plugin._cleanup_task.assert_not_called()
+        self.plugin._authorized_archive_summary.assert_called_once_with(
+            self.context, self.store.rows[0], "synthetic-account-a",
+            record_measurement=False)
 
     def test_foreign_principal_and_resource_are_rejected_against_live_context(self):
         self.identity = Identity("synthetic-user-b", "synthetic-account-b", "client", True)
