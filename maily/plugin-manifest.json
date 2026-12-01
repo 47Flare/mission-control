@@ -1,42 +1,461 @@
 {
   "name": "maily",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["email-domain-catalogue", "mailbox-catalogue"],
-  "permissions": ["email:view", "email:manage", "settings:infrastructure-view", "settings:infrastructure-manage"],
-  "services": ["maily.email"],
+  "features": [
+    "email-domain-catalogue",
+    "mailbox-catalogue"
+  ],
+  "permissions": [
+    "email:view",
+    "email:manage",
+    "settings:infrastructure-view",
+    "settings:infrastructure-manage"
+  ],
+  "services": [
+    "maily.email"
+  ],
   "resource_registry": {
     "version": 1,
     "types": [
-      {"id": "maily.domain", "version": "1.0.0", "metadata": {"domain": "string"}},
-      {"id": "maily.mailbox", "version": "1.0.0", "metadata": {"domain": "string"}}
+      {
+        "id": "maily.domain",
+        "version": "1.0.0",
+        "metadata": {
+          "domain": "string"
+        }
+      },
+      {
+        "id": "maily.mailbox",
+        "version": "1.0.0",
+        "metadata": {
+          "domain": "string"
+        }
+      }
     ],
     "relations": []
   },
   "navigation": [
-    {"key": "maily.email", "path": "/dashboard/email", "label": {"pt": "Email", "en": "Email"}, "permission": "email:view", "roles": ["superadmin"]},
-    {"key": "maily.client-email", "path": "/dashboard/client/email", "label": {"pt": "O meu email", "en": "My email"}, "permission": "email:view", "roles": ["client"]},
-    {"key": "maily.settings.mail", "path": "/dashboard/settings/infrastructure/mail", "label": {"pt": "Servidor de email", "en": "Mail server"}, "permission": "settings:infrastructure-view", "roles": ["superadmin"]}
+    {
+      "key": "maily.email",
+      "path": "/dashboard/email",
+      "label": {
+        "pt": "Email",
+        "en": "Email"
+      },
+      "permission": "email:view",
+      "roles": [
+        "superadmin"
+      ]
+    },
+    {
+      "key": "maily.client-email",
+      "path": "/dashboard/client/email",
+      "label": {
+        "pt": "O meu email",
+        "en": "My email"
+      },
+      "permission": "email:view",
+      "roles": [
+        "client"
+      ]
+    },
+    {
+      "key": "maily.settings.mail",
+      "path": "/dashboard/settings/infrastructure/mail",
+      "label": {
+        "pt": "Servidor de email",
+        "en": "Mail server"
+      },
+      "permission": "settings:infrastructure-view",
+      "roles": [
+        "superadmin"
+      ]
+    }
   ],
-  "configuration": ["maily.stalwart.api_url", "maily.stalwart.api_key", "maily.mail.connection_test_enabled", "maily.stalwart.write_scope"],
+  "configuration": [
+    "maily.stalwart.api_url",
+    "maily.stalwart.api_key",
+    "maily.mail.connection_test_enabled",
+    "maily.stalwart.write_scope"
+  ],
   "configuration_schema": [
-    {"key": "maily.stalwart.api_url", "type": "string", "required": false, "max_length": 512, "label": {"pt": "URL administrativa Stalwart", "en": "Stalwart management URL"}, "description": {"pt": "Endpoint HTTPS do servidor Stalwart; sem credenciais no URL.", "en": "HTTPS endpoint for Stalwart; do not put credentials in the URL."}},
-    {"key": "maily.stalwart.api_key", "type": "string", "required": false, "secret": true, "max_length": 512, "label": {"pt": "Chave API Stalwart", "en": "Stalwart API key"}, "description": {"pt": "Chave bearer guardada no Secret Store do Core.", "en": "Bearer key stored in the Core Secret Store."}},
-    {"key": "maily.mail.connection_test_enabled", "type": "boolean", "required": true, "default": false, "label": {"pt": "Permitir diagnóstico de ligação", "en": "Allow connection diagnostics"}, "description": {"pt": "Activa uma consulta administrativa somente de leitura.", "en": "Enables an administrative read-only query."}},
-    {"key": "maily.stalwart.write_scope", "type": "string", "required": false, "max_length": 2048, "label": {"pt": "Âmbito de escrita Stalwart", "en": "Stalwart write scope"}, "description": {"pt": "Allowlist JSON do laboratório M6.3. O código aceita exclusivamente a conta Maily Laboratory 20261118, o serviço maily.email, o domínio meireles.47flare.com, a caixa maily-test e o alias maily-test-alias. Vazia por omissão; não substitui permissões, associações, limites ou gates JMAP.", "en": "M6.3 lab allowlist. Code accepts only account Maily Laboratory 20261118, service maily.email, domain meireles.47flare.com, mailbox maily-test and alias maily-test-alias. Empty by default; does not replace permissions, associations, limits or JMAP gates."}}
+    {
+      "key": "maily.stalwart.api_url",
+      "type": "string",
+      "required": false,
+      "max_length": 512,
+      "label": {
+        "pt": "URL administrativa Stalwart",
+        "en": "Stalwart management URL"
+      },
+      "description": {
+        "pt": "Endpoint HTTPS do servidor Stalwart; sem credenciais no URL.",
+        "en": "HTTPS endpoint for Stalwart; do not put credentials in the URL."
+      }
+    },
+    {
+      "key": "maily.stalwart.api_key",
+      "type": "string",
+      "required": false,
+      "secret": true,
+      "max_length": 512,
+      "label": {
+        "pt": "Chave API Stalwart",
+        "en": "Stalwart API key"
+      },
+      "description": {
+        "pt": "Chave bearer guardada no Secret Store do Core.",
+        "en": "Bearer key stored in the Core Secret Store."
+      }
+    },
+    {
+      "key": "maily.mail.connection_test_enabled",
+      "type": "boolean",
+      "required": true,
+      "default": false,
+      "label": {
+        "pt": "Permitir diagnóstico de ligação",
+        "en": "Allow connection diagnostics"
+      },
+      "description": {
+        "pt": "Activa uma consulta administrativa somente de leitura.",
+        "en": "Enables an administrative read-only query."
+      }
+    },
+    {
+      "key": "maily.stalwart.write_scope",
+      "type": "string",
+      "required": false,
+      "max_length": 2048,
+      "label": {
+        "pt": "Âmbito de escrita Stalwart",
+        "en": "Stalwart write scope"
+      },
+      "description": {
+        "pt": "Allowlist JSON do laboratório M6.3. O código aceita exclusivamente a conta Maily Laboratory 20261118, o serviço maily.email, o domínio meireles.47flare.com, a caixa maily-test e o alias maily-test-alias. Vazia por omissão; não substitui permissões, associações, limites ou gates JMAP.",
+        "en": "M6.3 lab allowlist. Code accepts only account Maily Laboratory 20261118, service maily.email, domain meireles.47flare.com, mailbox maily-test and alias maily-test-alias. Empty by default; does not replace permissions, associations, limits or JMAP gates."
+      }
+    }
   ],
   "email_integrations": [],
-  "ai_actions": ["maily.domains.list", "maily.mailboxes.list", "maily.diagnostics.read"],
+  "ai_actions": [
+    "maily.domains.list",
+    "maily.mailboxes.list",
+    "maily.diagnostics.read"
+  ],
+  "assistant_actions": [
+    {
+      "id": "domains.list",
+      "name": {
+        "pt": "Listar domínios de email",
+        "en": "List email domains"
+      },
+      "description": {
+        "pt": "Lista os domínios associados ao serviço da conta atualmente autorizada.",
+        "en": "Lists domains associated with the email service of the currently authorized account."
+      },
+      "result": {
+        "pt": "Domínios associados e estado observado.",
+        "en": "Associated domains and observed state."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "association_filter": {
+            "type": "string",
+            "enum": [
+              "active"
+            ],
+            "minLength": 6,
+            "maxLength": 6
+          }
+        },
+        "required": [
+          "association_filter"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "email:view",
+      "scope": "account",
+      "resource_type": null,
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false,
+      "operation": "read",
+      "service": "maily.email",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "domain": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "suspended",
+                    "not_determined"
+                  ],
+                  "minLength": 5,
+                  "maxLength": 13
+                },
+                "mailbox_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                }
+              },
+              "required": [
+                "domain",
+                "state",
+                "mailbox_count"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": false
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "domains",
+          "truncated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "mailboxes.list",
+      "name": {
+        "pt": "Listar caixas de email",
+        "en": "List email mailboxes"
+      },
+      "description": {
+        "pt": "Lista apenas as caixas associadas ao serviço da conta atualmente autorizada.",
+        "en": "Lists only mailboxes associated with the currently authorized account service."
+      },
+      "result": {
+        "pt": "Caixas associadas com utilização e quota observadas.",
+        "en": "Associated mailboxes with observed usage and quota."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "association_filter": {
+            "type": "string",
+            "enum": [
+              "active"
+            ],
+            "minLength": 6,
+            "maxLength": 6
+          }
+        },
+        "required": [
+          "association_filter"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "email:view",
+      "scope": "account",
+      "resource_type": null,
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false,
+      "operation": "read",
+      "service": "maily.email",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "mailboxes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 254
+                },
+                "domain": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "suspended",
+                    "restricted",
+                    "not_determined"
+                  ],
+                  "minLength": 5,
+                  "maxLength": 13
+                },
+                "used_bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1099511627776
+                },
+                "quota_bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1099511627776
+                }
+              },
+              "required": [
+                "address",
+                "domain",
+                "state"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": false
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mailboxes",
+          "truncated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "domain.diagnostics",
+      "name": {
+        "pt": "Diagnóstico DNS e DKIM",
+        "en": "DNS and DKIM diagnostics"
+      },
+      "description": {
+        "pt": "Consulta o resumo de DNS e DKIM do domínio associado confirmado.",
+        "en": "Reads the DNS and DKIM summary for the confirmed associated domain."
+      },
+      "result": {
+        "pt": "Estados e contagens sanitizados de DNS e DKIM.",
+        "en": "Sanitized DNS and DKIM states and counts."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expected_domain": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 253
+          }
+        },
+        "required": [
+          "expected_domain"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "email:view",
+      "scope": "resource",
+      "resource_type": "maily.domain",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false,
+      "operation": "read",
+      "service": "maily.email",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "dns_status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "dns_record_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "dkim_status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "dkim_signature_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "diagnostic_status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "diagnostic_codes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 0,
+            "maxItems": 32,
+            "uniqueItems": false
+          },
+          "diagnostics_truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "domain",
+          "dns_status",
+          "dns_record_count",
+          "dkim_status",
+          "dkim_signature_count",
+          "diagnostic_status",
+          "diagnostic_codes",
+          "diagnostics_truncated"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
   "entrypoint": "maily.plugin:create_plugin",
-  "lifecycle": ["register", "initialize", "shutdown"],
+  "lifecycle": [
+    "register",
+    "initialize",
+    "shutdown"
+  ],
   "resources": {
     "templates": "maily/templates/maily/*.html",
     "migrations_on_initialize": true,
     "migrations_on_import": false
   },
-  "optional_integrations": ["stalwart.read"],
-  "forbidden_dependencies": ["ticker", "support"],
+  "optional_integrations": [
+    "stalwart.read"
+  ],
+  "forbidden_dependencies": [
+    "ticker",
+    "support"
+  ],
   "real_writes_default": false
 }

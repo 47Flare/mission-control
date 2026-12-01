@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -36,7 +36,8 @@
     "transactional engine and use cases",
     "Stalwart adapters",
     "plugin-manifest.json",
-    "namespaced templates under maily/templates/maily"
+    "namespaced templates under maily/templates/maily",
+    "Read-only typed assistant actions against the Core MCP candidate; host-approved only, not enabled in DEV"
   ],
   "not_included": [
     "Core or Dashboard implementation",

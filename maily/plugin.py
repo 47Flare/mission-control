@@ -355,6 +355,13 @@ class CoreMailyPlugin:
         ):
             bind_request_services(blueprint, services)
             context.add_blueprint(blueprint, permission=permission)
+        # Core owns the per-distribution approved action allowlist. Registering
+        # every declared handler is safe: the host stages only its approved IDs.
+        register_action = getattr(context, "register_assistant_action", None)
+        if callable(register_action):
+            from .assistant_actions import handlers_for_services
+            for action_id, handler in handlers_for_services(services).items():
+                register_action(action_id, handler)
         context.add_menu_item({
             "key": "maily.email", "label": {"pt": "Email", "en": "Email"},
             "endpoint": "maily_email_read.admin_list", "permission": "email:view",

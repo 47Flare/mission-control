@@ -73,10 +73,14 @@ replays check for the domain's absence without resending the delete.
 Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
 MVP.
 
-The manifest reserves `maily.domains.list`, `maily.mailboxes.list`, and
-`maily.diagnostics.read` as descriptive `ai_actions` metadata for a future Kiki
-integration. These actions have no handlers or executor. The typed
-`assistant_actions` contract is experimental and is intentionally not exposed.
+The legacy `ai_actions` field remains descriptive metadata only. In the local
+1.8.2 candidate, the optional typed `assistant_actions` extension registers
+three read-only handlers (`domains.list`, `mailboxes.list`, and
+`domain.diagnostics`) against the Core MCP candidate. They are exposed only if
+the trusted host approves their IDs and the Core authorizes the active account
+and service. No assistant write action is declared; see
+`docs/maily-assistant-actions.md` for the precise compatibility and security
+limits. This candidate is not published or enabled in DEV.
 
 The verified Core loader does not promise `__file__` for imported modules;
 Maily resolves templates and packaged metadata through `importlib.resources`.
