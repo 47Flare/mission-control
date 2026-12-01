@@ -431,7 +431,7 @@ class DomainWatcherTests(unittest.TestCase):
         plugin = DomainWatcherPlugin(); plugin.register(context); plugin.initialize(context)
         self.assertIn("domain-watcher:admin", stage.permissions)
         self.assertFalse(any("hosting" in permission for permission in stage.permissions))
-        self.assertEqual(stage.menus[0]["label"]["en"], "Domains and monitoring")
+        self.assertEqual(stage.menus[0]["label"]["en"], "Domainer — Domains")
         self.assertIn("probe", stage.periodic_tasks)
         self.assertIsNone(scheduler.job)
         app = Flask("domain-watcher-test")

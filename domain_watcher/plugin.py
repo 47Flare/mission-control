@@ -16,6 +16,8 @@ from .monitor_admin import MaintenanceService, MonitorService
 from .preferences import NotificationPreferences
 from .contracts import MonitorRepository, RESOURCE_TYPE_DOMAIN
 from .domain_migration import build_local_plugin_snapshot, run_dry_run
+from .domain_importer import DomainImportError, DomainImportManager
+from .domain_ownership_reader import DomainOwnershipReadFacade
 from .domain_migration_adapter import (AtlasDomainMigrationAdapter,
                                       DomainMigrationPortUnavailable,
                                       MIGRATION_PORT_KEY, SnapshotIntegrityError)
@@ -87,6 +89,8 @@ class DomainWatcherPlugin:
         self._clock = None
         self._writer_gate = None
         self._migration_adapter = None
+        self._import_manager = None
+        self._ownership_read_facade = None
 
     def register(self, context):
         if context.name != "domain-watcher":
@@ -188,6 +192,8 @@ class DomainWatcherPlugin:
         writer_gate = DomainOwnershipWriteGate(repository, clock)
         self._writer_gate = writer_gate
         self._migration_adapter = migration_adapter
+        self._import_manager = DomainImportManager(repository, clock)
+        self._ownership_read_facade = DomainOwnershipReadFacade(repository)
         self._repositories_to_initialize = tuple({id(repo): repo for repo in
             (repository, monitor_repository) if repo is not None and
             callable(getattr(repo, "initialize_schema", None))}.values())
@@ -383,7 +389,36 @@ class DomainWatcherPlugin:
         def render_index(item):
             admin = item.role == "superadmin"
             now = clock.now()
+            accounts = []
+            if admin and account_directory is not None:
+                listing = getattr(account_directory, "list_active", None)
+                if callable(listing):
+                    try:
+                        for account in listing():
+                            account_id = account.get("id") if isinstance(account, Mapping) else getattr(account, "id", None)
+                            account_name = account.get("name") if isinstance(account, Mapping) else getattr(account, "name", None)
+                            if account_id and account_name and provider_service_id(account_id):
+                                accounts.append({"id": account_id, "name": account_name})
+                    except Exception:
+                        accounts = []
             domains = domain_service.list_for(active_account(item), superadmin=admin)
+            query = request.args.get("q", "").strip()[:120].casefold()
+            account_filter = request.args.get("account_id", "") if admin else ""
+            visibility = request.args.get("visibility", "active")
+            kind_filter = request.args.get("kind", "") if admin else ""
+            account_names = {row["id"]: row["name"] for row in accounts}
+            if admin and account_filter:
+                domains = [domain for domain in domains if domain.account_id == account_filter]
+            if visibility == "active":
+                domains = [domain for domain in domains if not domain.archived]
+            elif visibility == "archived":
+                domains = [domain for domain in domains if domain.archived]
+            if kind_filter in {"customer_associated", "platform_managed", "external_monitor_only", "legacy_unclassified"}:
+                domains = [domain for domain in domains if domain.domain_kind == kind_filter]
+            if query:
+                domains = [domain for domain in domains if query in domain.name.casefold()
+                    or query in str(domain.account_id or "").casefold()
+                    or query in str(account_names.get(domain.account_id, "")).casefold()]
             domain_ids = {d.id for d in domains}
             resource_publication = {}
             for domain in domains:
@@ -480,13 +515,18 @@ class DomainWatcherPlugin:
                     "status": status, "operational": fully_operational})
             language = "en" if request.args.get("lang") == "en" else "pt"
             en = {
-                "title":"Domains and monitoring", "operation":"Operational status", "plugin":"Plugin",
+                "title":"Domainer — Domains", "operation":"Operational status", "plugin":"Plugin",
                 "active":"Active", "inactive":"Inactive", "worker":"Worker", "available":"Available",
                 "scheduler":"Scheduler", "controls":"Connectivity controls", "configured":"Configured",
                 "not_configured":"Not configured", "monitor_count":"Monitors", "last_result":"Latest check",
                 "partial":"Partial: monitoring is not fully operational until the worker, scheduler, three controls and a recent monitor result are confirmed.",
                 "ready":"Monitoring is operating with a recent result.", "control_settings":"Control settings",
                 "domains":"Domains", "monitors":"Monitors", "domain":"Domain", "account":"Account",
+                "search_domains":"Search domains or clients", "all_accounts":"All clients",
+                "visibility":"Visibility", "active_domains":"Active", "archived_domains":"Archived",
+                "all_domains":"All domains", "domain_kind":"Domain category",
+                "customer_domain":"Customer domain", "platform_domain":"Platform managed",
+                "external_domain":"External monitoring only", "legacy_domain":"Unclassified",
                 "choose_account":"Choose account", "verified":"Verified", "yes":"Yes", "no":"No",
                 "archived":"Archived", "actions":"Actions", "add_domain":"Add demonstration domain",
                 "add":"Add", "admin_domain_note":"Administrative registration does not prove DNS ownership.",
@@ -506,13 +546,18 @@ class DomainWatcherPlugin:
                 "monitor_label":"monitor", "suppress":"Events suppressed", "notify":"Events allowed",
                 "unknown":"Unknown", "resource_registry":"Registry"}
             pt = {
-                "title":"Domínios e monitorização", "operation":"Estado operacional", "plugin":"Plugin",
+                "title":"Domainer — Domínios", "operation":"Estado operacional", "plugin":"Plugin",
                 "active":"Ativo", "inactive":"Inativo", "worker":"Worker", "available":"Disponível",
                 "scheduler":"Scheduler", "controls":"Controlos de conectividade", "configured":"Configurados",
                 "not_configured":"Por configurar", "monitor_count":"Monitores", "last_result":"Última verificação",
                 "partial":"Parcial: a monitorização só é operacional com worker, scheduler, três controlos e um resultado recente confirmados.",
                 "ready":"Monitorização ativa com um resultado recente.", "control_settings":"Configurar controlos",
                 "domains":"Domínios", "monitors":"Monitores", "domain":"Domínio", "account":"Conta",
+                "search_domains":"Pesquisar domínios ou clientes", "all_accounts":"Todos os clientes",
+                "visibility":"Visibilidade", "active_domains":"Ativos", "archived_domains":"Arquivados",
+                "all_domains":"Todos os domínios", "domain_kind":"Categoria do domínio",
+                "customer_domain":"Domínio de cliente", "platform_domain":"Gerido pela plataforma",
+                "external_domain":"Apenas monitorização externa", "legacy_domain":"Não classificado",
                 "choose_account":"Escolher conta", "verified":"Verificado", "yes":"Sim", "no":"Não",
                 "archived":"Arquivado", "actions":"Ações", "add_domain":"Adicionar domínio de demonstração",
                 "add":"Adicionar", "admin_domain_note":"O registo administrativo não comprova a propriedade DNS.",
@@ -534,22 +579,11 @@ class DomainWatcherPlugin:
             labels = en if language == "en" else pt
             csrf_factory = current_app.jinja_env.globals.get("core_csrf_token")
             csrf_token = csrf_factory() if callable(csrf_factory) else ""
-            accounts = []
-            if admin and account_directory is not None:
-                listing = getattr(account_directory, "list_active", None)
-                if callable(listing):
-                    try:
-                        for account in listing():
-                            account_id = account.get("id") if isinstance(account, Mapping) else getattr(account, "id", None)
-                            account_name = account.get("name") if isinstance(account, Mapping) else getattr(account, "name", None)
-                            if account_id and account_name and provider_service_id(account_id):
-                                accounts.append({"id": account_id, "name": account_name})
-                    except Exception:
-                        accounts = []
             maintenance_windows = (monitor_repository.get_state("maintenance") or {}).get("windows", [])
             return render_template("domain_watcher_dashboard.html", lang=language, labels=labels, status=status,
                 admin=admin, settings_url="/dashboard/admin/plugins/domain-watcher/settings",
                 csrf_token=csrf_token, accounts=accounts, domains=domains, monitors=monitors, rows=rows,
+                domain_query=query, account_filter=account_filter, visibility=visibility, kind_filter=kind_filter,
                 resource_publication=resource_publication,
                 manageable_domains=[domain for domain in domains if not domain.archived],
                 maintenance_windows=maintenance_windows,
@@ -741,7 +775,8 @@ class DomainWatcherPlugin:
             if account_id is not None and not service_id:
                 return jsonify(error="domain_service_unavailable"), 409
             try:
-                domain = domain_service.add_admin(data.get("domain", ""), account_id)
+                domain = domain_service.add_admin(data.get("domain", ""), account_id,
+                    domain_kind=data.get("domain_kind") or None)
                 resource_id = register_domain_resource(domain, service_id)
                 if account_id is not None and resource_id is None:
                     domain_service.archive(domain.id, superadmin=True)
@@ -1110,6 +1145,120 @@ class DomainWatcherPlugin:
             response["crosswalk_proposals"] = list(result.crosswalk_proposals)
             return jsonify(response), 200
 
+        @bp.post("/admin/migration/plan")
+        def migration_plan():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.plan")
+                return jsonify(error="forbidden"), 403
+            if self._migration_adapter is None or self._import_manager is None:
+                return jsonify(error="domain_migration_port_unavailable"), 503
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping): return jsonify(error="snapshot_request_required"), 400
+            operation_id, snapshot_id = data.get("operation_id"), data.get("snapshot_id")
+            try:
+                with writer_gate.read_frozen(operation_id):
+                    local = build_local_plugin_snapshot(repository, monitor_repository,
+                        operation_id=operation_id)
+                atlas = self._migration_adapter.load_snapshot(snapshot_id=snapshot_id,
+                                                               operation_id=operation_id)
+                proposal = self._import_manager.propose(atlas, local)
+            except DomainImportError as exc:
+                return jsonify(error=str(exc)), 409
+            except (DomainWriterConflict, SnapshotIntegrityError, ValueError) as exc:
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.plan", "configuration")
+                return jsonify(error="domain_migration_plan_unavailable"), 503
+            audit.configuration_changed("migration.plan", "domain_inventory", operation_id)
+            return jsonify({**proposal.safe_dict(), "candidate_domains": [
+                {"domain": row["canonical_domain"], "account_id": row["account_id"],
+                 "target_id": row["target_domain_id"], "operation": row["operation"]}
+                for row in proposal.candidates]}), 200
+
+        @bp.post("/admin/migration/approve")
+        def migration_approve():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.approve")
+                return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
+            try:
+                result = self._import_manager.approve(data.get("plan_digest"),
+                    operation_id=data.get("operation_id"), actor_id=item.subject_id)
+            except DomainImportError as exc:
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.approve", "configuration")
+                return jsonify(error="domain_migration_plan_unavailable"), 503
+            audit.configuration_changed("migration.approve", "domain_inventory",
+                                        data.get("operation_id"))
+            return jsonify(result), 200
+
+        @bp.post("/admin/migration/import")
+        def migration_import():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.import")
+                return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
+            try:
+                result = self._import_manager.import_approved(data.get("plan_digest"),
+                    operation_id=data.get("operation_id"))
+            except DomainImportError as exc:
+                audit.operation_failed("migration.import", "configuration")
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.import", "configuration")
+                return jsonify(error="domain_migration_import_unavailable"), 503
+            audit.configuration_changed("migration.import", "domain_inventory",
+                                        data.get("operation_id"))
+            return jsonify(result), 200
+
+        @bp.post("/admin/migration/recover")
+        def migration_recover():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.recover")
+                return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
+            try:
+                result = self._import_manager.recover_interrupted(data.get("plan_digest"),
+                    operation_id=data.get("operation_id"))
+            except DomainImportError as exc:
+                return jsonify(error=str(exc)), 409
+            return jsonify(result), 200
+
+        @bp.post("/admin/migration/rollback")
+        def migration_rollback():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.rollback")
+                return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
+            if data.get("confirmation") != "ROLLBACK_DOMAIN_IMPORT":
+                return jsonify(error="domain_migration_confirmation_required"), 400
+            try:
+                result = self._import_manager.rollback_import(data.get("plan_digest"),
+                    operation_id=data.get("operation_id"))
+            except DomainImportError as exc:
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.rollback", "configuration")
+                return jsonify(error="domain_migration_rollback_unavailable"), 503
+            audit.configuration_changed("migration.rollback", "domain_inventory",
+                                        data.get("operation_id"))
+            return jsonify(result), 200
+
         context.add_blueprint(bp, url_prefix="/domain-watcher", policies={
             "index": {"GET": "domain-watcher:view"},
             "begin_verification": {"POST": "domain-watcher:add"},
@@ -1128,6 +1277,11 @@ class DomainWatcherPlugin:
             "migration_freeze": {"POST": "domain-watcher:admin"},
             "migration_unfreeze": {"POST": "domain-watcher:admin"},
             "migration_dry_run": {"POST": "domain-watcher:admin"},
+            "migration_plan": {"POST": "domain-watcher:admin"},
+            "migration_approve": {"POST": "domain-watcher:admin"},
+            "migration_import": {"POST": "domain-watcher:admin"},
+            "migration_recover": {"POST": "domain-watcher:admin"},
+            "migration_rollback": {"POST": "domain-watcher:admin"},
             "create_monitor": {"POST": "domain-watcher:manage"},
             "edit_monitor": {"POST": "domain-watcher:manage"},
             "monitor_history": {"GET": "domain-watcher:view"},
@@ -1135,7 +1289,7 @@ class DomainWatcherPlugin:
             "create_maintenance": {"POST": "domain-watcher:admin"},
         })
         context.add_menu_item({"key": "domain-watcher.home",
-            "label": {"pt": "Domínios e monitorização", "en": "Domains and monitoring"},
+            "label": {"pt": "Domainer — Domínios", "en": "Domainer — Domains"},
             "endpoint": "domain_watcher.index", "permission": "domain-watcher:view"})
 
     def initialize(self, context):
@@ -1194,5 +1348,19 @@ class DomainWatcherPlugin:
         self._clock = None
         self._writer_gate = None
         self._migration_adapter = None
+        self._import_manager = None
+        self._ownership_read_facade = None
+
+    def verify_import(self, operation_id, snapshot_id, plan_digest):
+        """Narrow host-invoked callback; host must bind this instance to its approved wheel."""
+        if self._import_manager is None:
+            raise DomainImportError("domain_migration_import_adapter_unavailable")
+        return self._import_manager.verify_import(operation_id, snapshot_id, plan_digest)
+
+    def domain_ownership_provider(self):
+        """Host-facing Core compatibility provider; no HTTP route exposes it."""
+        if self._ownership_read_facade is None:
+            raise DomainImportError("domain_ownership_provider_unavailable")
+        return self._ownership_read_facade
 
 def create_plugin(): return DomainWatcherPlugin()

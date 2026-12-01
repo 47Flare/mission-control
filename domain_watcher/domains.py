@@ -36,13 +36,18 @@ class DomainService:
         self.write_gate = write_gate
 
     @_ownership_write
-    def add_admin(self, name, account_id=None):
+    def add_admin(self, name, account_id=None, *, domain_kind=None):
         name = canonical_domain(name)
+        if domain_kind is None:
+            domain_kind = "customer_associated" if account_id else "platform_managed"
+        if domain_kind not in {"customer_associated", "platform_managed", "external_monitor_only"}:
+            raise ValueError("domain_kind_invalid")
+        if account_id and domain_kind != "customer_associated":
+            raise ValueError("domain_kind_account_conflict")
         with self.repo.transaction():
             if self.repo.find_domain(name): raise DomainConflict("domain already exists")
             now = self.clock.now()
-            kind = "customer_associated" if account_id else "platform_managed"
-            domain = Domain(str(uuid.uuid4()), name, account_id, False, False, now, now, kind)
+            domain = Domain(str(uuid.uuid4()), name, account_id, False, False, now, now, domain_kind)
             self.repo.save_domain(domain)
         return domain
 

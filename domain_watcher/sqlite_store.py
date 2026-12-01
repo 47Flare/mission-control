@@ -285,6 +285,16 @@ class SQLiteDomainWatcherStore:
                     (domain.id, domain.domain_kind, domain.created_at.isoformat(),
                      domain.updated_at.isoformat()))
 
+    def delete_domain_if_unreferenced(self, domain_id: str) -> bool:
+        """Delete only a plugin-owned domain with no monitor dependents."""
+        with self.transaction():
+            with self._connection() as db:
+                if db.execute("SELECT 1 FROM monitors WHERE domain_id=? LIMIT 1",
+                               (domain_id,)).fetchone():
+                    return False
+                cursor = db.execute("DELETE FROM domains WHERE id=?", (domain_id,))
+                return cursor.rowcount == 1
+
     def list_domains(self, account_id: str | None = None):
         query, args = "SELECT * FROM domains", ()
         if account_id is not None:
@@ -353,6 +363,13 @@ class SQLiteDomainWatcherStore:
                     ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,
                     updated_at=excluded.updated_at""",
                     (key, payload, datetime.now(timezone.utc).isoformat()))
+
+    def delete_state(self, key: str) -> None:
+        if not isinstance(key, str) or not key:
+            raise ValueError("plugin state key required")
+        with self.transaction():
+            with self._connection() as db:
+                db.execute("DELETE FROM plugin_state WHERE key=?", (key,))
 
     def enqueue_event(self, event_type: str, payload: Mapping[str, object], idempotency_key: str) -> None:
         body = json.dumps(dict(payload), sort_keys=True, separators=(",", ":"),
