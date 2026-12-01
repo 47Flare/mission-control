@@ -11,6 +11,8 @@ from sftp_manager.assistant_actions import (
     register_actions,
 )
 from sftp_manager.contracts import SftpAccess, SftpHosting
+from sftp_manager.registry_hosting import RegistryHostingResolver
+from core.contracts import Identity
 
 
 ROOT = Path(__file__).parents[1]
@@ -37,6 +39,34 @@ class _Repository:
         return tuple(self.rows)
 
 
+class _Resources:
+    def __init__(self):
+        self.calls = []
+        self.rows = {
+            "hosting": [SimpleNamespace(id="res_host_a", type="hosting",
+                account_id="account-a", status="active", metadata={"name": "Site A"})],
+            "server": [SimpleNamespace(id="res_server_a", type="server",
+                account_id="account-a", status="active", metadata={"name": "Agent A"})],
+            "virtual_machine": [], "container": [],
+        }
+
+    def discover(self, resource_type, *, permission, context=None):
+        self.calls.append(("discover", resource_type, permission, context))
+        return tuple(self.rows.get(resource_type, ()))
+
+    def related(self, resource_id, relation_type, *, permission, context=None):
+        self.calls.append(("related", resource_id, relation_type, permission, context))
+        if resource_id == "res_server_a" and relation_type == "servers-manager.server.hosts_hosting":
+            return (self.rows["hosting"][0],)
+        return ()
+
+    def get(self, resource_id, *, permission, context=None):
+        self.calls.append(("get", resource_id, permission, context))
+        return next((row for group in self.rows.values() for row in group
+                     if row.id == resource_id and row.status == "active"
+                     and row.account_id == context.access_account_id), None)
+
+
 class _Plugin:
     def __init__(self, *, account="account-a", resource_type="hosting", status="active"):
         self._manager = SimpleNamespace(repository=_Repository([
@@ -49,32 +79,45 @@ class _Plugin:
                        "active", "2026-01-01T00:00:00Z", principal_id="user-b",
                        registry_resource_id="res_access_other"),
         ]))
-        self._resources = object()
+        self._resources = _Resources()
+        self._resources.rows["hosting"][0].type = resource_type
+        self._resources.rows["hosting"][0].status = status
+        self._resolver = RegistryHostingResolver(self._resources,
+            SimpleNamespace(resolve=lambda hosting_id, server_id, account_id: {
+                "management_state": "ready", "server_resource_id": server_id,
+                "server_id": "agent-a", "endpoint": "192.0.2.10", "port": 2223,
+                "host_key_fingerprint": "SHA256:" + "A" * 43,
+                "administrative_ref": "opaque-do-not-return",
+                "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+            } if (hosting_id, server_id, account_id) ==
+                ("res_host_a", "res_server_a", "account-a") else None),
+            lambda: None)
+        self.authorized_identities = []
         self.hosting = _hosting()
         self.resource = SimpleNamespace(id="res_host_a", type=resource_type,
                                         account_id=account, status=status)
 
     def _resolve(self, account_id, hosting_id, *, context, permission):
         assert context.access_account_id == account_id
-        assert permission == "sftp-manager:view"
-        return self.hosting if account_id == "account-a" and hosting_id == "res_host_a" else None
+        return self._resolver.resolve(account_id, hosting_id, permission=permission,
+                                      context=context)
 
     def _registry_get(self, resource_id, permission, *, context):
         assert permission == "sftp-manager:view"
-        return (self.resource if context.access_account_id == "account-a"
-                and resource_id == "res_host_a" else None)
+        return self._resources.get(resource_id, permission=permission, context=context)
 
     def _valid_hosting(self, hosting, account_id):
-        return hosting is self.hosting and hosting.client_id == account_id
+        return isinstance(hosting, SftpHosting) and hosting.client_id == account_id
 
     def _core_authorizes(self, identity, hosting, permission, *, context):
         assert context.access_account_id == hosting.client_id
+        self.authorized_identities.append(identity)
         return identity.subject_id == "user-a" and permission == "sftp-manager:view"
 
 
 def _invoke(plugin, *, account="account-a", resource_id="res_host_a", actor="user-a"):
     return hosting_inventory(plugin, parameters={},
-        principal=SimpleNamespace(identity=SimpleNamespace(subject_id=actor)),
+        principal=SimpleNamespace(identity=Identity(actor, None, "client")),
         client=SimpleNamespace(access_account_id=account), resource_id=resource_id,
         idempotency_key="unused-read-key")
 
@@ -100,6 +143,11 @@ def test_inventory_is_account_hosting_and_principal_scoped_and_secret_safe():
     assert "opaque-do-not-return" not in repr(result)
     assert "server_id" not in result and "administrative_ref" not in result
     assert plugin._manager.repository.calls == [("account-a", "res_host_a", 100, "user-a")]
+    assert plugin.authorized_identities == [Identity("user-a", "account-a", "client")]
+    assert plugin._resources.calls
+    assert all(call[-1].access_account_id == "account-a"
+               for call in plugin._resources.calls)
+    assert any(call[0] == "related" for call in plugin._resources.calls)
 
 
 @pytest.mark.parametrize("kwargs", [

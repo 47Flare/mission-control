@@ -7,6 +7,7 @@ and Registry writes) accept the Core-issued OAuth context.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 
 def _object(properties=None, required=()):
@@ -90,7 +91,14 @@ def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
             or getattr(resource, "account_id", None) != account_id
             or getattr(resource, "status", None) != "active"):
         raise AssistantActionUnavailable("hosting_unavailable")
-    if not plugin._core_authorizes(identity, hosting, "sftp-manager:view", context=client):
+    authorization_identity = identity
+    if getattr(identity, "role", None) == "client":
+        # OAuth's authenticated principal may intentionally be account-neutral;
+        # Core supplies the consented account context separately. Bind them
+        # exactly as the Core action broker does before permission revalidation.
+        authorization_identity = replace(identity, account_id=account_id)
+    if not plugin._core_authorizes(authorization_identity, hosting,
+                                   "sftp-manager:view", context=client):
         raise AssistantActionUnavailable("permission_denied")
 
     # Avoid SftpManager.list_accesses here: it may repair Registry relations,
