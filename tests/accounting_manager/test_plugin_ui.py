@@ -11,6 +11,7 @@ from datetime import date
 import json
 import re
 import sqlite3
+import secrets
 import tempfile
 from pathlib import Path
 import unittest
@@ -110,13 +111,13 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.registry = registry
         self.storage_provider = SQLitePluginStorageProvider(root / "host-plugin-storage")
         self.admin_auth = LocalAuthStore(root / "core-administration.sqlite3",
-            rate_limit_key=b"synthetic-accounting-core-key-32-bytes")
+            rate_limit_key=secrets.token_bytes(32))
         self.admin_auth.initialize_schema()
         self.admin_db_path = root / "core-administration.sqlite3"
         self.administration = AdministrationStore(self.admin_db_path)
         self.administration.initialize_schema()
         actor = self.admin_auth.bootstrap_admin("accounting-test@example.invalid",
-            "Synthetic-Accounting-Test-Only-Password-2040!")
+            secrets.token_urlsafe(32))
         self.admin_actor = actor
         self.administration.synchronize_local_admins()
         with closing(sqlite3.connect(self.admin_db_path)) as db:
@@ -249,7 +250,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         core_templates = Path(__import__("core").__file__).parent.parent / "templates"
         self.app.jinja_loader = ChoiceLoader([self.app.jinja_loader,
                                                FileSystemLoader(str(core_templates))])
-        self.app.secret_key = "synthetic-test-secret-only"
+        self.app.secret_key = secrets.token_bytes(32)
         self.app.config.update(TESTING=True)
         self.csrf = SessionCSRF()
         self.manager = PluginManager(self.app, services,
@@ -1394,7 +1395,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         from core.plugins import PluginFatalError, PluginManager
 
         app = Flask("accounting-missing-host-storage")
-        app.secret_key = "synthetic-secret"
+        app.secret_key = secrets.token_bytes(32)
         audit = _Audit()
         services = CoreServices(identity=self.identity,
             authorization=self.authorization, audit=audit)
@@ -1420,7 +1421,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                     client_context=lambda: self.context, plugin_ports=ports,
                     resource_registry=self.registry)
                 app = Flask("missing-port-test")
-                app.secret_key = "synthetic-host-test-key"
+                app.secret_key = secrets.token_bytes(32)
                 manager = PluginManager(app, services,
                     trusted_plugins={"accounting-manager"}, csrf_protector=SessionCSRF())
                 manager.discover((create_core_source(module_name="accounting_manager",
