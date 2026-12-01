@@ -867,6 +867,38 @@ class PluginManager:
         resources = getattr(services, "resources", None)
         return resources if resources is not None else None
 
+    def invoke_domain_plugin_hook(self, plugin_id, hook, *args):
+        """Invoke one fixed host-only DomainWatcher callback from its live instance.
+
+        This intentionally is not a general plugin RPC. The host-owned
+        distribution must separately approve the migration or ownership port.
+        """
+        allowed = {
+            "core.domain_migration": frozenset({
+                "migration_import_plan", "migration_import_state",
+                "migration_writer_state", "verify_import"}),
+            "core.domain_ownership_provider": frozenset({"domain_ownership_provider"}),
+        }
+        source = self.sources.get(plugin_id)
+        if (plugin_id != "domain-watcher" or not isinstance(hook, str)
+                or source is None or self.states.get(plugin_id) != "enabled"
+                or self._instances.get(plugin_id) is None):
+            raise PluginError("domain plugin is not active")
+        if not any(port in source.port_keys and hook in hooks
+                   for port, hooks in allowed.items()):
+            raise PluginError("domain plugin hook is not host-approved")
+        plugin = self._instances[plugin_id][0]
+        callback = getattr(plugin, hook, None)
+        if not callable(callback):
+            raise PluginError("domain plugin hook is unavailable")
+        result = callback(*args)
+        if hook == "verify_import":
+            evidence_version = (getattr(result, "plugin_version", None)
+                if not isinstance(result, Mapping) else result.get("plugin_version"))
+            if evidence_version != source.manifest.version:
+                raise PluginError("domain verifier version does not match approved manifest")
+        return result
+
     def shutdown(self):
         for name, (plugin, context) in reversed(tuple(self._instances.items())):
             shutdown = getattr(plugin, "shutdown", None)

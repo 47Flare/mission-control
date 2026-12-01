@@ -190,11 +190,26 @@ def _candidate_resources(account_id, domain, *, store, registry, manager):
 def register_domain_routes(app, administration, domain_store, dns_resolver):
     """Register administrative and self-service domain association routes."""
 
+    def domainer_redirect(manager, *, account_id=None):
+        if not domain_store.legacy_read_source_retired():
+            return None
+        source = manager.sources.get("domain-watcher")
+        if (manager.states.get("domain-watcher") != "enabled" or source is None
+                or "core.domain_ownership_provider" not in source.port_keys):
+            abort(503)
+        destination = "/domain-watcher/"
+        if account_id:
+            destination += "?account_id=" + quote(account_id, safe="")
+        return redirect(destination, code=303)
+
     @app.get("/dashboard/admin/core/accounts/<account_id>/domains")
     def core_admin_domains(account_id):
         identity, manager = _admin_identity()
         if not _admin_account_access(identity, manager, administration, account_id):
             abort(404)
+        forwarded = domainer_redirect(manager, account_id=account_id)
+        if forwarded is not None:
+            return forwarded
         try:
             listing = domain_store.list_for_account(
                 account_id, search=request.args.get("q", ""),
@@ -237,6 +252,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             abort(400)
         if not _admin_account_access(identity, manager, administration, account_id):
             abort(404)
+        forwarded = domainer_redirect(manager, account_id=account_id)
+        if forwarded is not None:
+            return forwarded
         try:
             result = domain_store.associate_admin(
                 account_id, request.form.get("domain", ""), identity.subject_id,
@@ -256,6 +274,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             abort(404)
         if not _csrf():
             abort(400)
+        forwarded = domainer_redirect(manager, account_id=account_id)
+        if forwarded is not None:
+            return forwarded
         try:
             domain_store.unlink_admin(domain_id, account_id, identity.subject_id,
                 request.form.get("confirm_domain", ""), request.form.get("reason", ""))
@@ -273,6 +294,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             abort(404)
         if not _csrf():
             abort(400)
+        forwarded = domainer_redirect(manager, account_id=account_id)
+        if forwarded is not None:
+            return forwarded
         try:
             domain = domain_store.get_for_account(domain_id, account_id)
             if domain is None:
@@ -303,6 +327,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             abort(404)
         if not _csrf():
             abort(400)
+        forwarded = domainer_redirect(manager, account_id=account_id)
+        if forwarded is not None:
+            return forwarded
         try:
             domain_store.unlink_service_resource(
                 link_id=link_id, domain_id=domain_id, account_id=account_id,
@@ -324,6 +351,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             abort(404)
         if not _csrf():
             abort(400)
+        forwarded = domainer_redirect(manager, account_id=account_id)
+        if forwarded is not None:
+            return forwarded
         try:
             domain_store.transfer_admin(
                 domain_id, account_id, target_account_id, identity.subject_id,
@@ -338,6 +368,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
     @app.get("/dashboard/client/domains")
     def core_client_domains():
         identity, manager, account_id = _client_context("domain-watcher:view", administration)
+        forwarded = domainer_redirect(manager)
+        if forwarded is not None:
+            return forwarded
         try:
             listing = domain_store.list_for_account(
                 account_id, search=request.args.get("q", ""),
@@ -366,6 +399,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
         identity, manager, account_id = _client_context("domain-watcher:add", administration)
         if not _csrf():
             abort(400)
+        forwarded = domainer_redirect(manager)
+        if forwarded is not None:
+            return forwarded
         try:
             result = domain_store.request_client_verification(
                 account_id, request.form.get("domain", ""), identity.subject_id)
@@ -388,6 +424,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
         identity, manager, account_id = _client_context("domain-watcher:add", administration)
         if not _csrf():
             abort(400)
+        forwarded = domainer_redirect(manager)
+        if forwarded is not None:
+            return forwarded
         try:
             result = domain_store.verify_client_domain(
                 account_id, domain_id, request.form.get("token", ""),
