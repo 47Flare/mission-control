@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 from ticker_gateway.tickets import SQLiteTicketRepository, TicketActor, TicketService
 from ticker_gateway.models import EmailOrigin, InboundEnvelope
@@ -95,18 +96,29 @@ class TicketDomainTests(unittest.TestCase):
 
     def test_resource_registry_uses_own_service_and_safe_metadata(self):
         class Registry:
-            def __init__(self): self.calls = []
+            def __init__(self): self.calls = []; self.relations = []
             def own_services(self, **kwargs):
                 self.lookup = kwargs
                 return ({'id':'service-public-id','status':'active'},)
-            def register(self, *args): self.calls.append(args)
+            def register(self, *args):
+                self.calls.append(args)
+                return SimpleNamespace(id='registry-reference-' + str(len(self.calls)))
+            def relate(self, *args): self.relations.append(args)
         registry = Registry()
         service = TicketService(self.repository, self.auth, resource_registry=registry)
         ticket = service.create(self.client, 'acct-a', 'Safe summary', 'private body')
         self.assertEqual(registry.lookup, {'permission':'ticker:create'})
         self.assertEqual(registry.calls[0][:4], ('acct-a','service-public-id','ticket',ticket.id))
         self.assertEqual(registry.calls[0][4], {'number':ticket.number,'status':'open','priority':'normal'})
-        self.assertNotIn('private body', repr(registry.calls[0]))
+        self.assertEqual(registry.calls[1][:4], ('acct-a','service-public-id','ticket_thread','thread:'+ticket.id))
+        self.assertEqual(registry.calls[1][4], {'ticket_number':ticket.number,'public_message_count':1})
+        self.assertEqual(registry.relations,
+                         [('registry-reference-1','ticker.ticket.has_thread','registry-reference-2')])
+        self.assertNotIn('private body', repr(registry.calls))
+        self.assertEqual(self.repository.resolve_resource_reference(
+            'registry-reference-1','ticket','acct-a'),ticket.id)
+        self.assertEqual(self.repository.resolve_resource_reference(
+            'registry-reference-2','ticket_thread','acct-a'),ticket.id)
         self.assertEqual(service.resource_registration_status, 'registered')
 
     def test_resource_registry_missing_service_fails_closed_without_fabricating_id(self):
@@ -139,7 +151,7 @@ class TicketDomainTests(unittest.TestCase):
             versions = db.execute('SELECT version FROM ticker_schema_migrations').fetchall()
         finally:
             db.close()
-        self.assertEqual([row['version'] for row in versions], [1, 2, 3])
+        self.assertEqual([row['version'] for row in versions], [1, 2, 3, 4])
 
     def test_plugin_storage_migration_failure_rolls_back_partial_schema(self):
         class PluginStorage:
@@ -165,7 +177,7 @@ class TicketDomainTests(unittest.TestCase):
         recovered.initialize()
         db=recovered._connect()
         try:
-            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0],3)
+            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0],4)
         finally:
             db.close()
 
@@ -175,10 +187,12 @@ class TicketDomainTests(unittest.TestCase):
         try:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DROP TABLE ticker_assistant_idempotency')
+            db.execute('DROP TABLE ticker_resource_refs')
             db.execute('DROP INDEX ticker_tickets_assignee_updated')
             db.execute('ALTER TABLE ticker_tickets DROP COLUMN assignee_ref')
             db.execute('DELETE FROM ticker_schema_migrations WHERE version=2')
             db.execute('DELETE FROM ticker_schema_migrations WHERE version=3')
+            db.execute('DELETE FROM ticker_schema_migrations WHERE version=4')
             db.commit()
         finally:
             db.close()
@@ -187,7 +201,7 @@ class TicketDomainTests(unittest.TestCase):
         self.assertEqual((restored.subject,restored.assignee_ref),('Pre-upgrade ticket',None))
         db=self.repository._connect()
         try:
-            self.assertEqual(db.execute('SELECT MAX(version) FROM ticker_schema_migrations').fetchone()[0],3)
+            self.assertEqual(db.execute('SELECT MAX(version) FROM ticker_schema_migrations').fetchone()[0],4)
         finally:
             db.close()
 

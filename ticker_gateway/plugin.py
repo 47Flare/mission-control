@@ -158,7 +158,7 @@ class TickerPlugin:
         if self.config.enabled and self.ticket_service is not None:
             from .assistant_actions import register_assistant_actions
             self.assistant_actions_registered = register_assistant_actions(
-                context, self.ticket_service)
+                context, self.ticket_service, self.gateway)
         self._routes_registered = True
         self.lifecycle_state = 'registered'
 

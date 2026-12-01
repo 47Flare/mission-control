@@ -61,7 +61,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.4.7')
+        self.assertEqual(manifest['version'], '1.4.8')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
@@ -73,6 +73,9 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertEqual(len(manifest['configuration']), len(manifest['configuration_schema']))
         self.assertEqual(manifest['resource_registry']['version'], 1)
         self.assertEqual(manifest['resource_registry']['types'][0]['id'], 'ticket')
+        self.assertEqual(manifest['resource_registry']['types'][1]['id'], 'ticket_thread')
+        self.assertEqual(manifest['resource_registry']['relations'][0]['id'],
+                         'ticker.ticket.has_thread')
         self.assertNotIn('maily', manifest['dependencies'])
         self.assertNotIn('support', manifest['dependencies'])
 
@@ -173,7 +176,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
             adapter.initialize(context)
             db = plugin.ticket_repository._connect()
             try:
-                self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0], 3)
+                self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0], 4)
                 self.assertIsNone(plugin.ticket_repository.path)
             finally:
                 db.close()

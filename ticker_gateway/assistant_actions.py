@@ -25,10 +25,11 @@ def _json_text(value):
 class TicketAssistantActions:
     """Adapt trusted broker principals to existing Ticker domain use cases."""
 
-    def __init__(self, service):
+    def __init__(self, service, gateway=None):
         if service is None:
             raise ValueError('ticket_service_required')
         self.service = service
+        self.gateway = gateway
         from importlib.resources import files
         self.manifest = json.loads(files(__package__).joinpath('manifest.json')
                                    .read_text(encoding='utf-8'))
@@ -63,7 +64,6 @@ class TicketAssistantActions:
     @staticmethod
     def summary(ticket):
         return {
-            'ticket_id': ticket.id,
             'number': ticket.number,
             # The Core candidate's strict result schema reserves "subject" as
             # an authority field; expose the same display text as "title".
@@ -83,6 +83,7 @@ class TicketAssistantActions:
             'ticket.thread': self.thread,
             'ticket.create': self.create_ticket,
             'ticket.reply': self.reply,
+            'ticket.reply_to_customer': self.reply_to_customer,
             'ticket.update': self.update,
             'ticket.assign_to_self': self.assign_to_self,
             'ticket.unassign': self.unassign,
@@ -114,7 +115,7 @@ class TicketAssistantActions:
         self._require_action_actor(actor, 'ticket.read')
         if not resource_id:
             raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view', 'ticket')
         if ticket is None:
             raise LookupError('ticket_not_found')
         return self.summary(ticket)
@@ -124,7 +125,7 @@ class TicketAssistantActions:
         self._require_action_actor(actor, 'ticket.history')
         if not resource_id:
             raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view', 'ticket')
         if ticket is None:
             raise LookupError('ticket_not_found')
         events = self.service.repository.events(ticket.id, include_internal=False)
@@ -140,7 +141,7 @@ class TicketAssistantActions:
         self._require_action_actor(actor, 'ticket.thread')
         if not resource_id:
             raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view', 'ticket_thread')
         if ticket is None:
             raise LookupError('ticket_not_found')
         messages = self.service.repository.messages(ticket.id, include_internal=False)
@@ -186,24 +187,27 @@ class TicketAssistantActions:
             return {'ticket_id': ticket_id, 'number': number, 'status': 'open'}
 
         result, executed = self._once(actor, 'ticket.create', idempotency_key, payload, operation)
+        ticket = self.service.repository.get_ticket(result['ticket_id'])
         if executed:
-            ticket = self.service.repository.get_ticket(result['ticket_id'])
             self.service._audit(actor, 'ticket.created', 'created', 'assistant_create', ticket,
                                 permission='ticker:create', state='open')
+        if ticket is not None:
             self.service._register_resource(actor, ticket)
-        return result
+        return {'number': result['number'], 'status': result['status']}
 
     def reply(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.reply')
+        if actor.is_superadmin:
+            raise PermissionError('client_reply_only')
         if not resource_id:
             raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:reply')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:reply', 'ticket')
         if ticket is None:
             raise LookupError('ticket_not_found')
         if ticket.status == 'closed':
             raise ValueError('ticket_closed')
-        permission = 'ticker:admin' if actor.is_superadmin else 'ticker:reply'
+        permission = 'ticker:reply'
         if not self.service.authorization.authorize_ticket(actor, permission, ticket.owner_account_id):
             raise PermissionError('authorization_denied')
         body = self.service._text(parameters.get('body'), MAX_BODY)
@@ -224,21 +228,82 @@ class TicketAssistantActions:
             db.execute('INSERT INTO ticker_events(ticket_id,actor_id,action,created_at) VALUES(?,?,\'reply\',?)',
                        (ticket.id, actor.user_id, now))
             return {'ticket_id': ticket.id, 'message_id': cursor.lastrowid,
-                    'created_at': now, 'delivery': 'dashboard_thread_only'}
+                    'number': ticket.number, 'created_at': now,
+                    'delivery': 'dashboard_thread_only'}
 
         result, executed = self._once(actor, 'ticket.reply', idempotency_key, payload, operation,
                                       account_id=ticket.owner_account_id)
+        updated_ticket = self.service.repository.get_ticket(ticket.id)
         if executed:
             self.service._audit(actor, 'ticket.reply_added', 'created', 'assistant_reply', ticket,
                                 permission=permission, state=ticket.status)
-        return result
+        if updated_ticket is not None:
+            self.service._register_resource(actor, updated_ticket, client_permission='ticker:reply')
+        return {'number': result['number'], 'created_at': result['created_at'],
+                'delivery': result['delivery']}
+
+    def reply_to_customer(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        """Commit an admin reply, then idempotently enqueue it via the gateway."""
+        actor = self.actor(principal)
+        self._require_action_actor(actor, 'ticket.reply_to_customer')
+        if not actor.is_superadmin or not resource_id:
+            raise PermissionError('administrative_ticket_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:admin', 'ticket')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        if ticket.status == 'closed':
+            raise ValueError('ticket_closed')
+        if not self.service.authorization.authorize_ticket(
+                actor, 'ticker:admin', ticket.owner_account_id):
+            raise PermissionError('authorization_denied')
+        body = self.service._text(parameters.get('body'), MAX_BODY)
+        payload = {'resource_id': ticket.id, 'body': body}
+
+        def operation(db):
+            row = db.execute('SELECT owner_account_id,status FROM ticker_tickets WHERE id=?',
+                             (ticket.id,)).fetchone()
+            if row is None or row['owner_account_id'] != ticket.owner_account_id:
+                raise PermissionError('ticket_unavailable')
+            if row['status'] == 'closed':
+                raise ValueError('ticket_closed')
+            now = _now()
+            cursor = db.execute('''INSERT INTO ticker_messages
+                (ticket_id,author_id,body,internal,created_at,references_json)
+                VALUES(?,?,?,0,?,'[]')''', (ticket.id, actor.user_id, body, now))
+            db.execute('UPDATE ticker_tickets SET updated_at=? WHERE id=?', (now, ticket.id))
+            db.execute('''INSERT INTO ticker_events(ticket_id,actor_id,action,created_at)
+                VALUES(?,?,'reply',?)''', (ticket.id, actor.user_id, now))
+            return {'ticket_id': ticket.id, 'message_id': cursor.lastrowid,
+                    'number': ticket.number, 'created_at': now}
+
+        result, executed = self._once(actor, 'ticket.reply_to_customer', idempotency_key,
+                                      payload, operation, account_id=ticket.owner_account_id)
+        updated_ticket = self.service.repository.get_ticket(ticket.id)
+        if executed:
+            self.service._audit(actor, 'ticket.reply_added', 'created',
+                                'assistant_customer_reply', ticket,
+                                permission='ticker:admin', state=ticket.status)
+        if updated_ticket is not None:
+            self.service._register_resource(actor, updated_ticket, client_permission='ticker:admin')
+
+        queue_status = 'unavailable'
+        prepare = getattr(self.gateway, 'prepare_public_reply', None)
+        if callable(prepare):
+            try:
+                # Retry enqueue after committed action replay; the gateway queue
+                # owns the stable message idempotency and cannot double-enqueue.
+                queue_status = str(prepare(str(result['message_id'])))[:32]
+            except Exception:
+                queue_status = 'enqueue_failed'
+        return {'number': result['number'], 'created_at': result['created_at'],
+                'email_queue_status': queue_status}
 
     def update(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.update')
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage', 'ticket')
         if ticket is None:
             raise LookupError('ticket_not_found')
         if not self.service.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
@@ -287,8 +352,11 @@ class TicketAssistantActions:
             if result['changed_priority']:
                 self.service._audit(actor, 'ticket.priority_changed', 'updated', 'assistant_update', ticket,
                                     permission='ticker:manage', category='administration')
-        return {key: value for key, value in result.items()
-                if key not in ('changed_status', 'changed_priority')}
+        updated = self.service.repository.get_ticket(ticket.id)
+        if updated is not None:
+            self.service._register_resource(actor, updated, client_permission='ticker:manage')
+        return {'number': ticket.number, 'status': result['status'],
+                'priority': result['priority']}
 
     def assign_to_self(self, *, parameters, principal, resource_id=None, idempotency_key=None):
         return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=True)
@@ -302,7 +370,7 @@ class TicketAssistantActions:
         self._require_action_actor(actor, action_id)
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage', 'ticket')
         if ticket is None:
             raise LookupError('ticket_not_found')
         if not self.service.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
@@ -337,7 +405,7 @@ class TicketAssistantActions:
             self.service._audit(actor, 'ticket.' + result['audit_event'], 'updated',
                                 'assistant_assignment', ticket, permission='ticker:manage',
                                 state=ticket.status, category='administration')
-        return {key: value for key, value in result.items() if key != 'audit_event'}
+        return {'number': ticket.number, 'assigned': result['assigned']}
 
     def _once(self, actor, action_id, idempotency_key, payload, operation, *, account_id=None):
         repository = self.service.repository
@@ -347,7 +415,13 @@ class TicketAssistantActions:
         return once(actor.user_id, account_id or actor.account_id, action_id,
                     idempotency_key, payload, operation)
 
-    def _authorized_ticket(self, actor, ticket_id, permission):
+    def _authorized_ticket(self, actor, resource_id, permission, resource_type):
+        resolver = getattr(self.service.repository, 'resolve_resource_reference', None)
+        if not callable(resolver):
+            return None
+        ticket_id = resolver(resource_id, resource_type, actor.account_id)
+        if ticket_id is None:
+            return None
         ticket = self.service.repository.get_ticket(ticket_id)
         if ticket is None:
             return None
@@ -361,11 +435,12 @@ class TicketAssistantActions:
 
 ACTION_IDS = (
     'ticket.list', 'ticket.read', 'ticket.history', 'ticket.thread', 'ticket.create',
-    'ticket.reply', 'ticket.update', 'ticket.assign_to_self', 'ticket.unassign',
+    'ticket.reply', 'ticket.reply_to_customer', 'ticket.update',
+    'ticket.assign_to_self', 'ticket.unassign',
 )
 
 
-def register_assistant_actions(context, service):
+def register_assistant_actions(context, service, gateway=None):
     """Register safe service-less account actions; bind all others to a service.
 
     Atlas permits client/account-scoped actions without a service association.
@@ -379,7 +454,7 @@ def register_assistant_actions(context, service):
     manifest = json.loads(files(__package__).joinpath('manifest.json').read_text(encoding='utf-8'))
     services = set(manifest.get('services', ()))
     declared = {item['id']: item for item in manifest.get('assistant_actions', ())}
-    handlers = TicketAssistantActions(service).handlers()
+    handlers = TicketAssistantActions(service, gateway).handlers()
     accepted = []
     for action_id in ACTION_IDS:
         action = declared.get(action_id, {})

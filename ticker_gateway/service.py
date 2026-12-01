@@ -139,6 +139,16 @@ class EmailGateway:
             attempt_id = uow.reserve_outbound(outbox_id, message.idempotency_key)
             if not attempt_id:
                 return 'already_attempted'
+            # Recheck after reservation at the last possible point before the
+            # irreversible SMTP call. A revocation racing the reservation must
+            # never deliver to a recipient that is no longer authorized.
+            if not self.core.may_send_to_recipient(message.ticket_id, message.account_id,
+                                                   message.recipient, message.author_kind, uow):
+                uow.finish_outbound(outbox_id, attempt_id, 'failed',
+                                    'recipient_revoked_before_transport')
+                uow.audit('outbound_blocked_recipient', outbox_id,
+                          'recipient_revoked_before_transport')
+                return 'recipient_revoked'
         try:
             submitted = self.mail_service.submit(message, attempt_id)
         except Exception:

@@ -387,6 +387,24 @@ class ModularGatewayTests(unittest.TestCase):
         self.assertEqual(self.gateway.dispatch_one('out-2'), 'recipient_revoked')
         self.assertEqual(self.mail.calls, [])
 
+    def test_recipient_revoked_after_reservation_never_reaches_transport(self):
+        self.outbound_fixture()
+        class RevokeAfterReservation(FakeCore):
+            def __init__(inner_self):
+                super().__init__()
+                inner_self.checks = 0
+            def may_send_to_recipient(inner_self, *args):
+                inner_self.checks += 1
+                return inner_self.checks == 1
+        self.gateway.core = RevokeAfterReservation()
+        self.assertEqual(self.gateway.dispatch_one('out-1'), 'recipient_revoked')
+        self.assertEqual(self.gateway.core.checks, 2)
+        self.assertEqual(self.mail.calls, [])
+        with self.db.connect() as db:
+            row = db.execute("SELECT state,failure_code FROM gateway_outbox WHERE outbox_id='out-1'").fetchone()
+            self.assertEqual(row[0], 'failed')
+            self.assertEqual(row[1], 'recipient_revoked_before_transport')
+
     def test_uncertain_submit_is_audited_and_never_retried(self):
         self.outbound_fixture()
         self.mail.result = TimeoutError('synthetic unknown submission outcome')

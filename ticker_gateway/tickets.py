@@ -1,6 +1,7 @@
 """Account-scoped ticket domain and repository contracts."""
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
+from collections.abc import Mapping
 from typing import Protocol, Sequence
 import hashlib
 import sqlite3
@@ -82,6 +83,10 @@ class TicketRepository(Protocol):
                           in_reply_to: str | None, references: tuple[str, ...]) -> Ticket | None: ...
     def enqueue_public_message(self, ticket_id: str, message_id: int, recipient: str,
                                sender_identity: str, idempotency_key: str) -> int: ...
+    def bind_resource_reference(self, resource_id: str, resource_type: str,
+                                owner_account_id: str, ticket_id: str) -> bool: ...
+    def resolve_resource_reference(self, resource_id: str, resource_type: str,
+                                   owner_account_id: str) -> str | None: ...
 
 
 class TicketService:
@@ -126,7 +131,7 @@ class TicketService:
                     permission=permission, category='authorization', severity='warning')
 
     def _register_resource(self, actor, ticket, *, client_permission='ticker:create'):
-        """Index only a safe reference; the private repository remains authoritative."""
+        """Index ticket and public thread refs; private rows remain authoritative."""
         if self.resource_registry is None:
             self.resource_registration_status = 'unavailable'
             return False
@@ -146,10 +151,26 @@ class TicketService:
             if service is None:
                 self.resource_registration_status = 'active_service_unavailable'
                 return False
-            self.resource_registry.register(
+            ticket_ref = self.resource_registry.register(
                 ticket.owner_account_id, service['id'], 'ticket', ticket.id,
                 {'number': ticket.number, 'status': ticket.status,
                  'priority': ticket.priority})
+            messages = self.repository.messages(ticket.id, include_internal=False)
+            thread_ref = self.resource_registry.register(
+                ticket.owner_account_id, service['id'], 'ticket_thread',
+                'thread:' + ticket.id,
+                {'ticket_number': ticket.number, 'public_message_count': len(messages)})
+            ticket_ref_id = (ticket_ref.get('id') if isinstance(ticket_ref, Mapping)
+                             else getattr(ticket_ref, 'id', None))
+            thread_ref_id = (thread_ref.get('id') if isinstance(thread_ref, Mapping)
+                             else getattr(thread_ref, 'id', None))
+            if not isinstance(ticket_ref_id, str) or not isinstance(thread_ref_id, str):
+                raise RuntimeError('registry_reference_id_unavailable')
+            self.repository.bind_resource_reference(ticket_ref_id, 'ticket',
+                                                    ticket.owner_account_id, ticket.id)
+            self.repository.bind_resource_reference(thread_ref_id, 'ticket_thread',
+                                                    ticket.owner_account_id, ticket.id)
+            self.resource_registry.relate(ticket_ref_id, 'ticker.ticket.has_thread', thread_ref_id)
             self.resource_registration_status = 'registered'
             return True
         except Exception:
@@ -343,6 +364,7 @@ class TicketService:
         self._audit(actor, event, result, 'add_internal_note' if internal else 'reply', ticket,
                     permission=permission, state=ticket.status,
                     category='administration' if internal else 'operations')
+        self._register_resource(actor, ticket, client_permission='ticker:reply')
         return message
 
     def update(self, actor: TicketActor, ticket_id: str, *, status=None, priority=None):
@@ -510,7 +532,7 @@ class SQLiteTicketRepository:
             db.execute('CREATE TABLE IF NOT EXISTS ticker_schema_migrations '
                        '(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
             current = db.execute('SELECT COALESCE(MAX(version),0) FROM ticker_schema_migrations').fetchone()[0]
-            if current > 3:
+            if current > 4:
                 raise RuntimeError('ticker_schema_version_newer_than_plugin')
             if current < 1:
                 schema = '''
@@ -597,6 +619,19 @@ class SQLiteTicketRepository:
                     PRIMARY KEY(actor_ref,account_id,action_id,idempotency_key)
                 )''')
                 db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(3,?)', (_now(),))
+                current = 3
+            if current < 4:
+                db.execute('''CREATE TABLE ticker_resource_refs (
+                    resource_id TEXT PRIMARY KEY,
+                    resource_type TEXT NOT NULL CHECK(resource_type IN ('ticket','ticket_thread')),
+                    owner_account_id TEXT NOT NULL,
+                    ticket_id TEXT NOT NULL REFERENCES ticker_tickets(id) ON DELETE RESTRICT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(owner_account_id,resource_type,ticket_id)
+                )''')
+                db.execute('CREATE INDEX ticker_resource_refs_ticket '
+                           'ON ticker_resource_refs(owner_account_id,ticket_id,resource_type)')
+                db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(4,?)', (_now(),))
             db.commit()
         except Exception:
             db.rollback()
@@ -1117,5 +1152,46 @@ class SQLiteTicketRepository:
         except Exception:
             db.rollback()
             raise
+        finally:
+            db.close()
+
+    def bind_resource_reference(self, resource_id, resource_type, owner_account_id, ticket_id):
+        """Persist only public Registry IDs returned for this plugin's own records."""
+        if resource_type not in ('ticket', 'ticket_thread'):
+            raise ValueError('ticker_resource_type_invalid')
+        if any(not isinstance(value, str) or not value or len(value) > 255
+               for value in (resource_id, owner_account_id, ticket_id)):
+            raise ValueError('ticker_resource_reference_invalid')
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            ticket = db.execute('SELECT owner_account_id FROM ticker_tickets WHERE id=?',
+                                (ticket_id,)).fetchone()
+            if ticket is None or ticket['owner_account_id'] != owner_account_id:
+                raise PermissionError('ticker_resource_account_mismatch')
+            db.execute('''INSERT INTO ticker_resource_refs
+                (resource_id,resource_type,owner_account_id,ticket_id,created_at)
+                VALUES(?,?,?,?,?)
+                ON CONFLICT(owner_account_id,resource_type,ticket_id) DO UPDATE SET
+                    resource_id=excluded.resource_id,created_at=excluded.created_at''',
+                (resource_id, resource_type, owner_account_id, ticket_id, _now()))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def resolve_resource_reference(self, resource_id, resource_type, owner_account_id):
+        """Resolve a host-authorized Registry reference only within active account scope."""
+        if resource_type not in ('ticket', 'ticket_thread'):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute('''SELECT ticket_id FROM ticker_resource_refs
+                WHERE resource_id=? AND resource_type=? AND owner_account_id=?''',
+                (resource_id, resource_type, owner_account_id)).fetchone()
+            return row['ticket_id'] if row else None
         finally:
             db.close()
