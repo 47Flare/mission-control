@@ -15,6 +15,7 @@ from .audit import SqlAuditUnavailable, emit_sql_event
 from .customer_storage import (SERVICE_KEY as CUSTOMER_STORAGE_SERVICE_KEY,
                                assigned_storage_bytes, record_database_measurement,
                                record_unavailable)
+from .assistant_actions import register_actions as register_sql_assistant_actions
 
 
 class SqlManagerPlugin:
@@ -23,6 +24,7 @@ class SqlManagerPlugin:
         # implied by view/manage/delete and must be registered so the Core's
         # approved permission catalog can authorize synthetic E2E write leases.
         context.add_permission("sql-manager:sql-write")
+        register_sql_assistant_actions(context)
 
         def body():
             value = request.get_json(silent=True)

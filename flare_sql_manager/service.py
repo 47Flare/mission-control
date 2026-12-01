@@ -38,6 +38,10 @@ class SqlManagerService:
     def list_databases(self):
         return self._adapter.list_databases()
 
+    def get_database_metadata(self, name):
+        name = validate_identifier(name, kind="database")
+        return self._adapter.get_database_metadata(name)
+
     def create_database(self, name):
         name = validate_identifier(name, kind="database")
         return self._user_operation("sql_manager.database_create",

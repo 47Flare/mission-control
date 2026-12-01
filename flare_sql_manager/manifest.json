@@ -1,6 +1,6 @@
 {
   "name": "sql-manager",
-  "version": "0.7.24",
+  "version": "0.7.25",
   "entrypoint": "flare_sql_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -19,6 +19,116 @@
   "periodic_tasks": [{"id": "signon_lease_cleanup", "interval_seconds": 60, "timeout_seconds": 30}],
   "email_integrations": [],
   "ai_actions": [],
+  "assistant_actions": [
+    {
+      "id": "database.list",
+      "name": {"pt": "Listar bases SQL autorizadas", "en": "List authorized SQL databases"},
+      "description": {"pt": "Devolve um registo de base por cada recurso que o Core descobriu e autorizou para esta conta.", "en": "Returns one database record for each resource discovered and authorized by Core for this account."},
+      "result": {"pt": "Devolve metadados não secretos de uma base autorizada; a descoberta Core fornece a lista de recursos elegíveis.", "en": "Returns non-secret metadata for one authorized database; Core discovery supplies the eligible resource list."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}}, "required": ["database_ref"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"database_name": {"type": "string", "minLength": 1, "maxLength": 48}, "state": {"type": "string", "enum": ["active"], "minLength": 1, "maxLength": 16}, "revision": {"type": "integer", "minimum": 1}, "usage_measurable": {"type": "boolean"}, "bytes_used": {"type": "integer", "minimum": 0}}, "required": ["database_name", "state", "revision", "usage_measurable"], "additionalProperties": false},
+      "capability": "sql-manager:view", "scope": "resource", "resource_type": "database",
+      "risk": "low", "effect": "read", "operation": "read", "oauth_scope": "mcp:read",
+      "service": "sql-manager.sql", "confirmation_required": false
+    },
+    {
+      "id": "database.create",
+      "name": {"pt": "Criar base SQL", "en": "Create SQL database"},
+      "description": {"pt": "Cria uma base na conta ativa, aplicando os limites atuais do serviço; exige confirmação.", "en": "Creates a database for the active account under its current service limits; confirmation is required."},
+      "result": {"pt": "Devolve a referência Resource Registry criada, sem dados de ligação.", "en": "Returns the created Resource Registry reference without connection details."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["name"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["created"], "minLength": 1, "maxLength": 16}, "database_name": {"type": "string", "minLength": 1, "maxLength": 48}, "database_ref": {"type": "string", "minLength": 1, "maxLength": 256}, "revision": {"type": "integer", "minimum": 1}}, "required": ["status", "database_name", "database_ref", "revision"], "additionalProperties": false},
+      "capability": "sql-manager:manage", "scope": "account", "resource_type": null,
+      "risk": "high", "effect": "write", "operation": "create", "oauth_scope": "mcp:write",
+      "service": "sql-manager.sql", "confirmation_required": true
+    },
+    {
+      "id": "database.detail",
+      "name": {"pt": "Consultar uma base SQL", "en": "Inspect a SQL database"},
+      "description": {"pt": "Consulta metadados da base selecionada e autorizada.", "en": "Reads metadata for the selected authorized database."},
+      "result": {"pt": "Devolve nome, tabelas e medição lógica estimada.", "en": "Returns the name, table count and estimated logical size."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}}, "required": ["database_ref"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"database_name": {"type": "string", "minLength": 1, "maxLength": 48}, "table_count": {"type": "integer", "minimum": 0}, "bytes_used": {"type": "integer", "minimum": 0}, "usage_measurable": {"type": "boolean"}}, "required": ["database_name", "table_count", "bytes_used", "usage_measurable"], "additionalProperties": false},
+      "capability": "sql-manager:view", "scope": "resource", "resource_type": "database",
+      "risk": "low", "effect": "read", "operation": "read", "oauth_scope": "mcp:read",
+      "service": "sql-manager.sql", "confirmation_required": false
+    },
+    {
+      "id": "user.list",
+      "name": {"pt": "Listar utilizadores SQL", "en": "List SQL users"},
+      "description": {"pt": "Lista apenas os nomes de utilizadores SQL do serviço da conta ativa.", "en": "Lists only SQL usernames for the active account's service."},
+      "result": {"pt": "Devolve nomes de utilizador, sem passwords ou credenciais.", "en": "Returns usernames without passwords or credentials."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"name_prefix": {"type": "string", "minLength": 1, "maxLength": 48}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": [], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"users": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 48}, "minItems": 0, "maxItems": 100, "uniqueItems": true}, "truncated": {"type": "boolean"}}, "required": ["users", "truncated"], "additionalProperties": false},
+      "capability": "sql-manager:view", "scope": "account", "resource_type": null,
+      "risk": "low", "effect": "read", "operation": "read", "oauth_scope": "mcp:read",
+      "service": "sql-manager.sql", "confirmation_required": false
+    },
+    {
+      "id": "database.privileges.list",
+      "name": {"pt": "Consultar privilégios SQL", "en": "Inspect SQL privileges"},
+      "description": {"pt": "Consulta os privilégios efetivos de um utilizador na base selecionada.", "en": "Reads a user's effective privileges on the selected database."},
+      "result": {"pt": "Devolve o nome do utilizador e os privilégios permitidos.", "en": "Returns the username and allowed privileges."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}, "username": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["database_ref", "username"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"username": {"type": "string", "minLength": 1, "maxLength": 48}, "privileges": {"type": "array", "items": {"type": "string", "enum": ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "INDEX", "DROP", "REFERENCES", "SHOW VIEW", "TRIGGER"], "minLength": 1, "maxLength": 32}, "minItems": 0, "maxItems": 11, "uniqueItems": true}}, "required": ["username", "privileges"], "additionalProperties": false},
+      "capability": "sql-manager:view", "scope": "resource", "resource_type": "database",
+      "risk": "low", "effect": "read", "operation": "read", "oauth_scope": "mcp:read",
+      "service": "sql-manager.sql", "confirmation_required": false
+    },
+    {
+      "id": "database.privileges.set",
+      "name": {"pt": "Definir privilégios SQL", "en": "Set SQL privileges"},
+      "description": {"pt": "Define privilégios permitidos para um utilizador na base indicada.", "en": "Sets allowed privileges for a user on the selected database."},
+      "result": {"pt": "Confirma a atualização dos privilégios.", "en": "Confirms the privilege update."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}, "username": {"type": "string", "minLength": 1, "maxLength": 48}, "privileges": {"type": "array", "items": {"type": "string", "enum": ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "INDEX", "DROP", "REFERENCES", "SHOW VIEW", "TRIGGER"], "minLength": 1, "maxLength": 32}, "minItems": 1, "maxItems": 11, "uniqueItems": true}}, "required": ["database_ref", "username", "privileges"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["updated"], "minLength": 1, "maxLength": 16}, "database_name": {"type": "string", "minLength": 1, "maxLength": 48}, "username": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["status", "database_name", "username"], "additionalProperties": false},
+      "capability": "sql-manager:sql-write", "scope": "resource", "resource_type": "database",
+      "risk": "high", "effect": "write", "operation": "update", "oauth_scope": "mcp:write",
+      "service": "sql-manager.sql", "confirmation_required": true
+    },
+    {
+      "id": "database.privileges.revoke",
+      "name": {"pt": "Revogar privilégios SQL", "en": "Revoke SQL privileges"},
+      "description": {"pt": "Revoga o acesso do utilizador à base selecionada.", "en": "Revokes the user's access to the selected database."},
+      "result": {"pt": "Confirma a revogação.", "en": "Confirms the revocation."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}, "username": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["database_ref", "username"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["updated"], "minLength": 1, "maxLength": 16}, "database_name": {"type": "string", "minLength": 1, "maxLength": 48}, "username": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["status", "database_name", "username"], "additionalProperties": false},
+      "capability": "sql-manager:sql-write", "scope": "resource", "resource_type": "database",
+      "risk": "high", "effect": "write", "operation": "update", "oauth_scope": "mcp:write",
+      "service": "sql-manager.sql", "confirmation_required": true
+    },
+    {
+      "id": "database.delete",
+      "name": {"pt": "Eliminar base SQL", "en": "Delete SQL database"},
+      "description": {"pt": "Elimina a base selecionada; exige confirmação explícita do nome.", "en": "Deletes the selected database and requires explicit name confirmation."},
+      "result": {"pt": "Confirma que a base foi eliminada.", "en": "Confirms that the database was deleted."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}, "confirm_name": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["database_ref", "confirm_name"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["deleted"], "minLength": 1, "maxLength": 16}, "database_name": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["status", "database_name"], "additionalProperties": false},
+      "capability": "sql-manager:delete", "scope": "resource", "resource_type": "database",
+      "risk": "critical", "effect": "write", "operation": "delete", "oauth_scope": "mcp:delete",
+      "service": "sql-manager.sql", "confirmation_required": true
+    },
+    {
+      "id": "user.delete",
+      "name": {"pt": "Eliminar utilizador SQL", "en": "Delete SQL user"},
+      "description": {"pt": "Elimina o utilizador SQL da conta após confirmação explícita.", "en": "Deletes the account-scoped SQL user after explicit confirmation."},
+      "result": {"pt": "Confirma que o utilizador foi eliminado.", "en": "Confirms that the user was deleted."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"username": {"type": "string", "minLength": 1, "maxLength": 48}, "confirm_username": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["username", "confirm_username"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["deleted"], "minLength": 1, "maxLength": 16}, "username": {"type": "string", "minLength": 1, "maxLength": 48}}, "required": ["status", "username"], "additionalProperties": false},
+      "capability": "sql-manager:delete", "scope": "account", "resource_type": null,
+      "risk": "critical", "effect": "write", "operation": "delete", "oauth_scope": "mcp:delete",
+      "service": "sql-manager.sql", "confirmation_required": true
+    }
+  ],
   "resource_registry": {
     "version": 1,
     "types": [
