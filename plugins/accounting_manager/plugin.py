@@ -39,15 +39,9 @@ _DEFAULT_CATEGORIES = {
     "Serviços externos": "expense", "Outras despesas": "expense",
 }
 _NOTICE_EVENT_SPECS = {
-    "accounting-manager.books.admin-alert": {
-        "service_key": "accounting-manager.tenant-books",
-        "permission": "accounting:payments_manage", "recipient_type": "admin"},
     "accounting-manager.billing.customer-notice": {
         "service_key": "accounting-manager.platform-billing",
         "permission": "accounting:read", "recipient_type": "customer"},
-    "accounting-manager.billing.admin-alert": {
-        "service_key": "accounting-manager.platform-billing",
-        "permission": "accounting:payments_manage", "recipient_type": "admin"},
 }
 
 

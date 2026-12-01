@@ -602,7 +602,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.9")
+        self.assertEqual(parsed.version, "0.1.10")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -612,10 +612,9 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "accounting-manager.revenue.recorded",
             "accounting-manager.expense.recorded",
             "accounting-manager.payment.received",
-            "accounting-manager.books.admin-alert",
-            "accounting-manager.billing.customer-notice",
-            "accounting-manager.billing.admin-alert"})
-        self.assertEqual(len(parsed.notification_events), 3)
+            "accounting-manager.billing.customer-notice"})
+        self.assertEqual(len(parsed.notification_events), 1)
+        self.assertEqual(parsed.notification_events[0]["channels"], ("in_app",))
         source = create_core_source(module_name="accounting_manager")
         self.assertEqual(source.resource_read_types, ("financial-ledger",))
         self.assertIn("core.platform_context", source.port_keys)
@@ -624,7 +623,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
         finally:
             connection.close()
 
@@ -632,7 +631,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         handle = self.storage_provider.for_plugin("accounting-manager")
         connection = handle.connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
             self.assertIsNotNone(connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
         finally:
@@ -673,7 +672,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
         self.assertEqual(self.events.pending(), pending)
         reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
-        self.assertEqual(reopened_store.migrate(), 10)
+        self.assertEqual(reopened_store.migrate(), 11)
         durable = AccountingService(reopened_store).list_entries(
             FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
         self.assertEqual(len(durable), 1)
@@ -991,11 +990,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertIn(b'class="dock"', page.data)
         self.assertIn(b'class="shell"', page.data)
         self.assertIn(b"Reminder policies", page.data)
+        self.assertIn(b"awaiting Atlas approval", page.data)
         token = re.search(rb'name="csrf_token" value="([^\"]+)', page.data).group(1).decode()
         response = self.client.post("/dashboard/accounting/reminders", data={
             "csrf_token": token, "account_id": "acct-a", "ledger_scope": "tenant_books",
             "selector_type": "global", "selector_ref": "", "recipient_type": "admin",
-            "days_offset": "5", "enabled": "yes", "message": "Synthetic admin reminder",
+            "days_offset": "5", "message": "Synthetic admin reminder",
         })
         self.assertEqual(response.status_code, 303)
         plugin = self.manager._instances["accounting-manager"][0]
@@ -1004,6 +1004,14 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(len(policies), 1)
         self.assertEqual(policies[0]["days_offset"], 5)
         self.assertEqual(policies[0]["recipient_type"], "admin")
+        self.assertFalse(policies[0]["enabled"])
+        self.assertTrue(policies[0]["host_approval_pending"])
+        denied_enable = self.client.post("/dashboard/accounting/reminders", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "tenant_books",
+            "selector_type": "global", "selector_ref": "", "recipient_type": "admin",
+            "policy_id": policies[0]["policy_id"], "days_offset": "5", "enabled": "yes",
+        })
+        self.assertEqual(denied_enable.status_code, 400)
         no_csrf = self.client.post("/dashboard/accounting/reminders", data={
             "account_id": "acct-a", "ledger_scope": "tenant_books",
             "selector_type": "global", "recipient_type": "admin", "days_offset": "1",
@@ -1057,6 +1065,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "idempotency_key": "manual-notice-ui-key-01",
         })
         self.assertEqual(response.status_code, 303)
+        admin_response = self.client.post(f"/dashboard/accounting/notices/{entry}", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer",
+            "recipient_type": "admin", "message": "Synthetic admin reminder",
+            "idempotency_key": "manual-admin-notice-forbidden",
+        })
+        self.assertEqual(admin_response.status_code, 400)
         self.assertEqual(service.outstanding(scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 7000)
         self.assertEqual(plugin.flush_domain_events(), 2)
         pending = self.events.pending(event_types=(
@@ -1104,12 +1118,10 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(localized.status_code, 200)
         self.assertIn("Pendente".encode(), localized.data)
 
-    def test_d10_customer_and_d3_superadmin_run_through_core_with_capture_mailer(self):
+    def test_synthetic_validation_is_customer_in_app_only_and_admin_rules_stay_disabled(self):
         self._superadmin_session()
         scope, _resource, service_id = self._active_core_service_and_ledger()
         customer_user = self._add_synthetic_billing_member()
-        self.administration.set_superadmin_email(
-            self.admin_user_id, "synthetic-superadmin@example.invalid")
         plugin = self.manager._instances["accounting-manager"][0]
         service = plugin._existing_service()
         today = date.today()
@@ -1118,8 +1130,15 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(service.queue_due_reminders(scope, service_id=service_id,
             as_of=today), 0, "suggested reminder rules start disabled")
         for policy in service.reminder_policies(scope):
+            if policy["recipient_type"] == "admin":
+                self.assertTrue(policy["host_approval_pending"])
+                with self.assertRaisesRegex(ValueError, "awaits host approval"):
+                    service.save_reminder_policy(scope, selector_type="global", selector_ref=None,
+                        recipient_type="admin", days_offset=policy["days_offset"],
+                        enabled=True, actor_ref="synthetic-admin", policy_id=policy["policy_id"])
+                continue
             service.save_reminder_policy(scope, selector_type="global", selector_ref=None,
-                recipient_type=policy["recipient_type"], days_offset=policy["days_offset"],
+                recipient_type="customer", days_offset=policy["days_offset"],
                 enabled=True, actor_ref="synthetic-admin", policy_id=policy["policy_id"])
         customer = service.add_party(scope, kind="customer", name="Synthetic customer",
                                      actor_ref="synthetic-admin")
@@ -1137,17 +1156,15 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             effective_date=today, actor_ref="synthetic-admin",
             idempotency_key="notice-partial-before-delivery", allocations={customer_entry: 2500})
         self.assertEqual(service.queue_due_reminders(scope, service_id=service_id,
-            as_of=today), 2)
+            as_of=today), 1)
         notices = service.notice_history(scope)
         customer_notice = next(row for row in notices if row["entry_id"] == customer_entry)
-        admin_notice = next(row for row in notices if row["entry_id"] == admin_entry)
+        self.assertFalse(any(row["entry_id"] == admin_entry for row in notices),
+                         "D-3 admin reminder must not be queued before host approval")
         self.assertEqual((customer_notice["recipient_type"], customer_notice["days_delta"]),
                          ("customer", 10))
-        self.assertEqual((admin_notice["recipient_type"], admin_notice["days_delta"]),
-                         ("admin", 3))
         self.assertIn("10 dias", customer_notice["message"])
-        self.assertIn("3 dias", admin_notice["message"])
-        self.assertEqual(plugin.flush_domain_events(), 4)
+        self.assertEqual(plugin.flush_domain_events(), 3)
         self.assertEqual(plugin.flush_domain_events(), 0)
 
         class CaptureMailer:
@@ -1158,23 +1175,17 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
         mailer = CaptureMailer()
         notifications, dispatcher = self._notification_dispatcher(mailer)
-        notifications.set_email_enabled("synthetic-test", True)
-        for event_type, user_id in (
-            ("accounting-manager.billing.customer-notice", customer_user),
-            ("accounting-manager.billing.admin-alert", self.admin_user_id),
-        ):
-            notifications.set_preference(user_id, "acct-a", "accounting-manager",
-                event_type, "email", True)
+        notifications.set_preference(customer_user, "acct-a", "accounting-manager",
+            "accounting-manager.billing.customer-notice", "in_app", True)
         result = dispatcher.run_once(now=__import__("time").time() + 60)
-        self.assertEqual((result.events_processed, result.deliveries_attempted), (2, 2))
-        self.assertEqual({call["recipient"] for call in mailer.calls}, {
-            customer_user + "@example.invalid", "synthetic-superadmin@example.invalid"})
+        self.assertEqual(result.events_processed, 1)
+        self.assertEqual(mailer.calls, [], "candidate declares no email channel")
         self.assertEqual(len(notifications.list_for_user(customer_user, "acct-a")), 1)
-        self.assertEqual(len(notifications.list_for_admin(self.admin_user_id)), 1)
+        self.assertEqual(len(notifications.list_for_admin(self.admin_user_id)), 0)
         self.assertEqual(plugin.flush_domain_events(), 0)
         again = dispatcher.run_once(now=__import__("time").time() + 120)
         self.assertEqual((again.events_processed, again.deliveries_attempted), (0, 0))
-        self.assertEqual(len(mailer.calls), 2)
+        self.assertEqual(len(mailer.calls), 0)
 
     def test_notice_suppressed_by_core_after_due_date_change_or_registry_revocation(self):
         self._superadmin_session()
@@ -1229,12 +1240,10 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(notifications.list_for_admin(self.admin_user_id), ())
         self.assertEqual(mailer.calls, [])
 
-    def test_settlement_before_core_delivery_and_permanent_mail_failure_are_visible(self):
+    def test_settlement_before_core_delivery_and_email_channel_is_absent(self):
         self._superadmin_session()
         scope, _resource, service_id = self._active_core_service_and_ledger()
         customer_user = self._add_synthetic_billing_member()
-        self.administration.set_superadmin_email(
-            self.admin_user_id, "synthetic-superadmin@example.invalid")
         plugin = self.manager._instances["accounting-manager"][0]
         service = plugin._existing_service()
         today = date.today()
@@ -1270,12 +1279,10 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
         mailer = RejectingCaptureMailer()
         notifications, dispatcher = self._notification_dispatcher(mailer)
-        notifications.set_email_enabled("synthetic-test", True)
         notifications.set_preference(customer_user, "acct-a", "accounting-manager",
-            "accounting-manager.billing.customer-notice", "email", True)
+            "accounting-manager.billing.customer-notice", "in_app", True)
         dispatcher.run_once(now=__import__("time").time() + 60)
-        self.assertEqual(len(mailer.calls), 1)
-        self.assertEqual(mailer.calls[0]["recipient"], customer_user + "@example.invalid")
+        self.assertEqual(mailer.calls, [], "email is not a declared channel in this candidate")
         self.assertEqual(len(notifications.list_for_user(customer_user, "acct-a")), 1)
         with self.events._db() as db:
             event_rows = [dict(row) for row in db.execute(
@@ -1285,19 +1292,19 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                   for row in event_rows}
         self.assertEqual(by_ref[settled_notice]["last_error"],
                          "notification_suppressed_resource_closed")
-        self.assertEqual(by_ref[failed_notice]["status"], "delivered")
+        self.assertIn(by_ref[failed_notice]["status"], ("accepted", "delivered"))
         self.identity.role = "client"
         self.identity.account_id = "acct-a"
         self.context = ClientContext("acct-a", "acct-a")
         plugin_context = self.manager._instances["accounting-manager"][1]
         with self.app.test_request_context("/dashboard/accounting"):
             status = plugin_context.events.notification_status(by_ref[failed_notice]["event_id"])
-        self.assertEqual(status["state"], "partial")
+        self.assertIn(status["state"], ("accepted", "delivered"))
         self.assertTrue(service.record_notice_core_status(scope, failed_notice, status))
         latest = next(row for row in service.notice_history(scope)
                       if row["notice_id"] == failed_notice)
-        self.assertEqual(latest["core_status"], "partial")
-        self.assertEqual(json.loads(latest["core_channels_json"])["email"], "failed")
+        self.assertEqual(latest["core_status"], "accepted")
+        self.assertEqual(json.loads(latest["core_channels_json"]), {"in_app": "accepted"})
 
     def test_service_and_entitlement_revocations_fail_closed(self):
         self.allowed_services["acct-a"] = []

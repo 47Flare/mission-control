@@ -15,7 +15,7 @@ import json
 from .scope import FinancialScope
 
 
-_SCHEMA_VERSION = 10
+_SCHEMA_VERSION = 11
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -287,10 +287,30 @@ def _migration_10(db):
     """)
 
 
+def _migration_11(db):
+    """Disable pending Superadmin reminders until their host audience is approved."""
+    policies = db.execute("""SELECT tenant_account_id,ledger_scope,policy_id
+        FROM accounting_reminder_policies WHERE recipient_type='admin' AND enabled=1""").fetchall()
+    db.execute("""UPDATE accounting_reminder_policies SET enabled=0,
+        updated_at=CURRENT_TIMESTAMP WHERE recipient_type='admin' AND enabled=1""")
+    for policy in policies:
+        db.execute("""INSERT INTO accounting_audit
+            (tenant_account_id,ledger_scope,actor_ref,action,record_ref,detail_json)
+            VALUES(?,?,?,?,?,?)""",
+            (policy["tenant_account_id"], policy["ledger_scope"],
+             "system:accounting-manager", "reminder.policy_disabled",
+             policy["policy_id"],
+             json.dumps({"reason": "host_notification_approval_pending"},
+                        sort_keys=True, separators=(",", ":"))))
+    db.execute("""UPDATE accounting_notice_outbox SET state='failed',
+        last_error_code='host_notification_approval_pending'
+        WHERE recipient_type='admin' AND state='pending'""")
+
+
 MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3,
               4: _migration_4, 5: _migration_5, 6: _migration_6,
               7: _migration_7, 8: _migration_8, 9: _migration_9,
-              10: _migration_10}
+              10: _migration_10, 11: _migration_11}
 
 
 class _LocalTestStorage:

@@ -151,9 +151,9 @@ class StorageMigrationTests(unittest.TestCase):
     def test_migration_is_explicit_sequential_and_versioned(self):
         store = AccountingStore.for_testing(self.path)
         self.assertFalse(self.path.exists())
-        self.assertEqual(store.migrate(), 10)
+        self.assertEqual(store.migrate(), 11)
         with closing(store._storage.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
             self.assertIsNotNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
 
@@ -170,9 +170,53 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
             db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 10)
+        self.assertEqual(upgraded.migrate(), 11)
         loaded = AccountingService(upgraded).list_entries(scope)
         self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
+
+    def test_migration_11_disables_legacy_admin_rules_and_preserves_audit_history(self):
+        store = AccountingStore.for_testing(self.path)
+        store.migrate()
+        service = AccountingService(store)
+        scope = FinancialScope("acct-migrate", LedgerScope.PLATFORM_CUSTOMER)
+        customer = service.add_party(scope, kind="customer", name="Synthetic customer",
+                                     actor_ref="synthetic")
+        entry = service.post_entry(scope, kind="revenue", amount=Money(1200),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 10),
+            description="Synthetic pending billing", actor_ref="synthetic",
+            idempotency_key="migration-admin-notice-entry", party_id=customer)
+        with store.transaction() as db:
+            db.execute("""INSERT INTO accounting_reminder_policies
+                (tenant_account_id,ledger_scope,policy_id,selector_type,selector_ref,
+                 recipient_type,days_offset,enabled,message,updated_by)
+                VALUES(?,?,'legacy-admin-d3','global',NULL,'admin',3,1,NULL,'synthetic')""",
+                (scope.tenant_account_id, scope.ledger_scope.value))
+            db.execute("""INSERT INTO accounting_notice_outbox
+                (tenant_account_id,ledger_scope,notice_id,entry_id,policy_id,recipient_type,
+                 event_type,permission,service_id,idempotency_key,request_digest,message,
+                 due_date,days_delta,resource_id,state,expires_at)
+                VALUES(?,?,'legacy-admin-notice',?,'legacy-admin-d3','admin',
+                 'accounting-manager.billing.admin-alert','accounting:payments_manage',
+                 'synthetic-service','legacy-admin-notice-key','digest','Synthetic alert',
+                 '2026-12-10',3,'synthetic-resource','pending','2026-12-20')""",
+                (scope.tenant_account_id, scope.ledger_scope.value, entry))
+            db.execute("PRAGMA user_version=10")
+
+        upgraded = AccountingStore.for_testing(self.path)
+        self.assertEqual(upgraded.migrate(), 11)
+        with closing(upgraded._storage.connect()) as db:
+            policy = db.execute("""SELECT enabled FROM accounting_reminder_policies
+                WHERE policy_id='legacy-admin-d3'""").fetchone()
+            notice = db.execute("""SELECT state,last_error_code FROM accounting_notice_outbox
+                WHERE notice_id='legacy-admin-notice'""").fetchone()
+            audit = db.execute("""SELECT actor_ref,action,detail_json FROM accounting_audit
+                WHERE record_ref='legacy-admin-d3' ORDER BY sequence DESC LIMIT 1""").fetchone()
+        self.assertEqual(policy["enabled"], 0)
+        self.assertEqual((notice["state"], notice["last_error_code"]),
+                         ("failed", "host_notification_approval_pending"))
+        self.assertEqual(audit["actor_ref"], "system:accounting-manager")
+        self.assertEqual(audit["action"], "reminder.policy_disabled")
+        self.assertIn("host_notification_approval_pending", audit["detail_json"])
 
 
 class OperationalLedgerRegressionTests(OperationalLedgerTests):

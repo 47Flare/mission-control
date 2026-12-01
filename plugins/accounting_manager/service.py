@@ -187,7 +187,12 @@ class AccountingService:
                 WHERE tenant_account_id=? AND ledger_scope=?
                 ORDER BY selector_type,selector_ref,recipient_type,days_offset,policy_id""",
                 (tenant, ledger)).fetchall()
-            return [dict(row) for row in rows]
+            policies = [dict(row) for row in rows]
+            for policy in policies:
+                # The current candidate has only customer in-app delivery
+                # approved; Superadmin delivery is deliberately held.
+                policy["host_approval_pending"] = policy["recipient_type"] == "admin"
+            return policies
 
     def seed_default_reminder_policies(self, scope: FinancialScope, *, actor_ref: str) -> int:
         """Install suggested rules disabled; delivery requires explicit enablement."""
@@ -223,6 +228,8 @@ class AccountingService:
             raise ValueError("invalid reminder selector reference")
         if recipient_type not in {"customer", "admin"}:
             raise ValueError("invalid reminder recipient")
+        if recipient_type == "admin" and enabled:
+            raise ValueError("Superadmin reminder delivery awaits host approval")
         if recipient_type == "customer" and scope.ledger_scope.value == "platform_internal":
             raise ValueError("internal ledger cannot notify a customer")
         if isinstance(days_offset, bool) or not isinstance(days_offset, int) or not -365 <= days_offset <= 365:
@@ -321,6 +328,8 @@ class AccountingService:
                       actor_ref: str, expires_at: str) -> str:
         if recipient_type not in {"customer", "admin"} or not service_id:
             raise ValueError("invalid notice destination")
+        if recipient_type == "admin":
+            raise ValueError("Superadmin notice delivery awaits host approval")
         # Keep payloads within Core's documented notification field limit.
         message = self._optional_text(message, 240, "notice message")
         if not message or not isinstance(due_date, str):
@@ -549,7 +558,8 @@ class AccountingService:
             raise ValueError("reminder worker context required")
         if language not in {"pt", "en"}:
             language = "pt"
-        policies = [row for row in self.reminder_policies(scope) if row["enabled"]]
+        policies = [row for row in self.reminder_policies(scope)
+                    if row["enabled"] and row["recipient_type"] == "customer"]
         if not policies:
             return 0
         parties = {row["party_id"]: row for row in self.list_parties(scope)}
@@ -561,7 +571,7 @@ class AccountingService:
             entry = entry_map.get(item["entry_id"], {})
             due = date.fromisoformat(item["due_date"])
             days_delta = (due - as_of).days
-            for recipient in ("customer", "admin"):
+            for recipient in ("customer",):
                 if recipient == "customer" and (scope.ledger_scope.value == "platform_internal"
                         or entry.get("kind") != "revenue"):
                     continue
@@ -663,6 +673,8 @@ class AccountingService:
     def latest_notices(self, scope: FinancialScope, *, recipient_type: str | None = None) -> dict[str, dict]:
         if recipient_type not in {None, "customer", "admin"}:
             raise ValueError("invalid notice recipient")
+        if recipient_type == "admin":
+            raise ValueError("Superadmin notice delivery awaits host approval")
         tenant, ledger = self.store.validate_scope(scope)
         with closing(self.store._connect()) as db:
             sql = """SELECT notice_id,core_event_id,entry_id,recipient_type,state,attempt_count,

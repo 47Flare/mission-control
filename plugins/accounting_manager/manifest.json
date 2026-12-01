@@ -1,6 +1,6 @@
 {
   "name": "accounting-manager",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "entrypoint": "accounting_manager:create_plugin",
@@ -44,25 +44,9 @@
     "accounting-manager.revenue.recorded",
     "accounting-manager.payment.received",
     "accounting-manager.expense.recorded",
-    "accounting-manager.books.admin-alert",
-    "accounting-manager.billing.customer-notice",
-    "accounting-manager.billing.admin-alert"
+    "accounting-manager.billing.customer-notice"
   ],
   "notification_events": [
-    {
-      "event": "accounting-manager.books.admin-alert",
-      "permission": "accounting:payments_manage",
-      "service_key": "accounting-manager.tenant-books",
-      "severity": "warning",
-      "title": {"pt": "Pagamento pendente", "en": "Payment pending"},
-      "body_fields": ["message", "due_date", "days_delta"],
-      "channels": ["in_app", "email"],
-      "suppression_field": "notifications_suppressed",
-      "resource_field": "resource_id",
-      "delivery_guard": "accounting.notice.eligibility",
-      "resource_type": "financial-ledger",
-      "admin_recipients": "active_superadmins"
-    },
     {
       "event": "accounting-manager.billing.customer-notice",
       "permission": "accounting:read",
@@ -70,26 +54,12 @@
       "severity": "warning",
       "title": {"pt": "Aviso de renovação ou pagamento 47Flare", "en": "47Flare renewal or payment reminder"},
       "body_fields": ["message", "due_date", "days_delta"],
-      "channels": ["in_app", "email"],
+      "channels": ["in_app"],
       "suppression_field": "notifications_suppressed",
       "resource_field": "resource_id",
       "delivery_guard": "accounting.notice.eligibility",
       "resource_type": "financial-ledger",
       "admin_recipients": "none"
-    },
-    {
-      "event": "accounting-manager.billing.admin-alert",
-      "permission": "accounting:payments_manage",
-      "service_key": "accounting-manager.platform-billing",
-      "severity": "warning",
-      "title": {"pt": "Cobrança 47Flare pendente", "en": "47Flare billing pending"},
-      "body_fields": ["message", "due_date", "days_delta"],
-      "channels": ["in_app", "email"],
-      "suppression_field": "notifications_suppressed",
-      "resource_field": "resource_id",
-      "delivery_guard": "accounting.notice.eligibility",
-      "resource_type": "financial-ledger",
-      "admin_recipients": "active_superadmins"
     }
   ],
   "periodic_tasks": [

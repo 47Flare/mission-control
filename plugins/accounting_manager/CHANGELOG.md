@@ -1,3 +1,11 @@
+## 0.1.10
+
+- Narrow the candidate to customer `in_app` notifications only, with exact host-pinned service, permission, Registry type, guard and audience.
+- Keep D-10 automatic reminders disabled by default; keep D-3 Superadmin reminders visible but disabled until their host audience is approved.
+- Reject admin reminder activation/publication and migrate existing admin policies to disabled while preserving an audit trail and old pending notices.
+- Add migration 11 and document the host approval gate; no email channel or Superadmin recipient is used during synthetic validation.
+- Correct reminder UI status/help text to reflect the actual Core delivery flow and current approval limits.
+
 ## 0.1.9
 
 - Complete Core notification delivery integration for D-10 customer and D-3 Superadmin reminders, explicit manual notices, guarded dispatch and sanitized Core status projection.

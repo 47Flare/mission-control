@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-accounting-manager"
-version = "0.1.9"
+version = "0.1.10"
 description = "Operational finance management plugin for 47Flare Atlas"
 requires-python = ">=3.11"
 dependencies = ["Flask>=2.2,<4"]

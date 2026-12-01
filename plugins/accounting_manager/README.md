@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.9
+# Accounting Manager 0.1.10
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -8,7 +8,7 @@ The installable runtime requires the host ports listed below. It never accepts a
 
 | Host port | Use |
 | --- | --- |
-| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–10 |
+| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–11 |
 | `core.account_context` | Revalidated Superadmin account context for customer billing and tenant books |
 | `core.platform_context` | Host-bound, membership-free internal 47Flare account context bound to the existing tenant-books service key |
 | `core.service_entitlements` | Numeric limits for the active account service |
@@ -39,12 +39,13 @@ Money is stored in integer minor units. Entry, idempotency key, local audit reco
 
 The request-context Core event API accepts authenticated client context. The plugin also registers the declared `deliver-domain-events` periodic task; the supervised Core `plugin_worker` composition must load the host-approved distribution and approve the task and event declarations. It drains financial events and, once the host approves the exact notification policies, publishes eligible notices through `publish_from_worker` with deterministic idempotency keys. Core resolves recipients and revalidates the active service and canonical Registry resource. If the worker composition is absent, local events/notices remain pending.
 
-## Reminder delivery (0.1.9 candidate)
+## Notifications (0.1.10 candidate)
 
-The Superadmin can configure global, customer, service-reference or receivable rules; the most-specific matching rule replaces broader rules. The optional suggested policy seeds a customer notice at D-10 and Superadmin alert at D-3, both disabled. Enabling a rule is an explicit action. Platform billing notices target only authorized Core account members; independent tenant-book customer contacts may be external parties, so those customer previews remain local and are never sent. Admin notices use the host-approved `active_superadmins` audience. No email address, SMTP credential or recipient is accepted from plugin input. Message text is capped at 240 characters.
+This candidate requests exactly one notification policy: `accounting-manager.billing.customer-notice`, on `accounting-manager.platform-billing`, permission `accounting:read`, Registry type `financial-ledger`, guard `accounting.notice.eligibility`, audience `none`, channel `in_app` only. The Core composition must pin these exact fields. The manifest no longer declares either `admin-alert` notification or event. D-3 Superadmin suggestions remain visible as disabled, marked as awaiting Atlas approval; the backend rejects attempts to enable or manually queue them. Migration 11 disables legacy Superadmin reminder policies and marks already-pending admin notice rows as failed with `host_notification_approval_pending`, preserving their history.
 
-The 0.1.9 manifest requests three guarded notification events, but it does not grant itself host approval. The Atlas distribution must approve each event's service, permission, `financial-ledger` Registry type, guard ID, audience and channels before the worker can deliver. Email remains subject to Core's global switch and user preferences; integration tests use a capture mailer and synthetic identities only. The guard rechecks open balance, due date, enabled policy, account/service binding and expiry immediately before inbox creation and before email handoff. Offsets fire on the configured calendar day; a missed offset is not silently converted into a later reminder. Cross-store atomicity and exactly-once delivery are not claimed. `notification_status(event_id)` is client-context scoped, so administrative status visibility needs a Core read contract or remains “pending status”; Superadmins are not allowed to poll it in this candidate. The existing `core.account_directory` can list active accounts, but the current API has no pagination/limit and its audit read is best-effort; do not use it to claim a bounded, audited central collection queue. The customer service catalog and scoped document upload/attachment APIs remain unresolved.
+The D-10 customer rule is seeded disabled. It can only notify authorized Core account members; a party contact email is never read or sent. Manual customer notices use the same event, show an editable preview, and are revalidated immediately before Core delivery. Only in-app delivery is requested. Email and both Superadmin audiences remain unapproved and disabled in this release. Autonomous tenant-books external contacts remain local drafts.
 
+The worker uses the existing supervised `deliver-domain-events` task (60-second interval, 30-second timeout). Exact day offsets fire only on that calendar date; missed offsets are not sent as catch-up. The guard checks settlement/outstanding balance, cancellation, due-date drift, policy state, service association, and canonical Registry binding. Core revalidates recipient/service/resource immediately before inbox delivery. The customer's own context may poll the allowlisted aggregate status; `accepted` is not labelled delivered. Local and Core stores are independent, with no cross-store atomicity or exactly-once claim. Tests use synthetic accounts and a capture/reject mailer; no real recipient is contacted.
 ## Mission Control asset routing (0.1.7)
 
 Accounting CSS is served by the plugin blueprint at `/dashboard/accounting/assets/<filename>`, under the plugin's `accounting:read` route policy. This avoids the Core-wide `/dashboard/static` route collision. The stylesheet and layout remain scoped to Accounting pages; no global Core CSS was changed.
