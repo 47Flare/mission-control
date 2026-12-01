@@ -6,11 +6,12 @@ existing clients authority; no login provider or operational monitor is loaded.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import (abort, current_app, redirect, render_template, request,
+from flask import (abort, current_app, g, redirect, render_template, request,
                    send_from_directory)
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import BuildError
@@ -58,7 +59,52 @@ def _visible_dashboard_plugin_menus(manager):
                  if item.get("key") not in hidden_keys)
 
 
-def apply_modular_dashboard_security_headers(response, *, endpoint):
+def _validated_csp_origin(value):
+    """Return a strict CSP origin source, or None for an invalid value."""
+    if not isinstance(value, str) or not value or len(value) > 512:
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+            return None
+        port = parsed.port
+        host = parsed.hostname
+    except (TypeError, ValueError):
+        return None
+    if any(char.isspace() or ord(char) < 0x21 for char in host):
+        return None
+    scheme = parsed.scheme.lower()
+    if ":" in host:
+        import ipaddress
+        try:
+            address = ipaddress.IPv6Address(host)
+        except ValueError:
+            return None
+        if scheme == "http" and not address.is_loopback:
+            return None
+        host = f"[{address.compressed}]"
+    else:
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            return None
+        labels = host.rstrip(".").split(".")
+        if (not host or any(not re.fullmatch(
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in labels)):
+            return None
+        host = host.rstrip(".")
+        if scheme == "http" and host not in {"localhost", "127.0.0.1"}:
+            return None
+    if port is not None:
+        host += f":{port}"
+    return f"{scheme}://{host}"
+
+
+def apply_modular_dashboard_security_headers(response, *, endpoint,
+                                             oauth_form_action_origin=None):
     """Apply the shared Dashboard headers, preserving the trusted launch CSP."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -69,9 +115,17 @@ def apply_modular_dashboard_security_headers(response, *, endpoint):
     response.headers["Referrer-Policy"] = (
         "strict-origin" if is_gateway_launch else "no-referrer")
     if not is_gateway_launch:
+        consent_html = (endpoint == "core_external_oauth.authorize"
+                        and response.mimetype == "text/html"
+                        and response.status_code == 200)
+        callback_origin = (_validated_csp_origin(oauth_form_action_origin)
+                           if consent_html else None)
+        form_action = "form-action 'self'"
+        if callback_origin:
+            form_action += " " + callback_origin
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; img-src 'self'; script-src 'self'; "
-            "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
+            "connect-src 'self'; style-src 'unsafe-inline'; " + form_action + "; "
             "base-uri 'none'; frame-ancestors 'none'")
     return response
 
@@ -522,7 +576,9 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
     @app.after_request
     def modular_dashboard_headers(response):
         return apply_modular_dashboard_security_headers(
-            response, endpoint=request.endpoint)
+            response, endpoint=request.endpoint,
+            oauth_form_action_origin=getattr(
+                g, "core_oauth_form_action_origin", None))
 
     app.extensions["47flare.dashboard.shell"] = "core-host"
     return app

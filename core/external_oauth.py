@@ -77,12 +77,47 @@ def _safe_redirect_uri(value: Any) -> bool:
         if (parsed.username is not None or parsed.password is not None
                 or parsed.fragment or not parsed.hostname):
             return False
+        if parsed.port == 0:
+            return False
         if parsed.scheme == "https":
             return True
         return (parsed.scheme == "http" and parsed.hostname in {
             "localhost", "127.0.0.1", "::1", "[::1]"})
     except (TypeError, ValueError):
         return False
+
+
+def _redirect_uri_csp_origin(value: Any) -> str | None:
+    """Build a CSP origin source from an already validated OAuth redirect URI."""
+    if not _safe_redirect_uri(value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+    except (TypeError, ValueError):
+        return None
+    if not host or any(char.isspace() or ord(char) < 0x21 for char in host):
+        return None
+    if ":" in host:
+        import ipaddress
+        try:
+            host = f"[{ipaddress.IPv6Address(host).compressed}]"
+        except ValueError:
+            return None
+    else:
+        try:
+            host = host.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError:
+            return None
+        labels = host.split(".")
+        if (not host or any(not label for label in labels)
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in labels)):
+            return None
+    if port is not None:
+        host += f":{port}"
+    return f"{parsed.scheme.lower()}://{host}"
 
 
 def _safe_authorization_response_fields(response, *, expected_state=None,
@@ -1593,6 +1628,13 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             requested = set((grant.request.scope or "").split())
             if not requested or not requested <= _SCOPES or not accounts:
                 abort(403)
+            callback_origin = _redirect_uri_csp_origin(grant.redirect_uri)
+            if callback_origin is None:
+                abort(400)
+            # The dashboard's shared CSP hook adds this origin only to this
+            # validated OAuth consent document; redirects remain constrained
+            # to the callback selected by the authorization request.
+            g.core_oauth_form_action_origin = callback_origin
             from flask import render_template_string
             return render_template_string("""<!doctype html><html lang=\"pt-PT\"><meta charset=\"utf-8\">
 <title>Autorizar integração MCP</title><main><h1>Autorizar {{ client.name }}</h1>
