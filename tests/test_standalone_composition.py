@@ -148,6 +148,33 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_plugin_catalog_accepts_only_bounded_notification_audience_approval(self):
+        initialize_standalone_instance(self.root)
+        event = "synthetic.invoice.reminder"
+        entry = {
+            "name": "synthetic-ledger", "distribution_name": "47flare-synthetic-ledger",
+            "entry_point_name": "synthetic-ledger",
+            "entry_point_value": "synthetic_ledger:create_plugin",
+            "module_name": "synthetic_ledger", "manifest_path": "synthetic_ledger/manifest.json",
+            "port_keys": ["core.events"], "initialize_on_startup": True,
+            "notification_event_approvals": {event: {
+                "delivery_guard": "synthetic.invoice.eligibility",
+                "admin_recipients": "active_superadmins",
+                "resource_type": "financial-ledger"}},
+        }
+        (self.root / "plugins.json").write_text(
+            json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        spec = _load_plugin_catalog(self.root)[0]
+        self.assertEqual(spec.notification_event_approvals[event]["admin_recipients"],
+                         "active_superadmins")
+        self.assertEqual(spec.notification_event_approvals[event]["resource_type"],
+                         "financial-ledger")
+        entry["notification_event_approvals"][event]["admin_recipients"] = "all_users"
+        (self.root / "plugins.json").write_text(
+            json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
+
     def test_plugin_catalog_loads_explicit_host_resource_authorization_policies(self):
         initialize_standalone_instance(self.root)
         catalog = {"format": 1, "plugins": [{

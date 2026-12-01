@@ -35,6 +35,9 @@ _REASONS = frozenset({
     "service_association_changed", "service_inactive", "resource_inactive_or_unowned",
     "authorization_revalidation_denied", "resource_not_found", "resource_inactive",
     "provider_unavailable", "integration_not_configured", "upstream_unavailable",
+    "guard_unavailable", "guard_busy", "guard_timeout", "guard_error",
+    "guard_result_invalid", "event_invalid", "invalid_reference", "resource_closed",
+    "resource_changed", "expired",
 })
 _CATEGORIES = frozenset({
     "authentication", "invitations", "authorization", "registry", "plugin_lifecycle",
