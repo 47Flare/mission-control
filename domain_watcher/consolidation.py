@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
@@ -34,6 +34,11 @@ class ServiceLinkSnapshot:
     resource_ref: str
     service_ref: str | None = None
     state: str = "active"
+    link_ref: str | None = field(default=None, repr=False)
+    domain_ref: str | None = field(default=None, repr=False)
+    account_id: str | None = field(default=None, repr=False)
+    linked_at: str | None = None
+    actor_ref: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,7 @@ class CoreDomainSnapshot:
     verified_at: str | None = None
     challenge: VerificationChallengeSnapshot | None = field(default=None, repr=False)
     service_links: tuple[ServiceLinkSnapshot, ...] = ()
+    normalization_finding: str | None = None
 
     def validate(self) -> None:
         if not self.source_ref or self.state not in CORE_STATES:
@@ -116,6 +122,12 @@ class RegistryResourceSnapshot:
     service_id: str = field(repr=False)
     status: str
     revision: int
+    provider_epoch: int | None = None
+    current_provider_epoch: int | None = None
+    incarnation: int | None = None
+    provider_active: bool | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +137,18 @@ class RegistryRelationSnapshot:
     source_ref: str = field(repr=False)
     target_ref: str = field(repr=False)
     state: str
+    account_id: str | None = field(default=None, repr=False)
+    provider_id: str | None = None
+    provider_epoch: int | None = None
+    current_provider_epoch: int | None = None
+    provider_active: bool | None = None
+    revision: int | None = None
+    source_type: str | None = None
+    source_status: str | None = None
+    target_type: str | None = None
+    target_status: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +168,7 @@ class PluginSnapshot:
     resource_links: tuple[tuple[str, str], ...] = ()
     hosting_relations: tuple[PluginRelationSnapshot, ...] = ()
     complete: bool = True
+    frozen_operation_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -151,6 +176,7 @@ class RegistrySnapshot:
     resources: tuple[RegistryResourceSnapshot, ...] = ()
     relations: tuple[RegistryRelationSnapshot, ...] = ()
     complete: bool = True
+    audit_rows: tuple[Mapping[str, object], ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -161,6 +187,12 @@ class CoreExportSnapshot:
     records: tuple[CoreDomainSnapshot, ...]
     generated_at: str
     schema_version: str
+    operation_id: str | None = field(default=None, repr=False)
+    expires_at: str | None = None
+    event_watermark: int | None = None
+    registry_audit_watermark: int | None = None
+    historical_sections: Mapping[str, tuple[Mapping[str, object], ...]] = field(
+        default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -279,8 +311,14 @@ def reconcile_snapshots(core: CoreExportSnapshot, plugin: PluginSnapshot,
         "duplicate_plugin_names", "invalid_domain_records", "registry_missing",
         "registry_duplicates", "registry_account_conflicts", "orphan_monitors",
         "pending_core_challenges", "pending_plugin_challenges",
-        "service_relation_inconsistencies", "core_service_link_inconsistencies")})
+        "service_relation_inconsistencies", "core_service_link_inconsistencies",
+        "registry_stale_resources")})
     findings: list[Finding] = []
+
+    for row in core.records:
+        if row.normalization_finding:
+            findings.append(Finding(row.normalization_finding,
+                _subject_ref(fingerprint_key, "core-ref", row.source_ref)))
 
     core_by_name, invalid_core = _group_by_domain(core.records, lambda row: row.domain)
     plugin_by_name, invalid_plugin = _group_by_domain(plugin.domains, lambda row: row.name)
@@ -367,6 +405,13 @@ def reconcile_snapshots(core: CoreExportSnapshot, plugin: PluginSnapshot,
     for resource in registry.resources:
         if (resource.resource_type == "domain" and resource.provider_id == "domain-watcher"
                 and resource.status == "active"):
+            if (resource.provider_active is False or
+                    (resource.provider_epoch is not None and
+                     resource.current_provider_epoch != resource.provider_epoch)):
+                counts["registry_stale_resources"] += 1
+                findings.append(Finding("registry_provider_stale",
+                    _subject_ref(fingerprint_key, "resource-ref", resource.resource_ref)))
+                continue
             try:
                 registry_by_name[canonical_domain(resource.fqdn)].append(resource)
             except (TypeError, ValueError):
@@ -411,8 +456,13 @@ def reconcile_snapshots(core: CoreExportSnapshot, plugin: PluginSnapshot,
         if row.relation_type == "domain-watcher.domain.hosted_on" and row.state == "active"}
     for link in plugin.hosting_relations:
         actual = active_registry_relations.get(link.relation_ref)
-        if (link.state == "active" and (actual is None or actual.source_ref != link.resource_ref
-                                         or actual.target_ref != link.target_ref)):
+        inconsistent = (actual is None or actual.source_ref != link.resource_ref
+            or actual.target_ref != link.target_ref or actual.provider_active is False
+            or (actual.provider_epoch is not None and
+                actual.current_provider_epoch != actual.provider_epoch)
+            or (actual.source_status is not None and actual.source_status != "active")
+            or (actual.target_status is not None and actual.target_status != "active"))
+        if link.state == "active" and inconsistent:
             counts["service_relation_inconsistencies"] += 1
             findings.append(Finding("hosting_relation_conflict",
                 _subject_ref(fingerprint_key, "plugin-domain-ref", link.domain_id)))
@@ -425,6 +475,18 @@ def reconcile_snapshots(core: CoreExportSnapshot, plugin: PluginSnapshot,
 
     core_service_refs = {link.resource_ref for row in core.records for link in row.service_links
                          if link.state == "active" and link.plugin_id == "domain-watcher"}
+    core_domain_ids = {row.source_ref for row in core.records}
+    core_domain_accounts = {row.source_ref: row.account_id for row in core.records}
+    for link in core.historical_sections.get("core_service_links", ()):
+        domain_ref = link.get("domain_id")
+        inconsistent = (domain_ref not in core_domain_ids or
+            (domain_ref in core_domain_ids and link.get("account_id") !=
+             core_domain_accounts.get(domain_ref)) or not link.get("plugin_id") or
+            not link.get("service_id") or not link.get("resource_id"))
+        if inconsistent:
+            counts["core_service_link_inconsistencies"] += 1
+            findings.append(Finding("core_service_link_orphan_or_inconsistent",
+                _subject_ref(fingerprint_key, "service-link-ref", str(link.get("id", "unknown")))))
     for resource_ref in core_service_refs:
         if resource_ref not in resource_by_ref:
             counts["core_service_link_inconsistencies"] += 1
@@ -503,7 +565,8 @@ def build_import_plan(core: CoreExportSnapshot, plugin: PluginSnapshot,
         "duplicate_plugin_domain", "core_domain_invalid", "plugin_domain_invalid",
         "registry_resource_duplicate", "registry_account_conflict", "registry_resource_missing",
         "registry_resource_inconsistent", "hosting_relation_conflict", "registry_relation_untracked",
-        "core_service_link_missing_resource", "plugin_resource_link_missing", "orphan_monitor"}
+        "core_service_link_missing_resource", "core_service_link_orphan_or_inconsistent",
+        "plugin_resource_link_missing", "orphan_monitor"}
     unresolved_findings = sum(f.code in blocking_codes for f in report.findings)
     manual_review = sum(blocked.values()) + unresolved_findings
     return ImportPlan(plan_ref, core.snapshot_ref, tuple(candidates), manual_review, dict(blocked))

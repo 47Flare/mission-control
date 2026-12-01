@@ -1,5 +1,9 @@
 # Domainer — CONSOLIDATION 02
 
+## Evolução CONSOLIDATION 04
+
+O adapter host-owned candidate, a verificação de snapshot, o writer freeze e o dry-run estão em [`domain-consolidation-04.md`](domain-consolidation-04.md). A integração continua não validada na composição Atlas: o port permanece candidate/não allowlisted; não houve snapshot DEV, import ou cutover.
+
 **Estado:** preparação local em `feature/domain-watcher`; sem import de dados reais, sem alteração Core/Atlas e sem publicação DEV. O baseline de `domain-watcher` 0.2.6 ativo no DEV é o indicado na missão; não foi reconfirmado nesta preparação.
 
 ## 1. Estado atual

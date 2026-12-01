@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from importlib.resources import files
 from datetime import datetime, timezone
+from functools import wraps
 import uuid
 from flask import (Blueprint, current_app, flash, jsonify, redirect, render_template,
                    request, url_for)
@@ -14,6 +15,12 @@ from .monitoring import (ControlTargetsObservability, MonitorEngine,
 from .monitor_admin import MaintenanceService, MonitorService
 from .preferences import NotificationPreferences
 from .contracts import MonitorRepository, RESOURCE_TYPE_DOMAIN
+from .domain_migration import build_local_plugin_snapshot, run_dry_run
+from .domain_migration_adapter import (AtlasDomainMigrationAdapter,
+                                      DomainMigrationPortUnavailable,
+                                      MIGRATION_PORT_KEY, SnapshotIntegrityError)
+from .writer_gate import (DomainOwnershipFrozen, DomainOwnershipWriteGate,
+                          DomainWriterConflict)
 from .audit import DomainAudit
 from .core_adapters import CoreAccountDirectoryAdapter
 from .sqlite_store import SQLiteDomainWatcherStore
@@ -78,6 +85,8 @@ class DomainWatcherPlugin:
         self._periodic_task_registered = False
         self._repository = None
         self._clock = None
+        self._writer_gate = None
+        self._migration_adapter = None
 
     def register(self, context):
         if context.name != "domain-watcher":
@@ -149,6 +158,14 @@ class DomainWatcherPlugin:
                         "domain-watcher.control_timeout_seconds",
                         bundle.get("control_timeout_seconds", 3)))
         clock = bundle.get("clock") or _SystemClock()
+        migration_port = ports.get(MIGRATION_PORT_KEY) if isinstance(ports, Mapping) else None
+        migration_adapter = None
+        if migration_port is not None:
+            try:
+                migration_adapter = AtlasDomainMigrationAdapter(migration_port, clock=clock)
+            except (TypeError, ValueError, DomainMigrationPortUnavailable) as exc:
+                raise DomainWatcherCompatibilityError(
+                    "Core domain migration port is incompatible") from exc
         required = ((repository, ("get_domain", "find_domain", "save_domain", "list_domains",
                     "get_state", "set_state", "transaction")), (clock, ("now",)))
         if any(not _valid(obj, methods) for obj, methods in required):
@@ -168,10 +185,13 @@ class DomainWatcherPlugin:
         self._resources = resources
         self._repository = repository
         self._clock = clock
+        writer_gate = DomainOwnershipWriteGate(repository, clock)
+        self._writer_gate = writer_gate
+        self._migration_adapter = migration_adapter
         self._repositories_to_initialize = tuple({id(repo): repo for repo in
             (repository, monitor_repository) if repo is not None and
             callable(getattr(repo, "initialize_schema", None))}.values())
-        domain_service = DomainService(repository, dns, clock)
+        domain_service = DomainService(repository, dns, clock, write_gate=writer_gate)
         monitor_service = MonitorService(monitor_repository) if monitor_store_ready else None
         maintenance = MaintenanceService(monitor_repository) if monitor_store_ready else None
         preferences = NotificationPreferences(monitor_repository) if monitor_store_ready else None
@@ -275,6 +295,17 @@ class DomainWatcherPlugin:
             item = identity()
             if item is None: return None, (jsonify(error="unauthenticated"), 401)
             return item, None
+
+        def ownership_mutation(handler):
+            """Keep domain and Registry side effects inside the frozen writer gate."""
+            @wraps(handler)
+            def guarded(*args, **kwargs):
+                try:
+                    with writer_gate.writer():
+                        return handler(*args, **kwargs)
+                except DomainOwnershipFrozen:
+                    return jsonify(error="domain_migration_writer_frozen"), 423
+            return guarded
 
         def audit_resource_error(event, resource_id, exc):
             operation = "resource.invalidate" if event.endswith("invalidate_failed") else "resource.publish"
@@ -532,6 +563,7 @@ class DomainWatcherPlugin:
             return render_index(item)
 
         @bp.post("/domains/verification")
+        @ownership_mutation
         def begin_verification():
             item, failure = authorized("domain-watcher:add")
             if failure: return failure
@@ -548,6 +580,7 @@ class DomainWatcherPlugin:
             except (ValueError, TypeError) as exc: return jsonify(error=str(exc)), 400
 
         @bp.post("/domains/verification/confirm")
+        @ownership_mutation
         def confirm_verification():
             item, failure = authorized("domain-watcher:add")
             if failure: return failure
@@ -572,6 +605,7 @@ class DomainWatcherPlugin:
             except ValueError as exc: return jsonify(error=str(exc)), 400
 
         @bp.post("/domains/<domain_id>/archive")
+        @ownership_mutation
         def archive_domain(domain_id):
             item, failure = authorized("domain-watcher:manage")
             if failure: return failure
@@ -588,6 +622,7 @@ class DomainWatcherPlugin:
             except PermissionError as exc: return jsonify(error=str(exc)), 404
 
         @bp.post("/domains/<domain_id>/hosting")
+        @ownership_mutation
         def associate_hosting(domain_id):
             item, failure = authorized("domain-watcher:manage")
             if failure: return failure
@@ -627,6 +662,7 @@ class DomainWatcherPlugin:
                 return jsonify(error="resource_relation_unavailable"), 503
 
         @bp.get("/domains/<domain_id>/hosting")
+        @ownership_mutation
         def domain_hosting(domain_id):
             item, failure = authorized("domain-watcher:view")
             if failure: return failure
@@ -646,6 +682,7 @@ class DomainWatcherPlugin:
                 return jsonify(error="resource_relation_unavailable"), 503
 
         @bp.delete("/domains/<domain_id>/hosting")
+        @ownership_mutation
         def disassociate_hosting(domain_id):
             item, failure = authorized("domain-watcher:manage")
             if failure: return failure
@@ -687,6 +724,7 @@ class DomainWatcherPlugin:
                 return jsonify(error="hosting_discovery_unavailable"), 503
 
         @bp.post("/admin/domains")
+        @ownership_mutation
         def admin_add():
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
@@ -720,6 +758,7 @@ class DomainWatcherPlugin:
                 return jsonify(error=str(exc)), 409
 
         @bp.post("/admin/domains/<domain_id>/edit")
+        @ownership_mutation
         def admin_edit_domain(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
@@ -748,6 +787,7 @@ class DomainWatcherPlugin:
                 return jsonify(error=str(exc)), 409
 
         @bp.post("/admin/domains/<domain_id>/association")
+        @ownership_mutation
         def admin_associate(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
@@ -788,6 +828,7 @@ class DomainWatcherPlugin:
                 return jsonify(error=str(exc)), 404
 
         @bp.post("/admin/domains/<domain_id>/archive")
+        @ownership_mutation
         def admin_archive(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
@@ -968,6 +1009,107 @@ class DomainWatcherPlugin:
                     return redirect(url_for("domain_watcher.index"), code=303)
                 return jsonify(error=str(exc)), 400
 
+        @bp.get("/admin/migration/status")
+        def migration_status():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.status")
+                return jsonify(error="forbidden"), 403
+            return jsonify({"port_available": self._migration_adapter is not None,
+                            "writer": writer_gate.status()}), 200
+
+        @bp.post("/admin/migration/freeze")
+        def migration_freeze():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.freeze")
+                return jsonify(error="forbidden"), 403
+            if self._migration_adapter is None:
+                return jsonify(error="domain_migration_port_unavailable"), 503
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping):
+                return jsonify(error="operation_id_required"), 400
+            operation_id = data.get("operation_id")
+            try:
+                writer_gate.freeze_local(operation_id)
+                ack = writer_gate.acknowledge_freeze(self._migration_adapter, operation_id)
+            except DomainWriterConflict as exc:
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.freeze_ack", "configuration")
+                return jsonify(error="domain_migration_ack_unavailable",
+                               local_writer_state=writer_gate.status()), 503
+            audit.configuration_changed("migration.freeze", "domain_inventory", operation_id)
+            return jsonify({"writer": writer_gate.status(), "core_ack": ack}), 200
+
+        @bp.post("/admin/migration/unfreeze")
+        def migration_unfreeze():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.unfreeze")
+                return jsonify(error="forbidden"), 403
+            if self._migration_adapter is None:
+                return jsonify(error="domain_migration_port_unavailable"), 503
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping):
+                return jsonify(error="operation_id_required"), 400
+            try:
+                ack = writer_gate.unfreeze(self._migration_adapter,
+                    data.get("operation_id"), confirmation=data.get("confirmation"))
+            except DomainWriterConflict as exc:
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.unfreeze_ack", "configuration")
+                return jsonify(error="domain_migration_ack_unavailable",
+                               local_writer_state=writer_gate.status()), 503
+            audit.configuration_changed("migration.unfreeze", "domain_inventory",
+                                        data.get("operation_id"))
+            return jsonify({"writer": writer_gate.status(), "core_ack": ack}), 200
+
+        @bp.post("/admin/migration/dry-run")
+        def migration_dry_run():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin":
+                audit.operation_denied("migration.dry_run")
+                return jsonify(error="forbidden"), 403
+            if self._migration_adapter is None:
+                return jsonify(error="domain_migration_port_unavailable"), 503
+            data = request.get_json(silent=True)
+            if not isinstance(data, Mapping):
+                return jsonify(error="snapshot_request_required"), 400
+            operation_id, snapshot_id = data.get("operation_id"), data.get("snapshot_id")
+            try:
+                with writer_gate.read_frozen(operation_id):
+                    plugin_snapshot = build_local_plugin_snapshot(repository,
+                        monitor_repository, operation_id=operation_id)
+                atlas_snapshot = self._migration_adapter.load_snapshot(
+                    snapshot_id=snapshot_id, operation_id=operation_id)
+                with writer_gate.read_frozen(operation_id):
+                    if (repository.get_state("domain-migration:writer-state") or {}).get(
+                            "operation_id") != operation_id:
+                        raise DomainWriterConflict("domain_migration_freeze_mismatch")
+                result = run_dry_run(atlas_snapshot, plugin_snapshot,
+                                     operation_id=operation_id)
+            except DomainWriterConflict as exc:
+                return jsonify(error=str(exc)), 409
+            except SnapshotIntegrityError as exc:
+                return jsonify(error=str(exc)), 409
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 409
+            except Exception:
+                audit.operation_failed("migration.dry_run", "configuration")
+                return jsonify(error="domain_migration_snapshot_unavailable"), 503
+            audit.configuration_changed("migration.dry_run", "domain_inventory", operation_id)
+            # This route is Superadmin-only. Crosswalk rows are explicit review
+            # proposals; no staging/import or parity acknowledgement is done.
+            response = result.safe_dict()
+            response["crosswalk_proposals"] = list(result.crosswalk_proposals)
+            return jsonify(response), 200
+
         context.add_blueprint(bp, url_prefix="/domain-watcher", policies={
             "index": {"GET": "domain-watcher:view"},
             "begin_verification": {"POST": "domain-watcher:add"},
@@ -982,6 +1124,10 @@ class DomainWatcherPlugin:
             "admin_associate": {"POST": "domain-watcher:admin"},
             "admin_archive": {"POST": "domain-watcher:admin"},
             "admin_run_once": {"POST": "domain-watcher:admin"},
+            "migration_status": {"GET": "domain-watcher:admin"},
+            "migration_freeze": {"POST": "domain-watcher:admin"},
+            "migration_unfreeze": {"POST": "domain-watcher:admin"},
+            "migration_dry_run": {"POST": "domain-watcher:admin"},
             "create_monitor": {"POST": "domain-watcher:manage"},
             "edit_monitor": {"POST": "domain-watcher:manage"},
             "monitor_history": {"GET": "domain-watcher:view"},
@@ -1046,5 +1192,7 @@ class DomainWatcherPlugin:
         self._periodic_task_registered = False
         self._repository = None
         self._clock = None
+        self._writer_gate = None
+        self._migration_adapter = None
 
 def create_plugin(): return DomainWatcherPlugin()

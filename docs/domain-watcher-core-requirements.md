@@ -1,5 +1,11 @@
 # Domain Watcher — requisitos do Core e do Registry
 
+## CONSOLIDATION 04 — contrato `core.domain_migration` candidate
+
+O adapter Domainer implementa o schema V1 candidate da branch `feature/domainer-consolidation-03` @ `bc701160668416bc432389fc997435300296dceb`, mas a porta não está publicada/aprovada nem na allowlist `PluginSource.port_keys`. O código não altera catálogo/Core e funciona sem a porta; não a compor no host sem revisão.
+
+O writer local persiste freeze e ACK depois de drenar transações. As seis secções, ordinais, counts, checkums, validade e watermarks são verificadas antes do dry-run. O dry-run preserva `core_ownership_events` e `registry_audit` em memória e não chama `report_parity`, `stage_crosswalk`, import ou retirement. Há bloqueio de semântica no candidate: `report_parity` aceita checksum sintaticamente válido sem diferenciar plano vs pós-import e retirement apenas exige campo não vazio. Nenhuma paridade/cutover pode ser reportada até correção do contrato. Ver [`domain-consolidation-04.md`](domain-consolidation-04.md).
+
 ## CONSOLIDATION 02 — export Domain Ownership necessário (01-12-2026)
 
 O Domainer não pode consolidar o inventário Core por leitura SQLite. `core.domain_ownership` é read-only, scoped por conta e sem cursor de snapshot completo; não expõe o hash/convenção dos desafios pendentes nem todos os campos/crosswalks necessários para reconciliação. Requer-se um export administrativo host-owned, autenticado/auditado, paginado e consistente, conforme [`domain-consolidation-02.md`](domain-consolidation-02.md). O Core conserva responsabilidade por autorização e auditoria; o Domainer só assume a autoridade funcional de escrita após import validado e cutover sem writers concorrentes.

@@ -1,5 +1,9 @@
 # Domain Watcher — manual técnico e estado
 
+## CONSOLIDATION 04
+
+Preparação local do adapter de snapshot/freeze/dry-run para o candidate Core `core.domain_migration` está em [`domain-consolidation-04.md`](domain-consolidation-04.md). O port não está allowlisted/publicado, não houve execução em DEV nem paridade/cutover; os detalhes e testes estão no relatório.
+
 ## Identidade Domainer e CONSOLIDATION 02 (01-12-2026)
 
 A identidade comercial aprovada passa a **Domainer**; os IDs técnicos `domain-watcher`, serviço `domain-watcher.domains`, permissões, tipo Registry `domain` e relação `domain-watcher.domain.hosted_on` ficam preservados. A preparação local de inventário único, reconciliação, desafios TXT e cutover está em [`domain-consolidation-02.md`](domain-consolidation-02.md). O modelo de classificação e migration sidecar v2 foram adicionados apenas no código local; testes sintéticos usam SQLite temporária. Não foi feita importação, consulta de DB Core, migration DEV, freeze/cutover ou publicação.

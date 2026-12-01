@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from contextlib import nullcontext
 from datetime import timedelta
+from functools import wraps
 import hashlib
 import secrets
 import uuid
@@ -16,12 +18,24 @@ class DomainConflict(ValueError): pass
 class VerificationError(ValueError): pass
 
 
+def _ownership_write(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        scope = self.write_gate.writer() if self.write_gate is not None else nullcontext()
+        with scope:
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
 class DomainService:
     DEFAULT_RECORD_PREFIX = "47flare-verification="
 
-    def __init__(self, repository, dns, clock, *, token_ttl=timedelta(hours=1)):
+    def __init__(self, repository, dns, clock, *, token_ttl=timedelta(hours=1),
+                 write_gate=None):
         self.repo, self.dns, self.clock, self.token_ttl = repository, dns, clock, token_ttl
+        self.write_gate = write_gate
 
+    @_ownership_write
     def add_admin(self, name, account_id=None):
         name = canonical_domain(name)
         with self.repo.transaction():
@@ -32,6 +46,7 @@ class DomainService:
             self.repo.save_domain(domain)
         return domain
 
+    @_ownership_write
     def begin_verification(self, name, account_id):
         if not account_id: raise VerificationError("account context required")
         name = canonical_domain(name)
@@ -54,6 +69,7 @@ class DomainService:
                 "record_value": "47flare-verification=" + token,
                 "expires_at": challenge["expires_at"]}
 
+    @_ownership_write
     def confirm_verification(self, name, account_id):
         name = canonical_domain(name)
         challenge = self.repo.get_state("challenge:" + name)
@@ -139,6 +155,7 @@ class DomainService:
         if not account_id: return ()
         return tuple(d for d in self.repo.list_domains(account_id) if d.account_id == account_id)
 
+    @_ownership_write
     def associate(self, domain_id, account_id, *, superadmin=False):
         if not superadmin: raise PermissionError("administrator required")
         with self.repo.transaction():
@@ -158,6 +175,7 @@ class DomainService:
         if not superadmin: raise PermissionError("administrator required")
         return self.associate(domain_id, None, superadmin=True)
 
+    @_ownership_write
     def rename(self, domain_id, name, *, superadmin=False):
         if not superadmin: raise PermissionError("administrator required")
         name = canonical_domain(name)
@@ -179,6 +197,7 @@ class DomainService:
             self.repo.save_domain(updated)
         return updated
 
+    @_ownership_write
     def archive(self, domain_id, *, account_id=None, superadmin=False):
         domain = self.repo.get_domain(domain_id)
         if not domain or (not superadmin and domain.account_id != account_id):
