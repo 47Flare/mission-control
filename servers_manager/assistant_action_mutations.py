@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from .assistant_actions import (
     InventoryActionDenied, RESOURCE_TYPES, _account, _category, _public_resource,
 )
+from .store import InventoryValidationError
 
 
 def _string(maximum, *, minimum=0, enum=None):
@@ -115,7 +116,7 @@ _UPDATE_PARENTS = {
 
 
 def _action(action_id, description, parameters, result_schema, *, capability,
-            operation="write", risk="high"):
+            operation="create", risk="high"):
     pt_verb = "Criar" if action_id.endswith(".create") else (
         "Atualizar" if action_id.endswith(".update") else (
             "Arquivar" if action_id.endswith(".archive") else "Alterar associação de conta a"))
@@ -134,8 +135,9 @@ def _action(action_id, description, parameters, result_schema, *, capability,
         "capability": capability, "scope": "account", "resource_type": None,
         "risk": risk, "effect": "write", "confirmation_required": True,
         "operation": operation,
-        "oauth_scope": {"write": "mcp:write", "delete": "mcp:delete",
-                        "admin": "mcp:admin"}[operation],
+        "oauth_scope": {"create": "mcp:write", "update": "mcp:write",
+                        "write": "mcp:write", "execute": "mcp:execute",
+                        "delete": "mcp:delete", "admin": "mcp:admin"}[operation],
         "service": "servers-manager.inventory", "result_schema": result_schema,
     }
 
@@ -151,6 +153,16 @@ _MUTATION_RESULT = _object({
     }, ("local_id", "resource_type", "name", "status", "environment", "category", "local_outbox_state")),
     "replayed": {"type": "boolean"},
 }, ("resource", "replayed"))
+
+_APPLICATION_CREATE_RESULT = _object({
+    "resource": _MUTATION_RESULT["properties"]["resource"],
+    "effects": _object({
+        "audit": _string(16, minimum=1, enum=("synced", "pending", "uncertain")),
+        "registry": _string(16, minimum=1, enum=("synced", "pending", "uncertain")),
+    }, ("audit", "registry")),
+    "replayed": {"type": "boolean"},
+    "operation_state": _string(16, minimum=1, enum=("completed", "uncertain")),
+}, ("resource", "effects", "replayed", "operation_state"))
 
 
 def mutation_action_declarations():
@@ -172,8 +184,9 @@ def mutation_action_declarations():
             create_required.append("hosting_ref")
         if kind == "database":
             create_required.append("database_service_ref")
+        create_result = (_APPLICATION_CREATE_RESULT if kind == "server" else _MUTATION_RESULT)
         actions.append(_action(f"{kind}.create", f"Criar {kind} no inventário.",
-            _object(create_props, create_required), _MUTATION_RESULT,
+            _object(create_props, create_required), create_result,
             capability=capability, risk="medium"))
 
         target = _ref(kind)
@@ -187,10 +200,10 @@ def mutation_action_declarations():
             update_props["site_refs"] = _array(_ref("site"))
         actions.append(_action(f"{kind}.update", f"Atualizar {kind} no inventário.",
             _object(update_props, ("resource_ref", "fields")), _MUTATION_RESULT,
-            capability=capability, risk="high"))
+            capability=capability, operation="update", risk="high"))
         actions.append(_action(f"{kind}.archive", f"Arquivar {kind} e pedir revogação Registry.",
             _object({"resource_ref": target}, ("resource_ref",)), _MUTATION_RESULT,
-            capability="servers-manager:inventory.archive", operation="delete", risk="critical"))
+            capability="servers-manager:inventory.archive", operation="admin", risk="critical"))
         actions.append(_action(f"{kind}.associate_account",
             f"Associar ou remover a conta selecionada de {kind}.",
             _object({"resource_ref": target, "associated": {"type": "boolean"}},
@@ -260,7 +273,7 @@ def _all_associated_fields(kind, row, fields):
     return data
 
 
-def _handler(store, kind, verb):
+def _handler(store, kind, verb, application=None):
     def run(*, parameters, principal, client, resource_id, idempotency_key):
         account_id = _account(client)
         identity = getattr(principal, "identity", None)
@@ -268,6 +281,19 @@ def _handler(store, kind, verb):
         if not isinstance(actor_id, str) or not actor_id:
             raise InventoryActionDenied("authenticated_actor_required")
         action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
+
+        if application is not None and kind == "server" and verb == "create":
+            try:
+                action_context = application.action_context(
+                    action_id=f"servers-manager.{action_id}",
+                    principal=principal, client=client,
+                    capability="servers-manager:inventory.write")
+                return application.create_server(identity=identity,
+                    account_ids=account_id, form=dict(parameters["fields"]),
+                    principal=principal, client=client,
+                    idempotency_key=idempotency_key, action_context=action_context)
+            except InventoryValidationError as exc:
+                raise InventoryActionDenied(str(exc)) from None
 
         def mutate():
             if verb == "create":
@@ -399,8 +425,14 @@ def build_mutation_action_handlers(plugin):
     if plugin._store is None:
         raise RuntimeError("servers_manager_not_registered")
     result = {}
+    application = getattr(plugin, "_application", None)
+    if application is not None:
+        # Until each operation has route parity, publish only the create flow
+        # whose route and action both call the shared application service.
+        result["server.create"] = _handler(plugin._store, "server", "create", application)
+        return result
     for kind in _FIELDS:
         for verb in ("create", "update", "archive", "associate"):
             action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
-            result[action_id] = _handler(plugin._store, kind, verb)
+            result[action_id] = _handler(plugin._store, kind, verb, application)
     return result

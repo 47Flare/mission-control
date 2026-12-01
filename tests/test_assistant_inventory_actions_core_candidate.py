@@ -23,9 +23,32 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         core_path = os.environ.get("ATLAS_ASSISTANT_ACTIONS_CORE")
         if not core_path:
             self.skipTest("set ATLAS_ASSISTANT_ACTIONS_CORE for the Core candidate contract run")
+        # This repository has a local `core` package too. Isolate the candidate
+        # contract modules even when other test modules imported the local Core
+        # first, then restore those modules after this test case.
+        self._saved_core_modules = {
+            name: module for name, module in sys.modules.items()
+            if name == "core" or name.startswith("core.")
+        }
+        for name in tuple(self._saved_core_modules):
+            sys.modules.pop(name, None)
         sys.path.insert(0, core_path)
+        def restore_core_modules():
+            # The imported Core test harness itself must not retain classes
+            # from an earlier candidate module instance between test methods.
+            sys.modules.pop("test_core_external_oauth", None)
+            for name in tuple(sys.modules):
+                if name == "core" or name.startswith("core."):
+                    sys.modules.pop(name, None)
+            sys.modules.update(self._saved_core_modules)
+            try:
+                sys.path.remove(core_path)
+            except ValueError:
+                pass
+        self.addCleanup(restore_core_modules)
         from core.assistant_actions import AssistantActionBroker
-        from core.contracts import AuthorizationDecision, ClientContext, Identity
+        from core.contracts import (AssistantActionPolicy, AuthorizationDecision,
+                                    ClientContext, Identity)
         from core.plugin_registry import manifest_from_mapping
 
         self.AssistantActionBroker = AssistantActionBroker
@@ -34,6 +57,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         self.ClientContext = ClientContext
         self.Identity = Identity
         self.AuthorizationDecision = AuthorizationDecision
+        self.AssistantActionPolicy = AssistantActionPolicy
         self.manifest_from_mapping = manifest_from_mapping
         from core.plugins import PluginManager, PluginSource
         from core.contracts import CoreServices
@@ -73,6 +97,10 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         })
         approved = tuple(row["id"] for row in declarations)
         self.approved = approved
+        self.confirmation_policies = {
+            action_id: self.AssistantActionPolicy("none", "a" * 64)
+            for action_id in approved
+        }
 
         class CandidateReadPlugin:
             def register(_self, context):
@@ -108,7 +136,8 @@ class CoreCandidateReadActionTests(unittest.TestCase):
             core_services, trusted_plugins={"servers-manager"},
             csrf_protector=self.SessionCSRF())
         manager.discover([self.PluginSource(self.manifest, CandidateReadPlugin,
-            approved_assistant_actions=approved)])
+            assistant_action_catalog_enabled=True,
+            assistant_action_confirmation_policies=self.confirmation_policies)])
         manager.activate(["servers-manager"])
         self.manager = manager
         self.assertEqual(manager.states["servers-manager"], "enabled")
@@ -174,11 +203,14 @@ class CoreCandidateReadActionTests(unittest.TestCase):
             identity=oauth_host.adapter.identity_service,
             authorization=oauth_host.adapter.authorization,
             audit=oauth_host.audit,
-            client_context=oauth_host.adapter.client_context)
+            client_context=oauth_host.adapter.client_context,
+            plugin_ports={"core.account_context": lambda account_id:
+                ClientContext(account_id, account_id, True) if account_id == "account-a" else None})
         manager = PluginManager(oauth_host.app, core_services,
             trusted_plugins={"servers-manager"}, csrf_protector=SessionCSRF())
         manager.discover([self.PluginSource(self.manifest, CandidatePlugin,
-            approved_assistant_actions=self.approved)])
+            assistant_action_catalog_enabled=True,
+            assistant_action_confirmation_policies=self.confirmation_policies)])
         self.assertEqual(manager.activate(["servers-manager"])["servers-manager"], "enabled")
         oauth_host.app.extensions["47flare.plugin_manager"] = manager
         oauth_host.adapter.plugin_manager = manager
@@ -369,27 +401,51 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         core_path = Path(os.environ["ATLAS_ASSISTANT_ACTIONS_CORE"])
         sys.path.insert(0, str(core_path / "tests"))
         from test_core_external_oauth import CoreExternalOAuthTests
-        from core.contracts import CoreServices, Identity
+        from core.contracts import CoreServices, Identity, ClientContext
+        from core.resource_authorization import (
+            PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
+            SQLiteResourceAuthorizationProvider,
+        )
         from core.csrf import SessionCSRF
         from core.plugins import PluginManager
         from servers_manager.assistant_actions import action_declarations
 
         oauth_host = CoreExternalOAuthTests(
-            "test_client_write_confirmation_and_execution_revalidate_live_oauth_context")
+            "test_superadmin_action_preflight_confirmation_and_family_bound_execution")
         oauth_host.setUp()
         self.addCleanup(oauth_host.tearDown)
+        # This write journey gets an empty disposable plugin DB so audit flush
+        # cannot be blocked by unrelated seed accounts from the read fixture.
+        self.store = InventoryStore(str(Path(self.temp.name) / "write-inventory.sqlite3"))
+        oauth_host.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        oauth_host.auth_store.admin_version = 7
+        oauth_host.local_authorization.allow_admin = True
+        oauth_host.account_directory.accounts = [{"id": "account-a", "name": "Account A"}]
+        from core.contracts import AuthorizationDecision
+        oauth_host.local_authorization.authorize_admin_subject = (
+            lambda subject_id, version, request: AuthorizationDecision(
+                oauth_host.local_authorization.allow_admin
+                and subject_id == "admin-1" and version == 7
+                and request.permission in {"admin:accounts:view",
+                    "admin:resources:authorize", "servers-manager:inventory.write"}
+                and (request.client is None
+                     or request.client.access_account_id == "account-a"),
+                "synthetic_admin_permission"))
+        with oauth_host.client.session_transaction() as browser_session:
+            browser_session["standalone_session_version"] = 7
+            browser_session["standalone_gateway_binding"] = "synthetic-admin-session"
         oauth_host.store.has_permission = lambda _subject, account_id, permission, _resource=None: (
             account_id == "account-a" and permission in {
                 "servers-manager:inventory.read", "servers-manager:inventory.write"})
         oauth_host.store.resource_service_id_for_key = lambda _account, _service, _plugin: "synthetic-service"
         oauth_host.store.resource_service_is_active = lambda _account, _service_id, _plugin: True
 
-        declarations = [row for row in action_declarations()
-            if row["id"] == "inventory.search"]
         create_declaration = next(row for row in mutation_action_declarations()
                                   if row["id"] == "server.create")
-        declarations.append(create_declaration)
-        permissions = ["servers-manager:inventory.read", "servers-manager:inventory.write"]
+        declarations = [create_declaration]
+        permissions = ["servers-manager:inventory.write"]
+        handler_failures = []
+        effect_failures = []
         candidate_manifest = self.manifest_from_mapping({
             "name": "servers-manager", "version": "1.5.15",
             "entrypoint": "servers_manager:create_plugin", "api_min": "1.1.0",
@@ -400,16 +456,54 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                     "resource_registry", {}),
             "assistant_actions": declarations,
         })
-        candidate_handlers = build_read_action_handlers(SimpleNamespace(_store=self.store))
-        create_handler = build_mutation_action_handlers(
-            SimpleNamespace(_store=self.store))["server.create"]
-
         class CandidateWritePlugin:
             def register(_self, context):
+                from servers_manager.application import InventoryApplication
+                from types import SimpleNamespace
+
+                live_action = lambda: getattr(context.services,
+                                              "assistant_action_context", None)
+
+                class SyntheticRegistry:
+                    def resolve_service_id(self, service_key, *, context=None):
+                        if service_key != "servers-manager.inventory" or context is None:
+                            return None
+                        return "synthetic-service"
+
+                    def register(self, account_id, service_id, resource_type,
+                                 resource_id, metadata):
+                        if service_id != "synthetic-service" or resource_type != "server":
+                            raise AssertionError("unexpected synthetic Registry request")
+                        return SimpleNamespace(
+                            id=f"registry-{account_id}-{resource_id}", revision=1)
+
+                    def invalidate(self, _resource_id, *, expected_revision):
+                        return SimpleNamespace(revision=expected_revision + 1)
+
+                def account_context(account_id):
+                    action = live_action()
+                    if (action is None or action.client is None
+                            or action.client.access_account_id != account_id):
+                        return None
+                    return action.client
+
+                app = InventoryApplication(store=self.store,
+                    resources=SyntheticRegistry(), account_directory=None,
+                    account_resolver=account_context, audit_sink=context.services.audit,
+                    action_context_provider=live_action,
+                    failure_reporter=lambda effect, exc: effect_failures.append(
+                        (effect, type(exc).__name__, str(exc))))
+                plugin = SimpleNamespace(_store=self.store, _application=app)
+                original_handler = build_mutation_action_handlers(plugin)["server.create"]
+
+                def create_handler(**kwargs):
+                    try:
+                        return original_handler(**kwargs)
+                    except Exception as exc:
+                        handler_failures.append((type(exc).__name__, str(exc)))
+                        raise
                 for permission in permissions:
                     context.add_permission(permission)
-                context.register_assistant_action("inventory.search",
-                    candidate_handlers["inventory.search"])
                 context.register_assistant_action("server.create", create_handler)
             def initialize(_self, _context): pass
             def shutdown(_self, _context): pass
@@ -421,12 +515,67 @@ class CoreCandidateReadActionTests(unittest.TestCase):
             client_context=oauth_host.adapter.client_context)
         manager = PluginManager(oauth_host.app, core_services,
             trusted_plugins={"servers-manager"}, csrf_protector=SessionCSRF())
+        write_policies = {
+            "server.create": self.AssistantActionPolicy("sensitive", "b" * 64),
+        }
         manager.discover([self.PluginSource(candidate_manifest, CandidateWritePlugin,
-            approved_assistant_actions=("inventory.search", "server.create"))])
+            assistant_action_catalog_enabled=True,
+            port_keys=("core.account_context",),
+            assistant_action_confirmation_policies=write_policies)])
         self.assertEqual(manager.activate(["servers-manager"])["servers-manager"], "enabled")
+        self.assertIn("servers-manager.server.create", manager.assistant_actions)
+        self.assertIn("servers-manager.server.create", manager.assistant_action_handlers)
         oauth_host.app.extensions["47flare.plugin_manager"] = manager
         oauth_host.adapter.plugin_manager = manager
         oauth_host.adapter.authorization.plugin_manager = manager
+        policy = PluginResourceAuthorizationPolicy("servers-manager",
+            "servers-manager.inventory", "account", {
+                "create": ResourceOperationPolicy("servers-manager:inventory.write",
+                    ("servers-manager:inventory.write",), ("POST",),
+                    max_ttl_seconds=300,
+                    assistant_action_versions={"servers-manager.server.create": "1.0.0"}),
+            })
+
+        class ProviderIdentity:
+            @staticmethod
+            def current_identity():
+                from flask import session
+                return (Identity("admin-1", None, "superadmin", True)
+                        if session.get("standalone_session_version") == 7 else None)
+
+        provider = SQLiteResourceAuthorizationProvider(
+            Path(oauth_host.root) / "servers-manager-resource-auth.sqlite3",
+            policies={"servers-manager": policy}, identity=ProviderIdentity(),
+            account_context_resolver=lambda account: ClientContext(account, account, True),
+            account_is_active=lambda account: account == "account-a",
+            services_for_account=lambda account: ([{"id": "synthetic-service",
+                "plugin_id": "servers-manager", "service_key": "servers-manager.inventory",
+                "status": "active", "catalog_status": "active"}]
+                if account == "account-a" else []),
+            service_is_active=lambda account, service, plugin: (
+                account == "account-a" and service == "synthetic-service"
+                and plugin == "servers-manager"),
+            plugin_is_active=lambda plugin: manager.states.get(plugin) == "enabled",
+            resource_is_active=lambda **_values: False,
+            admin_authorize=lambda identity, context, _policy, _operation, _resource: (
+                oauth_host.local_authorization.authorize_admin_subject(
+                    identity.subject_id, 7, type("Request", (), {
+                        "permission": "admin:resources:authorize",
+                        "client": context})()).allowed),
+            admin_authorization_is_live=lambda **_values: False,
+            assistant_action_admin_authorization_is_live=lambda **values: (
+                values["actor_id"] == "admin-1" and values["session_version"] == 7
+                and values["account_id"] == "account-a"
+                and oauth_host.auth_store.get_active_admin("admin-1").get(
+                    "session_version") == 7),
+            plugin_permission_is_declared=lambda plugin, permission: (
+                plugin == "servers-manager" and permission in permissions),
+            audit=lambda event, fields: oauth_host.audit.emit(event, fields),
+            oauth_family_is_active=lambda family, client: (
+                oauth_host.adapter.oauth_store.family_is_active(family, client)))
+        oauth_host.adapter.resource_authorization = provider
+        oauth_host.adapter.oauth_store.assistant_action_family_revoker = (
+            provider.revoke_assistant_action_family_internal)
         oauth_host.adapter.configure_action_runtime(oauth_host.root, b"w" * 32)
 
         issuer = "https://core.test"
@@ -453,7 +602,12 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                     headers={"Authorization": "Bearer " + access.token})
                 if response.status_code != 200:
                     raise AssertionError("Core action catalog was unavailable")
-                return response.get_json()["actions"]
+                actions = response.get_json()["actions"]
+                if not any(row.get("id") == "servers-manager.server.create"
+                           for row in actions):
+                    raise AssertionError("Core action catalog omitted server.create: " +
+                                         repr([row.get("id") for row in actions]))
+                return actions
             async def call_action(_self, action_id, arguments):
                 access = get_access_token()
                 response = oauth_host.client.post("/oauth/mcp/v1/actions/" + action_id,
@@ -557,22 +711,18 @@ class CoreCandidateReadActionTests(unittest.TestCase):
 
                         completed_result = await mcp_client.call_tool(
                             "assistant_actions_execute_approved", {"operation_id": operation_id})
-                        self.assertFalse(completed_result.is_error)
+                        self.assertFalse(completed_result.is_error,
+                            (completed_result.content[0].text if completed_result.content else "no result")
+                            + " handler=" + repr(handler_failures))
                         completed = json.loads(completed_result.content[0].text)
                         self.assertEqual(completed["status"], "completed")
                         local_id = completed["result"]["resource"]["local_id"]
                         self.assertEqual(completed["result"]["resource"]["name"],
                                          "Disposable MCP server")
-
-                        # The plugin's own transaction receipt returns the exact
-                        # prior row if the Core ever retries the handler operation.
-                        replay = create_handler(parameters=create_parameters,
-                            principal=SimpleNamespace(identity=Identity(
-                                "user-1", None, "client", True)),
-                            client=self.ClientContext("account-a", "account-a"),
-                            resource_id=None, idempotency_key=key)
-                        self.assertTrue(replay["replayed"])
-                        self.assertEqual(replay["resource"]["local_id"], local_id)
+                        self.assertEqual(completed["result"]["effects"],
+                                         {"audit": "synced", "registry": "synced"},
+                                         repr(effect_failures))
+                        self.assertEqual(completed["result"]["operation_state"], "completed")
                         self.assertEqual(len([row for row in self.store.list_servers()
                                               if "account-a" in row.get("accounts", ())]), 1)
                         core_retry = await mcp_client.call_tool(action_tool_name(action_id), {
@@ -590,14 +740,17 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                                 "SELECT COUNT(*) FROM assistant_action_receipts").fetchone()[0], 1)
                             self.assertEqual(db.execute(
                                 "SELECT COUNT(*) FROM registry_outbox WHERE account_id='account-a' "
+                                "AND server_id=?", (local_id,)).fetchone()[0], 0)
+                            self.assertEqual(db.execute(
+                                "SELECT COUNT(*) FROM registry_refs WHERE account_id='account-a' "
                                 "AND server_id=?", (local_id,)).fetchone()[0], 1)
                             self.assertEqual(db.execute(
-                                "SELECT COUNT(*) FROM audit_outbox WHERE event='servers_manager_server_created' "
-                                "AND fields_json LIKE ?", ("%" + local_id + "%",)).fetchone()[0], 1)
+                                "SELECT COUNT(*) FROM audit_outbox").fetchone()[0], 0)
                         finally:
                             db.close()
                         audit_names = [event for event, _fields in oauth_host.audit.events]
-                        for expected in ("assistant_action_confirmation_requested",
+                        for expected in ("servers-manager.resource.created",
+                                         "assistant_action_confirmation_requested",
                                          "assistant_action_confirmation_approval_attempt",
                                          "assistant_action_started", "assistant_action_executed"):
                             self.assertIn(expected, audit_names)

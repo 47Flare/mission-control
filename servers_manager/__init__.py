@@ -12,6 +12,7 @@ from markupsafe import Markup
 
 from .audit import (emit_operation_refused, emit_registry_sync_failure,
                     local_resource_hash)
+from .application import InventoryApplication
 from .store import (InventoryStore, InventoryValidationError, RegistryRelationFailure,
                     RegistrySyncError)
 
@@ -264,12 +265,15 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;b
 class ServersManagerPlugin:
     def __init__(self):
         self._store = None
+        self._application = None
+        self._services = None
         self._resources = None
         self._account_directory = None
         self._account_context = None
         self._customer_storage = None
 
     def register(self, context):
+        self._services = context.services
         settings = context.settings
         path = settings.get("servers-manager.database_path") if settings else None
         if not isinstance(path, str) or not path.strip():
@@ -285,6 +289,16 @@ class ServersManagerPlugin:
                                   else self._account_context if callable(self._account_context) else None)
         if self._resources is None:
             raise RuntimeError("servers_manager_resource_registry_unavailable")
+        self._application = InventoryApplication(
+            store=self._store, resources=self._resources,
+            account_directory=self._account_directory,
+            account_resolver=self._account_resolver,
+            audit_sink=context.services.audit,
+            action_context_provider=lambda: getattr(
+                self._services, "assistant_action_context", None),
+            failure_reporter=lambda effect, exc: _log_sync_pending(
+                f"servers_manager_application_{effect}_pending", exc,
+                context.services.audit if effect == "registry" else None))
         bp = Blueprint("servers_manager", __name__, root_path=_package_root())
 
         @bp.get("/servers-manager/static/language-bridge.js")
@@ -508,12 +522,7 @@ class ServersManagerPlugin:
                 distinction=distinction, rows=panel_rows, empty=empty))
 
         def validate_accounts(account_ids):
-            accounts = self._store._accounts(account_ids)
-            if accounts and not callable(self._account_resolver):
-                raise RegistrySyncError("account_context_unavailable")
-            for account_id in accounts:
-                if self._account_resolver(account_id) is None:
-                    raise InventoryValidationError("account_unavailable")
+            return self._application.validate_accounts(account_ids)
 
         def filter_rows(rows, *, host=False):
             options = account_options()
@@ -657,11 +666,15 @@ class ServersManagerPlugin:
             _identity(context, context.services.audit)
             flush_audit()
             retry_registry()
-            rows = self._store.list_servers()
-            all_rows = {"servers": rows, "instances": self._store.list_instances(),
-                "hostings": self._store.list_hostings(), "sites": self._store.list_sites(),
-                "directories": self._store.list_directories(),
-                "database_services": self._store.list_database_services(), "databases": self._store.list_databases()}
+            rows = self._application.list_resources("server")
+            all_rows = {"servers": rows,
+                "instances": (self._application.list_resources("virtual_machine") +
+                              self._application.list_resources("container")),
+                "hostings": self._application.list_resources("hosting"),
+                "sites": self._application.list_resources("site"),
+                "directories": self._application.list_resources("directory"),
+                "database_services": self._application.list_resources("database_service"),
+                "databases": self._application.list_resources("database")}
             rows, selected, selected_type, type_values = filter_rows(rows)
             for row in rows:
                 row["accounts_display"] = format_accounts(row["accounts"])
@@ -701,14 +714,16 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager")
         def create():
-            _identity(context, context.services.audit)
+            identity = _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
-                validate_accounts("\n".join(selected))
-                server = self._store.create(submitted_server_form(), "\n".join(selected))
-                flush_audit()
-                self._store.sync_server(server["id"], self._resources, self._account_resolver)
-                return redirect(url_for("servers_manager.detail", server_id=server["id"], message="created"), code=303)
+                result = self._application.create_server(identity=identity,
+                    account_ids="\n".join(selected), form=submitted_server_form())
+                server_id = result["resource"]["local_id"]
+                pending = (result["effects"]["audit"] != "synced" or
+                           result["effects"]["registry"] != "synced")
+                return redirect(url_for("servers_manager.detail", server_id=server_id,
+                    message="created", **({"error": "sync"} if pending else {})), code=303)
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:

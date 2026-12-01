@@ -2,7 +2,7 @@
 
 ## Estado e base
 
-Este documento prepara a integração do plugin com `assistant_actions`, protocolo-neutral e mediada pelo Core. Branch de trabalho do plugin: `feature/servers-manager-assistant-actions` (a tranche de mutações está em `33123ec`). Contratos revistos: Plugin Contract v1.0, Core API 1.1.0 e `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`. A validação vertical mais recente usou o candidato Core local `feature/mission-control-mcp-operations` em `177eecd`; essa worktree estava em evolução e não representa uma release publicada.
+Este documento prepara a integração do plugin com `assistant_actions`, protocolo-neutral e mediada pelo Core. Branch de trabalho do plugin: `feature/servers-manager-assistant-actions` (base `05777f5`, com alterações locais descritas abaixo). Contratos revistos: Plugin Contract v1.0, Core API 1.1.0 e `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`. A validação vertical desta tranche usou a worktree Core `feature/mcp-plugin-action-context` em `4cad3d3`; é código candidato em evolução, não uma release publicada.
 
 O broker/dispatch continuam candidatos, sem aprovação Atlas nem publicação DEV. O Servers Manager continua exclusivo do Superadmin. O manifesto real do plugin não declara ações assistant. Os testes constroem um manifesto temporário e um `PluginSource` com ações aprovadas pelo host de teste, para validar lifecycle/dispatch sem ativar ações no package.
 
@@ -26,7 +26,7 @@ As operações `hosting.measure` e `registry.reconcile` têm semântica e risco 
 
 IDs são candidatos locais; o Core qualifica-os com `servers-manager.` e o host aprova cada ID. Reads não necessitam de confirmação. Toda a escrita exige confirmação explícita do Core. Arquivar é soft archive de metadados e revoga a publicação Registry; não apaga serviços reais.
 
-Implementadas e testadas localmente, mas desativadas no manifesto, quatro ações de leitura por conta:
+Quatro ações de leitura têm declarações e handlers candidatos locais. Não estão declaradas no manifesto real nem registadas pelo lifecycle do plugin:
 
 | ID local | Operação OAuth | Contexto | Parâmetros/resposta |
 |---|---|---|---|
@@ -37,12 +37,12 @@ Implementadas e testadas localmente, mas desativadas no manifesto, quatro açõe
 
 Os handlers recebem o `ClientContext` resolvido pelo Core fora dos parâmetros e filtram novamente pela associação explícita a `access_account_id`. As projeções distinguem `local_id` de `registry_resource_id`, omitem paths, hostname/IP administrativos e fingerprint SSH; `local_outbox_state` não afirma disponibilidade efetiva no Registry. O lifecycle só foi exercitado num `PluginManager` descartável com manifesto candidato e allowlist host-owned de teste; o manifesto real continua sem declarações e sem registo.
 
-Há 32 declarações e handlers de mutação candidatos em `assistant_action_mutations.py` (create/update/archive/associate_account para `server`, `virtual_machine`, `container`, `hosting`, `site`, `directory`, `database_service` e `database`). Usam as operações existentes do store, referências tipadas do Registry e contexto da conta resolvido pelo Core. Não estão no manifesto, não são registados e não podem ser invocados pelo host.
+`assistant_action_mutations.py` conserva handlers candidatos para oito tipos de recursos, mas, quando a aplicação partilhada está composta, `build_mutation_action_handlers()` expõe somente `server.create`. As outras mutações ainda chamam o store diretamente e não têm paridade com as rotas; por isso não estão disponíveis através da aplicação composta nem podem ser consideradas prontas para ativação.
 
 | Grupo | Ações | Risco/efeito | Resolução de alvo |
 |---|---|---|---|
 | Descoberta | `inventory.summary`, `inventory.search`, `resource.get`, `resource.relationships` | baixo/read | contexto de conta autorizado e referências locais explicitamente rotuladas |
-| Inventário | `*.create`, `*.update`, `*.archive`, `*.associate_account` para servidor, VM, container, alojamento, site, diretório, serviço BD e base | write/delete/admin; confirmação obrigatória | IDs Registry tipados nos parâmetros; IDs locais apenas dentro do adaptador |
+| Inventário | `server.create` é o único write handler composto; os restantes `*.create/update/archive/associate_account` são código candidato não registado | write/admin; confirmação Core obrigatória | conta selecionada pelo Core; sem conta-alvo livre nos parâmetros |
 
 `archive` é soft archive e enfileira revogação; não executa operações remotas. A associação altera apenas a conta escolhida pelo Core e preserva as associações existentes. O store valida novamente hosts, relações, contas e dependências. O handler de diretório aceita path como input administrativo, mas nunca o devolve; endpoints de serviço BD, IPs, SSH e fingerprints não são editáveis por estas ações candidatas.
 
@@ -57,22 +57,22 @@ Há 32 declarações e handlers de mutação candidatos em `assistant_action_mut
 
 ## Idempotência, confirmação e auditoria necessárias
 
-O schema SQLite do plugin foi aditivamente atualizado de 5 para 6 com `assistant_action_receipts`. `InventoryStore.execute_idempotent_action()` abre `BEGIN IMMEDIATE`, executa os métodos de negócio existentes usando uma ligação partilhada cuja operação inner commit/close é suprimida, e grava o recibo/result JSON antes do único commit. Mutação, auditoria local, Registry outbox e recibo são confirmados ou revertidos juntos. A chave persistida é um digest composto por ator/conta/ação/idempotency key; o payload tem hash e o resultado fica limitado a 32 KiB.
+O schema SQLite do plugin tem a tabela aditiva `assistant_action_receipts`. `InventoryStore.execute_idempotent_action()` grava o recibo com a mutação local e as linhas de outbox escritas nessa transação. A chamada à Registry e ao sink de auditoria ocorre depois do commit, via `InventoryApplication`; falhas permanecem pendentes/recuperáveis e são reportadas sem declarar `synced`. A chave persistida é um digest composto por ator/conta/ação/idempotency key; o payload tem hash e o resultado fica limitado a 32 KiB. Replay não repete a mutação, e a aplicação pode tentar novamente os efeitos pendentes.
 
 O ledger Core continua responsável por confirmação one-shot e estados de execução. O recibo do plugin fecha a atomicidade de negócio local; não substitui nem concede autorização Core:
 
 1. Core emite confirmação one-shot curta, ligada ao ator autenticado, ação/versão, conta-alvo, refs, parâmetros canónicos e chave de idempotência; a UI apresenta o efeito exato. Um parâmetro booleano `confirm` não conta.
 2. No handler, revalidar principal, autorização, entitlement, composição, conta, associações e relações; consumir a confirmação atomicamente.
-3. Na mesma transação SQLite que aplica a operação e incrementa/enfileira Registry/audit outbox, o plugin insere recibo com hash de payload e resposta sanitizada. Mesma chave+payload devolve resultado anterior; mesma chave com payload diferente dá conflito. Uma falha ao enfileirar Registry reverte mutação, auditoria e recibo; retry pode executar novamente. O estado pendente da outbox continua a indicar sincronização local recuperável.
+3. Na mesma transação SQLite que aplica a operação local, o plugin grava o recibo e as linhas de outbox locais produzidas pelo store. Depois do commit, o application service tenta entregar auditoria e sincronizar Registry. Mesma chave+payload devolve resultado anterior; mesma chave com payload diferente dá conflito. Falha de entrega não desfaz uma mutação já confirmada: mantém o estado pendente/recuperável, que não equivale a Registry sincronizado.
 4. Persistir auditoria Core de início/resultado e usar o audit outbox do plugin existente. Registar IDs pseudonimizados, ação, estado e correlation ID; omitir parâmetros livres, paths, prompts, secrets e payloads completos.
 
 O Core ainda precisa ligar a aprovação humana ao dispatch final, revalidar identidade/conta/permissão/recurso e manter idempotency key estável nos retries.
 
 ## Limitações e gates atuais
 
-O broker Core em edição na worktree `mission-control-mcp-operations` aceita `operation`, OAuth scope, serviço, `result_schema` e `format=resource_ref`, e o teste de contrato parseia as 32 declarações candidatas. Isso ainda não é contrato publicado/revisto para DEV.
+O broker Core em edição na worktree `mcp-plugin-action-context` aceita `operation`, OAuth scope, serviço, `result_schema` e referências tipadas; o teste de contrato parseia as 32 declarações candidatas. Isso ainda não é contrato publicado/revisto para DEV.
 
-O Core candidate foi exercitado localmente com este handler: manifesto/allowlist de teste → registo pelo `PluginManager` → catálogo OAuth REST → projeção `tools/list` do SDK MCP → `tools/call` → rota Core → resposta do InventoryStore sintético. O teste comprova isolamento A/B com OAuth client e conta ativa guardada no host, sem `target_account_id` no broker. Isto valida integração contratual candidata, não uma release aprovada nem deployment DEV. A API de referência typed resource continua a ser validada separadamente; as quatro ações atuais de leitura usam `local_id` e o handler revalida pertença à conta no store.
+O Core candidate foi exercitado localmente com handlers sintéticos e stores descartáveis: manifesto/allowlist de teste → registo pelo `PluginManager` → catálogo OAuth REST → projeção `tools/list` do SDK MCP → `tools/call` → rota Core. A execução atual do módulo candidato passa 4/4 testes; inclui fluxo A/B de leitura e a jornada write `server.create` com confirmação Core, aprovação autenticada+CSRF, recibo, efeitos de auditoria/Registry, replay e revogação/expiração. Isto valida uma integração contratual candidata, não uma release aprovada nem deployment DEV. A leitura A/B demonstra filtragem pela conta ativa na fixture, mas ainda não usa a mesma façade/aplicação das rotas HTTP.
 
 O plugin continua Superadmin-only no Dashboard: o Core tem de restringir capabilities sem tratar o papel isolado como delegação de ação. A resolução de alvo administrativa para mutações ainda requer política Core OAuth-bound/`resource_authorization` que autorize conta e refs fora dos parâmetros. A API de referência typed resource não equivale à validação de associação do inventário local. Nenhuma ação está ativa no manifesto nem no catálogo operacional.
 
@@ -86,7 +86,9 @@ Não contornar estas lacunas com IDs de ator/conta não verificados, CSV, contex
 
 O mesmo harness exercita `server.create` num inventário SQLite descartável: catálogo MCP → chamada `awaiting_confirmation` → página Core de confirmação → POST com sessão autenticada e CSRF → `assistant_actions_execute_approved` no MCP → criação local, audit outbox, Registry outbox e recibo atómico. A repetição direta do handler retorna o mesmo ID com `replayed=true`, sem segunda linha/outbox/auditoria; a repetição da chamada MCP original retorna `completed`, `replayed=true` e um `result_digest`, também sem segundo efeito. Expiração invalida a confirmação e a revogação OAuth bloqueia UI/execução.
 
-Este vertical exercita apenas o dispatcher candidate com um `PluginSource` de teste e o handler transacional do plugin. **Não demonstra paridade com o workflow das rotas administrativas.** Atualmente os handlers candidatos invocam `InventoryStore` diretamente: não passam pelo `_identity()` Superadmin das rotas, pela validação de contas `validate_accounts()`/`AccountContext`, nem pelo `flush_audit()` e `sync_*` pós-commit. Também não recebem prova host-owned de Resource Authorization Superadmin vinculada à família OAuth; o cenário OAuth client sintético não satisfaz esse requisito. O manifesto real mantém-se sem `assistant_actions` e o plugin não regista estes handlers. Esta integração permanece desativada até rotas e handlers usarem a mesma façade de aplicação, com contexto Core autorizado, validação comum, sincronização pós-commit recuperável e testes de paridade; não tratar a outbox persistida como Registry já sincronizado.
+O caminho de criação de servidor foi refatorado para a façade `InventoryApplication`: a rota HTTP e o handler `server.create` usam `create_server()`, que valida Superadmin e contas, exige contexto de ação Core ativo na chamada MCP, grava mutation+recibo/outboxes localmente e tenta auditoria/Registry depois do commit. O teste vertical passa uma confirmação Superadmin sintética e uma política RA host-owned de fixture; isso não aprova a política no host real. As outras rotas ainda não foram refatoradas para esta façade, os quatro reads não partilham a aplicação HTTP, e as outras mutações não têm paridade. Logo a prova é restrita a `server.create`; não implica equivalência geral.
+
+O manifesto real continua sem `assistant_actions` e o plugin não regista handlers no lifecycle. Nenhuma destas ações está disponível no host. A ativação continua bloqueada até revisão/publicação do contrato Core, política host-owned real e paridade de cada operação que se pretenda disponibilizar.
 
 ## Gate de autorização para reutilização
 
@@ -110,4 +112,4 @@ Usar SQLite temporária, contas sintéticas `acct_a`/`acct_b`, Registry falso fi
 
 ## Próximo gate
 
-Atlas deve rever/publicar o contrato/broker, catálogo e dispatch OAuth/MCP, confirmação humana, política Superadmin e seleção de conta-alvo externa aos parâmetros. Depois disso, integrar as declarações aprovadas ao manifesto e repetir os testes de leitura e mutação A/B. A versão atual fica local, sem wheel/deploy.
+Atlas deve rever/publicar o contrato/broker, catálogo e dispatch OAuth/MCP, confirmação humana, política Superadmin e seleção de conta-alvo externa aos parâmetros. Depois disso, refatorar/testar cada operação restante através da façade antes de declarar handlers. A versão atual fica local, sem wheel/deploy.

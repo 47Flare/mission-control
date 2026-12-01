@@ -1,0 +1,183 @@
+"""Shared application operations for HTTP routes and host action handlers.
+
+This module contains plugin-owned inventory workflows only. Identity, selected
+account context, authorization callbacks, Registry and audit adapters remain
+host-owned and are supplied at composition time.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from .store import InventoryValidationError
+
+
+_LIST_METHODS = {
+    "server": "list_servers", "virtual_machine": "list_instances",
+    "container": "list_instances", "hosting": "list_hostings", "site": "list_sites",
+    "directory": "list_directories", "database_service": "list_database_services",
+    "database": "list_databases",
+}
+
+
+class InventoryApplication:
+    """Use the same account checks, store operations and after-commit work everywhere."""
+
+    def __init__(self, *, store, resources, account_directory, account_resolver,
+                 audit_sink, action_context_provider, failure_reporter=None):
+        self.store = store
+        self.resources = resources
+        self.account_directory = account_directory
+        self.account_resolver = account_resolver
+        self.audit_sink = audit_sink
+        self.action_context_provider = action_context_provider
+        self.failure_reporter = failure_reporter
+
+    def _report_failure(self, effect, error):
+        if callable(self.failure_reporter):
+            try:
+                self.failure_reporter(effect, error)
+            except Exception:
+                pass
+
+    @staticmethod
+    def require_superadmin(identity):
+        if (identity is None or getattr(identity, "authenticated", False) is not True
+                or getattr(identity, "role", None) != "superadmin"):
+            raise InventoryValidationError("admin_authorization_denied")
+
+    def action_context(self, *, action_id, principal, client, capability):
+        """Require the live host context; this is never reconstructed from arguments."""
+        context = self.action_context_provider()
+        if (context is None or getattr(context, "plugin_id", None) != "servers-manager"
+                or getattr(context, "action_id", None) != action_id
+                or getattr(context, "capability", None) != capability
+                or getattr(context, "identity", None) != getattr(principal, "identity", None)
+                or getattr(context, "client", None) != client
+                or getattr(getattr(context, "identity", None), "role", None) != "superadmin"
+                or client is None):
+            raise InventoryValidationError("authorized_action_context_required")
+        service_key = getattr(context, "service_key", None)
+        # The Core context already carries the canonical account service
+        # association resolved by its host-owned action resolver. Never derive
+        # an association ID from a plugin argument or a declarative service key.
+        service_id = getattr(context, "service_id", None)
+        if not isinstance(service_key, str) or not service_key:
+            raise InventoryValidationError("action_service_unavailable")
+        try:
+            allowed = context.authorize_permission(capability, service_id)
+        except Exception:
+            allowed = False
+        if not isinstance(service_id, str) or not service_id or allowed is not True:
+            raise InventoryValidationError("action_authorization_denied")
+        return context
+
+    def validate_accounts(self, account_ids, *, action_context=None):
+        accounts = self.store._accounts(account_ids)
+        if action_context is not None:
+            client = action_context.client
+            if (len(accounts) != 1 or accounts[0] != client.access_account_id
+                    or not callable(self.account_resolver)):
+                raise InventoryValidationError("action_account_context_mismatch")
+            resolved = self.account_resolver(accounts[0])
+            if resolved != client:
+                raise InventoryValidationError("action_account_context_unavailable")
+            return accounts
+
+        if accounts:
+            if self.account_directory is None or not callable(self.account_resolver):
+                raise InventoryValidationError("account_context_unavailable")
+            directory = (self.account_directory.for_plugin("servers-manager")
+                         if callable(getattr(self.account_directory, "for_plugin", None))
+                         else self.account_directory)
+            active_ids = {str(item["id"]) for item in directory.list_active()}
+            for account_id in accounts:
+                if account_id not in active_ids or self.account_resolver(account_id) is None:
+                    raise InventoryValidationError("account_unavailable")
+        return accounts
+
+    def list_resources(self, kind, *, account_id=None):
+        method = _LIST_METHODS.get(kind)
+        if method is None:
+            raise InventoryValidationError("resource_type_invalid")
+        rows = getattr(self.store, method)()
+        if kind in {"virtual_machine", "container"}:
+            rows = [row for row in rows if row.get("kind") == kind]
+        if account_id is not None:
+            rows = [row for row in rows
+                    if account_id in tuple(str(value) for value in row.get("accounts", ()))]
+        return rows
+
+    def _after_commit_server(self, server_id):
+        audit_state = "synced"
+        try:
+            self.store.flush_audit(self.audit_sink, self.account_resolver)
+        except Exception as exc:
+            audit_state = "pending"
+            self._report_failure("audit", exc)
+        registry_state = "pending"
+        try:
+            if self.resources is None:
+                raise RuntimeError("registry_unavailable")
+            self.store.sync_server(server_id, self.resources, self.account_resolver)
+            row = self._server_row(server_id)
+            registry_state = (row or {}).get("registry_sync", "uncertain")
+        except Exception as exc:
+            row = self._server_row(server_id)
+            registry_state = ((row or {}).get("registry_sync")
+                              if row is not None else None) or "uncertain"
+            self._report_failure("registry", exc)
+        if registry_state not in {"synced", "pending"}:
+            registry_state = "uncertain"
+        return {"audit": audit_state, "registry": registry_state}
+
+    def _server_row(self, server_id):
+        return next((row for row in self.store.list_servers()
+                     if row.get("id") == server_id), None)
+
+    def create_server(self, *, identity, account_ids, form, principal=None, client=None,
+                      idempotency_key=None, action_context=None):
+        """Create inventory metadata, persist an optional receipt, then flush effects."""
+        self.require_superadmin(identity)
+        if action_context is not None:
+            accounts = self.validate_accounts(account_ids, action_context=action_context)
+        else:
+            accounts = self.validate_accounts(account_ids)
+
+        def create_local():
+            row = self.store.create(form, "\n".join(accounts))
+            return {"local_id": row["id"]}
+
+        replayed = False
+        if idempotency_key is not None:
+            actor_id = getattr(identity, "subject_id", None)
+            if (not isinstance(actor_id, str) or len(accounts) != 1
+                    or principal is None or client is None or action_context is None):
+                raise InventoryValidationError("idempotent_action_context_invalid")
+            result, replayed = self.store.execute_idempotent_action(
+                actor_id=actor_id, account_id=accounts[0], action_id="server.create",
+                idempotency_key=idempotency_key,
+                parameters={"fields": dict(form)}, operation=create_local)
+            local_id = result["local_id"]
+        else:
+            result = create_local()
+            local_id = result["local_id"]
+
+        effects = self._after_commit_server(local_id)
+        resource = self._server_projection(self._server_row(local_id),
+                                           accounts[0] if accounts else None)
+        return {"resource": resource, "effects": effects, "replayed": replayed,
+                "operation_state": "completed"}
+
+    def _server_projection(self, row, account_id):
+        if row is None:
+            raise InventoryValidationError("resource_not_available")
+        registry_id = None
+        if account_id:
+            registry_id = self.store.registry_ref_for_local("server", row["id"], account_id)
+        return {
+            "local_id": row["id"], "resource_type": "server", "name": row["name"],
+            "status": row["status"], "environment": row["environment"],
+            "category": row.get("server_type", ""),
+            "local_outbox_state": row.get("registry_sync", "unknown"),
+            **({"registry_resource_id": registry_id} if registry_id else {}),
+        }

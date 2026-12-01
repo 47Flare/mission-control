@@ -164,7 +164,10 @@ def _account(client):
     return account_id
 
 
-def _rows(store, account_id):
+def _rows(store, account_id, application=None):
+    if application is not None:
+        return {kind: application.list_resources(kind, account_id=account_id)
+                for kind in _LIST_METHODS}
     result = {}
     for kind, method_name in _LIST_METHODS.items():
         values = getattr(store, method_name)()
@@ -209,7 +212,7 @@ def _project(store, account_id, kind, row):
 
 
 def action_declarations():
-    """Return JSON-ready host declarations for the read-only action set."""
+    """Return read declarations; the host enforces Superadmin grants for this plugin."""
     import copy
     return copy.deepcopy(list(_INVENTORY_ACTIONS))
 
@@ -299,10 +302,20 @@ def build_read_action_handlers(plugin):
     if plugin._store is None:
         raise RuntimeError("servers_manager_not_registered")
     store = plugin._store
+    application = getattr(plugin, "_application", None)
+
+    def scoped_account(action_id, principal, client):
+        account_id = _account(client)
+        if application is not None:
+            context = application.action_context(action_id=action_id,
+                principal=principal, client=client,
+                capability="servers-manager:inventory.read")
+            application.validate_accounts(account_id, action_context=context)
+        return account_id
 
     def summary(*, parameters, principal, client, resource_id, idempotency_key):
-        account_id = _account(client)
-        inventory = _rows(store, account_id)
+        account_id = scoped_account("inventory.summary", principal, client)
+        inventory = _rows(store, account_id, application)
         include_archived = parameters.get("include_archived", False)
         counts = []
         for kind in RESOURCE_TYPES:
@@ -318,8 +331,8 @@ def build_read_action_handlers(plugin):
         return {"counts": counts}
 
     def search(*, parameters, principal, client, resource_id, idempotency_key):
-        account_id = _account(client)
-        inventory = _rows(store, account_id)
+        account_id = scoped_account("inventory.search", principal, client)
+        inventory = _rows(store, account_id, application)
         query = str(parameters.get("query", "")).strip().casefold()
         selected_kind = parameters.get("resource_type", "")
         selected_status = parameters.get("status", "")
@@ -343,18 +356,18 @@ def build_read_action_handlers(plugin):
         return {"count": len(page), "items": page, "truncated": len(matches) > 100}
 
     def get_resource(*, parameters, principal, client, resource_id, idempotency_key):
-        account_id = _account(client)
+        account_id = scoped_account("resource.get", principal, client)
         kind, local_id = parameters["resource_type"], parameters["local_id"]
-        row = _matching(_rows(store, account_id), kind, local_id)
+        row = _matching(_rows(store, account_id, application), kind, local_id)
         if row is None:
             # Do not distinguish a missing resource from a resource in another account.
             raise InventoryActionDenied("resource_not_available")
         return {"resource": _project(store, account_id, kind, row)}
 
     def relationships(*, parameters, principal, client, resource_id, idempotency_key):
-        account_id = _account(client)
+        account_id = scoped_account("resource.relationships", principal, client)
         kind, local_id = parameters["resource_type"], parameters["local_id"]
-        inventory = _rows(store, account_id)
+        inventory = _rows(store, account_id, application)
         row = _matching(inventory, kind, local_id)
         if row is None:
             raise InventoryActionDenied("resource_not_available")
