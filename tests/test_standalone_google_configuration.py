@@ -50,7 +50,7 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 response = client.get("/dashboard/login/google")
 
             self.assertEqual(response.status_code, 503)
-            self.assertEqual(observed, [("GET", 5.0)])
+            self.assertEqual(observed, [("GET", (0.5, 4.0))])
             self.assertNotIn(b"synthetic upstream timeout", response.data)
             self.assertNotIn(b"client_secret", response.data)
             with client.session_transaction() as browser_session:
@@ -94,7 +94,7 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 response = client.get("/dashboard/login/google")
 
             self.assertEqual(response.status_code, 302)
-            self.assertEqual(observed, [("GET", 5.0)])
+            self.assertEqual(observed, [("GET", (0.5, 4.0))])
             destination = urlsplit(response.headers["Location"])
             self.assertEqual(destination.scheme, "https")
             self.assertEqual(destination.hostname, "accounts.google.com")
@@ -103,6 +103,58 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertEqual(len(parameters.get("nonce", [])), 1)
             self.assertEqual(parameters.get("client_id"),
                              ["synthetic-client-id.apps.googleusercontent.com"])
+
+    def test_google_callback_bounds_token_and_jwks_requests_and_fails_closed(self):
+        import requests
+        from urllib.parse import parse_qs, urlsplit
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-jwks-timeout-") as temp:
+            app = self._google_test_app(temp)
+            client = app.test_client()
+            flow = app.extensions["47flare.identity.google_oidc"]
+            remote = flow.provider._remote
+            remote.server_metadata.update({
+                "_loaded_at": 1,
+                "issuer": "https://accounts.google.com",
+                "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_endpoint": "https://oauth2.googleapis.com/token",
+                "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+                "id_token_signing_alg_values_supported": ["RS256"],
+            })
+            start = client.get("/dashboard/login/google")
+            self.assertEqual(start.status_code, 302)
+            state = parse_qs(urlsplit(start.headers["Location"]).query)["state"][0]
+            observed = []
+
+            def token_then_jwks_timeout(_session, method, url, *args, **kwargs):
+                del url  # The test never stores or prints an OAuth endpoint or value.
+                observed.append((method, kwargs.get("timeout")))
+                if method == "POST":
+                    response = requests.Response()
+                    response.status_code = 200
+                    response.headers["Content-Type"] = "application/json"
+                    response.url = "https://oauth2.googleapis.com/token"
+                    response._content = json.dumps({
+                        "access_token": "synthetic-access-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "id_token": "synthetic.header.payload",
+                    }).encode("utf-8")
+                    response.encoding = "utf-8"
+                    return response
+                raise requests.Timeout("synthetic JWKS timeout")
+
+            with patch("requests.sessions.Session.request", autospec=True,
+                       side_effect=token_then_jwks_timeout):
+                callback = client.get("/auth/google/callback", query_string={
+                    "state": state, "code": "synthetic-authorization-code"})
+
+            self.assertEqual(callback.status_code, 503)
+            self.assertEqual(observed, [
+                ("POST", (0.5, 4.0)), ("GET", (0.5, 4.0)),
+            ])
+            self.assertNotIn(b"synthetic-access-token", callback.data)
+            self.assertNotIn(b"synthetic-authorization-code", callback.data)
 
     def test_login_experience_keeps_core_auth_contract_and_registers_recovery_api(self):
         with tempfile.TemporaryDirectory(prefix="atlas-login-ui-") as temp:

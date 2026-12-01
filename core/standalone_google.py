@@ -22,7 +22,11 @@ from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthSta
 GOOGLE_ISSUER = "https://accounts.google.com"
 GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
 AUTHLIB_GOOGLE_STATE_PREFIX = "_state_core_google_"
-GOOGLE_HTTP_TIMEOUT_SECONDS = 5.0
+# urllib3 tries resolved addresses in order. With the DEV CT's unreachable
+# IPv6 route, Google endpoints can return many AAAA records before IPv4; a
+# short connect timeout keeps that retry sequence below the Gunicorn worker
+# timeout while leaving a separate bounded response-read window.
+GOOGLE_HTTP_TIMEOUT = (0.5, 4.0)
 
 
 def _clear_pending_google_authorizations():
@@ -70,7 +74,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
         # without a timeout. A stalled connect can exceed Gunicorn's worker
         # timeout and turn a recoverable provider failure into HTTP 500.
         client_kwargs={"scope": "openid email profile",
-                       "default_timeout": GOOGLE_HTTP_TIMEOUT_SECONDS},
+                       "default_timeout": GOOGLE_HTTP_TIMEOUT},
     )
     backend = SQLiteOAuthStateStore(
         lambda: sqlite3.connect(database_path, timeout=5, isolation_level=None))
@@ -359,7 +363,8 @@ def register_standalone_google(app, *, root, database_path, store, services,
                     exc.diagnostic_provider_code or "unspecified")
             else:
                 current_app.logger.warning("Google callback rejected (%s)", exc.code)
-            return "Não foi possível validar a autenticação Google.", 403
+            status = 503 if exc.code == "provider_error" else 403
+            return "Não foi possível validar a autenticação Google.", status
 
     app.register_blueprint(bp)
     app.extensions["47flare.identity.google_oidc"] = flow
