@@ -25,6 +25,18 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def add_account(self, name="Example account"):
         return self.store.mutate(self.actor, "account_create", {"name": name})
 
+    def test_active_account_summary_resolves_only_one_active_account(self):
+        active_id = self.add_account("Synthetic active account")
+        disabled_id = self.add_account("Synthetic disabled account")
+        self.store.mutate(self.actor, "account_disable", {"id": disabled_id})
+
+        self.assertEqual(self.store.active_account_summary(active_id), {
+            "id": active_id, "name": "Synthetic active account"})
+        self.assertIsNone(self.store.active_account_summary(disabled_id))
+        self.assertIsNone(self.store.active_account_summary("missing-account"))
+        with self.assertRaisesRegex(ValueError, "invalid_input"):
+            self.store.active_account_summary(" " * 65)
+
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()
         user = self.store.mutate(self.actor, "user_create", {
@@ -129,6 +141,31 @@ class CoreAdministrationStoreTests(unittest.TestCase):
             account, "domainer", "domainer.domains"))
         self.assertIsNone(self.store.resource_service_id_for_key(
             "other-account", "domainer.domains", "domainer"))
+
+    def test_notification_superadmin_audience_is_explicit_and_host_selected(self):
+        account = self.add_account("Synthetic notification account")
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("""INSERT INTO core_users(id,username,display_name,email,role,
+                local_admin_id,status,created_at,updated_at)
+                VALUES('synthetic-superadmin','synthetic-admin','Synthetic admin',
+                       'admin@example.test','superadmin','synthetic-admin','active','now','now')""")
+            db.commit()
+        finally:
+            db.close()
+        legacy = self.store.notification_recipients(account, "accounting:payments_manage")
+        explicit = self.store.notification_recipients(
+            account, "accounting:payments_manage", admin_recipients="active_superadmins")
+        excluded = self.store.notification_recipients(
+            account, "accounting:payments_manage", admin_recipients="none")
+        self.assertIn("synthetic-superadmin", {item["id"] for item in legacy})
+        self.assertIn("synthetic-superadmin", {item["id"] for item in explicit})
+        self.assertNotIn("synthetic-superadmin", {item["id"] for item in excluded})
+        self.assertTrue(all(item["role"] == "superadmin" for item in explicit))
+        self.assertTrue(all(item["role"] == "client" for item in excluded))
+        with self.assertRaisesRegex(ValueError, "notification_admin_audience_invalid"):
+            self.store.notification_recipients(account, "accounting:payments_manage",
+                                               admin_recipients="all_users")
 
     def test_email_association_reuses_global_identity_and_adds_no_permissions(self):
         account_a, account_b = self.add_account("Synthetic A"), self.add_account("Synthetic B")

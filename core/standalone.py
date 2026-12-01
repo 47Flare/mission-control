@@ -23,7 +23,7 @@ import sys
 from .contracts import (AuthorizationRequest, ClientContext, Identity,
                         DashboardPreferencesSnapshot, DashboardReadData)
 from .account_context import SuperadminAccountContextResolver
-from .account_directory import SuperadminAccountDirectory
+from .account_directory import OAuthAccountResolver, SuperadminAccountDirectory
 from .plugin_state import SQLitePluginStateStore
 from .plugin_configuration import SQLitePluginConfigurationStore
 from .plugin_storage import SQLitePluginStorageProvider
@@ -245,7 +245,8 @@ def _load_plugin_catalog(root: Path):
         required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
                     "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
         optional = {"resource_read_types", "resource_read_relations",
-                    "resource_authorization_policies"}
+                    "resource_authorization_policies", "platform_contexts",
+                    "notification_event_approvals"}
         if (not isinstance(item, dict) or not required.issubset(item)
                 or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
@@ -258,6 +259,12 @@ def _load_plugin_catalog(root: Path):
         raw_policies = item.get("resource_authorization_policies", [])
         if not isinstance(raw_policies, list) or len(raw_policies) > 32:
             raise StandaloneConfigurationError("standalone plugin authorization policies are invalid")
+        raw_platform_contexts = item.get("platform_contexts", {})
+        if not isinstance(raw_platform_contexts, dict) or len(raw_platform_contexts) > 16:
+            raise StandaloneConfigurationError("standalone plugin platform contexts are invalid")
+        raw_notification_approvals = item.get("notification_event_approvals", {})
+        if not isinstance(raw_notification_approvals, dict) or len(raw_notification_approvals) > 100:
+            raise StandaloneConfigurationError("standalone plugin notification approvals are invalid")
         try:
             from .resource_authorization import (
                 PluginResourceAuthorizationPolicy, ResourceOperationPolicy)
@@ -299,7 +306,9 @@ def _load_plugin_catalog(root: Path):
                 initialize_on_startup=item["initialize_on_startup"],
                 resource_read_types=tuple(read_types),
                 resource_read_relations=tuple(read_relations),
-                resource_authorization_policies=tuple(policies)))
+                resource_authorization_policies=tuple(policies),
+                platform_contexts=raw_platform_contexts,
+                notification_event_approvals=raw_notification_approvals))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
@@ -626,6 +635,17 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
+    from .platform_context import PlatformContextProvider
+    platform_context_provider = PlatformContextProvider(
+        bindings={spec.name: dict(spec.platform_contexts)
+                  for spec in plugin_specs if spec.platform_contexts},
+        identity=auth.services.identity,
+        authorization=auth.services.authorization,
+        account_is_active=administration.account_is_active,
+        account_has_memberships=administration.account_has_memberships,
+        service_id_resolver=administration.resource_service_id_for_key,
+        service_is_active=administration.resource_service_is_active,
+        audit=lambda event, fields: auth.services.audit.emit(event, fields))
     from .resource_authorization import (
         SQLiteResourceAuthorizationProvider)
 
@@ -764,6 +784,10 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         client_context=client_context,
         account_is_active=administration.account_is_active,
         audit=auth.services.audit)
+    oauth_account_resolver = OAuthAccountResolver(
+        auth.services.authorization,
+        administration.active_account_summary,
+        administration.account_is_active)
     sftp_manager_host_port = None
     try:
         from .sftp_manager_host import compose_verified_sftp_manager_port
@@ -815,6 +839,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             **dict(auth.services.plugin_ports),
             "core.plugin_storage": plugin_storage,
             "core.account_context": account_context,
+            "core.platform_context": platform_context_provider,
             "core.account_directory": account_directory,
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,
@@ -1013,6 +1038,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     dispatcher = NotificationDispatcher(
         event_outbox, notification_store, administration, mailer,
         policies=notification_policies, active_plugins=active_notification_plugins,
+        delivery_guards=manager.notification_delivery_guards,
+        resource_registry=resource_registry,
+        active_plugin=lambda plugin_id: manager.states.get(plugin_id) == "enabled",
         audit=auth.services.audit)
     app.extensions["47flare.notification_dispatcher"] = dispatcher
     from .notification_routes import register_notification_routes
@@ -1064,6 +1092,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         store=administration, auth_store=auth.store,
         local_authorization=services.authorization, plugin_manager=manager,
         resource_registry=resource_registry, account_directory=account_directory,
+        oauth_account_resolver=oauth_account_resolver,
         account_context=account_context, audit=services.audit, csrf=auth.csrf)
 
     @app.context_processor

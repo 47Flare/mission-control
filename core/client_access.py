@@ -97,6 +97,12 @@ class StandaloneClientAccess:
         identity = self.current_identity()
         return self.store.client_contexts(identity.subject_id) if identity and identity.role == "client" else []
 
+    def identity_label(self):
+        identity = self.current_identity()
+        if identity is None or identity.role != "client":
+            return None
+        return self.store.client_identity_label(identity.subject_id)
+
     def current_context(self):
         identity = self.current_identity()
         if not identity or identity.role != "client" or not identity.account_id:
@@ -323,10 +329,14 @@ class StandaloneClientAccess:
             token = request.form.get("token", "")
             if password != confirmation or len(password) < 14:
                 return render_template("standalone_client_activate.html", token=token,
-                                       csrf=csrf.token(), error="password_invalid"), 400
+                                       csrf=csrf.token(), error="password_invalid",
+                                       google_enabled=current_app.extensions.get(
+                                           "47flare.google_oidc.enabled", False)), 400
             if not self.store.activate_client(token, password):
                 return render_template("standalone_client_activate.html", token="",
-                                       csrf=csrf.token(), error="activation_invalid"), 400
+                                       csrf=csrf.token(), error="activation_invalid",
+                                       google_enabled=current_app.extensions.get(
+                                           "47flare.google_oidc.enabled", False)), 400
             return redirect("/dashboard/login?activated=1", code=303)
 
         @bp.get("/dashboard/client/login")
@@ -356,7 +366,8 @@ class StandaloneClientAccess:
                 "access_client_id": item["account_id"],
                 "name": item["name"], "delegated": False,
                 "access_name": item["name"]} for item in contexts],
-                selected=self.current_context(), csrf=csrf.token())
+                selected=self.current_context(), csrf=csrf.token(),
+                user_label=self.identity_label())
 
         @bp.post("/dashboard/select-account")
         def account_select_submit():

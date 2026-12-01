@@ -78,9 +78,15 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     notification_events = []
     seen_notification_events = set()
     for item in raw_notification_events:
+        required_notification_fields = {"event", "permission", "service_key", "severity", "title", "body_fields",
+                                        "channels", "suppression_field", "resource_field"}
+        notification_fields = (set(item) if isinstance(item, Mapping) else set())
+        optional_notification_fields = {"body_field_types", "required_body_fields"}
+        raw_field_types = item.get("body_field_types", {}) if isinstance(item, Mapping) else {}
         if (not isinstance(item, Mapping)
-                or set(item) != {"event", "permission", "service_key", "severity", "title", "body_fields",
-                                 "channels", "suppression_field", "resource_field"}
+                or not required_notification_fields <= notification_fields
+                or notification_fields - required_notification_fields - optional_notification_fields
+                    - {"delivery_guard", "admin_recipients", "resource_type"}
                 or item.get("event") not in events
                 or item.get("event") in seen_notification_events
                 or item.get("permission") not in permissions
@@ -96,6 +102,17 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
                 or len(item["body_fields"]) > 16
                 or any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
                        for key in item["body_fields"])
+                or not isinstance(item.get("required_body_fields", []), list)
+                or any(not isinstance(key, str) or key not in item.get("body_fields", [])
+                       for key in item.get("required_body_fields", []))
+                or len(set(item.get("required_body_fields", []))) != len(item.get("required_body_fields", []))
+                or set(item.get("required_body_fields", [])) - set(item.get("body_fields", []))
+                or not isinstance(raw_field_types, Mapping)
+                or set(raw_field_types) - set(item.get("body_fields", []))
+                or (bool(raw_field_types) and set(raw_field_types) != set(item.get("body_fields", [])))
+                or any(not isinstance(key, str) or not isinstance(value, str)
+                       or value not in {"string", "integer", "number", "boolean"}
+                       for key, value in raw_field_types.items())
                 or not isinstance(item.get("channels"), list)
                 or not item["channels"] or len(item["channels"]) > 2
                 or len(set(item["channels"])) != len(item["channels"])
@@ -103,16 +120,31 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
                 or not isinstance(item.get("suppression_field"), str)
                 or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["suppression_field"])
                 or not isinstance(item.get("resource_field"), str)
-                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["resource_field"])):
+                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["resource_field"])
+                or ("delivery_guard" in item and (
+                    not isinstance(item["delivery_guard"], str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,119}", item["delivery_guard"])))
+                or ("admin_recipients" in item
+                    and item["admin_recipients"] not in {"none", "active_superadmins"})
+                or ("resource_type" in item and (
+                    not isinstance(item["resource_type"], str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", item["resource_type"])))
+                or ("delivery_guard" in item and "resource_type" not in item)):
             raise PluginManifestError("invalid notification event declaration")
-        notification_events.append({
+        normalized_notification = {
             "event": item["event"], "permission": item["permission"],
             "service_key": item["service_key"],
             "severity": item["severity"], "title": dict(item["title"]),
             "body_fields": tuple(item["body_fields"]), "channels": tuple(item["channels"]),
+            "required_body_fields": tuple(item.get("required_body_fields", ())),
+            "body_field_types": dict(raw_field_types),
             "suppression_field": item["suppression_field"],
             "resource_field": item["resource_field"],
-        })
+        }
+        for optional in ("delivery_guard", "admin_recipients", "resource_type"):
+            if optional in item:
+                normalized_notification[optional] = item[optional]
+        notification_events.append(normalized_notification)
         seen_notification_events.add(item["event"])
     raw_tasks = data.get("periodic_tasks", [])
     if not isinstance(raw_tasks, list) or len(raw_tasks) > 50:
@@ -206,6 +238,11 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         resource_relations.append({"id": item["id"],
                                    "source_type": item["source_type"],
                                    "target_type": item["target_type"]})
+    declared_resource_type_ids = {item["id"] for item in resource_types}
+    if any(item.get("resource_type") is not None
+           and item["resource_type"] not in declared_resource_type_ids
+           for item in notification_events):
+        raise PluginManifestError("notification event resource type is not declared")
     navigation = data.get("navigation", [])
     if not isinstance(navigation, list) or len(navigation) > 100:
         raise PluginManifestError("invalid navigation")
@@ -281,7 +318,10 @@ class PluginRegistry:
                 "notification_events": [
                     {**dict(item), "title": dict(item["title"]),
                      "body_fields": list(item["body_fields"]),
-                     "channels": list(item["channels"])}
+                     "required_body_fields": list(item.get("required_body_fields", ())),
+                     "channels": list(item["channels"]),
+                     **({"body_field_types": dict(item["body_field_types"])}
+                        if item.get("body_field_types") else {})}
                     for item in manifest.notification_events],
                 "ai_actions": list(manifest.ai_actions),
                 "assistant_actions": [dict(item) for item in manifest.assistant_actions],

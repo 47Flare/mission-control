@@ -7,10 +7,82 @@ from flask import Blueprint
 from core import create_core_app
 from core.contracts import AuthorizationDecision, CoreServices, Identity, PluginManifest
 from core.plugin_registry import PluginManifestError, PluginRegistry, manifest_from_mapping
-from core.plugins import PluginSource
+from core.plugins import PluginContext, PluginSource, _Staged
+from core.plugin_sources import PluginDistributionSpec, _additional_spec_source
+from core.plugin_distributions import PluginDistributionError
+from unittest.mock import patch
 
 
 class PluginRegistryContractTests(unittest.TestCase):
+    def test_notification_guard_requires_exact_host_approval(self):
+        event = "sample.invoice.reminder"
+        policy = {"event": event, "permission": "sample:read", "service_key": "sample.books",
+                  "severity": "warning", "title": {"pt": "Aviso", "en": "Notice"},
+                  "body_fields": ["due_date"], "channels": ["in_app", "email"],
+                  "suppression_field": "suppressed", "resource_field": "resource_id",
+                  "delivery_guard": "sample.notice.eligibility",
+                  "admin_recipients": "active_superadmins",
+                  "resource_type": "financial-ledger"}
+        data = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": ["sample:read"],
+                "services": ["sample.books"], "events": [event],
+                "resource_registry": {"version": 1,
+                    "types": [{"id": "financial-ledger", "version": "1.0.0", "metadata": {}}],
+                    "relations": []},
+                "notification_events": [policy]}
+        parsed = manifest_from_mapping(data)
+        approval = {event: {"delivery_guard": policy["delivery_guard"],
+                            "admin_recipients": policy["admin_recipients"],
+                            "resource_type": policy["resource_type"]}}
+        ctx = PluginContext("sample", SimpleNamespace(plugin_ports={}),
+                            SimpleNamespace(for_plugin=lambda _name: {}), _Staged(),
+                            manifest=parsed, notification_event_approvals=approval)
+        guard = lambda _context: None
+        ctx.register_notification_delivery_guard(event, guard)
+        self.assertIs(ctx._stage.notification_delivery_guards[event], guard)
+        denied = PluginContext("sample", SimpleNamespace(plugin_ports={}),
+                               SimpleNamespace(for_plugin=lambda _name: {}), _Staged(),
+                               manifest=parsed, notification_event_approvals={})
+        with self.assertRaisesRegex(ValueError, "not_approved"):
+            denied.register_notification_delivery_guard(event, guard)
+
+    def test_additional_plugin_host_approval_must_match_manifest(self):
+        event = "sample.invoice.reminder"
+        policy = {"event": event, "permission": "sample:read", "service_key": "sample.books",
+                  "severity": "warning", "title": {"pt": "Aviso", "en": "Notice"},
+                  "body_fields": ["due_date"], "channels": ["in_app"],
+                  "suppression_field": "suppressed", "resource_field": "resource_id",
+                  "delivery_guard": "sample.notice.eligibility",
+                  "admin_recipients": "none", "resource_type": "financial-ledger"}
+        manifest = {"name": "sample", "version": "1.0.0",
+                    "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                    "api_max": "1.1.0", "permissions": ["sample:read"],
+                    "services": ["sample.books"], "events": [event],
+                    "resource_registry": {"version": 1,
+                        "types": [{"id": "financial-ledger", "version": "1.0.0", "metadata": {}}],
+                        "relations": []},
+                    "notification_events": [policy]}
+        approval = {event: {"delivery_guard": policy["delivery_guard"],
+                            "admin_recipients": "none", "resource_type": "financial-ledger"}}
+        spec = PluginDistributionSpec("sample", "sample-dist", "sample",
+            "sample_plugin:create_plugin", "sample_plugin", "sample_plugin/manifest.json",
+            port_keys=("core.events",), notification_event_approvals=approval)
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=object()), \
+             patch("core.plugin_sources.read_verified_manifest", return_value=manifest):
+            source = _additional_spec_source(spec)
+        self.assertEqual(source.notification_event_approvals[event]["admin_recipients"], "none")
+        self.assertEqual(source.notification_event_approvals[event]["resource_type"], "financial-ledger")
+        bad = PluginDistributionSpec("sample", "sample-dist", "sample",
+            "sample_plugin:create_plugin", "sample_plugin", "sample_plugin/manifest.json",
+            port_keys=("core.events",), notification_event_approvals={event: {"delivery_guard": "sample.other.guard",
+                                                   "admin_recipients": "none",
+                                                   "resource_type": "financial-ledger"}})
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=object()), \
+             patch("core.plugin_sources.read_verified_manifest", return_value=manifest):
+            with self.assertRaises(PluginDistributionError):
+                _additional_spec_source(bad)
+
     def test_manifest_periodic_tasks_are_bounded_and_additive(self):
         base = {"name": "sample", "version": "1.0.0",
                 "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",

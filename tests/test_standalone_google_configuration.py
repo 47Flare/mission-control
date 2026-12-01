@@ -14,6 +14,252 @@ from core.standalone_google import _clear_pending_google_authorizations
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def _google_test_app(self, temp):
+        root = Path(temp) / "instance"
+        initialize_standalone_instance(root)
+        LocalAuthStore(root / "standalone.sqlite3").bootstrap_admin(
+            "owner@example.test", "Synthetic-Google-Passphrase-2031!")
+        (root / "google-oauth.json").write_text(json.dumps({
+            "client_id": "synthetic-client-id.apps.googleusercontent.com",
+            "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
+            "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+        }), encoding="utf-8")
+        return create_standalone_app(root)
+
+    def test_google_discovery_timeout_returns_controlled_error_instead_of_worker_hang(self):
+        import requests
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-timeout-") as temp:
+            app = self._google_test_app(temp)
+            client = app.test_client()
+            observed = []
+            with client.session_transaction() as browser_session:
+                browser_session["standalone_admin_id"] = "synthetic-existing-admin"
+                browser_session["standalone_session_version"] = 1
+                browser_session["csrf"] = "synthetic-csrf-value"
+                browser_session["dashboard_preference"] = "dark"
+
+            def timeout_request(_session, method, url, *args, **kwargs):
+                # Do not retain or print the URL. The test only checks that
+                # the real Authlib session supplies a finite network timeout.
+                observed.append((method, kwargs.get("timeout")))
+                raise requests.Timeout("synthetic upstream timeout")
+
+            with patch("requests.sessions.Session.request", autospec=True,
+                       side_effect=timeout_request):
+                response = client.get("/dashboard/login/google")
+
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(observed, [("GET", (0.5, 4.0))])
+            self.assertNotIn(b"synthetic upstream timeout", response.data)
+            self.assertNotIn(b"client_secret", response.data)
+            with client.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_admin_id"],
+                                 "synthetic-existing-admin")
+                self.assertEqual(browser_session["standalone_session_version"], 1)
+                self.assertEqual(browser_session["csrf"], "synthetic-csrf-value")
+                self.assertEqual(browser_session["dashboard_preference"], "dark")
+                self.assertFalse(any(key.startswith("_state_core_google_")
+                                     for key in browser_session))
+
+    def test_google_login_uses_bounded_real_authlib_discovery_and_builds_redirect(self):
+        import requests
+        from urllib.parse import parse_qs, urlsplit
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-discovery-") as temp:
+            app = self._google_test_app(temp)
+            client = app.test_client()
+            observed = []
+
+            def discovery_response(_session, method, url, *args, **kwargs):
+                observed.append((method, kwargs.get("timeout")))
+                response = requests.Response()
+                response.status_code = 200
+                response.url = "https://accounts.google.com/.well-known/openid-configuration"
+                response._content = json.dumps({
+                    "issuer": "https://accounts.google.com",
+                    "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                    "token_endpoint": "https://oauth2.googleapis.com/token",
+                    "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+                    "response_types_supported": ["code"],
+                    "subject_types_supported": ["public"],
+                    "id_token_signing_alg_values_supported": ["RS256"],
+                    "token_endpoint_auth_methods_supported": ["client_secret_post"],
+                }).encode("utf-8")
+                response.encoding = "utf-8"
+                return response
+
+            with patch("requests.sessions.Session.request", autospec=True,
+                       side_effect=discovery_response):
+                response = client.get("/dashboard/login/google")
+
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(observed, [("GET", (0.5, 4.0))])
+            destination = urlsplit(response.headers["Location"])
+            self.assertEqual(destination.scheme, "https")
+            self.assertEqual(destination.hostname, "accounts.google.com")
+            parameters = parse_qs(destination.query)
+            self.assertEqual(len(parameters.get("state", [])), 1)
+            self.assertEqual(len(parameters.get("nonce", [])), 1)
+            self.assertEqual(parameters.get("client_id"),
+                             ["synthetic-client-id.apps.googleusercontent.com"])
+
+    def test_google_callback_bounds_token_and_jwks_requests_and_fails_closed(self):
+        import requests
+        from urllib.parse import parse_qs, urlsplit
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-jwks-timeout-") as temp:
+            app = self._google_test_app(temp)
+            client = app.test_client()
+            flow = app.extensions["47flare.identity.google_oidc"]
+            remote = flow.provider._remote
+            remote.server_metadata.update({
+                "_loaded_at": 1,
+                "issuer": "https://accounts.google.com",
+                "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_endpoint": "https://oauth2.googleapis.com/token",
+                "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+                "id_token_signing_alg_values_supported": ["RS256"],
+            })
+            start = client.get("/dashboard/login/google")
+            self.assertEqual(start.status_code, 302)
+            state = parse_qs(urlsplit(start.headers["Location"]).query)["state"][0]
+            observed = []
+
+            def token_then_jwks_timeout(_session, method, url, *args, **kwargs):
+                del url  # The test never stores or prints an OAuth endpoint or value.
+                observed.append((method, kwargs.get("timeout")))
+                if method == "POST":
+                    response = requests.Response()
+                    response.status_code = 200
+                    response.headers["Content-Type"] = "application/json"
+                    response.url = "https://oauth2.googleapis.com/token"
+                    response._content = json.dumps({
+                        "access_token": "synthetic-access-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "id_token": "synthetic.header.payload",
+                    }).encode("utf-8")
+                    response.encoding = "utf-8"
+                    return response
+                raise requests.Timeout("synthetic JWKS timeout")
+
+            with patch("requests.sessions.Session.request", autospec=True,
+                       side_effect=token_then_jwks_timeout):
+                callback = client.get("/auth/google/callback", query_string={
+                    "state": state, "code": "synthetic-authorization-code"})
+
+            self.assertEqual(callback.status_code, 503)
+            self.assertEqual(observed, [
+                ("POST", (0.5, 4.0)), ("GET", (0.5, 4.0)),
+            ])
+            self.assertNotIn(b"synthetic-access-token", callback.data)
+            self.assertNotIn(b"synthetic-authorization-code", callback.data)
+
+    def test_google_failure_account_selection_and_superadmin_retry_do_not_mix_sessions(self):
+        from core.oauth import OAuthFlowError, VerifiedOAuthIdentity
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-session-recovery-") as temp:
+            app = self._google_test_app(temp)
+            browser = app.test_client()
+            store = app.extensions["47flare.administration.store"]
+            admin_id = app.extensions["47flare.local_auth_store"].authenticate(
+                "owner@example.test", "Synthetic-Google-Passphrase-2031!",
+                "127.0.0.1").subject_id
+            account_a = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic Recovery A"})
+            account_b = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic Recovery B"})
+            user_id = store.mutate("owner@example.test", "user_create", {
+                "display_name": "Synthetic Recovery Client",
+                "email": "recovery-client@example.test"})
+            for account_id in (account_a, account_b):
+                store.mutate("owner@example.test", "membership_add", {
+                    "user_id": user_id, "account_id": account_id, "role": "manager"})
+            activation = store.issue_activation(user_id, "owner@example.test")
+            self.assertTrue(store.activate_client(
+                activation, "Synthetic-Recovery-Passphrase-2031!"))
+
+            flow = app.extensions["47flare.identity.google_oidc"]
+            client_identity = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "synthetic-recovery-client-subject",
+                "c" * 43, True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "recovery-client@example.test")
+            with patch.object(flow, "verify_callback", return_value=client_identity):
+                first_login = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "s" * 43, "code": "synthetic-client-code"}))
+            self.assertEqual(first_login.status_code, 303)
+            self.assertEqual(first_login.headers["Location"], "/dashboard/select-account")
+            dashboard_without_context = browser.get("/dashboard/")
+            self.assertEqual(dashboard_without_context.status_code, 303)
+            self.assertEqual(dashboard_without_context.headers["Location"],
+                             "/dashboard/select-account")
+
+            chooser = browser.get("/dashboard/select-account")
+            self.assertEqual(chooser.status_code, 200)
+            self.assertEqual(store.client_identity_label(user_id),
+                             "recovery-client@example.test")
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            selected = browser.post("/dashboard/select-account", data={
+                "csrf": csrf, "context_client_id": account_a,
+                "access_client_id": account_a})
+            self.assertEqual(selected.status_code, 303)
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_client_id"], user_id)
+                self.assertEqual(browser_session["standalone_client_account_id"], account_a)
+
+            # A stale/back-button callback is rejected, but it cannot change
+            # the signed-in identity or selected account. The login entry
+            # keeps the identity explicit and exposes the account chooser.
+            with patch.object(flow, "verify_callback", side_effect=OAuthFlowError(
+                    "invalid_state", diagnostic_reason="session_binding_missing")):
+                failed_callback = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "x" * 43, "code": "synthetic-stale-code"}))
+            self.assertEqual(failed_callback.status_code, 403)
+            login_again = browser.get("/dashboard/login")
+            self.assertEqual(login_again.status_code, 303)
+            self.assertEqual(login_again.headers["Location"], "/dashboard/select-account")
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_client_id"], user_id)
+                self.assertEqual(browser_session["standalone_client_account_id"], account_a)
+            self.assertEqual(browser.get("/dashboard/").status_code, 200)
+            self.assertEqual(browser.get("/dashboard/select-account").status_code, 200)
+
+            # The signed-in identity remains explicit until a CSRF-protected
+            # logout. Only then can the browser start a different identity.
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            logout_client = browser.post("/dashboard/logout", data={"csrf": csrf})
+            self.assertEqual(logout_client.status_code, 303)
+            self.assertEqual(browser.get("/dashboard/login").status_code, 200)
+            self.assertIn(browser.get("/dashboard/").status_code, {302, 303})
+
+            store.set_superadmin_email(admin_id, "owner@example.test",
+                                       expected_login="owner@example.test")
+            admin_identity = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "synthetic-recovery-admin-subject",
+                "a" * 43, True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "owner@example.test")
+            with patch.object(flow, "verify_callback", return_value=admin_identity):
+                retry = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "r" * 43, "code": "synthetic-admin-code"}))
+            self.assertEqual(retry.status_code, 303)
+            self.assertEqual(retry.headers["Location"], "/dashboard/")
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_admin_id"], admin_id)
+                self.assertNotIn("standalone_client_id", browser_session)
+                self.assertNotIn("standalone_client_account_id", browser_session)
+            self.assertEqual(browser.get("/dashboard/").status_code, 200)
+
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            logout = browser.post("/dashboard/logout", data={"csrf": csrf})
+            self.assertEqual(logout.status_code, 303)
+            self.assertIn(browser.get("/dashboard/").status_code, {302, 303})
+            self.assertEqual(browser.get("/dashboard/login").status_code, 200)
+
     def test_login_experience_keeps_core_auth_contract_and_registers_recovery_api(self):
         with tempfile.TemporaryDirectory(prefix="atlas-login-ui-") as temp:
             root = Path(temp) / "instance"

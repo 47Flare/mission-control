@@ -2008,6 +2008,20 @@ class AdministrationStore:
                 AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1) ORDER BY a.name""",(user_id,test_enabled,test_enabled))]
         finally: db.close()
 
+    def client_identity_label(self, user_id):
+        """Return the active client's display label for account selection."""
+        db = self._connect()
+        try:
+            test_enabled = 1 if self.dev_test_users_enabled() else 0
+            row = db.execute("""SELECT u.display_name,u.email FROM core_users u
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND (u.is_test=0 OR ?=1)""", (user_id, test_enabled)).fetchone()
+            if row is None:
+                return None
+            return row["email"] or row["display_name"]
+        finally:
+            db.close()
+
     def validate_client_session_hash(self, user_id, session_version, session_hash,
                                      *, max_age_seconds=None):
         """Revalidate a bearer grant's hashed browser-session binding.
@@ -3670,6 +3684,23 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def account_has_memberships(self, account_id):
+        """Return whether any user membership is bound to an account.
+
+        Platform-internal accounts must be isolated from client and user
+        membership paths. Suspended memberships still count, so they cannot
+        silently become active later and expose the internal ledger.
+        """
+        if not isinstance(account_id, str) or not account_id:
+            return True
+        db = self._connect()
+        try:
+            return db.execute(
+                "SELECT 1 FROM core_memberships WHERE account_id=? LIMIT 1",
+                (account_id,)).fetchone() is not None
+        finally:
+            db.close()
+
     def audit_customer_storage(self, actor_id, account_id, event):
         """Record quota and measurement changes in the existing MC-LOGS sink."""
         allowed = {
@@ -3726,13 +3757,29 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def notification_recipients(self, account_id, permission):
+    def active_account_summary(self, account_id):
+        """Resolve one active account by ID; caller must enforce authorization."""
+        account_id = _text(account_id, 64)
+        db = self._connect()
+        try:
+            row = db.execute(
+                "SELECT id,name FROM core_accounts WHERE id=? AND status='active'",
+                (account_id,)).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            db.close()
+
+    def notification_recipients(self, account_id, permission, *, admin_recipients=None):
         """Resolve current authorized recipients inside the host, never for plugins.
 
         Clients must have an active membership and the current effective grant
-        (including package ceilings and explicit denies). Active Superadmins
-        are administrative recipients and remain subject to their preferences.
+        (including package ceilings and explicit denies). Legacy policies include
+        both authorized clients and active Superadmins. Explicit ``none`` selects
+        authorized clients only; ``active_superadmins`` selects that host-owned
+        audience only.
         """
+        if admin_recipients not in {None, "active_superadmins", "none"}:
+            raise ValueError("notification_admin_audience_invalid")
         account_id = _text(account_id, 64)
         permission = self._capability(permission)
         db = self._connect()
@@ -3744,28 +3791,39 @@ class AdministrationStore:
                 u.email,u.status,u.role FROM core_users u JOIN core_memberships m ON m.user_id=u.id
                 WHERE m.account_id=? AND u.role='client' AND u.status='active'
                 ORDER BY u.id""", (account_id,)).fetchall())
-            admins = tuple(dict(row) for row in db.execute("""SELECT id,email,status,role
-                FROM core_users WHERE role='superadmin' AND status='active' ORDER BY id""").fetchall())
+            admins = (() if admin_recipients == "none" else tuple(dict(row) for row in db.execute(
+                """SELECT id,email,status,role FROM core_users
+                WHERE role='superadmin' AND status='active' ORDER BY id""").fetchall()))
         finally:
             db.close()
         authorized = [item for item in clients
                       if self.has_permission(item["id"], account_id, permission)]
+        if admin_recipients == "active_superadmins":
+            return admins
+        if admin_recipients == "none":
+            return tuple(authorized)
         return tuple(authorized + list(admins))
 
-    def notification_service_active(self, account_id, plugin_id, service_key):
+    def notification_service_active(self, account_id, plugin_id, service_key, service_id=None):
         """Confirm an active account association for a plugin-declared service key."""
-        if not all(isinstance(value, str) and value for value in
-                   (account_id, plugin_id, service_key)):
+        if (not all(isinstance(value, str) and value for value in
+                    (account_id, plugin_id, service_key))
+                or (service_id is not None and (not isinstance(service_id, str) or not service_id))):
             return False
         db = self._connect()
         try:
-            return db.execute("""SELECT 1 FROM core_account_services s
+            query = """SELECT 1 FROM core_account_services s
                 JOIN core_service_catalog c ON c.id=s.catalog_service_id
                 JOIN core_accounts a ON a.id=s.account_id
                 WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
                   AND c.service_key=? AND s.status='active' AND c.status='active'
-                  AND a.status='active' LIMIT 1""",
-                (account_id, plugin_id, plugin_id, service_key)).fetchone() is not None
+                  AND a.status='active'"""
+            params = [account_id, plugin_id, plugin_id, service_key]
+            if service_id is not None:
+                query += " AND s.id=?"
+                params.append(service_id)
+            query += " LIMIT 1"
+            return db.execute(query, tuple(params)).fetchone() is not None
         finally:
             db.close()
 

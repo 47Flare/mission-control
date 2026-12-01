@@ -121,6 +121,10 @@ class PluginSource:
     # Host-owned list of resource and relation IDs this plugin may discover.
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
+    # Private host context bindings scoped to exact declared service keys.
+    platform_contexts: Mapping[str, str] = field(default_factory=dict)
+    # Optional host approvals for notification audience and delivery guards.
+    notification_event_approvals: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 def lazy_module_factory(module_name, factory_name="create_plugin"):
@@ -139,12 +143,13 @@ class _Staged:
     permissions: list[str] = field(default_factory=list)
     assistant_actions: dict[str, object] = field(default_factory=dict)
     periodic_tasks: dict[str, object] = field(default_factory=dict)
+    notification_delivery_guards: dict[str, object] = field(default_factory=dict)
 
 
 class PluginContext:
     """Restricted plugin-facing registration context; registration is staged."""
     def __init__(self, name, services, config, stage, *, manifest=None,
-                 approved_assistant_actions=()):
+                 approved_assistant_actions=(), notification_event_approvals=None):
         self.name = name
         self.services = services
         self.config = config.for_plugin(name)
@@ -158,6 +163,9 @@ class PluginContext:
         self._approved_assistant_actions = frozenset(approved_assistant_actions)
         self._periodic_task_declarations = {
             item.get("id"): item for item in getattr(manifest, "periodic_tasks", ())}
+        self._notification_declarations = {
+            item.get("event"): item for item in getattr(manifest, "notification_events", ())}
+        self._notification_event_approvals = dict(notification_event_approvals or {})
 
     def add_blueprint(self, blueprint, **options):
         if not isinstance(blueprint, Blueprint):
@@ -238,6 +246,20 @@ class PluginContext:
             raise ValueError("periodic_task_duplicate")
         self._stage.periodic_tasks[task_id] = handler
 
+    def register_notification_delivery_guard(self, event_type, handler):
+        """Register a synchronous checker only for a host-approved event."""
+        declaration = self._notification_declarations.get(event_type)
+        approval = self._notification_event_approvals.get(event_type)
+        if (declaration is None or approval is None
+                or not declaration.get("delivery_guard")
+                or declaration.get("delivery_guard") != approval.get("delivery_guard")
+                or declaration.get("resource_type") != approval.get("resource_type")
+                or declaration.get("admin_recipients") != approval.get("admin_recipients")
+                or event_type in self._stage.notification_delivery_guards
+                or not callable(handler)):
+            raise ValueError("notification_delivery_guard_not_approved")
+        self._stage.notification_delivery_guards[event_type] = handler
+
 
 class PluginManager:
     def __init__(self, app, services, config=None, *, trusted_plugins=(), csrf_protector=None):
@@ -259,6 +281,7 @@ class PluginManager:
         self.assistant_action_handlers = {}
         self.assistant_actions = {}
         self.periodic_tasks = {}
+        self.notification_delivery_guards = {}
         self._disabled = set()
         if csrf_protector is None:
             raise ValueError("Core requires a CSRF protector")
@@ -431,6 +454,12 @@ class PluginManager:
         if set(stage.periodic_tasks) != declared_tasks:
             raise PluginFatalError(
                 f"periodic task registrations do not match manifest for {name}")
+        expected_guards = {event for event, approval in
+                           source.notification_event_approvals.items()
+                           if approval.get("delivery_guard")}
+        if set(stage.notification_delivery_guards) != expected_guards:
+            raise PluginFatalError(
+                f"approved notification delivery guards were not fully registered by plugin {name}")
 
     def _scoped_services(self, source):
         ports = self._plugin_ports
@@ -463,6 +492,10 @@ class PluginManager:
                                          source.manifest.services,
                                          tuple(item.get("id") for item in
                                                source.manifest.resource_types))
+                elif callable(scope) and key == "core.platform_context":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.services,
+                                         source.platform_contexts)
                 else:
                     allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)
@@ -636,7 +669,8 @@ class PluginManager:
             context = PluginContext(
                 name, self._scoped_services(source), self.config, stage,
                 manifest=manifest,
-                approved_assistant_actions=source.approved_assistant_actions)
+                approved_assistant_actions=source.approved_assistant_actions,
+                notification_event_approvals=source.notification_event_approvals)
             plugin = None
             phase = "loader"
             try:
@@ -787,6 +821,7 @@ class PluginManager:
                 self.assistant_action_handlers[qualified_id] = handler
             for task_id, handler in stage.periodic_tasks.items():
                 self.periodic_tasks[f"{name}:{task_id}"] = handler
+            self.notification_delivery_guards.update(stage.notification_delivery_guards)
             self._instances[name] = (plugin, context)
             self.states[name] = "enabled"
             self.diagnostics[name] = {

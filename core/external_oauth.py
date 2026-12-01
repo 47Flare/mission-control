@@ -77,12 +77,47 @@ def _safe_redirect_uri(value: Any) -> bool:
         if (parsed.username is not None or parsed.password is not None
                 or parsed.fragment or not parsed.hostname):
             return False
+        if parsed.port == 0:
+            return False
         if parsed.scheme == "https":
             return True
         return (parsed.scheme == "http" and parsed.hostname in {
             "localhost", "127.0.0.1", "::1", "[::1]"})
     except (TypeError, ValueError):
         return False
+
+
+def _redirect_uri_csp_origin(value: Any) -> str | None:
+    """Build a CSP origin source from an already validated OAuth redirect URI."""
+    if not _safe_redirect_uri(value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+    except (TypeError, ValueError):
+        return None
+    if not host or any(char.isspace() or ord(char) < 0x21 for char in host):
+        return None
+    if ":" in host:
+        import ipaddress
+        try:
+            host = f"[{ipaddress.IPv6Address(host).compressed}]"
+        except ValueError:
+            return None
+    else:
+        try:
+            host = host.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError:
+            return None
+        labels = host.split(".")
+        if (not host or any(not label for label in labels)
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in labels)):
+            return None
+    if port is not None:
+        host += f":{port}"
+    return f"{parsed.scheme.lower()}://{host}"
 
 
 def _safe_authorization_response_fields(response, *, expected_state=None,
@@ -847,11 +882,13 @@ class MCPReadAdapter:
     """Five read-only operations over the composed Core services."""
 
     def __init__(self, *, oauth_store, store, auth_store, local_authorization, plugin_manager,
-                 resource_registry, account_directory, account_context, audit):
+                 resource_registry, account_directory, oauth_account_resolver,
+                 account_context, audit):
         self.oauth_store = oauth_store
         self.store, self.auth_store = store, auth_store
         self.local_authorization, self.plugin_manager = local_authorization, plugin_manager
         self.resource_registry, self.account_directory = resource_registry, account_directory
+        self.oauth_account_resolver = oauth_account_resolver
         self.account_context, self.audit = account_context, audit
         self.identity_service = _ExternalIdentityService()
         self.client_context = _ExternalClientContext()
@@ -961,6 +998,7 @@ class MCPReadAdapter:
             raise PermissionError("mcp_access_denied")
         context_token = _OAUTH_PRINCIPAL.set(principal)
         result = "denied"
+        reason_code = None
         account_id = None
         try:
             if tool == "current_identity":
@@ -996,15 +1034,28 @@ class MCPReadAdapter:
                 _OAUTH_PRINCIPAL.reset(active)
             result = "allowed"
             return output
+        except PermissionError as exc:
+            candidate = exc.args[0] if exc.args else None
+            if candidate in {
+                "mcp_account_not_consented", "mcp_account_unavailable",
+                "mcp_account_directory_unavailable", "mcp_admin_permission_denied",
+                "mcp_resource_scope_invalid",
+            }:
+                reason_code = candidate
+            raise
         finally:
             _OAUTH_PRINCIPAL.reset(context_token)
-            self._audit(principal, tool, account_id, result)
+            self._audit(principal, tool, account_id, result, reason_code=reason_code)
 
     def _accounts(self, principal):
         if principal.identity.role == "client":
             rows = self.store.client_contexts(principal.identity.subject_id)
+        elif principal.identity.role == "superadmin":
+            return list(self.oauth_account_resolver.list_consented_accounts(
+                principal.identity, principal.session_version,
+                principal.account_ids))
         else:
-            rows = self.account_directory.for_plugin("core").list_active()
+            return []
         allowed = set(principal.account_ids)
         result = []
         for row in rows:
@@ -1076,7 +1127,7 @@ class MCPReadAdapter:
                                  resource_id=resource_id))
         return getattr(decision, "allowed", False) is True
 
-    def _audit(self, principal, tool, account_id, result):
+    def _audit(self, principal, tool, account_id, result, *, reason_code=None):
         if self.audit is None:
             raise RuntimeError("mcp_audit_unavailable")
         try:
@@ -1090,15 +1141,18 @@ class MCPReadAdapter:
                     account_ref=(hashlib.sha256(account_id.encode()).hexdigest()
                                  if account_id else None),
                     correlation_id=(principal.flow_correlation_id
-                                    or secrets.token_hex(16)), reason_code=None,
+                                    or secrets.token_hex(16)), reason_code=reason_code,
                     metadata_json=json.dumps({"client_ref": hashlib.sha256(
                         principal.client_id.encode()).hexdigest(), "tool": tool},
                         separators=(",", ":")))
             else:
-                self.audit.emit("mcp.tool." + tool, {
+                fields = {
                     "actor_hash": hashlib.sha256(
                         principal.identity.subject_id.encode("utf-8", "strict")
-                    ).hexdigest(), "result": result})
+                    ).hexdigest(), "result": result}
+                if reason_code is not None:
+                    fields["reason_code"] = reason_code
+                self.audit.emit("mcp.tool." + tool, fields)
         except Exception as exc:
             raise RuntimeError("mcp_audit_unavailable") from exc
 
@@ -1106,7 +1160,8 @@ class MCPReadAdapter:
 def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret,
                             identity_service, sessions, store, auth_store,
                             local_authorization, plugin_manager, resource_registry,
-                            account_directory, account_context, audit,
+                            account_directory, oauth_account_resolver,
+                            account_context, audit,
                             resource_uri=None, csrf=None):
     """Install Core AS and the authenticated MCP adapter if explicitly configured."""
     if not issuer:
@@ -1137,6 +1192,7 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     adapter = MCPReadAdapter(oauth_store=oauth_store, store=store, auth_store=auth_store,
         local_authorization=local_authorization, plugin_manager=plugin_manager,
         resource_registry=resource_registry, account_directory=account_directory,
+        oauth_account_resolver=oauth_account_resolver,
         account_context=account_context, audit=audit)
     app.config.update(OAUTH2_ACCESS_TOKEN_GENERATOR=True,
         OAUTH2_REFRESH_TOKEN_GENERATOR=True,
@@ -1593,6 +1649,13 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             requested = set((grant.request.scope or "").split())
             if not requested or not requested <= _SCOPES or not accounts:
                 abort(403)
+            callback_origin = _redirect_uri_csp_origin(grant.redirect_uri)
+            if callback_origin is None:
+                abort(400)
+            # The dashboard's shared CSP hook adds this origin only to this
+            # validated OAuth consent document; redirects remain constrained
+            # to the callback selected by the authorization request.
+            g.core_oauth_form_action_origin = callback_origin
             from flask import render_template_string
             return render_template_string("""<!doctype html><html lang=\"pt-PT\"><meta charset=\"utf-8\">
 <title>Autorizar integração MCP</title><main><h1>Autorizar {{ client.name }}</h1>

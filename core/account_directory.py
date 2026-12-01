@@ -33,6 +33,71 @@ class SuperadminAccountDirectory:
         return _PluginAccountDirectory(self, plugin_id, frozenset(permissions))
 
 
+class OAuthAccountResolver:
+    """Resolve metadata only for OAuth-consented Superadmin account IDs.
+
+    This host-only adapter is not exposed through ``plugin_ports``. It avoids
+    relying on the browser-session identity used by ``list_active`` and never
+    returns account metadata outside the already-consented ID set. Core's
+    current Superadmin policy is global; account isolation here comes from the
+    OAuth consent set, active-account check, and current Superadmin session.
+    """
+
+    def __init__(self, authorization, resolve_active_account, account_is_active):
+        if (not callable(resolve_active_account)
+                or not callable(account_is_active)):
+            raise ValueError("oauth_account_resolver_dependencies_required")
+        self._authorization = authorization
+        self._resolve_active_account = resolve_active_account
+        self._account_is_active = account_is_active
+
+    def list_consented_accounts(self, identity, session_version, account_ids):
+        """Return current names for consented IDs under a live admin session."""
+        from .contracts import Identity
+
+        if (not isinstance(identity, Identity) or identity.authenticated is not True
+                or identity.role != "superadmin" or identity.account_id is not None
+                or not isinstance(identity.subject_id, str) or not identity.subject_id
+                or type(session_version) is not int):
+            raise PermissionError("mcp_admin_permission_denied")
+        if (not isinstance(account_ids, (tuple, list)) or len(account_ids) > 128
+                or any(not isinstance(item, str) or not item or len(item) > 64
+                       for item in account_ids)):
+            raise PermissionError("mcp_account_directory_unavailable")
+
+        from .contracts import AuthorizationRequest, ClientContext
+
+        results = []
+        for account_id in dict.fromkeys(account_ids):
+            try:
+                authorize = getattr(self._authorization,
+                                    "authorize_admin_subject", None)
+                if not callable(authorize):
+                    raise RuntimeError("oauth_admin_authorization_unavailable")
+                context = ClientContext(account_id, account_id, True)
+                request = AuthorizationRequest(
+                    identity=identity, permission="admin:accounts:view",
+                    client=context, resource_id=account_id,
+                    resource_type="account")
+                decision = authorize(identity.subject_id, session_version, request)
+                if getattr(decision, "allowed", False) is not True:
+                    continue
+                row = self._resolve_active_account(account_id)
+                if (not isinstance(row, dict)
+                        or row.get("id", row.get("account_id")) != account_id
+                        or not isinstance(row.get("name"), str)
+                        or self._account_is_active(account_id) is not True):
+                    continue
+                decision = authorize(identity.subject_id, session_version, request)
+            except Exception:
+                raise PermissionError("mcp_account_directory_unavailable") from None
+            if getattr(decision, "allowed", False) is True:
+                results.append({"account_id": account_id, "name": row["name"]})
+        if account_ids and not results:
+            raise PermissionError("mcp_admin_permission_denied")
+        return tuple(results)
+
+
 class _PluginAccountDirectory:
     def __init__(self, directory, plugin_id, permissions):
         self._directory = directory

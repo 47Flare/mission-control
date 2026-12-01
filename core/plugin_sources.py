@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from pathlib import PurePosixPath
+from types import MappingProxyType
 
 from .contracts import PluginManifest
 from .plugin_registry import PluginManifestError, manifest_from_mapping
@@ -74,6 +76,12 @@ class PluginDistributionSpec:
     # Host-owned administrative policies. These are deliberately separate
     # from the plugin manifest and are never inferred from plugin declarations.
     resource_authorization_policies: tuple[PluginResourceAuthorizationPolicy, ...] = ()
+    # Explicit event-level approvals for new notification delivery semantics.
+    # Each entry binds a manifest event to the host-approved guard and audience.
+    notification_event_approvals: Mapping[str, Mapping[str, str]] | None = None
+    # Explicit, private host binding from a declared service to a dedicated
+    # platform account. Never sourced from the manifest or request parameters.
+    platform_contexts: Mapping[str, str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -129,6 +137,34 @@ class PluginDistributionSpec:
                        for policy in self.resource_authorization_policies]
         if len(set(policy_keys)) != len(policy_keys):
             raise ValueError("plugin distribution spec has duplicate resource authorization policy")
+        approvals = {} if self.notification_event_approvals is None else self.notification_event_approvals
+        if (not isinstance(approvals, Mapping) or len(approvals) > 100
+                or any(not isinstance(event, str)
+                       or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,119}", event)
+                       or not isinstance(policy, Mapping)
+                or set(policy) != {"delivery_guard", "admin_recipients", "resource_type"}
+                       or not isinstance(policy.get("delivery_guard"), str)
+                       or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,119}", policy["delivery_guard"])
+                       or policy.get("admin_recipients") not in {"none", "active_superadmins"}
+                       or not isinstance(policy.get("resource_type"), str)
+                       or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", policy["resource_type"])
+                       for event, policy in approvals.items())):
+            raise ValueError("plugin distribution spec has invalid notification approvals")
+        if approvals and "core.events" not in self.port_keys:
+            raise ValueError("notification approvals require the core.events capability")
+        object.__setattr__(self, "notification_event_approvals", MappingProxyType({
+            event: MappingProxyType(dict(policy)) for event, policy in approvals.items()}))
+        contexts = {} if self.platform_contexts is None else self.platform_contexts
+        if (not isinstance(contexts, Mapping) or len(contexts) > 16
+                or any(not isinstance(key, str)
+                       or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,63}", key)
+                       or not isinstance(value, str)
+                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", value)
+                       for key, value in contexts.items())):
+            raise ValueError("plugin distribution spec has invalid platform contexts")
+        if contexts and "core.platform_context" not in self.port_keys:
+            raise ValueError("plugin platform context lacks host capability approval")
+        object.__setattr__(self, "platform_contexts", MappingProxyType(dict(contexts)))
         if type(self.initialize_on_startup) is not bool:
             raise ValueError("plugin distribution spec lifecycle flag must be boolean")
 
@@ -146,6 +182,9 @@ def _additional_spec_source(spec):
     if manifest is None:
         raise PluginDistributionError("approved plugin manifest does not match its host specification")
     declared_resource_types = {item["id"] for item in manifest.resource_types}
+    if not set(spec.platform_contexts).issubset(set(manifest.services)):
+        raise PluginDistributionError(
+            "host platform context references an undeclared plugin service")
     for policy in spec.resource_authorization_policies:
         if (policy.service_key not in manifest.services
                 or policy.resource_type not in declared_resource_types
@@ -155,6 +194,23 @@ def _additional_spec_source(spec):
                        for operation in policy.operations.values())):
             raise PluginDistributionError(
                 "host resource authorization policy exceeds the approved plugin manifest")
+    manifest_notifications = {item["event"]: item for item in manifest.notification_events}
+    requires_explicit_approval = {
+        event for event, declaration in manifest_notifications.items()
+        if declaration.get("delivery_guard") is not None
+        or declaration.get("admin_recipients") is not None
+    }
+    if not requires_explicit_approval.issubset(set(spec.notification_event_approvals)):
+        raise PluginDistributionError(
+            "notification delivery semantics lack host approval")
+    for event, approval in spec.notification_event_approvals.items():
+        declaration = manifest_notifications.get(event)
+        if (declaration is None
+                or declaration.get("delivery_guard") != approval["delivery_guard"]
+                or declaration.get("admin_recipients") != approval["admin_recipients"]
+                or declaration.get("resource_type") != approval["resource_type"]):
+            raise PluginDistributionError(
+                "host notification approval exceeds the plugin manifest")
     return PluginSource(
         manifest=manifest,
         loader=lambda: load_verified_plugin(resolve_installed_plugin(
@@ -168,6 +224,8 @@ def _additional_spec_source(spec):
         initialize_on_startup=spec.initialize_on_startup,
         resource_read_types=spec.resource_read_types,
         resource_read_relations=spec.resource_read_relations,
+        platform_contexts=spec.platform_contexts,
+        notification_event_approvals=spec.notification_event_approvals,
     )
 
 
