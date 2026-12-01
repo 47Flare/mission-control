@@ -43,6 +43,11 @@ _NOTICE_EVENT_SPECS = {
         "service_key": "accounting-manager.platform-billing",
         "permission": "accounting:read", "recipient_type": "customer"},
 }
+_NOTICE_DIAGNOSTIC_ERROR_CODES = frozenset({
+    "account_inactive", "due_date_changed", "expired",
+    "host_notification_approval_pending", "policy_disabled",
+    "publish_failed", "receivable_settled", "service_inactive",
+})
 
 
 class AccountingManagerPlugin:
@@ -714,9 +719,29 @@ class AccountingManagerPlugin:
             service.latest_notices(scope, recipient_type="customer"), self._locale())
 
     @staticmethod
+    def _notice_history_for_view(rows, *, is_superadmin):
+        """Keep retry diagnostics scoped to the current ledger and Superadmins."""
+        result = []
+        for row in rows:
+            item = dict(row)
+            if is_superadmin:
+                count = item.get("attempt_count")
+                item["attempt_count"] = count if type(count) is int and count >= 0 else 0
+                code = item.get("last_error_code")
+                item["last_error_code"] = (code if isinstance(code, str)
+                    and code in _NOTICE_DIAGNOSTIC_ERROR_CODES else None)
+            else:
+                item["attempt_count"] = None
+                item["last_error_code"] = None
+            result.append(item)
+        return result
+
+    @staticmethod
     def _decorate_notice_statuses(notices, language):
         labels = {
             "queued": ("Na fila do Core", "Queued in Core"),
+            "prepared": ("Preparado localmente; aguarda fila do Core",
+                         "Prepared locally; awaiting Core queue"),
             "pending": ("Pendente", "Pending"),
             "processing": ("A processar", "Processing"),
             "partial": ("Parcial", "Partial"),
@@ -735,8 +760,7 @@ class AccountingManagerPlugin:
             state = notice.get("core_status")
             if not state:
                 state = "queued" if notice.get("state") == "enqueued" else "prepared"
-            pair = labels.get(state, (("Preparado", "Prepared") if state == "prepared"
-                                      else (state, state)))
+            pair = labels.get(state, (state, state))
             notice["core_status_label"] = pair[0 if language == "pt" else 1]
             notice["core_channel_labels"] = {
                 channel: channel_labels.get(value, (value, value))[0 if language == "pt" else 1]
@@ -840,7 +864,8 @@ class AccountingManagerPlugin:
             data["preferences"] = service.preferences(scope)
             data["audit"] = service.audit_history(scope)
             data["reminder_policies"] = service.reminder_policies(scope)
-            data["notice_history"] = service.notice_history(scope)
+            data["notice_history"] = self._notice_history_for_view(
+                service.notice_history(scope), is_superadmin=data["is_superadmin"])
             data["latest_notices"] = self._decorate_notice_statuses(
                 service.latest_notices(scope), language)
             data["overview"] = ManagementReports(service).management_overview(
@@ -1183,7 +1208,7 @@ class AccountingManagerPlugin:
         except (ValueError, KeyError):
             abort(409)
         self._record_host_audit("billing.notice_draft_saved")
-        status = ("notice_queued" if scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER
+        status = ("notice_prepared" if scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER
                   else "notice_draft_saved")
         return self._redirect_section("overview", status=status)
 

@@ -603,7 +603,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.10")
+        self.assertEqual(parsed.version, "0.1.11")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -1066,14 +1066,52 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "idempotency_key": "manual-notice-ui-key-01",
         })
         self.assertEqual(response.status_code, 303)
+        self.assertIn("status=notice_prepared", response.headers["Location"])
+        prepared_page = self.client.get(response.headers["Location"])
+        self.assertEqual(prepared_page.status_code, 200)
+        self.assertIn("Aviso preparado localmente".encode(), prepared_page.data)
+        self.assertIn("aguarda processamento pelo worker".encode(), prepared_page.data)
+        self.assertNotIn("Aviso colocado na fila do Core".encode(), prepared_page.data)
+        self.assertNotIn("Notice queued in Core".encode(), prepared_page.data)
+        local_notice = service.notice_history(scope, entry_id=entry)[0]
+        self.assertEqual(local_notice["state"], "pending")
+        service.mark_notice_attempt(scope, local_notice["notice_id"],
+                                    error_code="service_inactive")
+        diagnostic_page = self.client.get(
+            "/dashboard/accounting/audit?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertIn("Tentativas".encode(), diagnostic_page.data)
+        self.assertIn("service_inactive".encode(), diagnostic_page.data)
+        self.assertRegex(diagnostic_page.data.decode(),
+                         r"<td>1</td><td>service_inactive</td>")
+        safe_diagnostics = plugin._notice_history_for_view([{
+            "attempt_count": 2, "last_error_code": "unexpected_sensitive_text"}],
+            is_superadmin=True)
+        self.assertEqual(safe_diagnostics[0]["attempt_count"], 2)
+        self.assertIsNone(safe_diagnostics[0]["last_error_code"])
+        hidden_diagnostics = plugin._notice_history_for_view([{
+            "attempt_count": 2, "last_error_code": "service_inactive"}],
+            is_superadmin=False)
+        self.assertIsNone(hidden_diagnostics[0]["attempt_count"])
+        self.assertIsNone(hidden_diagnostics[0]["last_error_code"])
         admin_response = self.client.post(f"/dashboard/accounting/notices/{entry}", data={
             "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer",
             "recipient_type": "admin", "message": "Synthetic admin reminder",
             "idempotency_key": "manual-admin-notice-forbidden",
         })
         self.assertEqual(admin_response.status_code, 400)
+        self.identity.role = "client"
+        self.identity.account_id = "acct-a"
+        client_view = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertEqual(client_view.status_code, 200)
+        self.assertNotIn("Tentativas".encode(), client_view.data)
+        self.assertNotIn("service_inactive".encode(), client_view.data)
+        self.identity.role = "superadmin"
+        self.identity.account_id = None
         self.assertEqual(service.outstanding(scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 7000)
-        self.assertEqual(plugin.flush_domain_events(), 2)
+        # The client-view request above may publish the independent revenue
+        # domain event; the worker's remaining unit here is the notice itself.
+        self.assertEqual(plugin.flush_domain_events(), 1)
         pending = self.events.pending(event_types=(
             "accounting-manager.billing.customer-notice",
             "accounting-manager.billing.admin-alert",
@@ -1084,6 +1122,13 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(history[0]["message"], "Synthetic edited notice preview")
         self.assertEqual(history[0]["core_event_id"], pending[0]["event_id"])
         self.assertEqual(history[0]["registry_resource_id"], resource.id)
+        admin_history = self.client.get(
+            "/dashboard/accounting/audit?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertRegex(admin_history.data.decode(), r"<td>2</td><td>—</td>")
+        accepted_view = self.client.get(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertIn("Na fila do Core".encode(), accepted_view.data)
+        self.assertNotIn("service_inactive".encode(), accepted_view.data)
         policy = next(dict(item) for item in self.manager.sources["accounting-manager"].manifest.notification_events
                       if item["event"] == pending[0]["event_type"])
         plugin_context = self.manager._instances["accounting-manager"][1]

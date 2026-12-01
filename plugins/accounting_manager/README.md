@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.10
+# Accounting Manager 0.1.11
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -39,11 +39,13 @@ Money is stored in integer minor units. Entry, idempotency key, local audit reco
 
 The request-context Core event API accepts authenticated client context. The plugin also registers the declared `deliver-domain-events` periodic task; the supervised Core `plugin_worker` composition must load the host-approved distribution and approve the task and event declarations. It drains financial events and, once the host approves the exact notification policies, publishes eligible notices through `publish_from_worker` with deterministic idempotency keys. Core resolves recipients and revalidates the active service and canonical Registry resource. If the worker composition is absent, local events/notices remain pending.
 
-## Notifications (0.1.10 candidate)
+## Notifications (0.1.11 candidate)
 
 This candidate requests exactly one notification policy: `accounting-manager.billing.customer-notice`, on `accounting-manager.platform-billing`, permission `accounting:read`, Registry type `financial-ledger`, guard `accounting.notice.eligibility`, audience `none`, channel `in_app` only. The Core composition must pin these exact fields. The manifest no longer declares either `admin-alert` notification or event. D-3 Superadmin suggestions remain visible as disabled, marked as awaiting Atlas approval; the backend rejects attempts to enable or manually queue them. Migration 11 disables legacy Superadmin reminder policies and marks already-pending admin notice rows as failed with `host_notification_approval_pending`, preserving their history.
 
 The D-10 customer rule is seeded disabled. It can only notify authorized Core account members; a party contact email is never read or sent. Manual customer notices use the same event, show an editable preview, and are revalidated immediately before Core delivery. Only in-app delivery is requested. Email and both Superadmin audiences remain unapproved and disabled in this release. Autonomous tenant-books external contacts remain local drafts.
+
+A manual notice POST creates a local `pending` outbox row only. The UI calls it “prepared locally; awaiting Core queue” until the worker receives a Core event ID; only then does the history say “queued in Core”. The Superadmin history for the selected account/ledger shows a non-negative attempt count and only allowlisted error codes. These diagnostics are hidden from client views. Scheduler success means the callback returned; it does not prove that every local notice was accepted by Core.
 
 The worker uses the existing supervised `deliver-domain-events` task (60-second interval, 30-second timeout). Exact day offsets fire only on that calendar date; missed offsets are not sent as catch-up. The guard checks settlement/outstanding balance, cancellation, due-date drift, policy state, service association, and canonical Registry binding. Core revalidates recipient/service/resource immediately before inbox delivery. The customer's own context may poll the allowlisted aggregate status; `accepted` is not labelled delivered. Local and Core stores are independent, with no cross-store atomicity or exactly-once claim. Tests use synthetic accounts and a capture/reject mailer; no real recipient is contacted.
 ## Mission Control asset routing (0.1.7)

@@ -1,3 +1,10 @@
+## 0.1.11
+
+- Report manual notices as locally prepared until `publish_from_worker` returns a Core event ID; never claim Core queue acceptance from the POST response.
+- Distinguish local pending and Core-enqueued states in the overview and notice history in Portuguese and English.
+- Show only a validated attempt count and allowlisted retry error code to Superadmins in the currently selected account/ledger; hide these diagnostics from client views.
+- Add route/template and status-transition coverage for local preparation, Core acceptance and diagnostic redaction.
+
 ## 0.1.10
 
 - Narrow the candidate to customer `in_app` notifications only, with exact host-pinned service, permission, Registry type, guard and audience.
