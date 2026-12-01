@@ -23,7 +23,7 @@ import sys
 from .contracts import (AuthorizationRequest, ClientContext, Identity,
                         DashboardPreferencesSnapshot, DashboardReadData)
 from .account_context import SuperadminAccountContextResolver
-from .account_directory import SuperadminAccountDirectory
+from .account_directory import OAuthAccountResolver, SuperadminAccountDirectory
 from .plugin_state import SQLitePluginStateStore
 from .plugin_configuration import SQLitePluginConfigurationStore
 from .plugin_storage import SQLitePluginStorageProvider
@@ -757,6 +757,10 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         client_context=client_context,
         account_is_active=administration.account_is_active,
         audit=auth.services.audit)
+    oauth_account_resolver = OAuthAccountResolver(
+        auth.services.authorization,
+        administration.active_account_summary,
+        administration.account_is_active)
     sftp_manager_host_port = None
     try:
         from .sftp_manager_host import compose_verified_sftp_manager_port
@@ -1053,6 +1057,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         store=administration, auth_store=auth.store,
         local_authorization=services.authorization, plugin_manager=manager,
         resource_registry=resource_registry, account_directory=account_directory,
+        oauth_account_resolver=oauth_account_resolver,
         account_context=account_context, audit=services.audit, csrf=auth.csrf)
 
     @app.context_processor

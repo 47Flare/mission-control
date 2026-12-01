@@ -14,12 +14,14 @@ from unittest.mock import patch
 
 from flask import Flask, Response, request
 
+from core.account_directory import OAuthAccountResolver
 from core.contracts import AuthorizationDecision, Identity
 from core.external_oauth import (MCPReadAdapter, OAuthStore,
                                  _oauth_flow_correlation_id,
                                  _safe_authorization_response_fields,
                                  register_external_oauth)
 from core.dashboard_shell import install_modular_dashboard_shell
+from core.local_auth import _LocalAuthorization as CoreLocalAuthorization
 
 
 class _IdentityService:
@@ -91,22 +93,30 @@ class _TestCsrf:
 class _LocalAuthorization:
     def __init__(self):
         self.allow_admin = False
-        self.allowed_admin_accounts = {"account-a"}
     def authorize_admin_subject(self, subject_id, session_version, request):
-        account_id = (request.client.access_account_id
-                      if request.client is not None else None)
         return AuthorizationDecision(self.allow_admin and subject_id == "admin-1"
-            and session_version == 7 and request.permission == "admin:accounts:view"
-            and (account_id is None or account_id in self.allowed_admin_accounts),
-            "admin_only")
+            and session_version == 7
+            and request.permission == "admin:accounts:view", "admin_only")
 
 
 class _AccountDirectory:
-    def __init__(self): self.accounts = []
+    def __init__(self):
+        self.accounts = []
+        self.fail_list_active = False
+        self.list_active_calls = 0
+
+    def active_summary(self, account_id):
+        return next((row for row in self.accounts
+                     if row.get("id", row.get("account_id")) == account_id), None)
+
     def for_plugin(self, plugin_id, permissions=()):
         accounts = self.accounts
+        directory = self
         class Directory:
             def list_active(self):
+                directory.list_active_calls += 1
+                if directory.fail_list_active:
+                    raise PermissionError("superadmin_required")
                 return list(accounts)
         return Directory()
 
@@ -160,6 +170,9 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.auth_store = _AuthStore()
         self.local_authorization = _LocalAuthorization()
         self.account_directory = _AccountDirectory()
+        self.oauth_account_resolver = OAuthAccountResolver(
+            self.local_authorization, self.account_directory.active_summary,
+            self.store.account_is_active)
         self.app = Flask(__name__)
         self.app.secret_key = "test-only-cookie-secret"
         self.app.testing = True
@@ -175,7 +188,9 @@ class CoreExternalOAuthTests(unittest.TestCase):
             identity_service=self.identity_service, sessions=object(), store=self.store,
             auth_store=self.auth_store, local_authorization=self.local_authorization,
             plugin_manager=manager, resource_registry=_Registry(),
-            account_directory=self.account_directory, account_context=object(), audit=self.audit,
+            account_directory=self.account_directory,
+            oauth_account_resolver=self.oauth_account_resolver,
+            account_context=object(), audit=self.audit,
             csrf=_TestCsrf())
         install_modular_dashboard_shell(self.app)
 
@@ -703,17 +718,21 @@ class CoreExternalOAuthTests(unittest.TestCase):
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(logged_out.status_code, 401)
 
-    def test_superadmin_must_explicitly_consent_to_account_context(self):
+    def test_superadmin_session_revocation_invalidates_consent_account_reads(self):
         self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
         self.auth_store.admin_version = 7
         self.local_authorization.allow_admin = True
         self.account_directory.accounts = [
             {"id": "account-a", "name": "Account A"},
             {"id": "account-b", "name": "Account B"}]
+        list_calls_before_mcp = self.account_directory.list_active_calls
+        self.account_directory.list_active_calls = 0
         verifier = "p" * 48
         client_id, code = self._authorize("http://127.0.0.1/callback",
             self._challenge(verifier), account_ids=["account-a"])
         tokens = self._token(client_id, code, verifier)
+        list_calls_before_mcp = self.account_directory.list_active_calls
+        self.account_directory.fail_list_active = True
         identity = self.client.post("/oauth/mcp/v1/tools/current_identity",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(identity.status_code, 200)
@@ -722,11 +741,12 @@ class CoreExternalOAuthTests(unittest.TestCase):
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(accounts.status_code, 200)
         self.assertEqual(accounts.json, [{"account_id": "account-a", "name": "Account A"}])
-        self.local_authorization.allowed_admin_accounts.clear()
+        self.assertEqual(self.account_directory.list_active_calls, list_calls_before_mcp)
+        self.auth_store.admin_version = 8
         revoked_accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
-        self.assertEqual(revoked_accounts.status_code, 200)
-        self.assertEqual(revoked_accounts.json, [])
+        self.assertEqual(revoked_accounts.status_code, 401)
+        self.auth_store.admin_version = 7
         services = self.client.post("/oauth/mcp/v1/tools/available_services",
             headers={"Authorization": "Bearer " + tokens["access_token"]},
             json={"account_id": "account-a"})
@@ -736,7 +756,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
             json={"account_id": "account-b"})
         self.assertEqual(denied.status_code, 403)
 
-    def test_superadmin_cannot_consent_to_account_without_live_account_grant(self):
+    def test_superadmin_consent_shows_accounts_allowed_by_global_core_policy(self):
         self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
         self.auth_store.admin_version = 7
         self.local_authorization.allow_admin = True
@@ -757,15 +777,69 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertIn("Consent Destination Test", html)
         self.assertIn("https://client.example/callback", html)
         self.assertIn("Account A", html)
-        self.assertNotIn("Account B", html)
+        self.assertIn("Account B", html)
         csrf = re.search(rb'name=csrf value="([^\"]+)"', page.data).group(1).decode()
-        denied = self.client.post("/oauth/authorize", data=dict(query, csrf=csrf,
+        allowed = self.client.post("/oauth/authorize", data=dict(query, csrf=csrf,
             decision="allow", account_id=["account-b"]))
-        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(allowed.status_code, 302)
+        self.assertTrue(allowed.headers["Location"].startswith(
+            "https://client.example/callback?"))
         audit_text = repr(self.audit.events)
         self.assertNotIn("client.example/callback", audit_text)
         self.assertNotIn("safe-state", audit_text)
         self.assertNotIn("account-b", audit_text)
+
+    def test_oauth_account_resolver_is_consent_scoped_and_fails_closed(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Account A"},
+            {"id": "account-b", "name": "Account B"}]
+        rows = self.oauth_account_resolver.list_consented_accounts(
+            Identity("admin-1", None, "superadmin", True), 7, ("account-a",))
+        self.assertEqual(rows, ({"account_id": "account-a", "name": "Account A"},))
+        self.assertNotIn("Account B", repr(rows))
+        self.assertEqual(self.account_directory.list_active_calls, 0)
+
+        class IdentityProvider:
+            store = self.auth_store
+            @staticmethod
+            def current_identity(): return None
+
+        actual_resolver = OAuthAccountResolver(
+            CoreLocalAuthorization(IdentityProvider()),
+            self.account_directory.active_summary,
+            lambda account_id: account_id == "account-a")
+        # A-only consent cannot enumerate B even though Core's real policy
+        # authorizes the active Superadmin for canonical admin:* permissions.
+        self.auth_store.admin_version = None
+        with self.assertRaisesRegex(PermissionError, "mcp_admin_permission_denied"):
+            actual_resolver.list_consented_accounts(
+                Identity("admin-1", None, "superadmin", True), 7, ("account-a",))
+        self.auth_store.admin_version = 7
+        rows = actual_resolver.list_consented_accounts(
+            Identity("admin-1", None, "superadmin", True), 7,
+            ("account-a", "account-b"))
+        self.assertEqual(rows, ({"account_id": "account-a", "name": "Account A"},))
+
+        unavailable_auth_resolver = OAuthAccountResolver(
+            object(), self.account_directory.active_summary,
+            self.store.account_is_active)
+        with self.assertRaisesRegex(PermissionError,
+                                    "mcp_account_directory_unavailable"):
+            unavailable_auth_resolver.list_consented_accounts(
+                Identity("admin-1", None, "superadmin", True), 7,
+                ("account-a",))
+
+        def unavailable_summary(account_id):
+            raise RuntimeError("synthetic storage unavailable")
+        self.oauth_account_resolver = OAuthAccountResolver(
+            CoreLocalAuthorization(IdentityProvider()), unavailable_summary,
+            self.store.account_is_active)
+        with self.assertRaisesRegex(PermissionError, "mcp_account_directory_unavailable"):
+            self.oauth_account_resolver.list_consented_accounts(
+                Identity("admin-1", None, "superadmin", True), 7, ("account-a",))
 
     def test_fallback_adapter_audit_hashes_actor_and_omits_raw_subject(self):
         from types import SimpleNamespace
