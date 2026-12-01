@@ -9,6 +9,7 @@ from flask import Flask
 from core.contracts import CoreConfig
 from domain_watcher.plugin import DomainWatcherPlugin
 from domain_watcher.sqlite_store import SQLiteDomainWatcherStore
+from domain_watcher.contracts import Domain
 from domain_watcher_fakes import AccountDirectory, Controls, DNS, Events, Transport
 from test_domain_migration_adapter import OPERATION_ID, FakeMigrationPort
 
@@ -129,6 +130,39 @@ class DomainMigrationPluginTests(unittest.TestCase):
         new_plugin = DomainWatcherPlugin()
         new_plugin.register(self.context)
         self.assertIsNone(new_plugin._migration_adapter)
+
+    def test_domainer_home_supports_admin_search_and_account_filter(self):
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        self.store.save_domain(Domain("domain-a", "alpha.example.test", "acct1", False,
+            True, now, now, "customer_associated"))
+        self.store.save_domain(Domain("domain-b", "beta.example.test", "acct2", False,
+            True, now, now, "customer_associated"))
+        directory = self.context.services.plugin_ports["domain-watcher"]["account_directory"]
+        directory.set_service("acct1", "domain-watcher", "svc-a")
+        directory.set_service("acct2", "domain-watcher", "svc-b")
+        response = self.client.get("/domain-watcher/?q=alpha&account_id=acct1&visibility=all")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn("Domainer — Domínios", body)
+        self.assertIn("alpha.example.test", body)
+        self.assertNotIn("beta.example.test", body)
+        self.assertIn('name="account_id"', body)
+        self.assertIn('class="dock"', body)
+
+    def test_client_home_never_shows_another_account_domain(self):
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        self.store.save_domain(Domain("domain-a", "alpha.example.test", "acct-a", False,
+            True, now, now, "customer_associated"))
+        self.store.save_domain(Domain("domain-b", "beta.example.test", "acct-b", False,
+            True, now, now, "customer_associated"))
+        self.context.services.identity.current_identity = lambda: SimpleNamespace(
+            authenticated=True, role="client", account_id=None, subject_id="synthetic-client")
+        self.context.services.client_context = lambda: SimpleNamespace(access_account_id="acct-a")
+        response = self.client.get("/domain-watcher/?visibility=all")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn("alpha.example.test", body)
+        self.assertNotIn("beta.example.test", body)
 
 
 if __name__ == "__main__": unittest.main()

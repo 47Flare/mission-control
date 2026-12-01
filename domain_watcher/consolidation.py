@@ -228,6 +228,7 @@ class ImportCandidate:
     verified_at: str | None = None
     challenge: VerificationChallengeSnapshot | None = field(default=None, repr=False)
     service_links: tuple[ServiceLinkSnapshot, ...] = field(default=(), repr=False)
+    verification_method: str | None = None
 
 
 @dataclass(frozen=True)
@@ -554,7 +555,8 @@ def build_import_plan(core: CoreExportSnapshot, plugin: PluginSnapshot,
             continue
         candidates.append(ImportCandidate(operation, record.source_ref, target_domain_id, name,
             record.account_id, record.created_at, record.updated_at,
-            record.verified_at, challenge, record.service_links))
+            record.verified_at, challenge, record.service_links,
+            record.verification_method))
 
     canonical_plan = json.dumps({"snapshot": core.snapshot_ref,
         "candidates": [(item.operation, item.source_ref, item.target_domain_id, item.canonical_domain,

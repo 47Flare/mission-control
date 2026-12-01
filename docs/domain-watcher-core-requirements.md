@@ -1,5 +1,28 @@
 # Domain Watcher — requisitos do Core e do Registry
 
+## CONSOLIDATION 06 — estado do importador e integração host-owned (01-12-2026)
+
+### Implementado no plugin (local, sem ativação)
+
+- Plano de importação estável, ligado ao snapshot/checksum e aos watermarks; apenas inserções aditivas de domínios sem colisões.
+- Importação transacional em `core.plugin_storage` fornecido ao plugin, com estado durável, sidecars para desafios/ownership/relações e histórico em blocos; nunca usa Resource Registry como base operacional.
+- Readback após persistência e evidência com hashes/contagens, rollback condicionado a paridade do readback e ausência de dependentes, retry idempotente e recuperação de interrupção apenas se nenhuma linha parcial existir.
+- Freeze durável impede writers e unfreeze enquanto uma importação estiver ativa. Provider de leitura limita os dados por conta/serviço e exige contexto tipado emitido pelo host após autorização.
+- UI Domainer: pesquisa/filtros por domínio, conta, visibilidade e classificação; classificação explícita para novos domínios.
+
+### Obrigatório no Core/host antes de qualquer import ou cutover
+
+1. Rever e publicar o contrato candidate `core.domain_migration` V2; registar a porta na allowlist e compô-la apenas na instância verificada/ativa do plugin.
+2. Host interrompe/draina writers, emite ACK de freeze e impede outros produtores Core durante snapshot/import/parity; revalida conta, serviço, plugin, ator e autorização em cada operação administrativa.
+3. Implementar no host callback de verificação que invoca `DomainWatcherPlugin.verify_import(operation_id, snapshot_id, plan_digest)` na distribuição verificada e valida `DomainImportVerifierEvidence` contra manifesto, checksum do snapshot e ambos os watermarks. O callback não é endpoint do plugin.
+4. Publicar o provider de leitura por uma porta Core formal que constrói `HostAuthorizedDomainContext`; os tipos internos do plugin não constituem contrato SDK público nem podem ser instanciados a partir de request não confiável.
+5. Resolver/rever crosswalks com referência e decisão auditada do host. Até isso existir, candidatos que exijam revisão manual ou crosswalk não podem ser aprovados; não há modo de os ignorar.
+6. O host controla a transição de autoridade/cutover e a remoção de legacy reads. O plugin não expõe nem executa cutover, não pode confirmar parity global e não liberta sozinho os writers do Core.
+
+### Estado e limites
+
+Esta branch contém preparação local, não uma integração operacional publicada. A API candidate recebida de Core não é contrato ativo. Nenhuma operação de importação foi executada contra dados DEV; nenhum port foi allowlisted, nenhum cutover/retirement ocorreu. A UI de migração e aprovações não é exposta a clientes. A aprovação local não resolve uma autorização Core nem substitui revisão humana. O relatório [`domain-consolidation-06.md`](domain-consolidation-06.md) regista testes e handoff.
+
 ## CONSOLIDATION 04 — contrato `core.domain_migration` candidate
 
 O adapter Domainer implementa o schema V1 candidate da branch `feature/domainer-consolidation-03` @ `bc701160668416bc432389fc997435300296dceb`, mas a porta não está publicada/aprovada nem na allowlist `PluginSource.port_keys`. O código não altera catálogo/Core e funciona sem a porta; não a compor no host sem revisão.

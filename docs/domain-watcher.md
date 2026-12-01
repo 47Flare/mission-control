@@ -1,5 +1,13 @@
 # Domain Watcher — manual técnico e estado
 
+## CONSOLIDATION 06 — interface e preparação de importação (01-12-2026)
+
+A experiência do Domainer acrescenta pesquisa por domínio/conta, filtros de visibilidade e classificação, e seleção explícita da classificação ao registar um domínio. Os filtros são aplicados sobre a listagem já autorizada pelo serviço do plugin; o contexto e isolamento de conta continuam a ser resolvidos no backend. A navegação mantém o Dashboard Shell do Core e o idioma vem das preferências oficiais de utilizador, com `Accept-Language` como fallback.
+
+O importador em `domain_watcher.domain_importer` prepara planos determinísticos ligados a snapshot, checksum e watermarks; apenas propõe inserções aditivas, preserva estado de ownership, desafios, referências Registry/hosting e secções históricas em blocos; nunca importa monitores nem substitui dados locais existentes. Aprovação exige Superadmin, writer frozen e zero findings de revisão manual. Importação/readback/rollback são transacionais pelo adapter `plugin_storage`; rollback só remove domínios importados sem dependentes e após readback coincidente. Uma marca durável bloqueia unfreeze durante a importação. O provider `DomainOwnershipReadFacade` exige um contexto tipado emitido pelo host após autorização, conta, serviço e estado ativo; não é rota HTTP nem mecanismo autónomo de autenticação.
+
+As rotas de migração do plugin dependem do port Core estar na composição/allowlist aprovada. A validação local usa snapshots e SQLite temporários sintéticos. Não houve importação de dados DEV, ativação do port, publicação, cutover ou remoção de legacy reads. Revisão manual/crosswalk ainda exige fluxo de revisão do host e é recusada; esta versão não está pronta para cutover.
+
 ## CONSOLIDATION 04
 
 Preparação local do adapter de snapshot/freeze/dry-run para o candidate Core `core.domain_migration` está em [`domain-consolidation-04.md`](domain-consolidation-04.md). O port não está allowlisted/publicado, não houve execução em DEV nem paridade/cutover; os detalhes e testes estão no relatório.

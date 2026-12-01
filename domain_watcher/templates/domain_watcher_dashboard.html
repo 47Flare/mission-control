@@ -15,6 +15,25 @@
 
   {% for category, message in notices %}<div class="notice {{ category }}" role="status">{{ message }}</div>{% endfor %}
 
+  <form method="get" action="{{ url_for('domain_watcher.index') }}" class="form-grid" role="search" aria-label="{{ labels.domains }}">
+    <label>{{ labels.search_domains }}<input type="search" name="q" value="{{ domain_query }}" maxlength="120"></label>
+    <label>{{ labels.visibility }}<select name="visibility">
+      <option value="active" {% if visibility == 'active' %}selected{% endif %}>{{ labels.active_domains }}</option>
+      <option value="archived" {% if visibility == 'archived' %}selected{% endif %}>{{ labels.archived_domains }}</option>
+      <option value="all" {% if visibility == 'all' %}selected{% endif %}>{{ labels.all_domains }}</option>
+    </select></label>
+    {% if admin %}<label>{{ labels.account }}<select name="account_id"><option value="">{{ labels.all_accounts }}</option>
+      {% for account in accounts %}<option value="{{ account.id }}" {% if account.id == account_filter %}selected{% endif %}>{{ account.name }}</option>{% endfor %}
+    </select></label>
+    <label>{{ labels.domain_kind }}<select name="kind"><option value="">{{ labels.all_domains }}</option>
+      <option value="customer_associated" {% if kind_filter == 'customer_associated' %}selected{% endif %}>{{ labels.customer_domain }}</option>
+      <option value="platform_managed" {% if kind_filter == 'platform_managed' %}selected{% endif %}>{{ labels.platform_domain }}</option>
+      <option value="external_monitor_only" {% if kind_filter == 'external_monitor_only' %}selected{% endif %}>{{ labels.external_domain }}</option>
+      <option value="legacy_unclassified" {% if kind_filter == 'legacy_unclassified' %}selected{% endif %}>{{ labels.legacy_domain }}</option>
+    </select></label>{% endif %}
+    <button class="primary" type="submit">{{ labels.search_domains }}</button>
+  </form>
+
   <section aria-labelledby="status-heading">
     <h2 id="status-heading">{{ labels.operation }}</h2>
     <div class="status-grid">
@@ -35,6 +54,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>{{ labels.domain }}<input name="domain" type="text" required maxlength="253" placeholder="example.com"></label>
       <label>{{ labels.account }}<select name="account_id"><option value="">{{ labels.unassigned }}</option>{% for account in accounts %}<option value="{{ account.id }}">{{ account.name }} ({{ account.id }})</option>{% endfor %}</select></label>
+      <label>{{ labels.domain_kind }}<select name="domain_kind"><option value="platform_managed">{{ labels.platform_domain }}</option><option value="external_monitor_only">{{ labels.external_domain }}</option><option value="customer_associated">{{ labels.customer_domain }}</option></select></label>
       <button class="primary" type="submit">{{ labels.add }}</button>
     </form>
     <p class="muted">{{ labels.admin_domain_note }}</p>
@@ -44,16 +64,17 @@
 
   <section aria-labelledby="domains-heading">
     <h2 id="domains-heading">{{ labels.domains }} ({{ domains|length }})</h2>
-    <div class="table-wrap"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.account }}</th><th>{{ labels.verified }}</th><th>{{ labels.resource_registry }}</th><th>{{ labels.actions }}</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.domain_kind }}</th><th>{{ labels.account }}</th><th>{{ labels.verified }}</th><th>{{ labels.resource_registry }}</th><th>{{ labels.actions }}</th></tr></thead><tbody>
     {% for domain in domains %}<tr>
       <td>{{ domain.name }}{% if domain.archived %}<small class="muted"> · {{ labels.archived }}</small>{% endif %}</td>
+      <td>{{ labels.customer_domain if domain.domain_kind == 'customer_associated' else labels.platform_domain if domain.domain_kind == 'platform_managed' else labels.external_domain if domain.domain_kind == 'external_monitor_only' else labels.legacy_domain }}</td>
       <td>{{ domain.account_id or '—' }}</td><td>{{ labels.yes if domain.verified else labels.no }}</td><td>{{ labels.yes if resource_publication.get(domain.id) else labels.no }}</td>
       <td>{% if admin and not domain.archived %}
         <details><summary>{{ labels.edit_domain }}</summary><form action="{{ url_for('domain_watcher.admin_edit_domain', domain_id=domain.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>{{ labels.domain }}<input name="domain" value="{{ domain.name }}" required maxlength="253"></label><button type="submit">{{ labels.save }}</button></form><p class="muted">{{ labels.rename_note }}</p></details>
         <details><summary>{{ labels.associate }}</summary><form action="{{ url_for('domain_watcher.admin_associate', domain_id=domain.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>{{ labels.account }}<select name="account_id"><option value="">{{ labels.unassigned }}</option>{% for account in accounts %}<option value="{{ account.id }}" {% if account.id == domain.account_id %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select></label><button type="submit">{{ labels.save }}</button></form></details>
         <form action="{{ url_for('domain_watcher.admin_archive', domain_id=domain.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ labels.archive }}</button></form>
       {% endif %}</td>
-    </tr>{% else %}<tr><td colspan="5">—</td></tr>{% endfor %}</tbody></table></div>
+    </tr>{% else %}<tr><td colspan="6">—</td></tr>{% endfor %}</tbody></table></div>
   </section>
 
   <section aria-labelledby="monitors-heading">

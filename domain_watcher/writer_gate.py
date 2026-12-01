@@ -6,6 +6,7 @@ import re
 
 
 WRITER_STATE_KEY = "domain-migration:writer-state"
+IMPORT_ACTIVITY_KEY = "domain-migration:import-active"
 _OPERATION_ID = re.compile(r"dmo_[a-f0-9]{32}\Z")
 _BLOCKING_STATES = frozenset({"frozen", "unfreezing"})
 
@@ -89,6 +90,9 @@ class DomainOwnershipWriteGate:
             current = self.repository.get_state(WRITER_STATE_KEY) or {}
             if current.get("state") not in _BLOCKING_STATES or current.get("operation_id") != operation_id:
                 raise DomainWriterConflict("domain_migration_freeze_mismatch")
+            active_import = self.repository.get_state(IMPORT_ACTIVITY_KEY) or {}
+            if active_import.get("operation_id") == operation_id:
+                raise DomainWriterConflict("domain_migration_import_in_progress")
             if current.get("state") == "frozen":
                 self.repository.set_state(WRITER_STATE_KEY, {**current, "state": "unfreezing"})
         # Core must record the plugin unfrozen before its own writer is resumed.

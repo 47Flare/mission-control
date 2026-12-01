@@ -1,5 +1,16 @@
 # Proposta de integração — Domain Watcher
 
+## CONSOLIDATION 06 — pedidos concretos ao owner Atlas
+
+O plugin implementa adapter local para consumo de snapshot e importação em `plugin_storage`; a integração permanece gated até o owner Core/host rever/publicar `core.domain_migration` V2 e adicionar a porta à allowlist de forma host-owned. Pedido ao owner:
+
+1. Fornecer o port apenas ao `domain-watcher` ativo, com operações snapshot read-only, ACK freeze/unfreeze, relatório de parity e leitura do snapshot; validar `operation_id`, ator Superadmin e lifecycle da mesma distribuição em cada chamada.
+2. Executar o callback verificador da distribuição assinada/ativa depois da leitura da persistência; comparar `snapshot_id`, `plan_digest`, `snapshot_sha256`, event watermark e Registry audit watermark com o registo host-owned antes de aceitar parity.
+3. Definir o mecanismo auditado de revisão/resolução de crosswalk e findings manuais, e aprovar cutover/retirement separadamente. Até lá, o plugin rejeita qualquer plano com revisão manual e não expõe ação de cutover.
+4. Publicar uma porta de leitura de Domain Ownership que injete contexto autenticado e autorizado (conta, caller plugin, serviço, permissões e lifecycle); `HostAuthorizedDomainContext` é implementação interna candidata, não API pública.
+
+O plugin não precisa de uma nova base de dados nem de ler tabelas internas do Core. A paridade dos registos importados é comprovada por readback do `plugin_storage`; a decisão global de cutover é responsabilidade do host.
+
 ## MC-DOMAIN-LOGS-01 — adoção do contrato MC-LOGS-02 (28-11-2026)
 
 O requisito de auditoria deste plugin já tem contrato oficial: Core API `context.services.audit.emit(event, fields)` para registos duráveis e `emit_log(event, fields)` para telemetria técnica best-effort, conforme `PLUGIN_AUDIT_LOG_CONTRACT_V1.md` publicado com `atlas-mc-logs-02-a4c7ea7`. Não se solicita API, esquema, tabela ou extensão nova ao Core.
