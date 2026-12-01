@@ -18,16 +18,16 @@
 
 | Execução | Testes | Falhas | Erros | Skips |
 |---|---:|---:|---:|---:|
-| Baseline limpa `15d03a6` | 1,755 | 59 | 22 | 26 |
-| Candidata integrada | 1,770 | 59 | 22 | 26 |
+| Baseline ativa limpa `ee87785` | Incompleta | — | — | — |
+| Candidata integrada atual | 1,804 | 59 | 23 | 27 |
 
-A comparação foi feita com o mesmo Python, dependências e configuração de laboratório. Os conjuntos nomeados de falhas/erros são idênticos: nenhuma falha exclusiva da candidata nem da baseline. A candidata adiciona 15 testes. A suíte global continua vermelha por falhas preexistentes; os testes focados Domainer/Core passaram.
+A baseline foi extraída de `git archive ee87785` e iniciada com o mesmo Python, dependências e configuração de laboratório, mas não concluiu: a execução ficou sem progresso no log e foi interrompida. Portanto não há comparação válida de conjuntos de falhas/erros nem prova de não regressão global. A execução integral da candidata terminou com 1.804 testes, 59 falhas, 23 erros e 27 skips; a suite está vermelha e exige classificação antes de qualquer alegação de regressão global aprovada. Os testes focados abaixo passaram.
 
 ## Helper oficial `plugin-dev.ps1`
 
 Foi implementada nesta branch a opção `-ProjectPath`, predefinida para `.`. A allowlist atual permite `domain-watcher` em `domain_watcher`; o restante permanece na raiz até aprovação explícita de outra entrada. O helper verifica caminhos absolutos/traversal, diretório permitido, contenção/reparse points, componentes da árvore Git, symlinks/submodules, `pyproject.toml`, versão/distribution metadata, manifesto Domainer, SHA e igualdade integral do payload antes de prosseguir para o fluxo normal do executor.
 
-Validação local: 67 testes selecionados passaram, 2 skips opcionais; testes do helper cobrem projeto raiz, subdiretório, caminhos inválidos, submodule/symlink Git e identidade de wheel. Um teste de symlink do filesystem foi ignorado porque a sessão Windows não permite criar symlink. `py_compile`, parse do PowerShell, `git diff --check`, `plugin-dev.ps1 verify` e build limpo do archive passaram. A wheel foi comparada byte a byte pelo payload. Esta mudança ainda não está no helper oficial remoto/GitHub, porque o branch candidato ainda precisa ser reconciliado com a release atual.
+Validação local após merge: 138 testes selecionados passaram, 2 skips; testes do helper cobrem projeto raiz, subdiretório, caminhos inválidos, submodule/symlink Git e identidade de wheel. Um teste de symlink do filesystem foi ignorado porque a sessão Windows não permite criar symlink. `py_compile`, parse do PowerShell, `git diff --check`, `plugin-dev.ps1 verify` e build limpo do archive passaram. A wheel foi comparada byte a byte pelo payload. Esta alteração permanece apenas na branch local: o push de verificação ao GitHub falhou no Git Credential Manager (`NtCreateDirectoryObject 0xC0000022`), pelo que a origem remota não foi confirmada e não houve publicação do helper.
 
 ## Comparação com DEV e integração Core
 
@@ -38,7 +38,7 @@ Consulta oficial read-only `plugin-dev.ps1 status`:
 - Health HTTPS: `200`.
 - Nove plugins Desired=Applied=true; Domain Watcher `0.2.6`.
 
-A branch candidata e o commit ativo divergem: merge-base `2f4bfb3ecc33cb0400bfdee9af8cb49e295876d8`; candidata 41 commits à frente e Core ativo 7 commits à frente. O Core ativo não contém `core/domain_migration.py`, rotas de migração nem `invoke_domain_plugin_hook`; portanto não pode atualmente compor os callbacks de `core.domain_migration` ou `core.domain_ownership_provider`. Uma simulação local `git merge-tree` da release ativa para a candidata reportou árvore sem conflitos, mas o merge ainda não foi aplicado nem validado.
+A branch candidata foi reconciliada localmente com a release ativa através do merge `30c2abf`, que integra `ee87785`; a worktree ficou limpa. O Core efetivamente ativo continua sem `core/domain_migration.py`, rotas de migração nem `invoke_domain_plugin_hook`; portanto não pode atualmente compor os callbacks de `core.domain_migration` ou `core.domain_ownership_provider`. O merge local não altera esse facto e não foi publicado.
 
 Na candidata antiga, `PluginManager` limita os callbacks a `domain-watcher` e requer cada chave em `PluginSource.port_keys`. Os testes provam que as duas portas são independentes; manifesto do plugin não concede portas. Não existe nesta execução evidência de que as duas aprovações estejam aplicadas ao catálogo privado ativo. O guia oficial diz que são grants host-owned e que o instalador de wheels não altera `plugins.json`; falta identificar/usar um procedimento host-owned suportado para essa alteração. Não foram concedidas capacidades.
 
