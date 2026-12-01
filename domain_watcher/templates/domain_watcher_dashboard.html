@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>{{ labels.title }} · 47Flare</title>
+  {% include 'domain_watcher_shell_styles.html' %}
+  <script src="/dashboard/preferences.js" defer></script>
+</head>
+<body class="dw-shell-page"><main class="dw-content">
+  <header>
+    <h1>{{ labels.title }}</h1>
+    <nav aria-label="{{ 'Idioma e configuração' if lang == 'pt' else 'Language and settings' }}"><a href="?lang=pt">PT</a> · <a href="?lang=en">EN</a>{% if admin %} · <a href="{{ settings_url }}">{{ labels.control_settings }}</a>{% endif %}</nav>
+  </header>
+
+  {% for category, message in notices %}<div class="notice {{ category }}" role="status">{{ message }}</div>{% endfor %}
+
+  <section aria-labelledby="status-heading">
+    <h2 id="status-heading">{{ labels.operation }}</h2>
+    <div class="status-grid">
+      <div class="status"><strong>{{ labels.plugin }}</strong><span class="{{ 'ok' if status.plugin_active else 'bad' }}">{{ labels.active if status.plugin_active else labels.inactive }}</span></div>
+      <div class="status"><strong>{{ labels.worker }}</strong><span class="{{ 'ok' if status.worker_available else 'warn' }}">{{ labels.available if status.worker_available else labels.unknown }}</span><small class="muted">{{ status.last_cycle or '—' }}</small></div>
+      <div class="status"><strong>{{ labels.scheduler }}</strong><span class="{{ 'ok' if status.scheduler_active else 'warn' }}">{{ labels.active if status.scheduler_active else labels.unknown }}</span></div>
+      <div class="status"><strong>{{ labels.controls }}</strong><span class="{{ 'ok' if status.controls_configured and status.healthy_controls >= 2 else 'warn' }}">{{ status.healthy_controls }}/3 · {{ labels.configured if status.controls_configured else labels.not_configured }}</span></div>
+      <div class="status"><strong>{{ labels.monitor_count }}</strong>{{ status.monitor_count }}</div>
+      <div class="status"><strong>{{ labels.last_result }}</strong>{% if status.last_result %}<span class="state {{ status.last_result.state }}">{{ status.last_result.state }}</span> · {{ status.last_result.status_code or '—' }} · {{ (status.last_result.latency_ms|string + ' ms') if status.last_result.latency_ms is not none else '—' }}<small class="muted">{{ status.last_result.checked_at }}</small>{% else %}—{% endif %}</div>
+    </div>
+    {% if not status.fully_operational %}<p class="notice partial" role="status">{{ labels.partial }}</p>{% else %}<p class="notice success" role="status">{{ labels.ready }}</p>{% endif %}
+  </section>
+
+  {% if admin %}
+  <section aria-labelledby="add-domain-heading">
+    <h2 id="add-domain-heading">{{ labels.add_domain }}</h2>
+    <form action="{{ url_for('domain_watcher.admin_add') }}" method="post" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>{{ labels.domain }}<input name="domain" type="text" required maxlength="253" placeholder="example.com"></label>
+      <label>{{ labels.account }}<select name="account_id"><option value="">{{ labels.unassigned }}</option>{% for account in accounts %}<option value="{{ account.id }}">{{ account.name }} ({{ account.id }})</option>{% endfor %}</select></label>
+      <button class="primary" type="submit">{{ labels.add }}</button>
+    </form>
+    <p class="muted">{{ labels.admin_domain_note }}</p>
+    {% if not accounts %}<p class="notice partial">{{ labels.no_domain_service }}</p>{% endif %}
+  </section>
+  {% endif %}
+
+  <section aria-labelledby="domains-heading">
+    <h2 id="domains-heading">{{ labels.domains }} ({{ domains|length }})</h2>
+    <div class="table-wrap"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.account }}</th><th>{{ labels.verified }}</th><th>{{ labels.resource_registry }}</th><th>{{ labels.actions }}</th></tr></thead><tbody>
+    {% for domain in domains %}<tr>
+      <td>{{ domain.name }}{% if domain.archived %}<small class="muted"> · {{ labels.archived }}</small>{% endif %}</td>
+      <td>{{ domain.account_id or '—' }}</td><td>{{ labels.yes if domain.verified else labels.no }}</td><td>{{ labels.yes if resource_publication.get(domain.id) else labels.no }}</td>
+      <td>{% if admin and not domain.archived %}
+        <details><summary>{{ labels.edit_domain }}</summary><form action="{{ url_for('domain_watcher.admin_edit_domain', domain_id=domain.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>{{ labels.domain }}<input name="domain" value="{{ domain.name }}" required maxlength="253"></label><button type="submit">{{ labels.save }}</button></form><p class="muted">{{ labels.rename_note }}</p></details>
+        <details><summary>{{ labels.associate }}</summary><form action="{{ url_for('domain_watcher.admin_associate', domain_id=domain.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>{{ labels.account }}<select name="account_id"><option value="">{{ labels.unassigned }}</option>{% for account in accounts %}<option value="{{ account.id }}" {% if account.id == domain.account_id %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select></label><button type="submit">{{ labels.save }}</button></form></details>
+        <form action="{{ url_for('domain_watcher.admin_archive', domain_id=domain.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ labels.archive }}</button></form>
+      {% endif %}</td>
+    </tr>{% else %}<tr><td colspan="5">—</td></tr>{% endfor %}</tbody></table></div>
+  </section>
+
+  <section aria-labelledby="monitors-heading">
+    <h2 id="monitors-heading">{{ labels.monitors }} ({{ monitors|length }})</h2>
+    <div class="table-wrap"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.url }}</th><th>{{ labels.state }}</th><th>HTTP</th><th>{{ labels.latency }}</th><th>{{ labels.checked }}</th><th>{{ labels.actions }}</th></tr></thead><tbody>
+    {% for row in rows %}<tr>
+      <td>{{ row.domain.name if row.domain else '—' }}</td><td><a href="{{ row.monitor.url }}" rel="noreferrer">{{ row.monitor.url }}</a></td>
+      <td class="state {{ row.state }}">{{ row.state }}{% if not row.monitor.enabled %} · {{ labels.disabled }}{% endif %}
+        {% if row.incident.status != 'none' %}<small class="muted incident-summary">{{ labels.incident }} {{ labels.incident_open if row.incident.status == 'open' else labels.incident_closed }}{% if row.incident.incident_id %} · {{ row.incident.incident_id }}{% endif %}{% if row.incident.opened_at %}<br>{{ labels.incident_opened }}: {{ row.incident.opened_at }}{% endif %}{% if row.incident.recovered_at %}<br>{{ labels.incident_recovered }}: {{ row.incident.recovered_at }}{% endif %}{% if row.incident.duration_seconds is not none %}<br>{{ labels.incident_duration }}: {{ row.incident.duration_seconds|round|int }} s{% endif %}</small>{% endif %}
+      </td>
+      <td>{{ row.code or '—' }}</td><td>{{ (row.latency|string + ' ms') if row.latency is not none else '—' }}</td><td>{{ row.checked }}</td>
+      <td><a href="{{ url_for('domain_watcher.monitor_history', monitor_id=row.monitor.id) }}">{{ labels.history }}</a>
+        <details><summary>{{ labels.edit_monitor }}</summary><form action="{{ url_for('domain_watcher.edit_monitor', monitor_id=row.monitor.id) }}" method="post" class="form-grid"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>{{ labels.url }}<input name="url" type="url" value="{{ row.monitor.url }}" required maxlength="2048"></label>
+          <label>{{ labels.interval }}<input name="interval_seconds" type="number" min="30" max="86400" value="{{ row.monitor.interval_seconds }}" required></label>
+          <label>{{ labels.timeout }}<input name="timeout_seconds" type="number" min="1" max="30" value="{{ row.monitor.timeout_seconds }}" required></label>
+          <label>{{ labels.http_min }}<input name="accepted_status_min" type="number" min="100" max="599" value="{{ row.monitor.accepted_status_min }}" required></label>
+          <label>{{ labels.http_max }}<input name="accepted_status_max" type="number" min="100" max="599" value="{{ row.monitor.accepted_status_max }}" required></label>
+          <label>{{ labels.monitoring }}<select name="enabled"><option value="true" {% if row.monitor.enabled %}selected{% endif %}>{{ labels.enabled }}</option><option value="false" {% if not row.monitor.enabled %}selected{% endif %}>{{ labels.disabled }}</option></select></label>
+          <button class="primary" type="submit">{{ labels.save }}</button>
+        </form></details>
+        {% if row.domain and not row.domain.archived %}{% if admin %}<details><summary>{{ labels.notification_preferences }}</summary><form action="{{ url_for('domain_watcher.set_preference', scope=row.monitor.id) }}" method="post" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="administrative" value="true"><label>{{ labels.notifications }}<select name="enabled"><option value="true" {% if row.admin_notifications_enabled %}selected{% endif %}>{{ labels.enabled }}</option><option value="false" {% if not row.admin_notifications_enabled %}selected{% endif %}>{{ labels.disabled }}</option></select></label><button type="submit">{{ labels.save }}</button></form></details>{% else %}<p class="muted"><a href="/dashboard/notifications/preferences">{{ labels.notification_preferences }}</a></p>{% endif %}{% endif %}
+      </td>
+    </tr>{% else %}<tr><td colspan="7">—</td></tr>{% endfor %}</tbody></table></div>
+  </section>
+
+  {% if manageable_domains %}<section aria-labelledby="create-monitor-heading">
+    <h2 id="create-monitor-heading">{{ labels.create_monitor }}</h2>
+    {% for domain in manageable_domains %}<form action="{{ url_for('domain_watcher.create_monitor', domain_id=domain.id) }}" method="post" class="form-grid" style="margin:.8rem 0"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="interval_seconds" value="60"><input type="hidden" name="timeout_seconds" value="10"><input type="hidden" name="accepted_status_min" value="200"><input type="hidden" name="accepted_status_max" value="399"><strong>{{ domain.name }}</strong><label>{{ labels.url }}<input name="url" type="url" required maxlength="2048" placeholder="https://example.com/"></label><button class="primary" type="submit">{{ labels.add_monitor }}</button></form>{% endfor %}
+  </section>{% endif %}
+
+  {% if admin %}<section aria-labelledby="maintenance-heading">
+    <h2 id="maintenance-heading">{{ labels.maintenance }}</h2>
+    <form action="{{ url_for('domain_watcher.create_maintenance') }}" method="post" class="form-grid"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>{{ labels.scope }}<select name="scope"><option value="*">{{ labels.all_monitors }}</option>{% for domain in domains if not domain.archived %}<option value="{{ domain.id }}">{{ domain.name }}</option>{% endfor %}{% for row in rows %}<option value="{{ row.monitor.id }}">{{ row.domain.name if row.domain else row.monitor.id }} · {{ labels.monitor_label }}</option>{% endfor %}</select></label>
+      <label>{{ labels.starts_utc }}<input name="starts_at" type="datetime-local" required></label><label>{{ labels.ends_utc }}<input name="ends_at" type="datetime-local" required></label>
+      <label>{{ labels.suppress_events }}<select name="suppress_incident_events"><option value="true">{{ labels.yes }}</option><option value="false">{{ labels.no }}</option></select></label><button class="primary" type="submit">{{ labels.create }}</button>
+    </form>
+    {% if maintenance_windows %}<ul>{% for window in maintenance_windows %}<li>{{ window.scope }} · {{ window.starts_at }} → {{ window.ends_at }} · {{ labels.suppress if window.suppress_incident_events else labels.notify }}</li>{% endfor %}</ul>{% endif %}
+  </section>{% endif %}
+</main>
+{% include '_nav.html' %}
+</body></html>

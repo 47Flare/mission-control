@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch
+from datetime import datetime, timezone
 import test_panel as f
 
 class OperationalDashboardTests(unittest.TestCase):
@@ -8,7 +9,8 @@ class OperationalDashboardTests(unittest.TestCase):
  def test_admin_monitor_states(self):
   import json
   for checks, expected in [([], 'Monitorização indisponível'),([{'domain':'example.test','status':'ok'}], 'Domínios verificados sem falhas'),([{'domain':'example.test','status':'error'}], 'Falhas confirmadas nos domínios'),([{'domain':'example.test','status':'pending'}], 'Domínios a verificar')]:
-   with self.subTest(expected=expected), patch('auth.monitor_command',return_value=json.dumps({'checked_at':f.NOW,'checks':checks})), patch('auth.socket.create_connection',side_effect=OSError()):
+   fresh_checked_at=datetime.now(timezone.utc).isoformat()
+   with self.subTest(expected=expected), patch('auth.monitor_command',return_value=json.dumps({'checked_at':fresh_checked_at,'checks':checks})), patch('auth.socket.create_connection',side_effect=OSError()):
     response=self.admin.get('/dashboard/',headers=f.H); self.assertEqual(response.status_code,200); self.assertIn(expected.encode(),response.data); self.assertIn('Estado do serviço desconhecido'.encode(),response.data)
  def test_client_missing_monitor_is_unknown(self):
   with patch('clients.monitor',return_value=None):

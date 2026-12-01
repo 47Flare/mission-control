@@ -1,0 +1,134 @@
+{
+  "name": "domain-watcher",
+  "version": "0.2.6",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "entrypoint": "domain_watcher.plugin:create_plugin",
+  "services": [
+    "domain-watcher.domains"
+  ],
+  "events": [
+    "domain_watcher.incident.opened",
+    "domain_watcher.incident.recovered",
+    "domain_watcher.monitor.unknown",
+    "domain_watcher.monitor.restored"
+  ],
+  "notification_events": [
+    {
+      "event": "domain_watcher.incident.opened",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "critical",
+      "title": {"pt": "Incidente confirmado", "en": "Incident confirmed"},
+      "body_fields": ["domain_name", "monitor_id", "status_code"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "domain_watcher.incident.recovered",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "success",
+      "title": {"pt": "Monitorização recuperada", "en": "Monitoring recovered"},
+      "body_fields": ["domain_name", "monitor_id", "duration_seconds"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "domain_watcher.monitor.unknown",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "warning",
+      "title": {"pt": "Monitor sem observabilidade", "en": "Monitor observability lost"},
+      "body_fields": ["domain_name", "monitor_id"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "domain_watcher.monitor.restored",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "success",
+      "title": {"pt": "Observabilidade restaurada", "en": "Observability restored"},
+      "body_fields": ["domain_name", "monitor_id"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    }
+  ],
+  "periodic_tasks": [
+    {"id": "probe", "interval_seconds": 60, "timeout_seconds": 30}
+  ],
+  "configuration": [
+    "domain-watcher.control_target_a",
+    "domain-watcher.control_target_b",
+    "domain-watcher.control_target_c",
+    "domain-watcher.control_timeout_seconds"
+  ],
+  "configuration_schema": [
+    {
+      "key": "domain-watcher.control_target_a",
+      "type": "string",
+      "label": {"pt": "URL de controlo A", "en": "Control URL A"},
+      "description": {"pt": "URL HTTPS pública para health check; use três hostnames distintos. Endereços privados ou redirecionamentos para redes privadas são rejeitados.", "en": "Public HTTPS health-check URL; use three distinct hostnames. Private addresses and redirects into private networks are rejected."},
+      "required": false,
+      "max_length": 512
+    },
+    {
+      "key": "domain-watcher.control_target_b",
+      "type": "string",
+      "label": {"pt": "URL de controlo B", "en": "Control URL B"},
+      "description": {"pt": "Segundo health check HTTPS público num hostname independente; SSRF é bloqueado.", "en": "Second public HTTPS health check on an independent hostname; SSRF is blocked."},
+      "required": false,
+      "max_length": 512
+    },
+    {
+      "key": "domain-watcher.control_target_c",
+      "type": "string",
+      "label": {"pt": "URL de controlo C", "en": "Control URL C"},
+      "description": {"pt": "Terceiro health check HTTPS público num hostname independente; SSRF é bloqueado.", "en": "Third public HTTPS health check on an independent hostname; SSRF is blocked."},
+      "required": false,
+      "max_length": 512
+    },
+    {
+      "key": "domain-watcher.control_timeout_seconds",
+      "type": "integer",
+      "label": {"pt": "Timeout dos controlos (segundos)", "en": "Control timeout (seconds)"},
+      "description": {"pt": "Tempo máximo de cada pedido HTTPS de observabilidade.", "en": "Maximum duration for each HTTPS observability request."},
+      "required": false,
+      "minimum": 1,
+      "maximum": 5,
+      "default": 3
+    }
+  ],
+  "permissions": [
+    "domain-watcher:view",
+    "domain-watcher:add",
+    "domain-watcher:manage",
+    "domain-watcher:admin",
+    "domain-watcher:preferences"
+  ],
+  "resource_registry": {
+    "version": 1,
+    "types": [
+      {
+        "id": "domain",
+        "version": "1.0.0",
+        "metadata": {
+          "fqdn": "string"
+        }
+      }
+    ],
+    "relations": [
+      {
+        "id": "domain-watcher.domain.hosted_on",
+        "source_type": "domain",
+        "target_type": "hosting"
+      }
+    ]
+  }
+}

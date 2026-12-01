@@ -1,4 +1,4 @@
-# Domain Ownership Migration V1 (candidate)
+# Domain Ownership Migration V1 (candidate; parity fail-closed)
 
 **Status:** implementation candidate on `feature/domainer-consolidation-03`; not deployed or approved for a DEV data migration. The existing Core ownership UI and read-only `core.domain_ownership` port remain in service.
 
@@ -35,7 +35,7 @@ Every operation is audited through the existing Core audit sink. Audit failure r
 3. Domain Watcher must stop its writers and call its scoped port `report_writer_state(operation_id=..., state="frozen")`.
 4. Only then may Core take the snapshot. Crosswalk staging requires both writers frozen for the same operation.
 5. To roll back before cutover, Domain Watcher first reports `unfrozen`; Superadmin then calls `/unfreeze` with the operation ID and a reason.
-6. A later cutover requires the plugin to submit a parity checksum for the same complete snapshot through `report_parity`. Any further crosswalk staging clears that attestation. Retirement also refuses if the Registry audit watermark changed since snapshot. Only then can the explicit retirement route disable legacy reads; Core writes remain frozen permanently until a separately reviewed reverse-migration procedure.
+6. The old `report_parity(checksum)` method is now a compatibility tombstone and always rejects with `domain_migration_import_evidence_required`. A dry-run or plugin-supplied checksum is not proof of import. The startup schema upgrade clears any checksum written by the old contract. Retirement remains unavailable until a later host-owned verifier contract records persisted-import evidence. Registry watermark validation remains an additional gate, not a substitute for import proof.
 
 The plugin-side acknowledgement is a trusted host port and is available only after private host allowlisting. The current Domain Watcher candidate has not yet integrated this port or writer freeze; until that work is reviewed and composed, the complete freeze protocol cannot run. The whole Mission Control is never placed in maintenance.
 
@@ -68,7 +68,7 @@ Core's existing `core.plugin_storage` port scopes storage by plugin. Its `SQLite
 
 The Core candidate still registers `register_domain_routes()` in standalone composition. The Core administrative and client domain pages are mounted and remain the legacy write authority; they have not been disabled or redirected. Removing them before parity is unsafe.
 
-The existing `core.domain_ownership` capability is still read-only and independently host-approved per plugin. The candidate adds a persistent `legacy_read_retired` marker: when the explicitly confirmed retirement operation is invoked against a complete snapshot while both writers remain frozen, the Core route readers and `core.domain_ownership` fail closed with `legacy_domain_source_retired`. The marker cannot be cleared by ordinary `unfreeze`; recovery requires a separate coordinated reverse-migration procedure. This mission does not invoke that operation. The old routes remain mounted until parity and cutover are separately approved.
+The existing `core.domain_ownership` capability is still read-only and independently host-approved per plugin. The candidate has a persistent `legacy_read_retired` marker, but this version cannot set it: the former checksum-only path is disabled. A future cutover must install the host-owned Domainer read adapter before retirement, so legacy Core routes and port consumers switch to the current Domainer authority without a stale parallel inventory. This mission does not invoke retirement. The old routes remain mounted and functional until import proof, read-adapter readiness, and cutover are separately approved.
 
 ## Verification state
 

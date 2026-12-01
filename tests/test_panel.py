@@ -37,7 +37,10 @@ SNAP={'collected_at':NOW,'items':[
  {'id':TWO,'domain':'demo.example','aliases':[],'site_type':'demo','root':'/secret/b','owner':'other-owner','database':'other-db','php_version':'8.2','size_bytes':4096,'nginx_active':True,'php_active':True,'php_configured':True}]}
 CHECKS={'checked_at':NOW,'checks':[{'domain':'loja.example','scope':'local','status':'ok','checked_at':NOW,'alerts_enabled':False,'notify_scope':'admin','client_configured':False}]}
 def fake_monitor(*args):
-    if args[0]=='status':return json.dumps(CHECKS)
+    if args[0]=='status':
+        checked_at=datetime.now(timezone.utc).isoformat()
+        return json.dumps({**CHECKS,'checked_at':checked_at,
+            'checks':[dict(item,checked_at=checked_at) for item in CHECKS['checks']]})
     if args[0]=='history_page':return json.dumps({'total':0,'items':[]})
     if args[0]=='history':return '[]'
     if args[0]=='incident':return json.dumps({'id':'c'*32,'domain':'loja.example','status':'OFFLINE','client':'fixture','is_test':False,'first_failure_at':NOW,'confirmed_at':NOW,'recovered_at':None,'duration_seconds':None,'error':None})
@@ -151,6 +154,16 @@ def user_for_client(client_id):
 
 class Tests(unittest.TestCase):
  def setUp(self):prepare();self.admin=session_admin();self.a=session_client(CA,'subject-a');self.b=session_client(CB,'subject-b')
+ def test_domains_route_fixture_timestamp_is_fresh_even_after_long_suite(self):
+    from datetime import datetime as RealDateTime, timedelta
+    future=RealDateTime.now(timezone.utc)+timedelta(minutes=5)
+    class LongSuiteClock:
+        @staticmethod
+        def now(_tz=None):return future
+        fromisoformat=staticmethod(RealDateTime.fromisoformat)
+    with patch('auth.datetime',LongSuiteClock),patch('test_panel.datetime',LongSuiteClock):
+        response=self.admin.get('/dashboard/domains',headers=H)
+    self.assertEqual(response.status_code,200)
  def test_legacy_routes_redirect_without_losing_query(self):
     for old,new in (('/bo/','/dashboard/'),('/bo/client/','/dashboard/client/'),('/bo/client/php?x=1','/dashboard/client/php?x=1')):
      r=self.a.get(old,headers=H);self.assertEqual(r.status_code,308);self.assertEqual(r.headers['Location'],new)

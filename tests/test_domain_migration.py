@@ -214,7 +214,7 @@ class DomainMigrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.get_json()["core_frozen"])
 
-    def test_retired_legacy_read_source_fails_closed_and_cannot_simple_unfreeze(self):
+    def test_dry_run_checksum_cannot_attest_import_or_retire_legacy_source(self):
         resource = self.registry_view.register("synthetic-a", "svc-domain-a", "domain",
             "retire-domain", {"fqdn": "a.example.test"})
         frozen = self.service.freeze_core_writer(reason="synthetic migration freeze")
@@ -223,32 +223,35 @@ class DomainMigrationTests(unittest.TestCase):
         port.report_writer_state(operation_id=operation_id, state="frozen")
         snapshot = self.service.create_snapshot(operation_id=operation_id,
             reason="synthetic snapshot reason")
-        with self.assertRaisesRegex(DomainOwnershipError, "domain_migration_writers_not_frozen"):
+        with self.assertRaisesRegex(DomainOwnershipError,
+                                    "domain_migration_import_evidence_required"):
             self.service.retire_legacy_reads(operation_id=operation_id,
                 snapshot_id=snapshot["snapshot_id"],
                 confirmation="RETIRE_CORE_DOMAIN_SOURCE")
-        port.report_parity(operation_id=operation_id, snapshot_id=snapshot["snapshot_id"],
-                           checksum="a" * 64)
+        with self.assertRaisesRegex(DomainOwnershipError,
+                                    "domain_migration_import_evidence_required"):
+            port.report_parity(operation_id=operation_id,
+                snapshot_id=snapshot["snapshot_id"], checksum="a" * 64)
+        parity_audit = [fields for event, fields in self.audit.events
+                        if event == "domain_ownership.migration_parity_rejected"]
+        self.assertTrue(parity_audit)
+        self.assertEqual(parity_audit[-1]["result"], "rejected")
+        self.assertEqual(parity_audit[-1]["metadata"]["reason_code"],
+                         "domain_migration_import_evidence_required")
         self.service.stage_crosswalk(snapshot_id=snapshot["snapshot_id"], proposals=[{
             "source_domain_id": None, "plugin_domain_id": "retire-domain",
             "account_id": "synthetic-a", "domain": "a.example.test",
             "resource_id": resource.id}])
-        with self.assertRaisesRegex(DomainOwnershipError, "domain_migration_writers_not_frozen"):
+        with self.assertRaisesRegex(DomainOwnershipError,
+                                    "domain_migration_import_evidence_required"):
             self.service.retire_legacy_reads(operation_id=operation_id,
                 snapshot_id=snapshot["snapshot_id"],
                 confirmation="RETIRE_CORE_DOMAIN_SOURCE")
-        port.report_parity(operation_id=operation_id, snapshot_id=snapshot["snapshot_id"],
-                           checksum="b" * 64)
-        self.service.retire_legacy_reads(operation_id=operation_id,
-            snapshot_id=snapshot["snapshot_id"],
-            confirmation="RETIRE_CORE_DOMAIN_SOURCE")
-        with self.assertRaisesRegex(DomainOwnershipError, "legacy_domain_source_retired"):
-            self.store.list_for_account("synthetic-a")
+        self.assertFalse(self.store.migration_control()["legacy_read_retired"])
+        self.store.assert_legacy_read_source_available()
         port.report_writer_state(operation_id=operation_id, state="unfrozen")
-        with self.assertRaisesRegex(DomainOwnershipError,
-                                    "domain_migration_cutover_requires_recovery"):
-            self.service.unfreeze_core_writer(operation_id=operation_id,
-                reason="synthetic unsafe unfreeze")
+        self.service.unfreeze_core_writer(operation_id=operation_id,
+            reason="synthetic safe rollback before import")
 
     def test_existing_core_control_schema_is_upgraded_additively(self):
         legacy_path = Path(self.temp.name) / "legacy-domain-ownership.sqlite3"
@@ -259,8 +262,14 @@ class DomainMigrationTests(unittest.TestCase):
                 core_frozen INTEGER NOT NULL CHECK(core_frozen IN (0,1)),
                 operation_id TEXT, actor_hash TEXT, reason TEXT NOT NULL DEFAULT '',
                 frozen_at TEXT, plugin_writer_state TEXT NOT NULL DEFAULT 'unfrozen',
-                plugin_ack_at TEXT, updated_at TEXT NOT NULL)""")
-            db.execute("INSERT INTO core_domain_migration_control VALUES(1,0,NULL,NULL,'',NULL,'unfrozen',NULL,'2026-01-01')")
+                plugin_ack_at TEXT, plugin_parity_snapshot_id TEXT,
+                plugin_parity_checksum TEXT, plugin_parity_at TEXT,
+                legacy_read_retired INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL)""")
+            db.execute("""INSERT INTO core_domain_migration_control VALUES(
+                1,1,'dmo_11111111111111111111111111111111',NULL,'',NULL,'frozen',
+                '2026-01-01','dms_22222222222222222222222222222222',?,
+                '2026-01-01',0,'2026-01-01')""", ("a" * 64,))
             db.commit()
         store = DomainOwnershipStore(legacy_path, account_is_active=lambda _account: True)
         store.initialize_schema()
@@ -268,8 +277,10 @@ class DomainMigrationTests(unittest.TestCase):
         self.assertIn("legacy_read_retired", state)
         self.assertFalse(state["legacy_read_retired"])
         self.assertIn("plugin_parity_checksum", state)
+        self.assertIsNone(state["plugin_parity_checksum"])
+        self.assertFalse(state["plugin_import_verified"])
 
-    def test_retirement_refuses_registry_changes_since_snapshot(self):
+    def test_retirement_refuses_registry_changes_and_missing_import_proof(self):
         self.registry_identity.account = "synthetic-a"
         self.registry_view.register("synthetic-a", "svc-domain-a", "domain",
             "snapshot-domain", {"fqdn": "a.example.test"})
@@ -279,12 +290,15 @@ class DomainMigrationTests(unittest.TestCase):
         port.report_writer_state(operation_id=operation_id, state="frozen")
         snapshot = self.service.create_snapshot(operation_id=operation_id,
             reason="synthetic snapshot reason")
-        port.report_parity(operation_id=operation_id,
-            snapshot_id=snapshot["snapshot_id"], checksum="c" * 64)
+        with self.assertRaisesRegex(DomainOwnershipError,
+                                    "domain_migration_import_evidence_required"):
+            port.report_parity(operation_id=operation_id,
+                snapshot_id=snapshot["snapshot_id"], checksum="c" * 64)
         self.registry_identity.account = "synthetic-b"
         self.registry_view.register("synthetic-b", "svc-domain-b", "domain",
             "post-snapshot-domain", {"fqdn": "b.example.test"})
-        with self.assertRaisesRegex(DomainOwnershipError, "domain_migration_registry_changed"):
+        with self.assertRaisesRegex(DomainOwnershipError,
+                                    "domain_migration_import_evidence_required"):
             self.service.retire_legacy_reads(operation_id=operation_id,
                 snapshot_id=snapshot["snapshot_id"],
                 confirmation="RETIRE_CORE_DOMAIN_SOURCE")

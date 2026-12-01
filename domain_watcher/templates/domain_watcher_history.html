@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>{{ labels.title }} · 47Flare</title>
+  {% include 'domain_watcher_shell_styles.html' %}
+  <script src="/dashboard/preferences.js" defer></script>
+</head>
+<body class="dw-shell-page"><main class="dw-content">
+  <p><a href="{{ url_for('domain_watcher.index', lang=lang) }}">← {{ labels.dashboard }}</a></p>
+  <h1>{{ labels.title }} · {{ domain.name if domain else monitor.domain_id }}</h1>
+  <p><a href="{{ monitor.url }}" rel="noreferrer">{{ monitor.url }}</a></p>
+  <section aria-labelledby="incident-heading">
+    <h2 id="incident-heading">{{ labels.incident }}</h2>
+    <p>{{ labels.open if incident.status == 'open' else labels.closed if incident.status == 'closed' else labels.none }}{% if incident.incident_id %} · <code>{{ incident.incident_id }}</code>{% endif %}</p>
+    {% if incident.opened_at %}<p>{{ labels.opened }}: {{ incident.opened_at }}</p>{% endif %}
+    {% if incident.recovered_at %}<p>{{ labels.recovered }}: {{ incident.recovered_at }}</p>{% endif %}
+    {% if incident.duration_seconds is not none %}<p>{{ labels.duration }}: {{ incident.duration_seconds|round|int }} s</p>{% endif %}
+  </section>
+  <section aria-labelledby="history-heading">
+    <h2 id="history-heading">{{ labels.title }}</h2>
+    <div class="table-wrap"><table><thead><tr><th>{{ labels.checked }}</th><th>{{ labels.state }}</th><th>{{ labels.http }}</th><th>{{ labels.latency }}</th><th>{{ labels.error }}</th></tr></thead><tbody>
+    {% for result in results|reverse %}<tr><td>{{ result.checked_at.isoformat() }}</td><td class="state {{ result.state }}">{{ result.state }}</td><td>{{ result.status_code or '—' }}</td><td>{{ result.latency_ms|string + ' ms' if result.latency_ms is not none else '—' }}</td><td>{{ result.error or '—' }}</td></tr>{% else %}<tr><td colspan="5">—</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  <section aria-labelledby="outbox-heading"><h2 id="outbox-heading">{{ labels.outbox }}</h2>
+    <div class="table-wrap"><table><thead><tr><th>{{ labels.event_type }}</th><th>{{ labels.key }}</th><th>{{ labels.attempts }}</th></tr></thead><tbody>
+    {% for event in outbox %}<tr><td>{{ event.event_type }}</td><td><code>{{ event.idempotency_key }}</code></td><td>{{ event.attempts }}</td></tr>{% else %}<tr><td colspan="3">—</td></tr>{% endfor %}
+    </tbody></table></div>
+    <p class="muted">{{ 'Events shown here are pending in the plugin outbox only; no email is implied.' if lang == 'en' else 'Esta lista inclui apenas eventos pendentes no outbox do plugin; não significa que tenha sido enviado email.' }}</p>
+  </section>
+</main>
+{% include '_nav.html' %}
+</body></html>

@@ -51,6 +51,14 @@ def emit_domain_core_audit(audit, identity, event, result, *, account_id=None,
     if isinstance(metadata, dict):
         if (type(metadata.get("count")) is int and 0 <= metadata["count"] <= 2**31 - 1):
             safe_metadata["count"] = metadata["count"]
+        reason_code = metadata.get("reason_code")
+        if reason_code in {
+                "domain_migration_import_evidence_required",
+                "domain_migration_parity_invalid",
+                "domain_migration_writers_not_frozen",
+                "domain_migration_snapshot_unavailable",
+                "domain_migration_registry_changed"}:
+            safe_metadata["reason_code"] = reason_code
         service = metadata.get("service")
         if isinstance(service, str) and re.fullmatch(r"[a-z][a-z0-9:._-]{0,95}", service):
             safe_metadata["service"] = service
@@ -72,7 +80,10 @@ def emit_domain_core_audit(audit, identity, event, result, *, account_id=None,
         return
     emit = getattr(audit, "emit", None)
     if callable(emit):
-        emit(core_event, {"actor_hash": actor_ref, "result": result})
+        fields = {"actor_hash": actor_ref, "result": result}
+        if "reason_code" in safe_metadata:
+            fields["metadata"] = safe_metadata
+        emit(core_event, fields)
 
 
 def _now():
@@ -227,6 +238,8 @@ class DomainOwnershipStore:
                     plugin_parity_snapshot_id TEXT,
                     plugin_parity_checksum TEXT,
                     plugin_parity_at TEXT,
+                    plugin_import_verified INTEGER NOT NULL DEFAULT 0
+                        CHECK(plugin_import_verified IN (0,1)),
                     legacy_read_retired INTEGER NOT NULL DEFAULT 0
                         CHECK(legacy_read_retired IN (0,1)),
                     updated_at TEXT NOT NULL
@@ -286,6 +299,18 @@ class DomainOwnershipStore:
             for name in ("plugin_parity_snapshot_id", "plugin_parity_checksum", "plugin_parity_at"):
                 if name not in control_columns:
                     db.execute(f"ALTER TABLE core_domain_migration_control ADD COLUMN {name} TEXT")
+            legacy_parity_contract = "plugin_import_verified" not in control_columns
+            if legacy_parity_contract:
+                db.execute("ALTER TABLE core_domain_migration_control ADD COLUMN "
+                            "plugin_import_verified INTEGER NOT NULL DEFAULT 0 "
+                            "CHECK(plugin_import_verified IN (0,1))")
+            # A legacy checksum is not evidence of a completed import. Clear
+            # any value written by the old contract before it can authorize
+            # retirement of the read source.
+            if legacy_parity_contract:
+                db.execute("UPDATE core_domain_migration_control SET "
+                           "plugin_parity_snapshot_id=NULL,plugin_parity_checksum=NULL,"
+                           "plugin_parity_at=NULL,plugin_import_verified=0 WHERE singleton=1")
             version = db.execute("SELECT version FROM domain_ownership_schema LIMIT 1").fetchone()
             if version is None or version[0] != 1:
                 raise DomainOwnershipError("domain_store_schema_unsupported")
@@ -335,7 +360,8 @@ class DomainOwnershipStore:
         try:
             row = db.execute("SELECT core_frozen,operation_id,reason,frozen_at,"
                 "plugin_writer_state,plugin_ack_at,plugin_parity_snapshot_id,"
-                "plugin_parity_checksum,plugin_parity_at,legacy_read_retired,updated_at "
+                "plugin_parity_checksum,plugin_parity_at,plugin_import_verified,"
+                "legacy_read_retired,updated_at "
                 "FROM core_domain_migration_control WHERE singleton=1").fetchone()
             return dict(row) if row is not None else None
         except sqlite3.Error:
@@ -356,7 +382,8 @@ class DomainOwnershipStore:
             db.execute("""UPDATE core_domain_migration_control SET core_frozen=1,
                 operation_id=?,actor_hash=?,reason=?,frozen_at=?,plugin_writer_state='unfrozen',
                 plugin_ack_at=NULL,plugin_parity_snapshot_id=NULL,
-                plugin_parity_checksum=NULL,plugin_parity_at=NULL,updated_at=? WHERE singleton=1""",
+                plugin_parity_checksum=NULL,plugin_parity_at=NULL,
+                plugin_import_verified=0,updated_at=? WHERE singleton=1""",
                 (operation_id, actor_hash, reason, now, now))
             db.commit()
             return {"operation_id": operation_id, "core_frozen": True,
@@ -371,40 +398,18 @@ class DomainOwnershipStore:
             db.close()
 
     def report_plugin_parity(self, *, operation_id, snapshot_id, actor_id, checksum):
-        actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
+        # A checksum supplied by the plugin proves only that it can produce a
+        # 64-character value. This legacy method accepted a dry-run digest and
+        # allowed retirement without proving that the import was committed.
+        # Keep the method as a compatibility tombstone, but fail closed until a
+        # host-owned verifier can read back the persisted import through a
+        # plugin-scoped, approved interface and bind it to an approved plan.
+        self._actor_hash(actor_id)
         if (not re.fullmatch(r"dmo_[a-f0-9]{32}", operation_id or "")
                 or not re.fullmatch(r"dms_[a-f0-9]{32}", snapshot_id or "")
                 or not re.fullmatch(r"[a-f0-9]{64}", checksum or "")):
             raise DomainOwnershipError("domain_migration_parity_invalid")
-        db = self._connect()
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
-                "FROM core_domain_migration_control WHERE singleton=1").fetchone()
-            snapshot = db.execute("SELECT operation_id,complete,expires_at FROM "
-                "core_domain_migration_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
-            if (control is None or control["core_frozen"] != 1
-                    or control["operation_id"] != operation_id
-                    or control["plugin_writer_state"] != "frozen"):
-                raise DomainOwnershipError("domain_migration_writers_not_frozen")
-            if (snapshot is None or snapshot["complete"] != 1
-                    or snapshot["operation_id"] != operation_id
-                    or snapshot["expires_at"] <= now):
-                raise DomainOwnershipError("domain_migration_snapshot_unavailable")
-            db.execute("UPDATE core_domain_migration_control SET plugin_parity_snapshot_id=?,"
-                "plugin_parity_checksum=?,plugin_parity_at=?,actor_hash=?,updated_at=? "
-                "WHERE singleton=1", (snapshot_id, checksum, now, actor_hash, now))
-            db.commit()
-            return {"parity": "reported", "snapshot_id": snapshot_id,
-                    "checksum": checksum, "reported_at": now}
-        except DomainOwnershipError:
-            db.rollback()
-            raise
-        except sqlite3.Error:
-            db.rollback()
-            raise DomainOwnershipError("domain_migration_parity_unavailable") from None
-        finally:
-            db.close()
+        raise DomainOwnershipError("domain_migration_import_evidence_required")
 
     def report_plugin_writer_state(self, *, operation_id, actor_id, state):
         actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
@@ -476,15 +481,22 @@ class DomainOwnershipStore:
             db.execute("ATTACH DATABASE ? AS migration_registry", (str(registry_path),))
             db.execute("BEGIN IMMEDIATE")
             control = db.execute("""SELECT core_frozen,operation_id,plugin_writer_state,
-                    plugin_parity_snapshot_id,plugin_parity_checksum,legacy_read_retired
+                    plugin_parity_snapshot_id,plugin_parity_checksum,plugin_import_verified,
+                    legacy_read_retired
                     FROM core_domain_migration_control WHERE singleton=1""").fetchone()
             snapshot = db.execute("SELECT operation_id,complete,expires_at,registry_audit_watermark FROM "
                 "core_domain_migration_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+            if (control is not None and control["core_frozen"] == 1
+                    and control["operation_id"] == operation_id
+                    and control["plugin_writer_state"] == "frozen"
+                    and control["plugin_import_verified"] != 1):
+                raise DomainOwnershipError("domain_migration_import_evidence_required")
             if (control is None or control["core_frozen"] != 1
                     or control["operation_id"] != operation_id
                     or control["plugin_writer_state"] != "frozen"
                     or control["plugin_parity_snapshot_id"] != snapshot_id
                     or not control["plugin_parity_checksum"]
+                    or control["plugin_import_verified"] != 1
                     or control["legacy_read_retired"]):
                 raise DomainOwnershipError("domain_migration_writers_not_frozen")
             if (snapshot is None or snapshot["complete"] != 1

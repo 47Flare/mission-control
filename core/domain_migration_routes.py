@@ -24,6 +24,7 @@ _SAFE_ERRORS = frozenset({
     "domain_migration_confirmation_required", "domain_migration_cutover_requires_recovery",
     "domain_migration_cutover_unavailable", "legacy_domain_source_retired",
     "domain_migration_parity_invalid", "domain_migration_parity_unavailable",
+    "domain_migration_import_evidence_required",
     "domain_migration_registry_changed", "domain_migration_registry_unavailable",
 })
 

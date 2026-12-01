@@ -43,17 +43,19 @@ class DomainOwnershipMigrationService:
             raise DomainOwnershipError("admin_required")
         return identity
 
-    def _emit_audit(self, identity, suffix, result, *, count=None):
+    def _emit_audit(self, identity, suffix, result, *, count=None, metadata=None):
         if (self._audit_sink is None
                 or not callable(getattr(self._audit_sink, "emit_plugin_event", None))
                 and not callable(getattr(self._audit_sink, "emit", None))):
             raise DomainOwnershipError("domain_migration_audit_unavailable")
-        metadata = {"operation": "domain_migration"}
+        safe_metadata = {"operation": "domain_migration"}
         if count is not None:
-            metadata["count"] = count
+            safe_metadata["count"] = count
+        if isinstance(metadata, dict):
+            safe_metadata.update(metadata)
         try:
             emit_domain_core_audit(self._audit_sink, identity,
-                "domain.ownership_migration_" + suffix, result, metadata=metadata)
+                "domain.ownership_migration_" + suffix, result, metadata=safe_metadata)
         except Exception:
             # A migration export must fail closed if its audit record cannot be written.
             raise DomainOwnershipError("domain_migration_audit_unavailable") from None
@@ -99,9 +101,14 @@ class DomainOwnershipMigrationService:
     def _report_plugin_parity(self, *, plugin_id, operation_id, snapshot_id, checksum):
         if plugin_id != "domain-watcher" or self._plugin_is_active(plugin_id) is not True:
             raise DomainOwnershipError("domain_migration_plugin_unavailable")
-        result = self._store.report_plugin_parity(operation_id=operation_id,
-            snapshot_id=snapshot_id, actor_id="host-plugin:" + plugin_id,
-            checksum=checksum)
+        try:
+            result = self._store.report_plugin_parity(operation_id=operation_id,
+                snapshot_id=snapshot_id, actor_id="host-plugin:" + plugin_id,
+                checksum=checksum)
+        except DomainOwnershipError as exc:
+            self._emit_audit(self._plugin_actor(plugin_id), "parity_rejected", "rejected",
+                metadata={"reason_code": exc.code})
+            raise
         self._emit_audit(self._plugin_actor(plugin_id), "parity_reported", "recorded")
         return result
 
