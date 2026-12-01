@@ -72,7 +72,7 @@ class AccountingManagerPlugin:
         blueprint.add_url_rule("/accounting/recurring", "generate_recurring", self.generate_recurring, methods=["POST"])
         blueprint.add_url_rule("/accounting/reminders", "save_reminder_policy", self.save_reminder_policy, methods=["POST"])
         blueprint.add_url_rule("/accounting/reminders/<policy_id>/delete", "delete_reminder_policy", self.delete_reminder_policy, methods=["POST"])
-        blueprint.add_url_rule("/accounting/notices/<entry_id>", "send_manual_notice", self.send_manual_notice, methods=["POST"])
+        blueprint.add_url_rule("/accounting/notices/<entry_id>", "save_notice_draft", self.save_notice_draft, methods=["POST"])
         blueprint.add_url_rule("/accounting/export.csv", "export_csv", self.export_csv, methods=["GET"])
         context.add_blueprint(blueprint, url_prefix="/dashboard", policies={
             "static": "accounting:read",
@@ -93,7 +93,7 @@ class AccountingManagerPlugin:
             "generate_recurring": {"POST": "accounting:manage"},
             "save_reminder_policy": {"POST": "accounting:manage"},
             "delete_reminder_policy": {"POST": "accounting:manage"},
-            "send_manual_notice": {"POST": "accounting:payments_manage"},
+            "save_notice_draft": {"POST": "accounting:payments_manage"},
             "export_csv": "accounting:reports_read",
         })
         context.add_menu_item({"key": "accounting-manager.home",
@@ -137,7 +137,7 @@ class AccountingManagerPlugin:
             "reverse_entry": "accounting:manage", "generate_recurring": "accounting:manage",
             "save_reminder_policy": "accounting:manage",
             "delete_reminder_policy": "accounting:manage",
-            "send_manual_notice": "accounting:payments_manage",
+            "save_notice_draft": "accounting:payments_manage",
             "export_csv": "accounting:reports_read",
         }.get(endpoint, "accounting:read")
 
@@ -572,7 +572,7 @@ class AccountingManagerPlugin:
                 self._database.mark_event_attempt(scope, event["event_id"])
 
     def flush_domain_events(self):
-        """Materialize reminders and enqueue approved events from the host worker."""
+        """Materialize local reminder drafts and enqueue domain events from the host worker."""
         publisher = getattr(self._context, "events", None)
         publish = getattr(publisher, "publish_from_worker", None)
         if self._database is None or not callable(publish):
@@ -612,34 +612,10 @@ class AccountingManagerPlugin:
                     enqueued += 1
             except Exception:
                 self._database.mark_event_attempt(scope, event["event_id"])
-        for notice in self._database.pending_notices_all(limit=100):
-            scope = FinancialScope(notice["tenant_account_id"],
-                                   LedgerScope(notice["ledger_scope"]))
-            if notice["expires_at"] < today.isoformat():
-                self._database.cancel_notice(scope, notice["notice_id"], reason="expired")
-                continue
-            binding = self._database.store.ledger_binding(scope)
-            if (not binding or binding.get("state") != "active"
-                    or binding.get("service_id") != notice["service_id"]
-                    or binding.get("service_key") != self._service_key(scope.ledger_scope)):
-                self._database.mark_notice_attempt(scope, notice["notice_id"],
-                                                   error_code="service_inactive")
-                continue
-            if not any(item["entry_id"] == notice["entry_id"]
-                       for item in self._database.outstanding(scope, as_of=today)):
-                self._database.cancel_notice(scope, notice["notice_id"], reason="receivable_settled")
-                continue
-            payload = {"message": notice["message"], "due_date": notice["due_date"],
-                       "days_delta": notice["days_delta"], "resource_id": notice["resource_id"],
-                       "notifications_suppressed": False}
-            try:
-                publish(notice["event_type"], account_id=notice["tenant_account_id"],
-                    service_id=notice["service_id"], idempotency_key=notice["idempotency_key"],
-                    permission=notice["permission"], payload=payload)
-                if self._database.mark_notice_enqueued(scope, notice["notice_id"]):
-                    enqueued += 1
-            except Exception:
-                self._database.mark_notice_attempt(scope, notice["notice_id"])
+        # Reminder policies and notice drafts stay in plugin storage only.
+        # The host has not approved notification recipient semantics or a
+        # post-enqueue eligibility/cancellation contract, so never publish
+        # these rows through Core events in this version.
         return enqueued
 
     def _existing_service(self):
@@ -1054,7 +1030,7 @@ class AccountingManagerPlugin:
         self._record_host_audit("reminder.policy_delete")
         return self._redirect_section("settings")
 
-    def send_manual_notice(self, entry_id):
+    def save_notice_draft(self, entry_id):
         scope, actor = self._identity_scope()
         access = self._request_access()
         recipient = request.form.get("recipient_type", "customer")
@@ -1070,8 +1046,8 @@ class AccountingManagerPlugin:
                 idempotency_key=request.form.get("idempotency_key", ""), actor_ref=actor)
         except (ValueError, KeyError):
             abort(409)
-        self._record_host_audit("billing.notice_queued")
-        return self._redirect_section("overview", status="notice_queued")
+        self._record_host_audit("billing.notice_draft_saved")
+        return self._redirect_section("overview", status="notice_draft_saved")
 
     def export_csv(self):
         access = self._request_access()

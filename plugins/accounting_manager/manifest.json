@@ -1,6 +1,6 @@
 {
   "name": "accounting-manager",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "entrypoint": "accounting_manager:create_plugin",
@@ -12,8 +12,6 @@
     "customer-payment-reports",
     "payment-method-and-reference",
     "recurring-schedules",
-    "manual-payment-notices",
-    "configurable-reminder-policies",
     "management-reports",
     "host-owned-storage"
   ],
@@ -45,17 +43,7 @@
   "events": [
     "accounting-manager.revenue.recorded",
     "accounting-manager.payment.received",
-    "accounting-manager.expense.recorded",
-    "accounting-manager.books.customer-notice",
-    "accounting-manager.books.admin-alert",
-    "accounting-manager.billing.customer-notice",
-    "accounting-manager.billing.admin-alert"
-  ],
-  "notification_events": [
-    {"event":"accounting-manager.books.customer-notice","permission":"accounting:read","service_key":"accounting-manager.tenant-books","severity":"warning","title":{"pt":"Aviso financeiro","en":"Financial reminder"},"body_fields":["message","due_date","days_delta"],"channels":["in_app","email"],"suppression_field":"notifications_suppressed","resource_field":"resource_id"},
-    {"event":"accounting-manager.books.admin-alert","permission":"accounting:payments_manage","service_key":"accounting-manager.tenant-books","severity":"warning","title":{"pt":"Alerta financeiro","en":"Financial alert"},"body_fields":["message","due_date","days_delta"],"channels":["in_app","email"],"suppression_field":"notifications_suppressed","resource_field":"resource_id"},
-    {"event":"accounting-manager.billing.customer-notice","permission":"accounting:read","service_key":"accounting-manager.platform-billing","severity":"warning","title":{"pt":"Aviso de pagamento 47Flare","en":"47Flare payment reminder"},"body_fields":["message","due_date","days_delta"],"channels":["in_app","email"],"suppression_field":"notifications_suppressed","resource_field":"resource_id"},
-    {"event":"accounting-manager.billing.admin-alert","permission":"accounting:payments_manage","service_key":"accounting-manager.platform-billing","severity":"warning","title":{"pt":"Alerta de cobrança 47Flare","en":"47Flare billing alert"},"body_fields":["message","due_date","days_delta"],"channels":["in_app","email"],"suppression_field":"notifications_suppressed","resource_field":"resource_id"}
+    "accounting-manager.expense.recorded"
   ],
   "periodic_tasks": [
     {"id": "deliver-domain-events", "interval_seconds": 60, "timeout_seconds": 30}

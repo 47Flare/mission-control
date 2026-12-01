@@ -21,13 +21,21 @@
 - Added a host-bound internal 47Flare finance context, separate from customer billing and tenant books.
 - Preserved per-resource Core authorization and rejected browser-selected account IDs for internal finance.
 - Restored the global Mission Control shell on Accounting pages and integrated authorization errors.
+## 0.1.6
+
+- Remove all four `notification_events` declarations and customer/admin reminder event IDs from the manifest after Atlas review.
+- Keep reminder policies and notices as tenant/ledger-scoped local drafts; the worker no longer publishes or attempts to deliver them.
+- Label manual actions and history as local, unsent drafts; no email or in-app notification is sent or enqueued by this candidate.
+- Retain only the three financial domain event IDs and the existing periodic worker task for domain outbox delivery/local reminder materialization.
+- Document host gates: permission-aware admin recipient resolution, late eligibility/suppression, central account listing pagination/audit, canonical service catalog and scoped documents.
+
 ## 0.1.5
 
 - Restore the Mission Control `client_base.html` shell, global navigation, shared theme and request-local language preference on Accounting screens.
 - Add practical collection controls to the Superadmin overview: outstanding/overdue balances, partial payment registration and editable manual-notice previews.
-- Add scoped reminder policies and plugin-local reminder outbox; reminders remain inactive until Atlas approves the event and worker composition.
-- Use Core worker notifications only; no SMTP, arbitrary recipient address or real customer communication is initiated by the plugin.
-- Recheck service binding, receivable status and expiry before enqueue; clarify that accepted Core events cannot be recalled without a host cancellation contract.
+- Add scoped reminder policies and a plugin-local reminder outbox; 0.1.6 converts notices to local drafts pending host-owned recipient and cancellation contracts.
+- No SMTP, arbitrary recipient address or real customer communication is initiated by 0.1.5.
+- 0.1.5 rechecked service binding, receivable status and expiry before enqueue; Atlas review identified that accepted Core events cannot be recalled without a host cancellation contract.
 - Limit notification messages to the Core's documented 240-character fields and use HTTP 303 for POST/Redirect/GET.
 - Add migration 9 for reminder policy and notice outbox state; keep all new data within tenant account and ledger scope.
 - Document unresolved host needs for central all-account collections, authoritative service catalog associations, scoped document attachments, and post-enqueue reminder suppression.

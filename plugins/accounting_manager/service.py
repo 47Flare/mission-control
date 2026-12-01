@@ -85,7 +85,7 @@ class AccountingService:
             raise ValueError("invalid event outbox limit")
         with closing(self.store._connect()) as db:
             rows = db.execute("""SELECT event_id,tenant_account_id,ledger_scope,event_type,
-                idempotency_key,service_id,payload_json FROM accounting_event_outbox
+                idempotency_key,service_id,payload_json,attempt_count FROM accounting_event_outbox
                 WHERE delivery_state='pending' ORDER BY created_at,event_id LIMIT ?""",
                 (limit,)).fetchall()
             return [dict(row) for row in rows]
@@ -263,14 +263,11 @@ class AccountingService:
 
     @staticmethod
     def _notice_event(scope, recipient_type):
-        ledger = scope.ledger_scope.value
-        if recipient_type == "customer":
-            return (("accounting-manager.billing.customer-notice", "accounting:read")
-                    if ledger == "platform_customer" else
-                    ("accounting-manager.books.customer-notice", "accounting:read"))
-        return (("accounting-manager.billing.admin-alert", "accounting:payments_manage")
-                if ledger == "platform_customer" else
-                ("accounting-manager.books.admin-alert", "accounting:payments_manage"))
+        # Local draft classification only. These values are deliberately not
+        # manifest event IDs and must never be published through Core.
+        if recipient_type not in {"customer", "admin"}:
+            raise ValueError("invalid notice recipient")
+        return ("local.notice." + recipient_type, "local.draft")
 
     @staticmethod
     def _notice_message(days_delta: int, due_date: str, *, language="pt", recipient_type="customer") -> str:
@@ -327,7 +324,7 @@ class AccountingService:
                 (tenant, ledger, notice_id, entry_id, policy_id, recipient_type,
                  event_type, permission, service_id, idempotency_key, digest, message,
                  due_date, days_delta, resource_id, expires_at))
-            self._audit(db, scope, actor_ref, "notice.queued", notice_id,
+            self._audit(db, scope, actor_ref, "notice.draft_saved", notice_id,
                 {"entry_id": entry_id, "recipient_type": recipient_type,
                  "event_type": event_type, "days_delta": days_delta})
         return notice_id

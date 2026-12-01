@@ -533,12 +533,17 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.5")
+        self.assertEqual(parsed.version, "0.1.6")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
         self.assertTrue(all(key.startswith("accounting-manager.")
                             for key in parsed.events))
+        self.assertEqual(set(parsed.events), {
+            "accounting-manager.revenue.recorded",
+            "accounting-manager.expense.recorded",
+            "accounting-manager.payment.received"})
+        self.assertEqual(parsed.notification_events, ())
         source = create_core_source(module_name="accounting_manager")
         self.assertEqual(source.resource_read_types, ("financial-ledger",))
         self.assertIn("core.platform_context", source.port_keys)
@@ -898,7 +903,9 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.events.pending()
         self.service_active["acct-a"] = False
         self.assertEqual(task(), 0)
-        self.assertEqual(len(plugin._existing_service().pending_events_all()), 1)
+        retry_rows = plugin._existing_service().pending_events_all()
+        self.assertEqual(len(retry_rows), 1)
+        self.assertEqual(retry_rows[0]["attempt_count"], 1)
 
     def test_core_manager_rejects_csrf_and_permission_denies(self):
         self.assertEqual(self.client.post("/dashboard/accounting/initialize").status_code, 400)
@@ -931,7 +938,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         })
         self.assertIn(no_csrf.status_code, (400, 403))
 
-    def test_manual_notice_uses_core_notification_event_outbox(self):
+    def test_manual_notice_stays_local_until_host_notification_contract_is_approved(self):
         self._superadmin_session()
         resource = self._register_ledger_resource(
             "acct-a", "accounting-manager.platform-billing", "platform_customer")
@@ -962,11 +969,15 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 303)
         self.assertEqual(service.outstanding(scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 7000)
-        self.assertEqual(plugin.flush_domain_events(), 2)
-        queued = self.events.pending(event_types=("accounting-manager.billing.customer-notice",))
-        self.assertEqual(len(queued), 1)
-        self.assertIn("Synthetic edited notice preview", queued[0]["payload_json"])
-        self.assertEqual(service.notice_history(scope, entry_id=entry)[0]["state"], "enqueued")
+        self.assertEqual(plugin.flush_domain_events(), 1)
+        self.assertEqual(self.events.pending(event_types=(
+            "accounting-manager.billing.customer-notice",
+            "accounting-manager.books.customer-notice",
+            "accounting-manager.billing.admin-alert",
+            "accounting-manager.books.admin-alert")), ())
+        history = service.notice_history(scope, entry_id=entry)
+        self.assertEqual(history[0]["state"], "pending")
+        self.assertEqual(history[0]["message"], "Synthetic edited notice preview")
 
     def test_service_and_entitlement_revocations_fail_closed(self):
         self.allowed_services["acct-a"] = []

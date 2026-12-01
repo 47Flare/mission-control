@@ -243,7 +243,7 @@ class OperationalLedgerRegressionTests(OperationalLedgerTests):
                 **dict(kwargs, idempotency_key="manual-notice-too-long", message="x" * 241))
         self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 6500)
         self.assertEqual(self.service.notice_history(self.scope)[0]["state"], "pending")
-        self.assertTrue(any(row["action"] == "notice.queued" for row in self.service.audit_history(self.scope)))
+        self.assertTrue(any(row["action"] == "notice.draft_saved" for row in self.service.audit_history(self.scope)))
 
     def test_payment_metadata_and_external_document_references_are_persisted(self):
         customer = self.service.add_party(self.scope, kind="customer", name="Metadata customer",
