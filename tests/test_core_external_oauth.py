@@ -396,6 +396,21 @@ class CoreExternalOAuthTests(unittest.TestCase):
         for secret_value in (state, verifier, code, client_id, callback["iss"][0]):
             self.assertNotIn(secret_value, serialized)
 
+        refresh_token = token.json["refresh_token"]
+        renewed = self.client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": client_id,
+            "refresh_token": refresh_token})
+        self.assertEqual(renewed.status_code, 200, renewed.get_data(as_text=True))
+        self.assertEqual(renewed.headers["X-47Flare-Correlation-ID"], expected_flow)
+        refresh_event = next((fields for event, fields in self.audit.events
+                              if event == "auth.oauth_token_exchange"
+                              and fields.get("correlation_id") == expected_flow
+                              and fields.get("metadata", {}).get("oauth_stage")
+                                  == "refresh_exchange"), None)
+        self.assertIsNotNone(refresh_event)
+        self.assertEqual(refresh_event["result"], "allowed")
+        self.assertNotIn(refresh_token, repr(refresh_event))
+
     def test_authorization_metadata_and_denial_redirect_advertise_issuer(self):
         metadata = self.client.get("/.well-known/oauth-authorization-server")
         self.assertEqual(metadata.status_code, 200)
