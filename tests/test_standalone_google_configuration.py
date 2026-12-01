@@ -156,6 +156,110 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertNotIn(b"synthetic-access-token", callback.data)
             self.assertNotIn(b"synthetic-authorization-code", callback.data)
 
+    def test_google_failure_account_selection_and_superadmin_retry_do_not_mix_sessions(self):
+        from core.oauth import OAuthFlowError, VerifiedOAuthIdentity
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-session-recovery-") as temp:
+            app = self._google_test_app(temp)
+            browser = app.test_client()
+            store = app.extensions["47flare.administration.store"]
+            admin_id = app.extensions["47flare.local_auth_store"].authenticate(
+                "owner@example.test", "Synthetic-Google-Passphrase-2031!",
+                "127.0.0.1").subject_id
+            account_a = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic Recovery A"})
+            account_b = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic Recovery B"})
+            user_id = store.mutate("owner@example.test", "user_create", {
+                "display_name": "Synthetic Recovery Client",
+                "email": "recovery-client@example.test"})
+            for account_id in (account_a, account_b):
+                store.mutate("owner@example.test", "membership_add", {
+                    "user_id": user_id, "account_id": account_id, "role": "manager"})
+            activation = store.issue_activation(user_id, "owner@example.test")
+            self.assertTrue(store.activate_client(
+                activation, "Synthetic-Recovery-Passphrase-2031!"))
+
+            flow = app.extensions["47flare.identity.google_oidc"]
+            client_identity = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "synthetic-recovery-client-subject",
+                "c" * 43, True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "recovery-client@example.test")
+            with patch.object(flow, "verify_callback", return_value=client_identity):
+                first_login = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "s" * 43, "code": "synthetic-client-code"}))
+            self.assertEqual(first_login.status_code, 303)
+            self.assertEqual(first_login.headers["Location"], "/dashboard/select-account")
+            dashboard_without_context = browser.get("/dashboard/")
+            self.assertEqual(dashboard_without_context.status_code, 303)
+            self.assertEqual(dashboard_without_context.headers["Location"],
+                             "/dashboard/select-account")
+
+            chooser = browser.get("/dashboard/select-account")
+            self.assertEqual(chooser.status_code, 200)
+            self.assertEqual(store.client_identity_label(user_id),
+                             "recovery-client@example.test")
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            selected = browser.post("/dashboard/select-account", data={
+                "csrf": csrf, "context_client_id": account_a,
+                "access_client_id": account_a})
+            self.assertEqual(selected.status_code, 303)
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_client_id"], user_id)
+                self.assertEqual(browser_session["standalone_client_account_id"], account_a)
+
+            # A stale/back-button callback is rejected, but it cannot change
+            # the signed-in identity or selected account. The login entry
+            # keeps the identity explicit and exposes the account chooser.
+            with patch.object(flow, "verify_callback", side_effect=OAuthFlowError(
+                    "invalid_state", diagnostic_reason="session_binding_missing")):
+                failed_callback = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "x" * 43, "code": "synthetic-stale-code"}))
+            self.assertEqual(failed_callback.status_code, 403)
+            login_again = browser.get("/dashboard/login")
+            self.assertEqual(login_again.status_code, 303)
+            self.assertEqual(login_again.headers["Location"], "/dashboard/select-account")
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_client_id"], user_id)
+                self.assertEqual(browser_session["standalone_client_account_id"], account_a)
+            self.assertEqual(browser.get("/dashboard/").status_code, 200)
+            self.assertEqual(browser.get("/dashboard/select-account").status_code, 200)
+
+            # The signed-in identity remains explicit until a CSRF-protected
+            # logout. Only then can the browser start a different identity.
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            logout_client = browser.post("/dashboard/logout", data={"csrf": csrf})
+            self.assertEqual(logout_client.status_code, 303)
+            self.assertEqual(browser.get("/dashboard/login").status_code, 200)
+            self.assertIn(browser.get("/dashboard/").status_code, {302, 303})
+
+            store.set_superadmin_email(admin_id, "owner@example.test",
+                                       expected_login="owner@example.test")
+            admin_identity = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "synthetic-recovery-admin-subject",
+                "a" * 43, True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "owner@example.test")
+            with patch.object(flow, "verify_callback", return_value=admin_identity):
+                retry = browser.get("/auth/google/callback?" + urlencode({
+                    "state": "r" * 43, "code": "synthetic-admin-code"}))
+            self.assertEqual(retry.status_code, 303)
+            self.assertEqual(retry.headers["Location"], "/dashboard/")
+            with browser.session_transaction() as browser_session:
+                self.assertEqual(browser_session["standalone_admin_id"], admin_id)
+                self.assertNotIn("standalone_client_id", browser_session)
+                self.assertNotIn("standalone_client_account_id", browser_session)
+            self.assertEqual(browser.get("/dashboard/").status_code, 200)
+
+            with browser.session_transaction() as browser_session:
+                csrf = browser_session["csrf"]
+            logout = browser.post("/dashboard/logout", data={"csrf": csrf})
+            self.assertEqual(logout.status_code, 303)
+            self.assertIn(browser.get("/dashboard/").status_code, {302, 303})
+            self.assertEqual(browser.get("/dashboard/login").status_code, 200)
+
     def test_login_experience_keeps_core_auth_contract_and_registers_recovery_api(self):
         with tempfile.TemporaryDirectory(prefix="atlas-login-ui-") as temp:
             root = Path(temp) / "instance"

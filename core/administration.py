@@ -2008,6 +2008,20 @@ class AdministrationStore:
                 AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1) ORDER BY a.name""",(user_id,test_enabled,test_enabled))]
         finally: db.close()
 
+    def client_identity_label(self, user_id):
+        """Return the active client's display label for account selection."""
+        db = self._connect()
+        try:
+            test_enabled = 1 if self.dev_test_users_enabled() else 0
+            row = db.execute("""SELECT u.display_name,u.email FROM core_users u
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND (u.is_test=0 OR ?=1)""", (user_id, test_enabled)).fetchone()
+            if row is None:
+                return None
+            return row["email"] or row["display_name"]
+        finally:
+            db.close()
+
     def validate_client_session_hash(self, user_id, session_version, session_hash,
                                      *, max_age_seconds=None):
         """Revalidate a bearer grant's hashed browser-session binding.

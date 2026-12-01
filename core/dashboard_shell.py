@@ -320,6 +320,12 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             if _path_available(current_app, "/dashboard/login"):
                 return redirect("/dashboard/login")
             return "Authentication routes must be supplied by the host.", 401
+        if identity.role == "client":
+            client_access = current_app.extensions.get("47flare.client_access")
+            if (client_access is not None
+                    and client_access.current_context() is None
+                    and _path_available(current_app, "/dashboard/select-account")):
+                return redirect("/dashboard/select-account", code=303)
         data = _dashboard_data(identity)
         admin = data["admin"]
         tools = data["tools"]
