@@ -1,6 +1,6 @@
 # Ações para assistentes — contrato experimental
 
-**Estado:** a branch remota `feature/mission-control-mcp-operations` contém o commit `5df1821`, que adiciona grants Superadmin OAuth-family-bound em `core.resource_authorization`; a extensão continua candidata e não está publicada em DEV. A implementação separa preflight sem autoridade de execução, leituras com preflight live por pedido e sem grant persistente, confirmação Core sessão+CSRF para operações mutáveis, e grant final revalidado antes do handler. A seleção de conta permanece server-held e limitada ao consentimento OAuth. Não existem scopes de escrita publicados em DEV.
+**Estado:** a branch remota `feature/mission-control-mcp-operations` contém o commit `5df1821`, que adiciona grants Superadmin OAuth-family-bound em `core.resource_authorization`; a extensão continua candidata e não está publicada em DEV. A implementação separa preflight sem autoridade de execução, leituras com preflight live por pedido e sem grant persistente, confirmação Core sessão+CSRF para operações mutáveis, e grant final revalidado antes do handler. A seleção de conta permanece server-held e limitada ao consentimento OAuth. Não existem scopes de escrita publicados em DEV. Um candidato local separado, `feature/mcp-service-entitlements-oauth`, acrescenta acesso OAuth-aware, read-only, aos limites quantitativos do `core.service_entitlements`; ainda não está integrado na branch principal do MCP nem publicado.
 
 Este contrato é uma extensão opcional do SDK de plugins v1.0. Os campos legados `ai_actions` continuam a aceitar strings e mantêm o significado de metadata descritiva. Um manifesto v1 que não declare `assistant_actions` continua válido. Não existe dependência da OpenAI no Core.
 
@@ -93,6 +93,16 @@ Não enviar ao modelo credenciais, segredos, conteúdo de outras contas ou dados
 - O Core e o plugin revalidam acesso e propriedade imediatamente antes do efeito. Uma autorização antiga ou uma conversa ativa não sobrevive a uma revogação.
 - Auditoria não inclui parâmetros livres, prompts, tokens, credenciais, respostas completas ou PII não necessária.
 - Uma ação falhada não deve ser repetida automaticamente sem idempotência durável e sem nova autorização.
+
+## Limites de pacote em handlers OAuth (candidato local)
+
+O port `core.service_entitlements.limits_for_service(...)` permanece inalterado para handlers Web: usa a identidade e o contexto de sessão existentes. Para uma chamada OAuth Assistant Action, o Core instala um contexto interno request-scoped apenas durante a execução do handler registado. Esse contexto fica ligado ao plugin, ação, `service_key`, permission e `ClientContext` que o broker derivou da família OAuth ativa e da conta selecionada no Core; o plugin e o modelo não conseguem escolher estes valores através dos parâmetros da ação.
+
+Quando o handler lê os limites pelo port já aprovado, o Core exige correspondência exata entre o pedido do plugin e o contexto da ação e volta a executar a autorização completa do broker. Isso valida outra vez família e consentimento, conta selecionada, permission efetiva, associação do serviço, grant de recurso Superadmin quando aplicável e estado do plugin. Só depois consulta a mesma `AdministrationStore` de limites ativos do pacote. A identidade de browser não é fabricada e a leitura não cria grants.
+
+O resultado continua a ser informação de limite; o handler do plugin continua responsável por comparar o consumo e aplicar o limite no serviço. Se o port não estiver aprovado ou o handler solicitar outro serviço/permission/conta, a leitura falha fechadamente. A camada MCP não duplica regras de quotas nem interpreta limites para permitir uma mutação.
+
+Validação local do candidato: testes cobrem chamada de handler OAuth para o port sem sessão browser, mesma conta/serviço/permission, contexto B recusado, serviço/permission/família revogados entre a autorização inicial e a leitura, e compatibilidade da via de sessão. A implementação está numa worktree/branch separada, ainda por revisão e integração.
 
 ## Validação sintética
 

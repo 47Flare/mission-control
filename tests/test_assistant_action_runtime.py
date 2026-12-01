@@ -4,6 +4,7 @@ import time
 import concurrent.futures
 import threading
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from core.assistant_action_runtime import AssistantActionRuntime
@@ -12,6 +13,7 @@ from core.assistant_actions import (AssistantActionError, AssistantActionBroker,
 from core.assistant_action_store import (ActionClaim, ActionOutcomeUncertain,
                                          ActionReceipt)
 from core.contracts import AuthorizationDecision, ClientContext, Identity
+from core.service_entitlements import AccountServiceEntitlements
 
 
 class Audit:
@@ -84,6 +86,120 @@ class AssistantActionRuntimeTests(unittest.TestCase):
                      if event == "assistant_action_executed"]
         self.assertEqual(len(execution), 1)
         self.assertEqual(execution[0]["correlation_id"], result["correlation_id"])
+
+    def test_oauth_action_handler_gets_only_host_bound_service_entitlements(self):
+        selected = replace(action(), service="maily.email")
+        calls = []
+
+        class LimitsStore:
+            def service_limits_for_account(self, account_id, service_key):
+                calls.append((account_id, service_key))
+                return {"mailboxes": {"value": 3, "unit": "count"}}
+
+        entitlement_port = AccountServiceEntitlements(
+            LimitsStore(),
+            identity=type("NoBrowserIdentity", (), {
+                "current_identity": lambda _self: None})(),
+            authorization=Authorization(False), client_context=lambda: None,
+            account_context_resolver=lambda _account_id: None,
+            service_id_resolver=lambda account_id, service_key, plugin_id:
+                "svc-synthetic" if (account_id, service_key, plugin_id) == (
+                    "synthetic-account", "maily.email", "fixture") else None)
+        view = entitlement_port.for_plugin("fixture", ("fixture:view",))
+
+        def handler(**kwargs):
+            limits = view.limits_for_service(
+                "maily.email", permission="fixture:view", context=kwargs["client"])
+            return {"mailboxes": limits["mailboxes"]["value"]}
+
+        broker = AssistantActionBroker(
+            actions={selected.id: selected}, handlers={selected.id: handler},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-actor", None, "client"),
+            client_context=lambda: None, authorization=Authorization(True),
+            audit=Audit(), audit_reference=lambda value: "ref-" + value,
+            availability_check=lambda _action, context: bool(
+                context and context.access_account_id == "synthetic-account"),
+            oauth_context=lambda: {
+                "client_id": "synthetic-client", "scopes": ["mcp:read"],
+                "session_version": 3, "account_ids": ["synthetic-account"],
+                "family_id": "synthetic-family",
+            },
+            oauth_family_is_active=lambda family_id, client_id: (
+                family_id == "synthetic-family" and client_id == "synthetic-client"),
+            oauth_active_account=lambda _principal: "synthetic-account",
+            oauth_account_context=lambda _principal, account_id: ClientContext(
+                account_id, account_id, True))
+
+        result = AssistantActionRuntime(broker).call_action(selected.id, {
+            "parameters": {"query": "synthetic"},
+            "idempotency_key": "runtime_entitlements_request_001",
+        })
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["result"], {"mailboxes": 3})
+        self.assertEqual(calls, [("synthetic-account", "maily.email")])
+
+    def test_oauth_action_entitlement_revalidates_permission_family_and_service(self):
+        selected = replace(action(), service="maily.email")
+        state = {"family": True, "permission": True, "service": True, "revoke": None}
+        limit_reads = []
+
+        class LimitsStore:
+            def service_limits_for_account(self, account_id, service_key):
+                limit_reads.append((account_id, service_key))
+                return {"mailboxes": {"value": 3, "unit": "count"}}
+
+        authorization = Authorization(True)
+        entitlement_port = AccountServiceEntitlements(
+            LimitsStore(), identity=type("NoBrowserIdentity", (), {
+                "current_identity": lambda _self: None})(),
+            authorization=Authorization(False), client_context=lambda: None,
+            account_context_resolver=lambda _account_id: None,
+            service_id_resolver=lambda *_args: "svc-synthetic")
+        view = entitlement_port.for_plugin("fixture", ("fixture:view",))
+
+        class DynamicAuthorization(Authorization):
+            def authorize(self, request):
+                return AuthorizationDecision(state["permission"])
+
+        def handler(**kwargs):
+            if state["revoke"] == "permission":
+                state["permission"] = False
+            elif state["revoke"] == "family":
+                state["family"] = False
+            elif state["revoke"] == "service":
+                state["service"] = False
+            limits = view.limits_for_service(
+                "maily.email", permission="fixture:view", context=kwargs["client"])
+            return {"mailboxes": limits["mailboxes"]["value"]}
+
+        broker = AssistantActionBroker(
+            actions={selected.id: selected}, handlers={selected.id: handler},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-actor", None, "client"),
+            client_context=lambda: None, authorization=DynamicAuthorization(True),
+            audit=Audit(), audit_reference=lambda value: "ref-" + value,
+            availability_check=lambda _action, _context: state["service"],
+            oauth_context=lambda: {
+                "client_id": "synthetic-client", "scopes": ["mcp:read"],
+                "session_version": 3, "account_ids": ["synthetic-account"],
+                "family_id": "synthetic-family",
+            },
+            oauth_family_is_active=lambda _family, _client: state["family"],
+            oauth_active_account=lambda _principal: "synthetic-account",
+            oauth_account_context=lambda _principal, account_id: ClientContext(
+                account_id, account_id, True))
+
+        runtime = AssistantActionRuntime(broker)
+        for index, revocation in enumerate(("permission", "family", "service"), start=1):
+            state.update(family=True, permission=True, service=True, revoke=revocation)
+            before = len(limit_reads)
+            result = runtime.call_action(selected.id, {
+                "parameters": {"query": "synthetic"},
+                "idempotency_key": f"runtime_entitlements_revoke_{index:03d}",
+            })
+            self.assertNotEqual(result["status"], "completed")
+            self.assertEqual(len(limit_reads), before)
 
     def test_write_action_returns_confirmation_operation_without_dispatch(self):
         broker, _audit = self.make_broker(effect="write", confirmation=True)

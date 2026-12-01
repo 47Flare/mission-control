@@ -753,10 +753,37 @@ class AssistantActionBroker:
             heartbeat_thread = threading.Thread(target=renew_lease_while_running,
                                                 name="assistant-action-lease", daemon=True)
             heartbeat_thread.start()
+        action_scope = None
+        if (principal.oauth_scopes is not None and client is not None
+                and action.service is not None):
+            from .service_entitlements import (
+                _AssistantActionEntitlementContext,
+                _assistant_action_entitlement_scope,
+            )
+
+            def reauthorize_entitlement():
+                current = self._principal()
+                current_client = self._context_for_action(action, current)
+                if current_client != client:
+                    return False
+                self._authorize(action, current, resource_id, current_client)
+                return True
+
+            action_scope = _assistant_action_entitlement_scope(
+                _AssistantActionEntitlementContext(
+                    plugin_id=action.id.split(".", 1)[0], action_id=action.id,
+                    service_key=action.service, permission=action.capability,
+                    client=client, reauthorize=reauthorize_entitlement))
         try:
-            result = handler(parameters=dict(parameters), principal=principal,
-                             client=client, resource_id=resource_id,
-                             idempotency_key=idempotency_key)
+            if action_scope is None:
+                result = handler(parameters=dict(parameters), principal=principal,
+                                 client=client, resource_id=resource_id,
+                                 idempotency_key=idempotency_key)
+            else:
+                with action_scope:
+                    result = handler(parameters=dict(parameters), principal=principal,
+                                     client=client, resource_id=resource_id,
+                                     idempotency_key=idempotency_key)
             if action.result_schema is not None:
                 validate_parameters(action.result_schema, result)
         except Exception:
