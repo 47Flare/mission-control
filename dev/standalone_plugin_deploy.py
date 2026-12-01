@@ -63,6 +63,13 @@ SFTP_030_REQUIRED_RESOURCE_RELATIONS = {
 BACKUP_MANAGER_133_WHEEL_SHA256 = (
     "42077c252a505728a00898a8dd615afab2dff37dccb112e3204c25b79ac282f9"
 )
+ACCOUNTING_MANAGER_016_WHEEL_SHA256 = (
+    "9d639a11b03b7244c79efbd80f49bf036a6f52732cce38034601d5d7e5d844e4"
+)
+ACCOUNTING_MANAGER_016_REQUIRED_PORTS = {
+    "core.plugin_storage", "core.account_context", "core.platform_context",
+    "core.service_entitlements", "core.resource_authorization", "core.events",
+}
 
 
 def fail(code: str) -> None:
@@ -149,6 +156,42 @@ def _approved_backup_manager_133_contract_update(
             and "core.customer_storage" in set(spec.get("port_keys", ())))
 
 
+def _approved_accounting_manager_016_contract_update(
+        plugin: str, version: str, sha256: str, spec: dict,
+        previous: dict, candidate: dict) -> bool:
+    """Allow only the owner-approved 0.1.4 -> 0.1.6 permission addition.
+
+    The reviewed wheel is pinned. Only payment reporting is added; service,
+    Registry, dependencies, configuration and all prior permissions stay put.
+    """
+    if (plugin != "accounting-manager" or version != "0.1.6"
+            or sha256 != ACCOUNTING_MANAGER_016_WHEEL_SHA256
+            or previous.get("name") != "accounting-manager"
+            or previous.get("version") != "0.1.4"):
+        return False
+    expected = json.loads(json.dumps(previous))
+    expected["version"] = "0.1.6"
+    permissions = list(previous.get("permissions", ()))
+    if ("accounting:payment_report" in permissions
+            or "accounting:reports_read" not in permissions):
+        return False
+    permissions.insert(permissions.index("accounting:reports_read"),
+                       "accounting:payment_report")
+    expected["permissions"] = permissions
+    expected["features"] = [
+        "operational-ledger", "manual-revenue-expenses",
+        "partial-payment-allocation", "customer-payment-reports",
+        "payment-method-and-reference", "recurring-schedules",
+        "management-reports", "host-owned-storage",
+    ]
+    # 0.1.4 had an empty notification_events declaration. 0.1.6 omits it
+    # because reminders remain local drafts until host delivery contracts exist.
+    expected.pop("notification_events", None)
+    return (candidate == expected
+            and ACCOUNTING_MANAGER_016_REQUIRED_PORTS.issubset(
+                set(spec.get("port_keys", ()))))
+
+
 def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
     if (wheel.parent != STAGING or wheel.is_symlink() or not wheel.is_file()
             or wheel.stat().st_size > MAX_WHEEL or digest(wheel) != sha256):
@@ -210,6 +253,8 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
         _approved_sftp_030_contract_update(
             plugin, version, sha256, spec, previous_manifest, manifest)
         or _approved_backup_manager_133_contract_update(
+            plugin, version, sha256, spec, previous_manifest, manifest)
+        or _approved_accounting_manager_016_contract_update(
             plugin, version, sha256, spec, previous_manifest, manifest)
     )
     if contract_changed and not approved_contract_update:

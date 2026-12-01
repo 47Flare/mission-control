@@ -30,10 +30,10 @@ DESTINATION = Path("/usr/local/sbin/47flare-plugin-deploy.py")
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 AUDIT_LOG = BACKUPS / "operations.jsonl"
 UPDATER_VERSION = "1.0.0"
-APPROVED_SOURCE_BRANCH = "feature/mc-devops-gateway-lifecycle-02"
-EXPECTED_CURRENT_SHA256 = "0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b"
+APPROVED_SOURCE_BRANCH = "fix/accounting-manager-016-preflight-approval"
+EXPECTED_CURRENT_SHA256 = "16222b8dc9a6217dfe5aea7a10611bc77b215403739ee924960fd26091144ead"
 # Pinned after the candidate source and lifecycle changes have been reviewed.
-APPROVED_EXECUTOR_SHA256 = "16222b8dc9a6217dfe5aea7a10611bc77b215403739ee924960fd26091144ead"
+APPROVED_EXECUTOR_SHA256 = "24c57daed3c51b33aedb4eec30370a684de2038eb873bebb93c619571cabfb51"
 EXECUTOR_STAGE_PATTERN = re.compile(r"plugin-executor-candidate-[0-9a-f]{32}\.py\Z")
 UPDATER_STAGE_PATTERN = re.compile(r"plugin-executor-update-[0-9a-f]{32}\.py\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")

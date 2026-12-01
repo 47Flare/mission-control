@@ -90,11 +90,11 @@ if ($Action -in @('install-helper', 'rollback-helper')) {
     $remoteScript = '/usr/local/sbin/47flare-plugin-deploy.py'
     $remoteHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $remoteScript") -split '\s+' | Select-Object -First 1
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_host_executor_status_failed' }
-    $expectedOld = '0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b'
+    $expectedOld = '16222b8dc9a6217dfe5aea7a10611bc77b215403739ee924960fd26091144ead'
     $candidateScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
     $updaterScript = Join-Path $PSScriptRoot 'plugin_executor_update.py'
     $candidateSha = (Get-FileHash -LiteralPath $candidateScript -Algorithm SHA256).Hash.ToLowerInvariant()
-    $expectedCandidate = '16222b8dc9a6217dfe5aea7a10611bc77b215403739ee924960fd26091144ead'
+    $expectedCandidate = '24c57daed3c51b33aedb4eec30370a684de2038eb873bebb93c619571cabfb51'
     if ($Action -eq 'install-helper') {
         if ($remoteHash -ne $expectedOld) { throw 'plugin_dev_host_executor_predecessor_mismatch' }
         if ($candidateSha -ne $expectedCandidate) { throw 'plugin_dev_executor_candidate_hash_mismatch' }
