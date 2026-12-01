@@ -1,8 +1,11 @@
 # Core Domain Ownership V1
 
-**Estado:** candidato Core em implementação. O contrato não altera manifests de
-plugins. A integração de cada plugin exige aprovação host-owned da capability e
-coordenação com o respetivo responsável.
+**Estado:** código Core de ownership está composto no DEV; a capability
+`core.domain_ownership` continua read-only e requer aprovação host-owned
+individual por plugin. A preparação de migração descrita em
+[`DOMAIN_OWNERSHIP_MIGRATION_V1.md`](DOMAIN_OWNERSHIP_MIGRATION_V1.md) é uma
+candidata local ainda não publicada. Não executar migração ou cutover com base
+neste documento.
 
 ## Finalidade e limites
 
