@@ -151,9 +151,9 @@ class StorageMigrationTests(unittest.TestCase):
     def test_migration_is_explicit_sequential_and_versioned(self):
         store = AccountingStore.for_testing(self.path)
         self.assertFalse(self.path.exists())
-        self.assertEqual(store.migrate(), 7)
+        self.assertEqual(store.migrate(), 9)
         with closing(store._storage.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertIsNotNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
 
@@ -170,12 +170,151 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
             db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 7)
+        self.assertEqual(upgraded.migrate(), 9)
         loaded = AccountingService(upgraded).list_entries(scope)
         self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
 
 
 class OperationalLedgerRegressionTests(OperationalLedgerTests):
+    def test_reminder_override_replaces_global_rule_and_worker_is_idempotent(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Reminder customer",
+                                          actor_ref=self.actor)
+        entry = self.service.post_entry(self.scope, kind="revenue", amount=Money(9000),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 20),
+            description="Synthetic renewal", actor_ref=self.actor,
+            idempotency_key="reminder-renewal-01", party_id=customer)
+        self.service.save_reminder_policy(self.scope, selector_type="global", selector_ref=None,
+            recipient_type="customer", days_offset=10, enabled=True, actor_ref=self.actor,
+            policy_id="global-customer-d10")
+        self.service.save_reminder_policy(self.scope, selector_type="customer", selector_ref=customer,
+            recipient_type="customer", days_offset=3, enabled=True, actor_ref=self.actor,
+            policy_id="customer-d3")
+        self.assertEqual(self.service.queue_due_reminders(self.scope, service_id="svc-platform-billing",
+            as_of=date(2026, 12, 10)), 0)
+        self.assertEqual(self.service.notice_history(self.scope), [])
+        self.assertEqual(self.service.queue_due_reminders(self.scope, service_id="svc-platform-billing",
+            as_of=date(2026, 12, 17)), 1)
+        self.assertEqual(self.service.queue_due_reminders(self.scope, service_id="svc-platform-billing",
+            as_of=date(2026, 12, 17)), 0)
+        notices = self.service.notice_history(self.scope, entry_id=entry)
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["policy_id"], "customer-d3")
+        self.assertEqual(notices[0]["days_delta"], 3)
+        self.assertEqual(notices[0]["state"], "pending")
+
+    def test_pending_reminder_is_cancelled_after_receivable_settlement(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Settlement customer",
+                                          actor_ref=self.actor)
+        entry = self.service.post_entry(self.scope, kind="revenue", amount=Money(5000),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 10),
+            description="Synthetic due item", actor_ref=self.actor,
+            idempotency_key="reminder-cancel-entry", party_id=customer)
+        self.service.save_reminder_policy(self.scope, selector_type="global", selector_ref=None,
+            recipient_type="customer", days_offset=0, enabled=True, actor_ref=self.actor,
+            policy_id="global-due")
+        self.service.queue_due_reminders(self.scope, service_id="svc-platform-billing",
+            as_of=date(2026, 12, 10))
+        payment = self.service.record_payment(self.scope, party_id=customer, amount=Money(5000),
+            effective_date=date(2026, 12, 10), actor_ref=self.actor,
+            idempotency_key="reminder-cancel-payment", allocations={entry: 5000})
+        self.assertTrue(payment)
+        self.service.queue_due_reminders(self.scope, service_id="svc-platform-billing",
+            as_of=date(2026, 12, 10))
+        self.assertEqual(self.service.notice_history(self.scope, entry_id=entry)[0]["state"], "cancelled")
+
+    def test_manual_notice_is_idempotent_audited_and_does_not_settle(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Manual notice customer",
+                                          actor_ref=self.actor)
+        entry = self.service.post_entry(self.scope, kind="revenue", amount=Money(6500),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 15),
+            description="Synthetic invoice", actor_ref=self.actor,
+            idempotency_key="manual-notice-invoice", party_id=customer)
+        kwargs = dict(entry_id=entry, recipient_type="customer",
+            message="Payment is due in 14 days (2026-12-15).", as_of=date(2026, 12, 1),
+            service_id="svc-platform-billing", idempotency_key="manual-notice-key-01",
+            actor_ref=self.actor)
+        notice_id = self.service.queue_manual_notice(self.scope, **kwargs)
+        self.assertEqual(self.service.queue_manual_notice(self.scope, **kwargs), notice_id)
+        conflict = dict(kwargs, message="Changed message")
+        with self.assertRaises(IdempotencyConflict):
+            self.service.queue_manual_notice(self.scope, **conflict)
+        with self.assertRaises(ValueError):
+            self.service.queue_manual_notice(self.scope,
+                **dict(kwargs, idempotency_key="manual-notice-too-long", message="x" * 241))
+        self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 6500)
+        self.assertEqual(self.service.notice_history(self.scope)[0]["state"], "pending")
+        self.assertTrue(any(row["action"] == "notice.queued" for row in self.service.audit_history(self.scope)))
+
+    def test_payment_metadata_and_external_document_references_are_persisted(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Metadata customer",
+                                          actor_ref=self.actor)
+        invoice = self.service.post_entry(self.scope, kind="revenue", amount=Money(12000),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 10),
+            description="Invoice with external document", actor_ref=self.actor,
+            idempotency_key="metadata-invoice-01", party_id=customer,
+            external_reference="EXT-INV-2040", document_reference="archive-key-2040")
+        payment = self.service.record_payment(self.scope, party_id=customer, amount=Money(4500),
+            effective_date=date(2026, 12, 5), actor_ref=self.actor,
+            idempotency_key="metadata-payment-01", allocations={invoice: 4500},
+            payment_method="bank_transfer", payment_reference="BANK-REF-01",
+            note="Synthetic test payment", document_reference="receipt-ref-01")
+        invoice_row = next(row for row in self.service.list_entries(self.scope)
+                           if row["entry_id"] == invoice)
+        allocation = self.service.payment_allocations(self.scope)[0]
+        self.assertEqual(invoice_row["external_reference"], "EXT-INV-2040")
+        self.assertEqual(invoice_row["document_reference"], "archive-key-2040")
+        self.assertEqual(allocation["payment_entry_id"], payment)
+        self.assertEqual(allocation["payment_method"], "bank_transfer")
+        self.assertEqual(allocation["payment_reference"], "BANK-REF-01")
+        self.assertEqual(allocation["document_reference"], "receipt-ref-01")
+        self.assertEqual(allocation["note"], "Synthetic test payment")
+
+    def test_client_payment_report_never_settles_without_admin_confirmation(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Reporting customer",
+                                          actor_ref=self.actor)
+        invoice = self.post("report-invoice", party_id=customer)
+        amount = Money(5000)
+        report_id = self.service.submit_payment_report(self.scope,
+            invoice_entry_id=invoice, amount=amount, reported_date=date(2026, 12, 3),
+            actor_ref="synthetic-client", idempotency_key="payment-report-001",
+            payment_method="bank_transfer", payment_reference="SYNTH-REF")
+        self.assertEqual(self.service.submit_payment_report(self.scope,
+            invoice_entry_id=invoice, amount=amount, reported_date=date(2026, 12, 3),
+            actor_ref="synthetic-client", idempotency_key="payment-report-001",
+            payment_method="bank_transfer", payment_reference="SYNTH-REF"), report_id)
+        self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 5))[0]["outstanding_minor"], 15000)
+        self.assertEqual([row["kind"] for row in self.service.list_entries(self.scope)], ["revenue"])
+        with self.assertRaises(ValueError):
+            self.service.submit_payment_report(self.scope, invoice_entry_id=invoice,
+                amount=Money(12000), reported_date=date(2026, 12, 4), actor_ref="synthetic-client",
+                idempotency_key="payment-report-too-large")
+        payment = self.service.confirm_payment_report(self.scope, report_id,
+            actor_ref="synthetic-admin", event_service_id="synthetic-service")
+        self.assertEqual(self.service.confirm_payment_report(self.scope, report_id,
+            actor_ref="synthetic-admin", event_service_id="synthetic-service"), payment)
+        self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 5))[0]["outstanding_minor"], 10000)
+        self.assertEqual(len([row for row in self.service.list_entries(self.scope)
+                              if row["kind"] == "payment"]), 1)
+        report = self.service.payment_reports(self.scope)[0]
+        self.assertEqual(report["state"], "confirmed")
+        self.assertEqual(report["payment_entry_id"], payment)
+
+    def test_rejection_releases_reported_amount_without_creating_a_payment(self):
+        customer = self.service.add_party(self.scope, kind="customer", name="Reject customer",
+                                          actor_ref=self.actor)
+        invoice = self.post("reject-invoice", party_id=customer)
+        report_id = self.service.submit_payment_report(self.scope,
+            invoice_entry_id=invoice, amount=Money(5000), reported_date=date(2026, 12, 3),
+            actor_ref="synthetic-client", idempotency_key="payment-report-reject")
+        self.service.reject_payment_report(self.scope, report_id,
+            actor_ref="synthetic-admin", reason="synthetic review")
+        self.assertEqual(self.service.payment_reports(self.scope, state="reported"), [])
+        self.assertEqual([row["kind"] for row in self.service.list_entries(self.scope)], ["revenue"])
+        another = self.service.submit_payment_report(self.scope,
+            invoice_entry_id=invoice, amount=Money(15000), reported_date=date(2026, 12, 4),
+            actor_ref="synthetic-client", idempotency_key="payment-report-rejected-retry")
+        self.assertNotEqual(another, report_id)
+
     def test_recurring_plans_are_deterministic_and_forecastable(self):
         first = self.service.generate_recurring_occurrences(self.scope, recurring_key="rent",
             kind="expense", amount=Money(30000), description="Rent", first_due=date(2027, 1, 31),

@@ -22,6 +22,25 @@ class AccountingService:
         self.store = store
 
     @staticmethod
+    def _optional_text(value, maximum, label):
+        if value is None or value == "":
+            return None
+        if (not isinstance(value, str) or len(value) > maximum
+                or any(ord(char) < 32 and char not in "\r\n\t" for char in value)):
+            raise ValueError(f"invalid {label}")
+        value = value.strip()
+        return value or None
+
+    @classmethod
+    def _payment_metadata(cls, method, reference, note, document_reference):
+        method = cls._optional_text(method, 32, "payment method")
+        if method not in {None, "bank_transfer", "cash", "card", "mbway", "multibanco", "other"}:
+            raise ValueError("invalid payment method")
+        return (method, cls._optional_text(reference, 160, "payment reference"),
+                cls._optional_text(note, 1000, "payment note"),
+                cls._optional_text(document_reference, 300, "document reference"))
+
+    @staticmethod
     def _identifier(prefix: str) -> str:
         return f"{prefix}-{uuid.uuid4().hex}"
 
@@ -161,6 +180,319 @@ class AccountingService:
                 (tenant, ledger, limit)).fetchall()
             return [dict(row) for row in rows]
 
+    def reminder_policies(self, scope: FinancialScope) -> list[dict]:
+        tenant, ledger = self.store.validate_scope(scope)
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT * FROM accounting_reminder_policies
+                WHERE tenant_account_id=? AND ledger_scope=?
+                ORDER BY selector_type,selector_ref,recipient_type,days_offset,policy_id""",
+                (tenant, ledger)).fetchall()
+            return [dict(row) for row in rows]
+
+    def save_reminder_policy(self, scope: FinancialScope, *, selector_type: str,
+                             selector_ref: str | None, recipient_type: str,
+                             days_offset: int, enabled: bool, actor_ref: str,
+                             message: str | None = None,
+                             policy_id: str | None = None) -> str:
+        if selector_type not in {"global", "customer", "service", "entry"}:
+            raise ValueError("invalid reminder selector")
+        if (selector_type == "global") != (selector_ref is None):
+            raise ValueError("reminder selector reference mismatch")
+        if selector_ref is not None and (not isinstance(selector_ref, str)
+                or not selector_ref.strip() or len(selector_ref) > 200):
+            raise ValueError("invalid reminder selector reference")
+        if recipient_type not in {"customer", "admin"}:
+            raise ValueError("invalid reminder recipient")
+        if recipient_type == "customer" and scope.ledger_scope.value == "platform_internal":
+            raise ValueError("internal ledger cannot notify a customer")
+        if isinstance(days_offset, bool) or not isinstance(days_offset, int) or not -365 <= days_offset <= 365:
+            raise ValueError("reminder day offset is out of range")
+        if type(enabled) is not bool:
+            raise ValueError("invalid reminder state")
+        # Core notification body fields are scalar values capped at 240 chars.
+        message = self._optional_text(message, 240, "reminder message")
+        if selector_type == "customer":
+            tenant, ledger = self.store.validate_scope(scope)
+            with closing(self.store._connect()) as db:
+                party = db.execute("""SELECT 1 FROM accounting_parties WHERE tenant_account_id=?
+                    AND ledger_scope=? AND party_id=? AND kind='customer'""",
+                    (tenant, ledger, selector_ref)).fetchone()
+            if party is None:
+                raise KeyError("customer not found")
+        if selector_type == "entry":
+            tenant, ledger = self.store.validate_scope(scope)
+            with closing(self.store._connect()) as db:
+                entry = db.execute("""SELECT 1 FROM accounting_entries WHERE tenant_account_id=?
+                    AND ledger_scope=? AND entry_id=? AND status='posted'""",
+                    (tenant, ledger, selector_ref)).fetchone()
+            if entry is None:
+                raise KeyError("entry not found")
+        tenant, ledger = self.store.validate_scope(scope)
+        policy_id = policy_id or self._identifier("reminder")
+        with self.store.transaction() as db:
+            try:
+                db.execute("""INSERT INTO accounting_reminder_policies
+                    (tenant_account_id,ledger_scope,policy_id,selector_type,selector_ref,
+                     recipient_type,days_offset,enabled,message,updated_by)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(tenant_account_id,ledger_scope,policy_id) DO UPDATE SET
+                     selector_type=excluded.selector_type,selector_ref=excluded.selector_ref,
+                     recipient_type=excluded.recipient_type,days_offset=excluded.days_offset,
+                     enabled=excluded.enabled,message=excluded.message,updated_by=excluded.updated_by,
+                     updated_at=CURRENT_TIMESTAMP""",
+                    (tenant, ledger, policy_id, selector_type, selector_ref, recipient_type,
+                     days_offset, int(enabled), message, actor_ref))
+            except Exception as exc:
+                if "UNIQUE" in str(exc).upper():
+                    raise ValueError("a reminder policy already exists for this target and day") from exc
+                raise
+            self._audit(db, scope, actor_ref, "reminder.policy_saved", policy_id,
+                {"selector_type": selector_type, "recipient_type": recipient_type,
+                 "days_offset": days_offset, "enabled": enabled})
+        return policy_id
+
+    def delete_reminder_policy(self, scope: FinancialScope, policy_id: str, *, actor_ref: str) -> None:
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            changed = db.execute("""DELETE FROM accounting_reminder_policies
+                WHERE tenant_account_id=? AND ledger_scope=? AND policy_id=?""",
+                (tenant, ledger, policy_id)).rowcount
+            if changed != 1:
+                raise KeyError("reminder policy not found")
+            self._audit(db, scope, actor_ref, "reminder.policy_deleted", policy_id, {})
+
+    @staticmethod
+    def _notice_event(scope, recipient_type):
+        ledger = scope.ledger_scope.value
+        if recipient_type == "customer":
+            return (("accounting-manager.billing.customer-notice", "accounting:read")
+                    if ledger == "platform_customer" else
+                    ("accounting-manager.books.customer-notice", "accounting:read"))
+        return (("accounting-manager.billing.admin-alert", "accounting:payments_manage")
+                if ledger == "platform_customer" else
+                ("accounting-manager.books.admin-alert", "accounting:payments_manage"))
+
+    @staticmethod
+    def _notice_message(days_delta: int, due_date: str, *, language="pt", recipient_type="customer") -> str:
+        if days_delta > 0:
+            text = (f"Pagamento vence dentro de {days_delta} dias ({due_date})." if language == "pt"
+                    else f"Payment is due in {days_delta} days ({due_date}).")
+        elif days_delta == 0:
+            text = (f"O pagamento vence hoje ({due_date})." if language == "pt"
+                    else f"Payment is due today ({due_date}).")
+        else:
+            overdue = abs(days_delta)
+            text = (f"Pagamento em atraso há {overdue} dias (vencimento {due_date})." if language == "pt"
+                    else f"Payment is {overdue} days overdue (due {due_date}).")
+        if recipient_type == "admin":
+            text = ("Alerta administrativo: " + text if language == "pt"
+                    else "Administrative alert: " + text)
+        return text
+
+    def _queue_notice(self, scope: FinancialScope, *, entry_id: str, policy_id: str,
+                      recipient_type: str, days_delta: int, due_date: str,
+                      message: str, service_id: str, idempotency_key: str,
+                      actor_ref: str, expires_at: str) -> str:
+        if recipient_type not in {"customer", "admin"} or not service_id:
+            raise ValueError("invalid notice destination")
+        # Keep payloads within Core's documented notification field limit.
+        message = self._optional_text(message, 240, "notice message")
+        if not message or not isinstance(due_date, str):
+            raise ValueError("notice message and due date are required")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
+            raise ValueError("invalid notice idempotency key")
+        tenant, ledger = self.store.validate_scope(scope)
+        event_type, permission = self._notice_event(scope, recipient_type)
+        resource_id = hashlib.sha256(f"{tenant}:{ledger}:{entry_id}".encode()).hexdigest()
+        request = {"entry_id": entry_id, "policy_id": policy_id,
+            "recipient_type": recipient_type, "days_delta": days_delta,
+            "due_date": due_date, "message": message, "service_id": service_id,
+            "event_type": event_type}
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        with self.store.transaction() as db:
+            prior = db.execute("""SELECT notice_id,request_digest FROM accounting_notice_outbox
+                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                (tenant, ledger, idempotency_key)).fetchone()
+            if prior:
+                if prior["request_digest"] != digest:
+                    raise IdempotencyConflict("notice key was reused for another request")
+                return prior["notice_id"]
+            notice_id = self._identifier("notice")
+            db.execute("""INSERT INTO accounting_notice_outbox
+                (tenant_account_id,ledger_scope,notice_id,entry_id,policy_id,recipient_type,
+                 event_type,permission,service_id,idempotency_key,request_digest,message,
+                 due_date,days_delta,resource_id,expires_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (tenant, ledger, notice_id, entry_id, policy_id, recipient_type,
+                 event_type, permission, service_id, idempotency_key, digest, message,
+                 due_date, days_delta, resource_id, expires_at))
+            self._audit(db, scope, actor_ref, "notice.queued", notice_id,
+                {"entry_id": entry_id, "recipient_type": recipient_type,
+                 "event_type": event_type, "days_delta": days_delta})
+        return notice_id
+
+    def queue_manual_notice(self, scope: FinancialScope, *, entry_id: str,
+                            recipient_type: str, message: str, as_of: date,
+                            service_id: str, idempotency_key: str,
+                            actor_ref: str) -> str:
+        if not isinstance(as_of, date):
+            raise ValueError("invalid notice date")
+        if recipient_type == "customer" and scope.ledger_scope.value == "platform_internal":
+            raise ValueError("internal ledger cannot notify a customer")
+        tenant, ledger = self.store.validate_scope(scope)
+        row = next((item for item in self.outstanding(scope, as_of=as_of)
+                    if item["entry_id"] == entry_id), None)
+        if row is None:
+            raise KeyError("open receivable not found")
+        days_delta = (date.fromisoformat(row["due_date"]) - as_of).days
+        return self._queue_notice(scope, entry_id=entry_id, policy_id="manual",
+            recipient_type=recipient_type, days_delta=days_delta,
+            due_date=row["due_date"], message=message, service_id=service_id,
+            idempotency_key=idempotency_key, actor_ref=actor_ref,
+            expires_at=date.fromordinal(as_of.toordinal() + 7).isoformat())
+
+    def notice_history(self, scope: FinancialScope, *, entry_id: str | None = None,
+                       limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("invalid notice history limit")
+        tenant, ledger = self.store.validate_scope(scope)
+        sql = """SELECT notice_id,entry_id,policy_id,recipient_type,event_type,message,due_date,
+            days_delta,state,attempt_count,last_error_code,created_at,enqueued_at
+            FROM accounting_notice_outbox WHERE tenant_account_id=? AND ledger_scope=?"""
+        args: list[object] = [tenant, ledger]
+        if entry_id:
+            sql += " AND entry_id=?"
+            args.append(entry_id)
+        sql += " ORDER BY created_at DESC,notice_id LIMIT ?"
+        args.append(limit)
+        with closing(self.store._connect()) as db:
+            return [dict(row) for row in db.execute(sql, args).fetchall()]
+
+    def queue_due_reminders(self, scope: FinancialScope, *, service_id: str,
+                            as_of: date, language: str = "pt") -> int:
+        if not isinstance(as_of, date) or not service_id:
+            raise ValueError("reminder worker context required")
+        if language not in {"pt", "en"}:
+            language = "pt"
+        policies = [row for row in self.reminder_policies(scope) if row["enabled"]]
+        if not policies:
+            return 0
+        parties = {row["party_id"]: row for row in self.list_parties(scope)}
+        entries = self.list_entries(scope)
+        entry_map = {row["entry_id"]: row for row in entries}
+        open_items = self.outstanding(scope, as_of=as_of)
+        inserted = 0
+        for item in open_items:
+            entry = entry_map.get(item["entry_id"], {})
+            due = date.fromisoformat(item["due_date"])
+            days_delta = (due - as_of).days
+            for recipient in ("customer", "admin"):
+                if recipient == "customer" and (scope.ledger_scope.value == "platform_internal"
+                        or entry.get("kind") != "revenue"):
+                    continue
+                matches = []
+                for policy in policies:
+                    if policy["recipient_type"] != recipient:
+                        continue
+                    selector = policy["selector_type"]
+                    target = policy["selector_ref"]
+                    match = (selector == "global" or
+                        selector == "customer" and target == entry.get("party_id") and
+                            parties.get(target, {}).get("kind") == "customer" or
+                        selector == "service" and target == entry.get("service_ref") or
+                        selector == "entry" and target == item["entry_id"])
+                    if match:
+                        specificity = {"global": 0, "service": 1,
+                                       "customer": 2, "entry": 3}[selector]
+                        matches.append((specificity, policy))
+                if not matches:
+                    continue
+                top = max(specificity for specificity, _ in matches)
+                for _specificity, policy in matches:
+                    # A specific customer/service/entry policy replaces the
+                    # broader policy even before its own offset is reached.
+                    if _specificity != top:
+                        continue
+                    trigger_date = due.toordinal() - policy["days_offset"]
+                    if as_of.toordinal() < trigger_date:
+                        continue
+                    stable = f"auto:{item['entry_id']}:{policy['policy_id']}:{policy['days_offset']}"
+                    message = policy.get("message") or self._notice_message(
+                        days_delta, item["due_date"], language=language,
+                        recipient_type=recipient)
+                    try:
+                        tenant, ledger = self.store.validate_scope(scope)
+                        with closing(self.store._connect()) as db:
+                            prior = db.execute("""SELECT 1 FROM accounting_notice_outbox
+                                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                                (tenant, ledger, stable)).fetchone()
+                        self._queue_notice(scope, entry_id=item["entry_id"],
+                            policy_id=policy["policy_id"], recipient_type=recipient,
+                            days_delta=days_delta, due_date=item["due_date"], message=message,
+                            service_id=service_id, idempotency_key=stable, actor_ref="worker:accounting",
+                            expires_at=date.fromordinal(as_of.toordinal() + 7).isoformat())
+                        if prior is None:
+                            inserted += 1
+                    except IdempotencyConflict:
+                        continue
+        tenant, ledger = self.store.validate_scope(scope)
+        open_ids = {row["entry_id"] for row in self.outstanding(scope, as_of=as_of)}
+        with self.store.transaction() as db:
+            pending = db.execute("""SELECT notice_id,entry_id FROM accounting_notice_outbox
+                WHERE tenant_account_id=? AND ledger_scope=? AND state='pending'""",
+                (tenant, ledger)).fetchall()
+            for notice in pending:
+                if notice["entry_id"] not in open_ids:
+                    db.execute("""UPDATE accounting_notice_outbox SET state='cancelled',
+                        last_error_code='receivable_settled' WHERE tenant_account_id=?
+                        AND ledger_scope=? AND notice_id=? AND state='pending'""",
+                        (tenant, ledger, notice["notice_id"]))
+            db.execute("""UPDATE accounting_notice_outbox SET state='cancelled',last_error_code='expired'
+                WHERE tenant_account_id=? AND ledger_scope=? AND state='pending' AND expires_at<?""",
+                (tenant, ledger, as_of.isoformat()))
+        return inserted
+
+    def pending_notices_all(self, *, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("invalid notice outbox limit")
+        with closing(self.store._connect()) as db:
+            rows = db.execute("""SELECT tenant_account_id,ledger_scope,notice_id,entry_id,event_type,
+                permission,service_id,idempotency_key,message,due_date,days_delta,resource_id,expires_at
+                FROM accounting_notice_outbox WHERE state='pending'
+                ORDER BY created_at,notice_id LIMIT ?""", (limit,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def cancel_notice(self, scope: FinancialScope, notice_id: str, *, reason: str) -> bool:
+        if reason not in {"expired", "receivable_settled"}:
+            raise ValueError("invalid notice cancellation reason")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            changed = db.execute("""UPDATE accounting_notice_outbox SET state='cancelled',
+                last_error_code=? WHERE tenant_account_id=? AND ledger_scope=?
+                AND notice_id=? AND state='pending'""", (reason, tenant, ledger, notice_id)).rowcount
+            if changed:
+                self._audit(db, scope, "worker:accounting", "notice.cancelled", notice_id,
+                    {"reason": reason})
+            return changed == 1
+
+    def mark_notice_enqueued(self, scope: FinancialScope, notice_id: str) -> bool:
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            changed = db.execute("""UPDATE accounting_notice_outbox
+                SET state='enqueued',enqueued_at=CURRENT_TIMESTAMP,attempt_count=attempt_count+1,
+                    last_error_code=NULL WHERE tenant_account_id=? AND ledger_scope=?
+                AND notice_id=? AND state='pending'""", (tenant, ledger, notice_id)).rowcount
+            return changed == 1
+
+    def mark_notice_attempt(self, scope: FinancialScope, notice_id: str, *, error_code="publish_failed") -> None:
+        error_code = error_code if error_code in {"publish_failed", "service_inactive", "account_inactive"} else "publish_failed"
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            db.execute("""UPDATE accounting_notice_outbox SET attempt_count=attempt_count+1,
+                last_error_code=? WHERE tenant_account_id=? AND ledger_scope=?
+                AND notice_id=? AND state='pending'""", (error_code, tenant, ledger, notice_id))
+
     def _reversal_origin_kinds(self, scope: FinancialScope, rows: list[dict]) -> dict[str, str]:
         identifiers = sorted({row.get("reverses_entry_id") for row in rows
                               if row.get("kind") == "refund" and row.get("reverses_entry_id")})
@@ -239,7 +571,8 @@ class AccountingService:
     @staticmethod
     def _entry_digest(scope, *, kind, amount, effective_date, description,
                       party_id, category_id, service_ref, resource_ref, due_date,
-                      recurring_key):
+                      recurring_key, external_reference=None, document_reference=None,
+                      payment_method=None, payment_reference=None, note=None):
         request = {
             "scope": [scope.tenant_account_id, scope.ledger_scope.value], "kind": kind,
             "amount": [amount.minor_units, amount.currency], "effective_date": effective_date.isoformat(),
@@ -247,6 +580,13 @@ class AccountingService:
             "service_ref": service_ref, "resource_ref": resource_ref,
             "due_date": due_date.isoformat() if due_date else None, "recurring_key": recurring_key,
         }
+        # Keep the pre-migration digest for calls that do not use the new
+        # metadata, so a safe retry from a 0.1.4 form remains idempotent.
+        if any((external_reference, document_reference, payment_method,
+                payment_reference, note)):
+            request.update({"external_reference": external_reference,
+                "document_reference": document_reference, "payment_method": payment_method,
+                "payment_reference": payment_reference, "note": note})
         return hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def post_entry(self, scope: FinancialScope, *, kind: str, amount: Money,
@@ -255,6 +595,8 @@ class AccountingService:
                    category_id: str | None = None, service_ref: str | None = None,
                    resource_ref: str | None = None, due_date: date | None = None,
                    recurring_key: str | None = None,
+                   external_reference: str | None = None,
+                   document_reference: str | None = None,
                    event_service_id: str | None = None) -> str:
         if kind not in {"revenue", "expense", "payment", "refund", "adjustment"}:
             raise ValueError("invalid entry kind")
@@ -262,13 +604,16 @@ class AccountingService:
             raise ValueError("entry amount must be a positive Money value")
         if not isinstance(effective_date, date) or not description.strip() or len(description) > 500:
             raise ValueError("invalid entry details")
+        external_reference = self._optional_text(external_reference, 200, "external reference")
+        document_reference = self._optional_text(document_reference, 300, "document reference")
         if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
             raise ValueError("a bounded idempotency key is required")
         tenant, ledger = self.store.validate_scope(scope)
         digest = self._entry_digest(scope, kind=kind, amount=amount,
             effective_date=effective_date, description=description.strip(), party_id=party_id,
             category_id=category_id, service_ref=service_ref, resource_ref=resource_ref,
-            due_date=due_date, recurring_key=recurring_key)
+            due_date=due_date, recurring_key=recurring_key,
+            external_reference=external_reference, document_reference=document_reference)
         with self.store.transaction() as db:
             prior = db.execute("""SELECT request_digest,entry_id FROM accounting_idempotency
                 WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
@@ -289,6 +634,11 @@ class AccountingService:
             db.execute("""INSERT INTO accounting_idempotency
                 (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
                 VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, entry_id))
+            if external_reference or document_reference:
+                db.execute("""INSERT INTO accounting_entry_metadata
+                    (tenant_account_id,ledger_scope,entry_id,external_reference,document_reference)
+                    VALUES(?,?,?,?,?)""", (tenant, ledger, entry_id,
+                    external_reference, document_reference))
             self._audit(db, scope, actor_ref, "entry.posted", entry_id,
                         {"kind": kind, "amount_minor": amount.minor_units, "currency": amount.currency},
                         event_service_id=event_service_id)
@@ -345,22 +695,26 @@ class AccountingService:
                      category_id: str | None = None, kind: str | None = None,
                      party_kind: str | None = None, status: str = "posted") -> list[dict]:
         tenant, ledger = self.store.validate_scope(scope)
-        where = ["tenant_account_id=?", "ledger_scope=?", "status=?"]
+        where = ["e.tenant_account_id=?", "e.ledger_scope=?", "e.status=?"]
         args: list[object] = [tenant, ledger, status]
-        for column, value in (("effective_date >=", start.isoformat() if start else None),
-                              ("effective_date <=", end.isoformat() if end else None),
-                              ("party_id =", party_id), ("service_ref =", service_ref),
-                              ("resource_ref =", resource_ref), ("category_id =", category_id),
-                              ("kind =", kind)):
+        for column, value in (("e.effective_date >=", start.isoformat() if start else None),
+                              ("e.effective_date <=", end.isoformat() if end else None),
+                              ("e.party_id =", party_id), ("e.service_ref =", service_ref),
+                              ("e.resource_ref =", resource_ref), ("e.category_id =", category_id),
+                              ("e.kind =", kind)):
             if value is not None:
                 where.append(column.replace(" =", "=") + "?")
                 args.append(value)
-        sql = "SELECT * FROM accounting_entries WHERE " + " AND ".join(where) + " ORDER BY effective_date,entry_id"
+        columns = "e.*,m.external_reference,m.document_reference,m.payment_method,m.payment_reference,m.note"
+        joins = (" FROM accounting_entries e LEFT JOIN accounting_entry_metadata m ON "
+                 "m.tenant_account_id=e.tenant_account_id AND m.ledger_scope=e.ledger_scope "
+                 "AND m.entry_id=e.entry_id")
+        sql = "SELECT " + columns + joins + " WHERE " + " AND ".join(where) + " ORDER BY e.effective_date,e.entry_id"
         with closing(self.store._connect()) as db:
             if party_kind:
                 if party_kind not in {"customer", "supplier"}:
                     raise ValueError("invalid party kind")
-                sql = "SELECT accounting_entries.* FROM accounting_entries LEFT JOIN accounting_parties ON accounting_parties.tenant_account_id=accounting_entries.tenant_account_id AND accounting_parties.ledger_scope=accounting_entries.ledger_scope AND accounting_parties.party_id=accounting_entries.party_id WHERE " + " AND ".join("accounting_entries." + item for item in where) + " AND accounting_parties.kind=? ORDER BY accounting_entries.effective_date,accounting_entries.entry_id"
+                sql = "SELECT " + columns + joins + " LEFT JOIN accounting_parties p ON p.tenant_account_id=e.tenant_account_id AND p.ledger_scope=e.ledger_scope AND p.party_id=e.party_id WHERE " + " AND ".join(where) + " AND p.kind=? ORDER BY e.effective_date,e.entry_id"
                 args.append(party_kind)
             return [dict(row) for row in db.execute(sql, args).fetchall()]
 
@@ -402,6 +756,10 @@ class AccountingService:
     def record_payment(self, scope: FinancialScope, *, party_id: str, amount: Money,
                        effective_date: date, actor_ref: str, idempotency_key: str,
                        allocations: dict[str, int], description: str = "Payment received",
+                       payment_method: str | None = None,
+                       payment_reference: str | None = None,
+                       note: str | None = None,
+                       document_reference: str | None = None,
                        event_service_id: str | None = None) -> str:
         """Record one payment and allocate it to open receivables atomically."""
         if not allocations or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
@@ -409,9 +767,18 @@ class AccountingService:
             raise ValueError("positive explicit payment allocations are required")
         if sum(allocations.values()) != amount.minor_units:
             raise ValueError("payment allocations must equal the payment amount")
+        payment_method, payment_reference, note, document_reference = self._payment_metadata(
+            payment_method, payment_reference, note, document_reference)
         tenant, ledger = self.store.validate_scope(scope)
-        digest = hashlib.sha256(json.dumps({"party": party_id, "amount": [amount.minor_units, amount.currency],
-            "date": effective_date.isoformat(), "allocations": sorted(allocations.items())},
+        request = {"party": party_id, "amount": [amount.minor_units, amount.currency],
+            "date": effective_date.isoformat(), "allocations": sorted(allocations.items()),
+        }
+        # Preserve retries of pre-0.1.5 payment submissions without metadata.
+        if any((payment_method, payment_reference, note, document_reference)):
+            request.update({"payment_method": payment_method,
+                "payment_reference": payment_reference, "note": note,
+                "document_reference": document_reference})
+        digest = hashlib.sha256(json.dumps(request,
             separators=(",", ":")).encode()).hexdigest()
         with self.store.transaction() as db:
             prior = db.execute("""SELECT request_digest,entry_id FROM accounting_idempotency
@@ -450,6 +817,11 @@ class AccountingService:
                 db.execute("""INSERT INTO accounting_payment_allocations
                     (tenant_account_id,ledger_scope,payment_entry_id,invoice_entry_id,amount_minor)
                     VALUES(?,?,?,?,?)""", (tenant, ledger, payment_id, invoice_id, allocated))
+            if any((payment_method, payment_reference, note, document_reference)):
+                db.execute("""INSERT INTO accounting_entry_metadata
+                    (tenant_account_id,ledger_scope,entry_id,payment_method,payment_reference,note,document_reference)
+                    VALUES(?,?,?,?,?,?,?)""", (tenant, ledger, payment_id, payment_method,
+                    payment_reference, note, document_reference))
             db.execute("""INSERT INTO accounting_idempotency
                 (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
                 VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, payment_id))
@@ -468,6 +840,161 @@ class AccountingService:
                 AND ledger_scope=? AND status='posted' AND due_date BETWEEN ? AND ?
                 ORDER BY due_date,kind,entry_id""", (tenant, ledger, start.isoformat(), end.isoformat())).fetchall()
             return [dict(row) for row in rows]
+
+    def submit_payment_report(self, scope: FinancialScope, *, invoice_entry_id: str,
+                              amount: Money, reported_date: date, actor_ref: str,
+                              idempotency_key: str, payment_method: str | None = None,
+                              payment_reference: str | None = None, note: str | None = None,
+                              document_reference: str | None = None) -> str:
+        """Record a customer's claim of payment; it never creates a ledger movement."""
+        if not isinstance(amount, Money) or amount.minor_units <= 0:
+            raise ValueError("payment report amount must be positive")
+        if not isinstance(reported_date, date):
+            raise ValueError("invalid reported date")
+        if (not isinstance(invoice_entry_id, str) or not invoice_entry_id
+                or not isinstance(idempotency_key, str)
+                or not idempotency_key.strip() or len(idempotency_key) > 200):
+            raise ValueError("invalid payment report request")
+        method, reference, note, document = self._payment_metadata(
+            payment_method, payment_reference, note, document_reference)
+        tenant, ledger = self.store.validate_scope(scope)
+        request = {"invoice": invoice_entry_id, "amount": [amount.minor_units, amount.currency],
+                   "date": reported_date.isoformat(), "method": method, "reference": reference,
+                   "note": note, "document": document}
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        with self.store.transaction() as db:
+            prior = db.execute("""SELECT report_id,request_digest FROM accounting_payment_reports
+                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                (tenant, ledger, idempotency_key)).fetchone()
+            if prior:
+                if prior["request_digest"] != digest:
+                    raise IdempotencyConflict("idempotency key was used for another payment report")
+                return prior["report_id"]
+            invoice = db.execute("""SELECT e.amount_minor,e.currency,e.kind,e.status,
+                e.amount_minor-COALESCE((SELECT SUM(a.amount_minor) FROM accounting_payment_allocations a
+                    WHERE a.tenant_account_id=e.tenant_account_id AND a.ledger_scope=e.ledger_scope
+                      AND a.invoice_entry_id=e.entry_id),0)-COALESCE((SELECT SUM(r.amount_minor)
+                    FROM accounting_entries r WHERE r.tenant_account_id=e.tenant_account_id
+                      AND r.ledger_scope=e.ledger_scope AND r.reverses_entry_id=e.entry_id
+                      AND r.kind='refund' AND r.status='posted'),0) AS outstanding_minor
+                FROM accounting_entries e WHERE e.tenant_account_id=? AND e.ledger_scope=?
+                  AND e.entry_id=?""", (tenant, ledger, invoice_entry_id)).fetchone()
+            if (invoice is None or invoice["kind"] != "revenue" or invoice["status"] != "posted"
+                    or invoice["currency"] != amount.currency):
+                raise KeyError("receivable not found")
+            already_reported = db.execute("""SELECT COALESCE(SUM(amount_minor),0)
+                FROM accounting_payment_reports WHERE tenant_account_id=? AND ledger_scope=?
+                  AND invoice_entry_id=? AND state='reported'""",
+                (tenant, ledger, invoice_entry_id)).fetchone()[0]
+            if amount.minor_units > invoice["outstanding_minor"] - already_reported:
+                raise ValueError("reported amount exceeds unallocated receivable")
+            report_id = self._identifier("payment-report")
+            db.execute("""INSERT INTO accounting_payment_reports
+                (tenant_account_id,ledger_scope,report_id,idempotency_key,request_digest,
+                 invoice_entry_id,amount_minor,currency,reported_date,payment_method,
+                 payment_reference,note,document_reference)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (tenant, ledger, report_id,
+                idempotency_key, digest, invoice_entry_id, amount.minor_units, amount.currency,
+                reported_date.isoformat(), method, reference, note, document))
+            self._audit(db, scope, actor_ref, "payment.reported", report_id,
+                {"invoice_entry_id": invoice_entry_id, "amount_minor": amount.minor_units,
+                 "currency": amount.currency})
+            return report_id
+
+    def payment_reports(self, scope: FinancialScope, *, state: str | None = None) -> list[dict]:
+        if state is not None and state not in {"reported", "confirmed", "rejected"}:
+            raise ValueError("invalid payment report state")
+        tenant, ledger = self.store.validate_scope(scope)
+        sql = """SELECT r.*,e.description AS invoice_description,e.due_date
+            FROM accounting_payment_reports r JOIN accounting_entries e
+              ON e.tenant_account_id=r.tenant_account_id AND e.ledger_scope=r.ledger_scope
+             AND e.entry_id=r.invoice_entry_id
+            WHERE r.tenant_account_id=? AND r.ledger_scope=?"""
+        args: list[object] = [tenant, ledger]
+        if state is not None:
+            sql += " AND r.state=?"
+            args.append(state)
+        sql += " ORDER BY r.created_at DESC,r.report_id"
+        with closing(self.store._connect()) as db:
+            return [dict(row) for row in db.execute(sql, args).fetchall()]
+
+    def confirm_payment_report(self, scope: FinancialScope, report_id: str, *,
+                               actor_ref: str, event_service_id: str | None = None) -> str:
+        """Admin confirms a client report; report state and payment post atomically."""
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            report = db.execute("""SELECT * FROM accounting_payment_reports
+                WHERE tenant_account_id=? AND ledger_scope=? AND report_id=?""",
+                (tenant, ledger, report_id)).fetchone()
+            if report is None:
+                raise KeyError("payment report not found")
+            if report["state"] == "confirmed" and report["payment_entry_id"]:
+                return report["payment_entry_id"]
+            if report["state"] != "reported":
+                raise ValueError("payment report is no longer pending")
+            invoice = db.execute("""SELECT e.amount_minor,e.currency,e.party_id,e.kind,e.status,
+                e.amount_minor-COALESCE((SELECT SUM(a.amount_minor) FROM accounting_payment_allocations a
+                    WHERE a.tenant_account_id=e.tenant_account_id AND a.ledger_scope=e.ledger_scope
+                      AND a.invoice_entry_id=e.entry_id),0)-COALESCE((SELECT SUM(r.amount_minor)
+                    FROM accounting_entries r WHERE r.tenant_account_id=e.tenant_account_id
+                      AND r.ledger_scope=e.ledger_scope AND r.reverses_entry_id=e.entry_id
+                      AND r.kind='refund' AND r.status='posted'),0) AS outstanding_minor
+                FROM accounting_entries e WHERE e.tenant_account_id=? AND e.ledger_scope=?
+                  AND e.entry_id=?""", (tenant, ledger, report["invoice_entry_id"])).fetchone()
+            if (invoice is None or invoice["kind"] != "revenue" or invoice["status"] != "posted"
+                    or invoice["currency"] != report["currency"]
+                    or report["amount_minor"] > invoice["outstanding_minor"]):
+                raise ValueError("reported amount no longer matches an open receivable")
+            payment_id = self._identifier("entry")
+            description = "Payment reported by customer"
+            db.execute("""INSERT INTO accounting_entries
+                (tenant_account_id,ledger_scope,entry_id,kind,amount_minor,currency,
+                 effective_date,description,party_id) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (tenant, ledger, payment_id, "payment", report["amount_minor"],
+                 report["currency"], report["reported_date"], description, invoice["party_id"]))
+            db.execute("""INSERT INTO accounting_payment_allocations
+                (tenant_account_id,ledger_scope,payment_entry_id,invoice_entry_id,amount_minor)
+                VALUES(?,?,?,?,?)""", (tenant, ledger, payment_id,
+                report["invoice_entry_id"], report["amount_minor"]))
+            if any((report["payment_method"], report["payment_reference"], report["note"],
+                    report["document_reference"])):
+                db.execute("""INSERT INTO accounting_entry_metadata
+                    (tenant_account_id,ledger_scope,entry_id,payment_method,payment_reference,note,document_reference)
+                    VALUES(?,?,?,?,?,?,?)""", (tenant, ledger, payment_id,
+                    report["payment_method"], report["payment_reference"], report["note"],
+                    report["document_reference"]))
+            idempotency_key = f"customer-payment-report:{report_id}"
+            digest = hashlib.sha256(json.dumps({"report_id": report_id,
+                "amount_minor": report["amount_minor"], "currency": report["currency"],
+                "invoice_entry_id": report["invoice_entry_id"]}, sort_keys=True,
+                separators=(",", ":")).encode()).hexdigest()
+            db.execute("""INSERT INTO accounting_idempotency
+                (tenant_account_id,ledger_scope,idempotency_key,request_digest,entry_id)
+                VALUES(?,?,?,?,?)""", (tenant, ledger, idempotency_key, digest, payment_id))
+            db.execute("""UPDATE accounting_payment_reports SET state='confirmed',
+                payment_entry_id=?,resolved_at=CURRENT_TIMESTAMP
+                WHERE tenant_account_id=? AND ledger_scope=? AND report_id=? AND state='reported'""",
+                (payment_id, tenant, ledger, report_id))
+            self._audit(db, scope, actor_ref, "payment.recorded", payment_id,
+                {"amount_minor": report["amount_minor"], "currency": report["currency"],
+                 "allocation_count": 1}, event_service_id=event_service_id)
+            self._audit(db, scope, actor_ref, "payment.report.confirmed", report_id,
+                {"payment_entry_id": payment_id})
+            return payment_id
+
+    def reject_payment_report(self, scope: FinancialScope, report_id: str, *,
+                              actor_ref: str, reason: str = "") -> None:
+        reason = self._optional_text(reason, 500, "rejection reason")
+        tenant, ledger = self.store.validate_scope(scope)
+        with self.store.transaction() as db:
+            cursor = db.execute("""UPDATE accounting_payment_reports SET state='rejected',
+                resolved_at=CURRENT_TIMESTAMP WHERE tenant_account_id=? AND ledger_scope=?
+                AND report_id=? AND state='reported'""", (tenant, ledger, report_id))
+            if cursor.rowcount != 1:
+                raise KeyError("pending payment report not found")
+            self._audit(db, scope, actor_ref, "payment.report.rejected", report_id,
+                {"reason": reason or "unspecified"})
 
     def account_balance(self, scope: FinancialScope, party_id: str) -> dict[str, int]:
         tenant, ledger = self.store.validate_scope(scope)
@@ -491,12 +1018,15 @@ class AccountingService:
     def payment_allocations(self, scope: FinancialScope, *, payment_entry_id: str | None = None) -> list[dict]:
         tenant, ledger = self.store.validate_scope(scope)
         sql = """SELECT a.payment_entry_id,a.invoice_entry_id,a.amount_minor,
-            p.currency,p.effective_date AS payment_date,i.due_date,i.description
+            p.currency,p.effective_date AS payment_date,i.due_date,i.description,
+            m.payment_method,m.payment_reference,m.note,m.document_reference
             FROM accounting_payment_allocations a
             JOIN accounting_entries p ON p.tenant_account_id=a.tenant_account_id
               AND p.ledger_scope=a.ledger_scope AND p.entry_id=a.payment_entry_id
             JOIN accounting_entries i ON i.tenant_account_id=a.tenant_account_id
               AND i.ledger_scope=a.ledger_scope AND i.entry_id=a.invoice_entry_id
+            LEFT JOIN accounting_entry_metadata m ON m.tenant_account_id=p.tenant_account_id
+              AND m.ledger_scope=p.ledger_scope AND m.entry_id=p.entry_id
             WHERE a.tenant_account_id=? AND a.ledger_scope=?"""
         args: list[object] = [tenant, ledger]
         if payment_entry_id:

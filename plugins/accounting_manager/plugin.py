@@ -65,8 +65,14 @@ class AccountingManagerPlugin:
         blueprint.add_url_rule("/accounting/categories/<category_id>", "update_category", self.update_category, methods=["POST"])
         blueprint.add_url_rule("/accounting/settings", "update_settings", self.update_settings, methods=["POST"])
         blueprint.add_url_rule("/accounting/payments", "record_payment", self.record_payment, methods=["POST"])
+        blueprint.add_url_rule("/accounting/payment-reports", "report_payment", self.report_payment, methods=["POST"])
+        blueprint.add_url_rule("/accounting/payment-reports/<report_id>/confirm", "confirm_payment_report", self.confirm_payment_report, methods=["POST"])
+        blueprint.add_url_rule("/accounting/payment-reports/<report_id>/reject", "reject_payment_report", self.reject_payment_report, methods=["POST"])
         blueprint.add_url_rule("/accounting/reverse/<entry_id>", "reverse_entry", self.reverse_entry, methods=["POST"])
         blueprint.add_url_rule("/accounting/recurring", "generate_recurring", self.generate_recurring, methods=["POST"])
+        blueprint.add_url_rule("/accounting/reminders", "save_reminder_policy", self.save_reminder_policy, methods=["POST"])
+        blueprint.add_url_rule("/accounting/reminders/<policy_id>/delete", "delete_reminder_policy", self.delete_reminder_policy, methods=["POST"])
+        blueprint.add_url_rule("/accounting/notices/<entry_id>", "send_manual_notice", self.send_manual_notice, methods=["POST"])
         blueprint.add_url_rule("/accounting/export.csv", "export_csv", self.export_csv, methods=["GET"])
         context.add_blueprint(blueprint, url_prefix="/dashboard", policies={
             "static": "accounting:read",
@@ -80,8 +86,14 @@ class AccountingManagerPlugin:
             "update_category": {"POST": "accounting:manage"},
             "update_settings": {"POST": "accounting:manage"},
             "record_payment": {"POST": "accounting:payments_manage"},
+            "report_payment": {"POST": "accounting:payment_report"},
+            "confirm_payment_report": {"POST": "accounting:payments_manage"},
+            "reject_payment_report": {"POST": "accounting:payments_manage"},
             "reverse_entry": {"POST": "accounting:manage"},
             "generate_recurring": {"POST": "accounting:manage"},
+            "save_reminder_policy": {"POST": "accounting:manage"},
+            "delete_reminder_policy": {"POST": "accounting:manage"},
+            "send_manual_notice": {"POST": "accounting:payments_manage"},
             "export_csv": "accounting:reports_read",
         })
         context.add_menu_item({"key": "accounting-manager.home",
@@ -119,7 +131,13 @@ class AccountingManagerPlugin:
             "create_entry": "accounting:manage", "create_party": "accounting:manage",
             "create_category": "accounting:manage", "update_category": "accounting:manage",
             "update_settings": "accounting:manage", "record_payment": "accounting:payments_manage",
+            "report_payment": "accounting:payment_report",
+            "confirm_payment_report": "accounting:payments_manage",
+            "reject_payment_report": "accounting:payments_manage",
             "reverse_entry": "accounting:manage", "generate_recurring": "accounting:manage",
+            "save_reminder_policy": "accounting:manage",
+            "delete_reminder_policy": "accounting:manage",
+            "send_manual_notice": "accounting:payments_manage",
             "export_csv": "accounting:reports_read",
         }.get(endpoint, "accounting:read")
 
@@ -554,11 +572,26 @@ class AccountingManagerPlugin:
                 self._database.mark_event_attempt(scope, event["event_id"])
 
     def flush_domain_events(self):
-        """Enqueue pending domain events from the supervised Core worker context."""
+        """Materialize reminders and enqueue approved events from the host worker."""
         publisher = getattr(self._context, "events", None)
         publish = getattr(publisher, "publish_from_worker", None)
         if self._database is None or not callable(publish):
             return 0
+        service = self._database
+        today = date.today()
+        for binding in self._database.store.active_ledger_bindings():
+            try:
+                ledger = LedgerScope(binding["ledger_scope"])
+                scope = FinancialScope(binding["tenant_account_id"], ledger)
+                if (binding["service_key"] != self._service_key(ledger)
+                        or not binding["service_id"]):
+                    continue
+                service.queue_due_reminders(scope, service_id=binding["service_id"],
+                    as_of=today, language=service.preferences(scope).get("locale", "pt"))
+            except Exception:
+                # Worker loops are best-effort per bound ledger. No entry or
+                # event is synthesized when a binding/policy cannot be checked.
+                continue
         enqueued = 0
         for event in self._database.pending_events_all(limit=100):
             scope = FinancialScope(event["tenant_account_id"],
@@ -579,6 +612,34 @@ class AccountingManagerPlugin:
                     enqueued += 1
             except Exception:
                 self._database.mark_event_attempt(scope, event["event_id"])
+        for notice in self._database.pending_notices_all(limit=100):
+            scope = FinancialScope(notice["tenant_account_id"],
+                                   LedgerScope(notice["ledger_scope"]))
+            if notice["expires_at"] < today.isoformat():
+                self._database.cancel_notice(scope, notice["notice_id"], reason="expired")
+                continue
+            binding = self._database.store.ledger_binding(scope)
+            if (not binding or binding.get("state") != "active"
+                    or binding.get("service_id") != notice["service_id"]
+                    or binding.get("service_key") != self._service_key(scope.ledger_scope)):
+                self._database.mark_notice_attempt(scope, notice["notice_id"],
+                                                   error_code="service_inactive")
+                continue
+            if not any(item["entry_id"] == notice["entry_id"]
+                       for item in self._database.outstanding(scope, as_of=today)):
+                self._database.cancel_notice(scope, notice["notice_id"], reason="receivable_settled")
+                continue
+            payload = {"message": notice["message"], "due_date": notice["due_date"],
+                       "days_delta": notice["days_delta"], "resource_id": notice["resource_id"],
+                       "notifications_suppressed": False}
+            try:
+                publish(notice["event_type"], account_id=notice["tenant_account_id"],
+                    service_id=notice["service_id"], idempotency_key=notice["idempotency_key"],
+                    permission=notice["permission"], payload=payload)
+                if self._database.mark_notice_enqueued(scope, notice["notice_id"]):
+                    enqueued += 1
+            except Exception:
+                self._database.mark_notice_attempt(scope, notice["notice_id"])
         return enqueued
 
     def _existing_service(self):
@@ -586,8 +647,15 @@ class AccountingManagerPlugin:
 
     @staticmethod
     def _locale():
-        selected = request.args.get("lang", "pt").lower()
-        return "en" if selected.startswith("en") else "pt"
+        selected = request.values.get("lang", "").lower()
+        if selected.startswith(("pt", "en")):
+            return "en" if selected.startswith("en") else "pt"
+        # Mission Control sets this request-local value from the authenticated
+        # user's preference. Browser negotiation is only the fallback.
+        preferred = getattr(g, "core_preferences_language", None)
+        if preferred in {"pt", "en"}:
+            return preferred
+        return "en" if request.accept_languages.best_match(["en", "pt"]) == "en" else "pt"
 
     @staticmethod
     def _period():
@@ -634,19 +702,34 @@ class AccountingManagerPlugin:
                 abort(404)
             billing = ManagementReports(service).customer_billing_projection(
                 scope, start=start, end=end, as_of=date.today()) if service else None
+            payment_reports = service.payment_reports(scope) if service else []
             self._record_host_audit("billing.read")
+            payment_report_keys = {item["entry_id"]: "payment-report-" + secrets.token_urlsafe(24)
+                for item in (billing["outstanding"] if billing else [])}
+            status = request.args.get("status") if request.args.get("status") == "payment_reported" else ""
             return render_template("accounting_manager/customer_billing.html",
                 section=section, language=language, scope=scope,
                 is_superadmin=access["identity"].role == "superadmin",
                 start=start.isoformat(), end=end.isoformat(), ready=service is not None,
-                billing=billing, is_platform_internal=False)
+                today_iso=date.today().isoformat(), payment_report_keys=payment_report_keys,
+                billing=billing, payment_reports=payment_reports, status=status,
+                is_platform_internal=False)
         data = {"section": section, "labels": _LABELS, "language": language,
                 "scope": scope, "start": start.isoformat(), "end": end.isoformat(),
+                "today_iso": date.today().isoformat(),
+                "payment_form_key": "payment-" + secrets.token_urlsafe(24),
+                "entry_form_key": "ui-" + secrets.token_urlsafe(24),
+                "payment_report_key": "payment-report-" + secrets.token_urlsafe(24),
                 "is_platform_internal": scope.ledger_scope == LedgerScope.PLATFORM_INTERNAL,
                 "is_superadmin": access["identity"].role == "superadmin",
                 "service": service, "ready": service is not None,
                 "categories": [], "parties": [], "entries": [], "overview": None,
-                "open_items": [], "upcoming": [], "audit": [], "preferences": {"base_currency": "EUR", "locale": language}}
+                "open_items": [], "operational_items": [], "payment_form_keys": {},
+                "overdue_total_by_currency": {}, "overdue_count": 0,
+                "upcoming": [], "audit": [], "reminder_policies": [],
+                "notice_history": [], "notice_form_keys": {},
+                "status": request.args.get("status", ""),
+                "preferences": {"base_currency": "EUR", "locale": language}}
         if service is not None:
             data["entries"] = service.list_entries(scope, start=start, end=end,
                 party_id=request.args.get("customer"), service_ref=request.args.get("service"),
@@ -656,6 +739,8 @@ class AccountingManagerPlugin:
             data["categories"] = service.list_categories(scope)
             data["preferences"] = service.preferences(scope)
             data["audit"] = service.audit_history(scope)
+            data["reminder_policies"] = service.reminder_policies(scope)
+            data["notice_history"] = service.notice_history(scope)
             data["overview"] = ManagementReports(service).management_overview(
                 scope, as_of=date.today(), forecast_months=6)
             for values in data["overview"]["month_to_date"]["by_currency"].values():
@@ -663,10 +748,45 @@ class AccountingManagerPlugin:
                 values["margin_percent"] = (str((Decimal(values["net_minor"]) * 100 / Decimal(revenue)).quantize(Decimal("0.1")))
                     if revenue else None)
             data["open_items"] = service.outstanding(scope, as_of=date.today())
+            party_names = {party["party_id"]: party["name"] for party in data["parties"]}
+            operational_items = []
+            today = date.today()
+            for item in data["open_items"]:
+                item = dict(item)
+                due = date.fromisoformat(item["due_date"])
+                days = (due - today).days
+                item["paid_minor"] = item["amount_minor"] - item["outstanding_minor"]
+                item["customer_name"] = party_names.get(item.get("party_id"), "—")
+                item["days_to_due"] = days
+                item["ui_status"] = ("partially_paid" if item["paid_minor"] > 0 else
+                    "overdue" if days < 0 else "due_today" if days == 0 else
+                    "due_soon" if days <= 30 else "scheduled")
+                if (not request.args.get("customer") or request.args.get("customer") == item.get("party_id")) \
+                        and (not request.args.get("service") or request.args.get("service") == item.get("service_ref")) \
+                        and (not request.args.get("category") or request.args.get("category") == item.get("category_id")):
+                    operational_items.append(item)
+            data["operational_items"] = operational_items
+            data["payment_form_keys"] = {item["entry_id"]: "ui-" + secrets.token_urlsafe(24)
+                for item in operational_items}
+            data["notice_form_keys"] = {item["entry_id"]: "notice-" + secrets.token_urlsafe(24)
+                for item in operational_items}
+            latest_notice = {}
+            for notice in data["notice_history"]:
+                latest_notice.setdefault(notice["entry_id"], notice)
+            for item in operational_items:
+                item["latest_notice"] = latest_notice.get(item["entry_id"])
+                item["notice_preview"] = service._notice_message(item["days_to_due"],
+                    item["due_date"], language=language, recipient_type="customer")
             data["open_total_by_currency"] = {}
+            data["overdue_total_by_currency"] = {}
             for item in data["open_items"]:
                 currency = item["currency"]
                 data["open_total_by_currency"][currency] = data["open_total_by_currency"].get(currency, 0) + item["outstanding_minor"]
+            overdue_items = [item for item in data["operational_items"] if item["ui_status"] == "overdue"]
+            data["overdue_count"] = len(overdue_items)
+            for item in overdue_items:
+                currency = item["currency"]
+                data["overdue_total_by_currency"][currency] = data["overdue_total_by_currency"].get(currency, 0) + item["outstanding_minor"]
             data["upcoming"] = service.upcoming(scope, start=date.today(),
                 end=date.fromordinal(date.today().toordinal() + 30))
             if section == "customers":
@@ -686,6 +806,8 @@ class AccountingManagerPlugin:
                     category_id=request.args.get("category"))
             if section == "payments":
                 data["payment_allocations"] = service.payment_allocations(scope)
+                data["payment_reports"] = (service.payment_reports(scope, state="reported")
+                    if access["identity"].role == "superadmin" else [])
         else:
             data["empty_message"] = ("Ainda não existem dados financeiros." if language == "pt"
                                       else "No financial data has been recorded yet.")
@@ -724,6 +846,8 @@ class AccountingManagerPlugin:
                 category_id=request.form.get("category_id") or None,
                 service_ref=request.form.get("service_ref") or None,
                 resource_ref=request.form.get("resource_ref") or None, due_date=due_date,
+                external_reference=request.form.get("external_reference") or None,
+                document_reference=request.form.get("document_reference") or None,
                 event_service_id=self._request_access()["service_id"])
         except (ValueError, InvalidOperation):
             abort(400)
@@ -781,23 +905,87 @@ class AccountingManagerPlugin:
         if self._request_access()["identity"].role == "client" and scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER:
             abort(403)
         try:
-            amount = self._parse_money(request.form["amount"], request.form.get("currency", "EUR"))
+            currency = request.form.get("currency", "EUR").upper()
+            amount_raw = request.form.get("amount", "").strip()
             invoice_ids = request.form.getlist("invoice_entry_id")
             allocation_amounts = request.form.getlist("allocation_amount")
             allocation = {}
             for invoice_id, allocation_value in zip(invoice_ids, allocation_amounts):
                 if invoice_id and allocation_value:
+                    if invoice_id in allocation:
+                        raise ValueError("duplicate payment allocation")
                     allocation[invoice_id] = self._parse_money(
-                        allocation_value, request.form.get("currency", "EUR")).minor_units
-            if not allocation and request.form.get("invoice_entry_id"):
+                        allocation_value, currency).minor_units
+            if not allocation and request.form.get("invoice_entry_id") and amount_raw:
+                amount = self._parse_money(amount_raw, currency)
                 allocation = {request.form["invoice_entry_id"]: amount.minor_units}
+            elif amount_raw:
+                amount = self._parse_money(amount_raw, currency)
+            elif allocation:
+                amount = Money(sum(allocation.values()), currency)
+            else:
+                raise ValueError("payment amount required")
             service.record_payment(scope, party_id=request.form["party_id"], amount=amount,
                 effective_date=date.fromisoformat(request.form["effective_date"]), actor_ref=actor,
                 idempotency_key=request.form["idempotency_key"], allocations=allocation,
+                payment_method=request.form.get("payment_method") or None,
+                payment_reference=request.form.get("payment_reference") or None,
+                note=request.form.get("note") or None,
+                document_reference=request.form.get("document_reference") or None,
                 event_service_id=self._request_access()["service_id"])
         except (ValueError, KeyError):
             abort(400)
         self._record_host_audit("payment.record")
+        return self._redirect_section("payments")
+
+    def report_payment(self):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        if (access["identity"].role != "client"
+                or scope.ledger_scope != LedgerScope.PLATFORM_CUSTOMER):
+            abort(403)
+        try:
+            amount = self._parse_money(request.form.get("amount", ""),
+                                       request.form.get("currency", "EUR").upper())
+            reported_date = date.fromisoformat(request.form.get("reported_date", ""))
+            report_id = self._require_service().submit_payment_report(scope,
+                invoice_entry_id=request.form.get("invoice_entry_id", ""),
+                amount=amount, reported_date=reported_date, actor_ref=actor,
+                idempotency_key=request.form.get("idempotency_key", ""),
+                payment_method=request.form.get("payment_method") or None,
+                payment_reference=request.form.get("payment_reference") or None,
+                note=request.form.get("note") or None,
+                document_reference=request.form.get("document_reference") or None)
+        except (ValueError, KeyError, InvalidOperation):
+            abort(400)
+        self._record_host_audit("billing.payment_report")
+        return redirect(url_for("accounting_manager.overview",
+            ledger_scope=scope.ledger_scope.value, status="payment_reported"), code=303)
+
+    def confirm_payment_report(self, report_id):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        if access["identity"].role != "superadmin" or scope.ledger_scope != LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
+        try:
+            self._require_service().confirm_payment_report(scope, report_id,
+                actor_ref=actor, event_service_id=access["service_id"])
+        except (ValueError, KeyError):
+            abort(409)
+        self._record_host_audit("payment_report.confirm")
+        return self._redirect_section("payments")
+
+    def reject_payment_report(self, report_id):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        if access["identity"].role != "superadmin" or scope.ledger_scope != LedgerScope.PLATFORM_CUSTOMER:
+            abort(403)
+        try:
+            self._require_service().reject_payment_report(scope, report_id,
+                actor_ref=actor, reason=request.form.get("reason", ""))
+        except (ValueError, KeyError):
+            abort(409)
+        self._record_host_audit("payment_report.reject")
         return self._redirect_section("payments")
 
     def reverse_entry(self, entry_id):
@@ -830,6 +1018,60 @@ class AccountingManagerPlugin:
             abort(400)
         self._record_host_audit("recurring.materialize")
         return self._redirect_section("recurring")
+
+    def save_reminder_policy(self):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        if (scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER
+                and access["identity"].role != "superadmin"):
+            abort(403)
+        selector_type = request.form.get("selector_type", "")
+        selector_ref = request.form.get("selector_ref") or None
+        try:
+            days_offset = int(request.form.get("days_offset", ""))
+            enabled = request.form.get("enabled") == "yes"
+            self._require_service().save_reminder_policy(scope,
+                selector_type=selector_type, selector_ref=selector_ref,
+                recipient_type=request.form.get("recipient_type", ""),
+                days_offset=days_offset, enabled=enabled,
+                message=request.form.get("message") or None, actor_ref=actor,
+                policy_id=request.form.get("policy_id") or None)
+        except (ValueError, KeyError):
+            abort(400)
+        self._record_host_audit("reminder.policy_save")
+        return self._redirect_section("settings")
+
+    def delete_reminder_policy(self, policy_id):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        if (scope.ledger_scope == LedgerScope.PLATFORM_CUSTOMER
+                and access["identity"].role != "superadmin"):
+            abort(403)
+        try:
+            self._require_service().delete_reminder_policy(scope, policy_id, actor_ref=actor)
+        except KeyError:
+            abort(404)
+        self._record_host_audit("reminder.policy_delete")
+        return self._redirect_section("settings")
+
+    def send_manual_notice(self, entry_id):
+        scope, actor = self._identity_scope()
+        access = self._request_access()
+        recipient = request.form.get("recipient_type", "customer")
+        if (access["identity"].role != "superadmin"
+                and scope.ledger_scope != LedgerScope.TENANT_BOOKS):
+            abort(403)
+        if recipient != "customer":
+            abort(400)
+        try:
+            self._require_service().queue_manual_notice(scope, entry_id=entry_id,
+                recipient_type=recipient, message=request.form.get("message", ""),
+                as_of=date.today(), service_id=access["service_id"],
+                idempotency_key=request.form.get("idempotency_key", ""), actor_ref=actor)
+        except (ValueError, KeyError):
+            abort(409)
+        self._record_host_audit("billing.notice_queued")
+        return self._redirect_section("overview", status="notice_queued")
 
     def export_csv(self):
         access = self._request_access()
@@ -867,12 +1109,12 @@ class AccountingManagerPlugin:
             abort(503)
         return service
 
-    def _redirect_section(self, section):
+    def _redirect_section(self, section, **query):
         scope, _actor = self._identity_scope()
         return redirect(url_for("accounting_manager.section", section=section,
             account_id=(None if scope.ledger_scope == LedgerScope.PLATFORM_INTERNAL
                         else scope.tenant_account_id),
-            ledger_scope=scope.ledger_scope.value))
+            ledger_scope=scope.ledger_scope.value, **query), code=303)
 
 
 def create_plugin():

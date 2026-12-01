@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.4
+# Accounting Manager 0.1.5
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -8,7 +8,7 @@ The installable runtime requires the host ports listed below. It never accepts a
 
 | Host port | Use |
 | --- | --- |
-| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–7 |
+| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–9 |
 | `core.account_context` | Revalidated Superadmin account context for customer billing and tenant books |
 | `core.platform_context` | Host-bound, membership-free internal 47Flare account context bound to the existing tenant-books service key |
 | `core.service_entitlements` | Numeric limits for the active account service |
@@ -37,9 +37,23 @@ The internal account is not a customer account and is never selected by a caller
 
 Money is stored in integer minor units. Entry, idempotency key, local audit record and domain outbox row are written in one SQLite transaction. Corrections append a compensating entry. The local outbox uses a stable event ID and payload reference hash; the Core publisher deduplicates enqueue requests using its own idempotency key. The stores are independent, so there is no cross-store atomicity or exactly-once delivery claim. Local status `enqueued` means Core accepted the event into its durable outbox, not that a downstream consumer processed it.
 
-The request-context Core event API accepts authenticated client context. The plugin also registers the declared `deliver-domain-events` periodic task; the supervised Core `plugin_worker` composition must load the host-approved distribution and explicitly approve the task declaration, event IDs and permissions. It drains Superadmin-generated rows through `publish_from_worker`, which validates the same account and Core-resolved service ID captured with the ledger transaction. The `platform_customer` mapping is `accounting-manager.platform-billing`; worker integration tests cover that exact association and service revocation. Core's domain-event worker API revalidates an active service ID; it only resolves a service key itself for notification policies, which this plugin does not use. If the worker composition is absent, rows remain pending and are never marked as enqueued.
+The request-context Core event API accepts authenticated client context. The plugin also registers the declared `deliver-domain-events` periodic task; the supervised Core `plugin_worker` composition must load the host-approved distribution and explicitly approve the task declaration, event IDs and permissions. It drains Superadmin-generated rows through `publish_from_worker`, which validates the same account and Core-resolved service ID captured with the ledger transaction. The `platform_customer` mapping is `accounting-manager.platform-billing`; worker integration tests cover that exact association and service revocation. Financial domain events use the worker API's active-service revalidation. Reminder notifications additionally use the Core notification-event policy, which resolves the declared service key and eligible recipients; those four notification declarations still require host approval. If the worker composition is absent, rows remain pending and are never marked as enqueued.
+
+## Collections and reminder policies (0.1.5)
+
+The Superadmin overview provides per-ledger receivables, overdue status, partial-payment registration and a manual reminder preview. Manual notices are stored in the plugin outbox only; the worker rechecks that the receivable is outstanding, the binding/service association is still active, and the notice has not expired immediately before calling the Core worker event API. Reminder rules can be configured at global, customer, service-reference or receivable level; the most-specific matching rule replaces broader rules. No email address, SMTP credential or recipient is accepted from plugin input. Core owns recipient resolution and channel preferences. Notification text is capped at the Core contract's 240-character body-field limit.
+
+The four notification event IDs and `deliver-domain-events` task are declarations only until the Atlas host composition approves their exact permissions, service policies and worker source. Email remains subject to Core's global and user consent settings. Once an event is accepted into Core's independent outbox, the plugin cannot recall it if a payment settles or due date changes later. Therefore the plugin can cancel only local pending notices and rechecks eligibility immediately before enqueue; reliable post-enqueue suppression/re-evaluation requires an additional host-owned cancellation/eligibility contract. The customer service catalog, all-account directory for central collections, and scoped document upload/attachment APIs are also host-owned integration requirements; this version only stores external document reference text and does not fabricate a catalog or file store.
 
 ## Validation
+
+Build the wheel offline using the SDK's pinned `setuptools==84.2.1` and `wheel==0.48.0`; keep the output directory outside this checkout:
+
+```powershell
+& .\sdk\build_accounting_manager.ps1 `
+  -PythonPath C:\path\to\build-python.exe `
+  -WheelOutputDirectory C:\path\outside\checkout\accounting-manager-wheel
+```
 
 The integration suite must run with the actual Core source tree and its runtime dependencies on `PYTHONPATH`. It exercises the official manifest parser, PluginManager lifecycle and route/CSRF guard, host `SQLitePluginStorageProvider`, Resource Registry, `AccountServiceEntitlements`, `SQLiteResourceAuthorizationProvider`, `PluginAuditSink`, and `SQLitePluginEventOutbox`, with synthetic accounts and records only.
 

@@ -21,3 +21,14 @@
 - Added a host-bound internal 47Flare finance context, separate from customer billing and tenant books.
 - Preserved per-resource Core authorization and rejected browser-selected account IDs for internal finance.
 - Restored the global Mission Control shell on Accounting pages and integrated authorization errors.
+## 0.1.5
+
+- Restore the Mission Control `client_base.html` shell, global navigation, shared theme and request-local language preference on Accounting screens.
+- Add practical collection controls to the Superadmin overview: outstanding/overdue balances, partial payment registration and editable manual-notice previews.
+- Add scoped reminder policies and plugin-local reminder outbox; reminders remain inactive until Atlas approves the event and worker composition.
+- Use Core worker notifications only; no SMTP, arbitrary recipient address or real customer communication is initiated by the plugin.
+- Recheck service binding, receivable status and expiry before enqueue; clarify that accepted Core events cannot be recalled without a host cancellation contract.
+- Limit notification messages to the Core's documented 240-character fields and use HTTP 303 for POST/Redirect/GET.
+- Add migration 9 for reminder policy and notice outbox state; keep all new data within tenant account and ledger scope.
+- Document unresolved host needs for central all-account collections, authoritative service catalog associations, scoped document attachments, and post-enqueue reminder suppression.
+- Add an offline deterministic wheel build script pinned to the repository SDK build lock.

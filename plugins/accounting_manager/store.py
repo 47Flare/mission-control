@@ -15,7 +15,7 @@ import json
 from .scope import FinancialScope
 
 
-_SCHEMA_VERSION = 7
+_SCHEMA_VERSION = 9
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -183,9 +183,85 @@ def _migration_7(db):
     """)
 
 
+def _migration_8(db):
+    _run_sql(db, """
+        CREATE TABLE IF NOT EXISTS accounting_entry_metadata (
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            entry_id TEXT NOT NULL,
+            external_reference TEXT, document_reference TEXT,
+            payment_method TEXT, payment_reference TEXT, note TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(tenant_account_id,ledger_scope,entry_id),
+            FOREIGN KEY(tenant_account_id,ledger_scope,entry_id)
+                REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id));
+        CREATE TABLE IF NOT EXISTS accounting_payment_reports (
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            report_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+            request_digest TEXT NOT NULL, invoice_entry_id TEXT NOT NULL,
+            amount_minor INTEGER NOT NULL CHECK(amount_minor > 0), currency TEXT NOT NULL,
+            reported_date TEXT NOT NULL, payment_method TEXT,
+            payment_reference TEXT, note TEXT, document_reference TEXT,
+            state TEXT NOT NULL DEFAULT 'reported'
+                CHECK(state IN ('reported','confirmed','rejected')),
+            payment_entry_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT, PRIMARY KEY(tenant_account_id,ledger_scope,report_id),
+            UNIQUE(tenant_account_id,ledger_scope,idempotency_key),
+            FOREIGN KEY(tenant_account_id,ledger_scope,invoice_entry_id)
+                REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id),
+            FOREIGN KEY(tenant_account_id,ledger_scope,payment_entry_id)
+                REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id));
+        CREATE INDEX IF NOT EXISTS accounting_payment_reports_open
+            ON accounting_payment_reports(tenant_account_id,ledger_scope,state,created_at);
+    """)
+
+
+def _migration_9(db):
+    _run_sql(db, """
+        CREATE TABLE IF NOT EXISTS accounting_reminder_policies (
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            policy_id TEXT NOT NULL,
+            selector_type TEXT NOT NULL CHECK(selector_type IN ('global','customer','service','entry')),
+            selector_ref TEXT,
+            recipient_type TEXT NOT NULL CHECK(recipient_type IN ('customer','admin')),
+            days_offset INTEGER NOT NULL CHECK(days_offset BETWEEN -365 AND 365),
+            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+            message TEXT,
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(tenant_account_id,ledger_scope,policy_id),
+            UNIQUE(tenant_account_id,ledger_scope,selector_type,selector_ref,recipient_type,days_offset),
+            CHECK((selector_type='global' AND selector_ref IS NULL) OR
+                  (selector_type<>'global' AND selector_ref IS NOT NULL)));
+        CREATE TABLE IF NOT EXISTS accounting_notice_outbox (
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            notice_id TEXT NOT NULL, entry_id TEXT NOT NULL, policy_id TEXT NOT NULL,
+            recipient_type TEXT NOT NULL CHECK(recipient_type IN ('customer','admin')),
+            event_type TEXT NOT NULL, permission TEXT NOT NULL, service_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL, request_digest TEXT NOT NULL,
+            message TEXT NOT NULL, due_date TEXT NOT NULL, days_delta INTEGER NOT NULL,
+            resource_id TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending'
+                CHECK(state IN ('pending','enqueued','cancelled','failed')),
+            attempt_count INTEGER NOT NULL DEFAULT 0, last_error_code TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, enqueued_at TEXT,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY(tenant_account_id,ledger_scope,notice_id),
+            UNIQUE(tenant_account_id,ledger_scope,idempotency_key),
+            FOREIGN KEY(tenant_account_id,ledger_scope,entry_id)
+                REFERENCES accounting_entries(tenant_account_id,ledger_scope,entry_id));
+        CREATE INDEX IF NOT EXISTS accounting_notice_pending
+            ON accounting_notice_outbox(state,expires_at,created_at);
+        CREATE INDEX IF NOT EXISTS accounting_notice_entry
+            ON accounting_notice_outbox(tenant_account_id,ledger_scope,entry_id,created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS accounting_reminder_global_unique
+            ON accounting_reminder_policies(tenant_account_id,ledger_scope,recipient_type,days_offset)
+            WHERE selector_type='global';
+    """)
+
+
 MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3,
               4: _migration_4, 5: _migration_5, 6: _migration_6,
-              7: _migration_7}
+              7: _migration_7, 8: _migration_8, 9: _migration_9}
 
 
 class _LocalTestStorage:
@@ -283,6 +359,16 @@ class AccountingStore:
             row = db.execute("""SELECT * FROM accounting_ledger_bindings
                 WHERE tenant_account_id=? AND ledger_scope=?""", (tenant, ledger)).fetchone()
             return dict(row) if row else None
+
+    def active_ledger_bindings(self, *, limit: int = 500):
+        from contextlib import closing
+        if not 1 <= limit <= 2000:
+            raise ValueError("invalid ledger binding limit")
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT tenant_account_id,ledger_scope,service_key,service_id,resource_id
+                FROM accounting_ledger_bindings WHERE state='active'
+                ORDER BY tenant_account_id,ledger_scope LIMIT ?""", (limit,)).fetchall()
+            return [dict(row) for row in rows]
 
     def pending_ledger_provision(self, scope: FinancialScope):
         """Return the durable retry tuple for this ledger, if an operation is pending."""

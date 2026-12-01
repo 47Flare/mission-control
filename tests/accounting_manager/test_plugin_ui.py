@@ -162,6 +162,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 ("accounting:manage",), ("GET", "HEAD", "POST")),
             "accounting.payments_manage": ResourceOperationPolicy("accounting:payments_manage",
                 ("accounting:payments_manage",), ("POST",)),
+            "accounting.payment_report": ResourceOperationPolicy("accounting:payment_report",
+                ("accounting:payment_report",), ("POST",)),
             "accounting.reports_read": ResourceOperationPolicy("accounting:reports_read",
                 ("accounting:reports_read",), ("GET", "HEAD")),
         }
@@ -531,7 +533,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.4")
+        self.assertEqual(parsed.version, "0.1.5")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -545,7 +547,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
         finally:
             connection.close()
 
@@ -553,7 +555,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         handle = self.storage_provider.for_plugin("accounting-manager")
         connection = handle.connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 9)
             self.assertIsNotNone(connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
         finally:
@@ -563,14 +565,14 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_ui_uses_real_core_csrf_and_records_entries_in_host_storage(self):
         self._provision_client_ledgers()
-        self.assertEqual(self._initialize().status_code, 302)
+        self.assertEqual(self._initialize().status_code, 303)
         token = self._page_token()
         response = self.client.post("/dashboard/accounting/entries", data={
             "csrf_token": token, "kind": "revenue", "amount": "125,50",
             "currency": "EUR", "effective_date": "2026-12-01",
             "description": "Synthetic recurring revenue", "idempotency_key": "core-ui-entry-01",
         })
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 303)
         page = self.client.get("/dashboard/accounting/revenue?lang=en&start=2026-12-01&end=2026-12-31")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Synthetic recurring revenue", page.data)
@@ -594,7 +596,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
         self.assertEqual(self.events.pending(), pending)
         reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
-        self.assertEqual(reopened_store.migrate(), 7)
+        self.assertEqual(reopened_store.migrate(), 9)
         durable = AccountingService(reopened_store).list_entries(
             FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
         self.assertEqual(len(durable), 1)
@@ -610,13 +612,13 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
     def test_host_selected_account_b_books_do_not_show_account_a_entries(self):
         self._provision_client_ledgers()
         self._provision_client_ledgers("acct-b")
-        self.assertEqual(self._initialize().status_code, 302)
+        self.assertEqual(self._initialize().status_code, 303)
         token = self._page_token("/dashboard/accounting/revenue")
         self.assertEqual(self.client.post("/dashboard/accounting/entries", data={
             "csrf_token": token, "kind": "revenue", "amount": "11,00",
             "currency": "EUR", "effective_date": "2026-11-30",
             "description": "Synthetic account A record", "idempotency_key": "account-a-ui-01",
-        }).status_code, 302)
+        }).status_code, 303)
         self.identity.account_id = "acct-b"
         self.context = ClientContext("acct-b", "acct-b", False)
         page = self.client.get("/dashboard/accounting/revenue")
@@ -654,7 +656,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
         initialized = self.client.post("/dashboard/accounting/initialize", data={
             "csrf_token": token, "ledger_scope": "platform_internal"})
-        self.assertEqual(initialized.status_code, 302)
+        self.assertEqual(initialized.status_code, 303)
         self.assertNotIn("account_id=", initialized.headers["Location"])
         self.assertIn("ledger_scope=platform_internal", initialized.headers["Location"])
         self.identity.role = "client"
@@ -840,7 +842,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "csrf_token": token, "ledger_scope": "platform_internal", "kind": "expense",
             "amount": "45,00", "currency": "EUR", "effective_date": "2026-11-30",
             "description": "Synthetic worker expense", "idempotency_key": "worker-event-0001"})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 303)
         plugin = self.manager._instances["accounting-manager"][0]
         self.assertEqual(len(plugin._existing_service().pending_events_all()), 1)
         self.assertEqual(self.events.pending(), ())
@@ -875,7 +877,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer", "kind": "revenue",
             "amount": "25,00", "currency": "EUR", "effective_date": "2026-11-30",
             "description": "Synthetic billing event", "idempotency_key": "billing-event-01"})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 303)
         plugin, _context = self.manager._instances["accounting-manager"]
         pending = plugin._existing_service().pending_events_all()
         self.assertEqual(len(pending), 1)
@@ -892,7 +894,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer", "kind": "revenue",
             "amount": "30,00", "currency": "EUR", "effective_date": "2026-11-30",
             "description": "Synthetic revoked billing event", "idempotency_key": "billing-event-02"})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 303)
         self.events.pending()
         self.service_active["acct-a"] = False
         self.assertEqual(task(), 0)
@@ -902,6 +904,69 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.post("/dashboard/accounting/initialize").status_code, 400)
         self.authorization.denied.add("accounting:read")
         self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
+
+    def test_reminder_settings_use_mc_shell_and_core_csrf(self):
+        self._register_ledger_resource("acct-a", "accounting-manager.tenant-books", "tenant_books")
+        page = self.client.get("/dashboard/accounting/settings?lang=en")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'class="dock"', page.data)
+        self.assertIn(b'class="shell"', page.data)
+        self.assertIn(b"Reminder policies", page.data)
+        token = re.search(rb'name="csrf_token" value="([^\"]+)', page.data).group(1).decode()
+        response = self.client.post("/dashboard/accounting/reminders", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "tenant_books",
+            "selector_type": "global", "selector_ref": "", "recipient_type": "admin",
+            "days_offset": "5", "enabled": "yes", "message": "Synthetic admin reminder",
+        })
+        self.assertEqual(response.status_code, 303)
+        plugin = self.manager._instances["accounting-manager"][0]
+        scope = FinancialScope("acct-a", LedgerScope.TENANT_BOOKS)
+        policies = plugin._existing_service().reminder_policies(scope)
+        self.assertEqual(len(policies), 1)
+        self.assertEqual(policies[0]["days_offset"], 5)
+        self.assertEqual(policies[0]["recipient_type"], "admin")
+        no_csrf = self.client.post("/dashboard/accounting/reminders", data={
+            "account_id": "acct-a", "ledger_scope": "tenant_books",
+            "selector_type": "global", "recipient_type": "admin", "days_offset": "1",
+        })
+        self.assertIn(no_csrf.status_code, (400, 403))
+
+    def test_manual_notice_uses_core_notification_event_outbox(self):
+        self._superadmin_session()
+        resource = self._register_ledger_resource(
+            "acct-a", "accounting-manager.platform-billing", "platform_customer")
+        service_id = resource.service_id
+        plugin, _plugin_context = self.manager._instances["accounting-manager"]
+        scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
+        store = plugin._existing_service().store
+        binding = store.begin_ledger_provision(scope,
+            service_key="accounting-manager.platform-billing", service_id=service_id,
+            actor_ref="synthetic-admin", idempotency_key="notice-bind-key-01")
+        store.complete_ledger_provision(scope, operation_id=binding["operation_id"],
+            resource_id=resource.id, actor_ref="synthetic-admin")
+        service = plugin._existing_service()
+        party = service.add_party(scope, kind="customer", name="Synthetic billed party",
+                                  actor_ref="synthetic-admin")
+        entry = service.post_entry(scope, kind="revenue", amount=Money(7000),
+            effective_date=date(2026, 12, 1), due_date=date(2026, 12, 15),
+            description="Synthetic manual notice invoice", actor_ref="synthetic-admin",
+            idempotency_key="manual-notice-integration-entry", party_id=party,
+            event_service_id=service_id)
+        page = self.client.get("/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertEqual(page.status_code, 200)
+        token = re.search(rb'name="csrf_token" value="([^\"]+)', page.data).group(1).decode()
+        response = self.client.post(f"/dashboard/accounting/notices/{entry}", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer",
+            "recipient_type": "customer", "message": "Synthetic edited notice preview",
+            "idempotency_key": "manual-notice-ui-key-01",
+        })
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(service.outstanding(scope, as_of=date(2026, 12, 1))[0]["outstanding_minor"], 7000)
+        self.assertEqual(plugin.flush_domain_events(), 2)
+        queued = self.events.pending(event_types=("accounting-manager.billing.customer-notice",))
+        self.assertEqual(len(queued), 1)
+        self.assertIn("Synthetic edited notice preview", queued[0]["payload_json"])
+        self.assertEqual(service.notice_history(scope, entry_id=entry)[0]["state"], "enqueued")
 
     def test_service_and_entitlement_revocations_fail_closed(self):
         self.allowed_services["acct-a"] = []
@@ -914,7 +979,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_customer_billing_projection_and_csv_exclude_internal_costs(self):
         self._provision_client_ledgers()
-        self.assertEqual(self._initialize().status_code, 302)
+        self.assertEqual(self._initialize().status_code, 303)
         plugin = self.manager._instances["accounting-manager"][0]
         scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
         service = plugin._existing_service()
@@ -940,6 +1005,51 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertIn(b"outstanding_minor", csv_response.data)
         self.assertEqual(self.client.get("/dashboard/accounting/expenses?ledger_scope=platform_customer").status_code,
                          404)
+
+    def test_customer_payment_report_waits_for_superadmin_confirmation(self):
+        self._provision_client_ledgers()
+        plugin = self.manager._instances["accounting-manager"][0]
+        scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
+        service = plugin._existing_service()
+        party_id = service.add_party(scope, kind="customer", name="Synthetic customer",
+                                     actor_ref="synthetic-admin")
+        invoice_id = service.post_entry(scope, kind="revenue", amount=Money(9200),
+            effective_date=date.today(), description="Synthetic platform invoice",
+            actor_ref="synthetic-admin", idempotency_key="report-ui-invoice-01",
+            party_id=party_id, due_date=date.today())
+        token = self._page_token(
+            "/dashboard/accounting?account_id=acct-a&ledger_scope=platform_customer")
+        client_response = self.client.post("/dashboard/accounting/payment-reports", data={
+            "csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer",
+            "invoice_entry_id": invoice_id, "amount": "42,00", "currency": "EUR",
+            "reported_date": date.today().isoformat(), "payment_method": "bank_transfer",
+            "payment_reference": "SYNTH-CLIENT-REF", "idempotency_key": "payment-report-ui-01",
+        })
+        self.assertEqual(client_response.status_code, 303)
+        self.assertEqual(len(service.payment_reports(scope)), 1)
+        self.assertEqual(service.outstanding(scope, as_of=date.today())[0]["outstanding_minor"], 9200)
+        self.assertEqual(len([row for row in service.list_entries(scope) if row["kind"] == "payment"]), 0)
+        client_page = self.client.get("/dashboard/accounting?ledger_scope=platform_customer")
+        self.assertEqual(client_page.status_code, 200)
+        self.assertIn(b"SYNTH-CLIENT-REF", client_page.data)
+        self.assertIn(b"n\xc3\xa3o liquida a cobran\xc3\xa7a", client_page.data)
+        self.assertNotIn(b"platform_internal", client_page.data)
+
+        self._superadmin_session()
+        admin_page = self.client.get(
+            "/dashboard/accounting/payments?account_id=acct-a&ledger_scope=platform_customer")
+        self.assertEqual(admin_page.status_code, 200)
+        self.assertIn(b"SYNTH-CLIENT-REF", admin_page.data)
+        token = re.search(rb'name="csrf_token" value="([^\"]+)"', admin_page.data).group(1).decode()
+        confirmed = self.client.post(
+            f"/dashboard/accounting/payment-reports/{service.payment_reports(scope)[0]['report_id']}/confirm",
+            data={"csrf_token": token, "account_id": "acct-a", "ledger_scope": "platform_customer"})
+        self.assertEqual(confirmed.status_code, 303)
+        remaining = service.outstanding(scope, as_of=date.today())
+        self.assertEqual(remaining[0]["outstanding_minor"], 5000)
+        payments = [row for row in service.list_entries(scope) if row["kind"] == "payment"]
+        self.assertEqual(len(payments), 1)
+        self.assertEqual(payments[0]["amount_minor"], 4200)
 
     def test_activation_fails_without_host_owned_storage_and_never_falls_back(self):
         from core.contracts import CoreServices
