@@ -70,6 +70,21 @@ ACCOUNTING_MANAGER_016_REQUIRED_PORTS = {
     "core.plugin_storage", "core.account_context", "core.platform_context",
     "core.service_entitlements", "core.resource_authorization", "core.events",
 }
+ACCOUNTING_MANAGER_010_WHEEL_SHA256 = (
+    "e07279d3b225bc67a66134e91324e72ef006117cf9924c8bfd99d09d71fd1d4b"
+)
+ACCOUNTING_MANAGER_010_REQUIRED_PORTS = {
+    "core.plugin_storage", "core.account_context", "core.platform_context",
+    "core.service_entitlements", "core.resource_authorization", "core.events",
+}
+ACCOUNTING_MANAGER_010_REQUIRED_RESOURCE_TYPES = {"financial-ledger"}
+ACCOUNTING_MANAGER_010_APPROVALS = {
+    "accounting-manager.billing.customer-notice": {
+        "delivery_guard": "accounting.notice.eligibility",
+        "admin_recipients": "none",
+        "resource_type": "financial-ledger",
+    },
+}
 
 
 def fail(code: str) -> None:
@@ -192,6 +207,73 @@ def _approved_accounting_manager_016_contract_update(
                 set(spec.get("port_keys", ()))))
 
 
+def _approved_accounting_manager_010_notification_update(
+        plugin: str, version: str, sha256: str, spec: dict,
+        previous: dict, candidate: dict) -> bool:
+    """Approve only the 0.1.7 -> 0.1.10 guarded customer in-app notice.
+
+    The exact wheel digest, complete manifest delta, host guard/audience tuple,
+    required ports and Registry read scope are pinned. The candidate declares
+    no email channel and no administrator audience/event.
+    """
+    if (plugin != "accounting-manager" or version != "0.1.10"
+            or sha256 != ACCOUNTING_MANAGER_010_WHEEL_SHA256
+            or previous.get("name") != "accounting-manager"
+            or previous.get("version") != "0.1.7"):
+        return False
+    expected = json.loads(json.dumps(previous))
+    expected["version"] = "0.1.10"
+    expected["events"] = list(previous.get("events", ())) + [
+        "accounting-manager.billing.customer-notice"
+    ]
+    expected["notification_events"] = [{
+        "event": "accounting-manager.billing.customer-notice",
+        "permission": "accounting:read",
+        "service_key": "accounting-manager.platform-billing",
+        "severity": "warning",
+        "title": {
+            "pt": "Aviso de renovação ou pagamento 47Flare",
+            "en": "47Flare renewal or payment reminder",
+        },
+        "body_fields": ["message", "due_date", "days_delta"],
+        "channels": ["in_app"],
+        "suppression_field": "notifications_suppressed",
+        "resource_field": "resource_id",
+        "delivery_guard": "accounting.notice.eligibility",
+        "resource_type": "financial-ledger",
+        "admin_recipients": "none",
+    }]
+    return (
+        candidate == expected
+        and ACCOUNTING_MANAGER_010_REQUIRED_PORTS.issubset(
+            set(spec.get("port_keys", ())))
+        and ACCOUNTING_MANAGER_010_REQUIRED_RESOURCE_TYPES.issubset(
+            set(spec.get("resource_read_types", ())))
+        and spec.get("notification_event_approvals") == ACCOUNTING_MANAGER_010_APPROVALS
+    )
+
+
+def _notification_approvals_valid(spec: dict, manifest: dict) -> bool:
+    declarations = manifest.get("notification_events", [])
+    if not isinstance(declarations, list):
+        return False
+    required = {}
+    for item in declarations:
+        if not isinstance(item, dict):
+            return False
+        if any(key in item for key in ("delivery_guard", "admin_recipients", "resource_type")):
+            if not all(key in item for key in ("delivery_guard", "admin_recipients", "resource_type")):
+                return False
+            required[item.get("event")] = {
+                "delivery_guard": item["delivery_guard"],
+                "admin_recipients": item["admin_recipients"],
+                "resource_type": item["resource_type"],
+            }
+    approvals = spec.get("notification_event_approvals", {})
+    return (isinstance(approvals, dict) and approvals == required
+            and (not required or "core.events" in set(spec.get("port_keys", ()))))
+
+
 def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
     if (wheel.parent != STAGING or wheel.is_symlink() or not wheel.is_file()
             or wheel.stat().st_size > MAX_WHEEL or digest(wheel) != sha256):
@@ -244,18 +326,29 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
         fail("wheel_manifest_or_catalog_mismatch")
     installed = importlib.metadata.distribution(spec["distribution_name"])
     previous_manifest = json.loads(installed.locate_file(spec["manifest_path"]).read_text(encoding="utf-8"))
+    if not _notification_approvals_valid(spec, manifest):
+        fail("notification_policy_requires_host_approval")
     contract_fields = ("permissions", "services", "resource_registry", "dependencies",
                        "configuration", "configuration_schema", "entrypoint", "api_min", "api_max")
     contract_changed = any(
         previous_manifest.get(field) != manifest.get(field)
         for field in contract_fields)
+    approved_accounting_016 = _approved_accounting_manager_016_contract_update(
+        plugin, version, sha256, spec, previous_manifest, manifest)
+    approved_accounting_010 = _approved_accounting_manager_010_notification_update(
+        plugin, version, sha256, spec, previous_manifest, manifest)
+    notification_contract_changed = (
+        previous_manifest.get("events") != manifest.get("events")
+        or previous_manifest.get("notification_events") != manifest.get("notification_events"))
+    if (notification_contract_changed
+            and not (approved_accounting_016 or approved_accounting_010)):
+        fail("notification_contract_change_requires_host_approval")
     approved_contract_update = (
         _approved_sftp_030_contract_update(
             plugin, version, sha256, spec, previous_manifest, manifest)
         or _approved_backup_manager_133_contract_update(
             plugin, version, sha256, spec, previous_manifest, manifest)
-        or _approved_accounting_manager_016_contract_update(
-            plugin, version, sha256, spec, previous_manifest, manifest)
+        or approved_accounting_016 or approved_accounting_010
     )
     if contract_changed and not approved_contract_update:
         fail("wheel_contract_change_requires_host_approval")

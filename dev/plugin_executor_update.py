@@ -29,11 +29,11 @@ BACKUPS = ROOT / "private-backups" / "plugin-executor-updates"
 DESTINATION = Path("/usr/local/sbin/47flare-plugin-deploy.py")
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 AUDIT_LOG = BACKUPS / "operations.jsonl"
-UPDATER_VERSION = "1.0.0"
-APPROVED_SOURCE_BRANCH = "fix/accounting-manager-016-preflight-approval"
-EXPECTED_CURRENT_SHA256 = "16222b8dc9a6217dfe5aea7a10611bc77b215403739ee924960fd26091144ead"
+UPDATER_VERSION = "1.1.0"
+APPROVED_SOURCE_BRANCH = "feature/accounting-manager-010-preflight-approval"
+EXPECTED_CURRENT_SHA256 = "24c57daed3c51b33aedb4eec30370a684de2038eb873bebb93c619571cabfb51"
 # Pinned after the candidate source and lifecycle changes have been reviewed.
-APPROVED_EXECUTOR_SHA256 = "24c57daed3c51b33aedb4eec30370a684de2038eb873bebb93c619571cabfb51"
+APPROVED_EXECUTOR_SHA256 = "7c365b41008b8b57213f692cffb33fdb860c78e3655aaafb8b5b39ed945a1da6"
 EXECUTOR_STAGE_PATTERN = re.compile(r"plugin-executor-candidate-[0-9a-f]{32}\.py\Z")
 UPDATER_STAGE_PATTERN = re.compile(r"plugin-executor-update-[0-9a-f]{32}\.py\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
