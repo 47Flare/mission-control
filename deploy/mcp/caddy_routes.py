@@ -97,7 +97,6 @@ def oauth_diagnostic_additions(host: str) -> str:
     return f'''        {OAUTH_DIAGNOSTIC_MARKER} BEGIN
         @oauth_diagnostics path /oauth/authorize /oauth/token
         @not_oauth_diagnostics not path /oauth/authorize /oauth/token
-        log
         log_skip @not_oauth_diagnostics
         log_append @oauth_diagnostics <oauth_path {{http.request.uri.path}}
         log_append @oauth_diagnostics oauth_flow_id {{http.response.header.X-47Flare-Correlation-ID}}

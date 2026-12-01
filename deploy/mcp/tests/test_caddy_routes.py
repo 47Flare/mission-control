@@ -52,8 +52,9 @@ class CaddyRoutesTests(unittest.TestCase):
         self.assertIn("oauth_flow_id {http.response.header.X-47Flare-Correlation-ID}", updated)
         self.assertIn("oauth_redirect_target {http.response.header.X-47Flare-OAuth-Redirect-Target}", updated)
         self.assertIn("oauth_query_keys {http.response.header.X-47Flare-OAuth-Query-Keys}", updated)
+        self.assertEqual(updated.count("        log {"), 1)
+        self.assertNotIn("        log\n", updated)
         self.assertNotIn("Location", updated)
-        self.assertEqual(updated.count("log\n"), 1)
         self.assertEqual(patched_text("mc.47flare.com", updated), updated)
 
     def test_diagnostics_are_separate_from_existing_route_marker(self):
