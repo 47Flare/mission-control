@@ -736,6 +736,87 @@ class CoreResourceShapeTests(unittest.TestCase):
         finally:
             sys.path.remove(str(repository))
 
+    def test_assistant_action_contracts_and_read_only_inventory_handler(self):
+        import sys
+        from types import SimpleNamespace
+        from pathlib import Path
+        repository = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(repository))
+        try:
+            from core.plugin_registry import manifest_from_mapping
+            from ssl_manager.plugin import SslManagerPlugin, _InventoryViewRecord
+            manifest_path = Path(__file__).resolve().parents[1] / "ssl_manager" / "manifest.json"
+            manifest = manifest_from_mapping(json.loads(manifest_path.read_text(encoding="utf-8")))
+            actions = {item["id"]: item for item in manifest.assistant_actions}
+            self.assertEqual(set(actions), {"inventory.by_domain", "certificate.validity",
+                                            "domain.preflight"})
+            for action in actions.values():
+                self.assertEqual(action["effect"], "read")
+                self.assertFalse(action["confirmation_required"])
+
+            domain_ref = "res_" + "b" * 32
+            domain = SimpleNamespace(id=domain_ref, type="domain", account_id="acct-a",
+                                     revision=1, metadata={"fqdn": "owned.example"})
+            hosting = SimpleNamespace(id="res_" + "c" * 32, type="hosting",
+                                      account_id="acct-a", revision=2)
+            class Resources:
+                def get(self, ref, *, permission):
+                    return domain if ref == domain_ref and permission in {
+                        "ssl-manager:view", "ssl-manager:diagnose"} else None
+                def related(self, ref, relation, *, permission):
+                    if (ref == domain_ref and relation == "domain-watcher.domain.hosted_on"
+                            and permission in {"ssl-manager:view", "ssl-manager:diagnose"}):
+                        return (hosting,)
+                    return ()
+            plugin = SslManagerPlugin()
+            plugin.context = SimpleNamespace(resources=Resources())
+            record = CertificateRecord(
+                primary_name="owned.example", sans=("owned.example", "other-tenant.example"),
+                manager=ManagerKind.CADDY, issuer="Test CA", expires_at=datetime.now(timezone.utc),
+                fingerprint_sha256="a" * 64, auto_renewal=True,
+                source="manager_inventory", metadata={"path": "/must/not/leak"})
+            plugin._authorized_inventory_entries = lambda: (
+                _InventoryViewRecord("c" * 32, record, (domain_ref,)),)
+            principal = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-a"))
+            result = plugin.assistant_inventory(parameters={"limit": 10}, principal=principal,
+                                                resource_id=domain_ref, idempotency_key="x" * 16)
+            self.assertEqual(result["status"], "available")
+            self.assertEqual(len(result["certificates"]), 1)
+            output = json.dumps(result)
+            self.assertNotIn("other-tenant.example", output)
+            self.assertNotIn("must/not/leak", output)
+            self.assertNotIn("acct-a", output)
+            denied = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-b"))
+            with self.assertRaises(PermissionError):
+                plugin.assistant_inventory(parameters={"limit": 10}, principal=denied,
+                                           resource_id=domain_ref, idempotency_key="x" * 16)
+            plugin.context.services = SimpleNamespace(plugin_ports={})
+            preflight = plugin.assistant_preflight(
+                parameters={"include_records": False}, principal=principal,
+                resource_id=domain_ref, idempotency_key="y" * 16)
+            self.assertEqual(preflight["status"], "unavailable")
+            self.assertFalse(preflight["issuance_ready"])
+        finally:
+            sys.path.remove(str(repository))
+
+    def test_only_declared_read_handlers_are_registered(self):
+        from ssl_manager.plugin import SslManagerPlugin
+        registered = {}
+        class Context:
+            def register_assistant_action(self, action_id, handler):
+                registered[action_id] = handler
+                return True
+            def register_periodic_task(self, *_args): pass
+            def add_blueprint(self, *_args, **_kwargs): pass
+            def add_menu_item(self, *_args, **_kwargs): pass
+        plugin = SslManagerPlugin()
+        plugin.register(Context())
+        self.assertEqual(set(registered), {"inventory.by_domain", "certificate.validity",
+                                           "domain.preflight"})
+        self.assertIs(registered["inventory.by_domain"].__self__, plugin)
+        self.assertIs(registered["certificate.validity"].__self__, plugin)
+        self.assertIs(registered["domain.preflight"].__self__, plugin)
+
 
 class PublicProbeTests(unittest.TestCase):
     def test_validation_failure_is_inconclusive_and_sanitized(self):

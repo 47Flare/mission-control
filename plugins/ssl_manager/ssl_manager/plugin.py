@@ -10,6 +10,7 @@ from flask import Blueprint, abort, current_app, render_template_string, request
 from jinja2 import TemplateNotFound
 
 from .diagnostics import certificate_diagnostics
+from .adapters import hostname_matches
 from .host_contracts import read_authorized_inventory, read_domain_dns_diagnostics
 from .models import ManagerKind, OperationalState, filter_inventory
 from .repository import CertificateRepository
@@ -45,6 +46,13 @@ class SslManagerPlugin:
         task_registry = getattr(context, "register_periodic_task", None)
         if callable(task_registry):
             task_registry("monitor_inventory", self.monitor_inventory)
+        action_registry = getattr(context, "register_assistant_action", None)
+        if callable(action_registry):
+            for action_id, handler in (
+                    ("inventory.by_domain", self.assistant_inventory),
+                    ("certificate.validity", self.assistant_validity),
+                    ("domain.preflight", self.assistant_preflight)):
+                action_registry(action_id, handler)
         context.add_menu_item({
             "key": "ssl-manager.home",
             "label": {"pt": "Certificados SSL", "en": "SSL certificates"},
@@ -486,6 +494,125 @@ class SslManagerPlugin:
             title=("Domain DNS diagnostics" if english else "Diagnóstico DNS do domínio"),
             report=report, state=state,
         )
+
+    def _assistant_domain(self, resource_id, principal, permission):
+        """Resolve an action's resource through the current scoped Core view."""
+        if (not isinstance(resource_id, str)
+                or not re.fullmatch(r"res_[a-f0-9]{32}", resource_id)):
+            raise PermissionError("authorized domain resource required")
+        client = getattr(principal, "client", None)
+        account_id = getattr(client, "access_account_id", None)
+        resources = getattr(self.context, "resources", None)
+        get = getattr(resources, "get", None) if resources is not None else None
+        related = getattr(resources, "related", None) if resources is not None else None
+        if not isinstance(account_id, str) or not callable(get) or not callable(related):
+            raise PermissionError("active account and resource view required")
+        domain = get(resource_id, permission=permission)
+        if (domain is None or getattr(domain, "type", None) != "domain"
+                or getattr(domain, "account_id", None) != account_id):
+            raise PermissionError("domain is outside the active account")
+        hostings = tuple(related(resource_id, self._DOMAIN_HOSTED_ON,
+                                 permission=permission))
+        if not any(getattr(item, "type", None) == "hosting"
+                   and getattr(item, "account_id", None) == account_id
+                   for item in hostings):
+            raise PermissionError("domain has no authorized hosting association")
+        return domain, account_id
+
+    @staticmethod
+    def _assistant_public_names(record, canonical_name):
+        candidates = tuple(dict.fromkeys((record.primary_name, *record.sans)))
+        return tuple(sorted(name for name in candidates
+                            if hostname_matches(canonical_name, (name,))))
+
+    def _assistant_inventory_rows(self, domain_ref, canonical_name):
+        entries = self._authorized_inventory_entries()
+        if entries is None:
+            return None
+        rows = []
+        for entry in entries:
+            if domain_ref not in entry.domain_refs:
+                continue
+            names = self._assistant_public_names(entry.record, canonical_name)
+            if not names:
+                continue
+            record = entry.record
+            rows.append({
+                "matching_names": names,
+                "manager": record.manager.value,
+                "issuer": record.issuer,
+                "expires_at": record.expires_at.isoformat() if record.expires_at else None,
+                "days_remaining": record.days_remaining,
+                "fingerprint_sha256": record.fingerprint_sha256,
+                "chain_trusted": record.chain_trusted,
+                "auto_renewal": record.auto_renewal,
+                "operational_state": record.operational_state.value,
+                "source": record.source,
+            })
+        rows.sort(key=lambda row: (row["expires_at"] is None,
+                                   row["expires_at"] or "", row["manager"]))
+        return rows
+
+    def assistant_inventory(self, *, parameters, principal, resource_id, idempotency_key):
+        domain, _account_id = self._assistant_domain(
+            resource_id, principal, "ssl-manager:view")
+        canonical_name = self._canonical_domain_names(domain)
+        rows = []
+        for name in sorted(canonical_name):
+            current = self._assistant_inventory_rows(resource_id, name)
+            if current is None:
+                return {"status": "unavailable", "certificates": []}
+            rows.extend(current)
+        unique = {row["fingerprint_sha256"]: row for row in rows
+                  if row["fingerprint_sha256"]}
+        selected = list(unique.values())[:parameters["limit"]]
+        return {"status": "available", "certificates": selected,
+                "truncated": len(unique) > len(selected)}
+
+    def assistant_validity(self, *, parameters, principal, resource_id, idempotency_key):
+        result = self.assistant_inventory(parameters=parameters, principal=principal,
+                                          resource_id=resource_id,
+                                          idempotency_key=idempotency_key)
+        return {"status": result["status"], "certificates": [
+            {key: row[key] for key in ("matching_names", "expires_at", "days_remaining",
+                                       "operational_state", "fingerprint_sha256")}
+            for row in result["certificates"]], "truncated": result["truncated"]}
+
+    def assistant_preflight(self, *, parameters, principal, resource_id, idempotency_key):
+        domain, _account_id = self._assistant_domain(
+            resource_id, principal, "ssl-manager:diagnose")
+        self._canonical_domain_names(domain)
+        services = getattr(self.context, "services", None)
+        ports = getattr(services, "plugin_ports", {}) if services else {}
+        provider = ports.get("core.domain_dns_snapshot") if hasattr(ports, "get") else None
+        if provider is None:
+            return {"status": "unavailable", "assessment": "review_required",
+                    "issuance_ready": False, "reason": "dns_capability_unavailable"}
+        report = read_domain_dns_diagnostics(
+            provider, domain_ref=resource_id, permission="ssl-manager:diagnose")
+        # Revalidate ownership/association after the external DNS reads. This is
+        # diagnostic evidence only; it never authorizes or triggers issuance.
+        current, _ = self._assistant_domain(
+            resource_id, principal, "ssl-manager:diagnose")
+        if (self._resource_revision(current) != self._resource_revision(domain)):
+            return {"status": "changed", "assessment": "review_required",
+                    "issuance_ready": False}
+        answers = [{
+            "record_type": item.record_type,
+            "answer_status": item.answer_status,
+            "records": list(item.records) if parameters["include_records"] else [],
+            "dnssec_state": item.dnssec_state,
+        } for item in report.answers]
+        return {"status": "available", "assessment": "review_required",
+                "issuance_ready": False, "reason": "read_only_diagnostics_only",
+                "answers": answers,
+                "caa": {"policy_status": report.caa_policy.policy_status,
+                        "complete": report.caa_policy.complete,
+                        "dnssec_state": report.caa_policy.dnssec_state,
+                        "records": (list(report.caa_policy.records)
+                                    if parameters["include_records"] else [])},
+                "dnssec_state": report.dnssec_state,
+                "proxy_state": report.proxy_state}
 
     def _current_resource_bindings(self):
         """Revalidate every stored ref and relation with the current user context."""

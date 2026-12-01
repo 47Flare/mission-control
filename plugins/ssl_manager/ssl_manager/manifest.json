@@ -10,6 +10,50 @@
     "ssl-manager:diagnose",
     "ssl-manager:verify"
   ],
+  "assistant_actions": [
+    {
+      "id": "inventory.by_domain",
+      "name": {"pt": "Consultar certificados", "en": "List certificates"},
+      "description": {"pt": "Consulta metadados dos certificados associados ao domínio autorizado.", "en": "Reads certificate metadata associated with the authorized domain."},
+      "result": {"pt": "Metadados públicos e estado de validade.", "en": "Public metadata and validity state."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["limit"], "additionalProperties": false},
+      "capability": "ssl-manager:view",
+      "scope": "resource",
+      "resource_type": "domain",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "certificate.validity",
+      "name": {"pt": "Verificar validade SSL", "en": "Check SSL validity"},
+      "description": {"pt": "Verifica expiração dos certificados ligados ao domínio autorizado.", "en": "Checks expiry for certificates bound to the authorized domain."},
+      "result": {"pt": "Estado de validade sem alterações.", "en": "Validity state without changes."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["limit"], "additionalProperties": false},
+      "capability": "ssl-manager:view",
+      "scope": "resource",
+      "resource_type": "domain",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "domain.preflight",
+      "name": {"pt": "Diagnosticar DNS para SSL", "en": "Diagnose DNS for SSL"},
+      "description": {"pt": "Consulta DNS do domínio autorizado; não inicia nem autoriza emissão.", "en": "Reads DNS for the authorized domain; it does not start or authorize issuance."},
+      "result": {"pt": "Evidência DNS e estado indeterminado quando aplicável.", "en": "DNS evidence and indeterminate state where applicable."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"include_records": {"type": "boolean"}}, "required": ["include_records"], "additionalProperties": false},
+      "capability": "ssl-manager:diagnose",
+      "scope": "resource",
+      "resource_type": "domain",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    }
+  ],
   "services": [
     "ssl.hosting"
   ],
