@@ -48,6 +48,7 @@ class TickerPlugin:
         self.lifecycle_state = 'created'
         self._routes_registered = False
         self._core_context = None
+        self.assistant_actions_registered = ()
         self.gateway = EmailGateway(
             store=store, core=core, support=support, mail_service=mail_service,
             automatic_processing=self.config.automatic_processing,
@@ -153,6 +154,11 @@ class TickerPlugin:
             'endpoint': 'ticker_tickets.ticket_list',
             'permission': 'ticker:view',
         })
+        self.assistant_actions_registered = ()
+        if self.config.enabled and self.ticket_service is not None:
+            from .assistant_actions import register_assistant_actions
+            self.assistant_actions_registered = register_assistant_actions(
+                context, self.ticket_service)
         self._routes_registered = True
         self.lifecycle_state = 'registered'
 

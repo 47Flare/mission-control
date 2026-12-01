@@ -139,7 +139,7 @@ class TicketDomainTests(unittest.TestCase):
             versions = db.execute('SELECT version FROM ticker_schema_migrations').fetchall()
         finally:
             db.close()
-        self.assertEqual([row['version'] for row in versions], [1, 2])
+        self.assertEqual([row['version'] for row in versions], [1, 2, 3])
 
     def test_plugin_storage_migration_failure_rolls_back_partial_schema(self):
         class PluginStorage:
@@ -165,7 +165,7 @@ class TicketDomainTests(unittest.TestCase):
         recovered.initialize()
         db=recovered._connect()
         try:
-            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0],2)
+            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0],3)
         finally:
             db.close()
 
@@ -174,9 +174,11 @@ class TicketDomainTests(unittest.TestCase):
         db=self.repository._connect()
         try:
             db.execute('BEGIN IMMEDIATE')
+            db.execute('DROP TABLE ticker_assistant_idempotency')
             db.execute('DROP INDEX ticker_tickets_assignee_updated')
             db.execute('ALTER TABLE ticker_tickets DROP COLUMN assignee_ref')
             db.execute('DELETE FROM ticker_schema_migrations WHERE version=2')
+            db.execute('DELETE FROM ticker_schema_migrations WHERE version=3')
             db.commit()
         finally:
             db.close()
@@ -185,7 +187,7 @@ class TicketDomainTests(unittest.TestCase):
         self.assertEqual((restored.subject,restored.assignee_ref),('Pre-upgrade ticket',None))
         db=self.repository._connect()
         try:
-            self.assertEqual(db.execute('SELECT MAX(version) FROM ticker_schema_migrations').fetchone()[0],2)
+            self.assertEqual(db.execute('SELECT MAX(version) FROM ticker_schema_migrations').fetchone()[0],3)
         finally:
             db.close()
 

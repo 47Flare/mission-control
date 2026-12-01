@@ -1,0 +1,367 @@
+"""Protocol-neutral handlers for the Atlas ``assistant_actions`` contract.
+
+The host owns discovery, approval, identity, account context, authorization,
+confirmation tickets and audit. Ticker owns only named ticket operations and
+their transactional idempotency records. No email transport is called here.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import uuid
+
+from .tickets import MAX_BODY, MAX_SUBJECT, PRIORITIES, STATUSES, TicketActor
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json_text(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(',', ':'), allow_nan=False)
+
+
+class TicketAssistantActions:
+    """Adapt trusted broker principals to existing Ticker domain use cases."""
+
+    def __init__(self, service):
+        if service is None:
+            raise ValueError('ticket_service_required')
+        self.service = service
+
+    @staticmethod
+    def actor(principal):
+        identity = getattr(principal, 'identity', None)
+        client = getattr(principal, 'client', None)
+        if identity is None or getattr(identity, 'authenticated', False) is not True:
+            raise PermissionError('authenticated_identity_required')
+        subject_id = getattr(identity, 'subject_id', None)
+        if not isinstance(subject_id, str) or not subject_id:
+            raise PermissionError('authenticated_identity_required')
+        active_account = getattr(client, 'access_account_id', None) if client is not None else None
+        role = str(getattr(identity, 'role', '')).lower()
+        if not active_account:
+            raise PermissionError('active_account_required')
+        return TicketActor(subject_id, str(active_account), role == 'superadmin')
+
+    @staticmethod
+    def summary(ticket):
+        return {
+            'ticket_id': ticket.id,
+            'number': ticket.number,
+            # The Core candidate's strict result schema reserves "subject" as
+            # an authority field; expose the same display text as "title".
+            'title': ticket.subject,
+            'service': ticket.service,
+            'status': ticket.status,
+            'priority': ticket.priority,
+            'updated_at': ticket.updated_at,
+            'assigned': ticket.assignee_ref is not None,
+        }
+
+    def handlers(self):
+        return {
+            'ticket.list': self.list_tickets,
+            'ticket.read': self.read_ticket,
+            'ticket.history': self.history,
+            'ticket.thread': self.thread,
+            'ticket.create': self.create_ticket,
+            'ticket.reply': self.reply,
+            'ticket.update': self.update,
+            'ticket.assign_to_self': self.assign_to_self,
+            'ticket.unassign': self.unassign,
+        }
+
+    def list_tickets(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        status, priority, query = (parameters.get('status'), parameters.get('priority'),
+                                   parameters.get('query'))
+        if status is not None and status not in STATUSES:
+            raise ValueError('invalid_status')
+        if priority is not None and priority not in PRIORITIES:
+            raise ValueError('invalid_priority')
+        if query is not None and (not isinstance(query, str) or len(query) > 120):
+            raise ValueError('invalid_query')
+        limit = max(1, min(int(parameters.get('limit', 50)), 50))
+        if not self.service.authorization.authorize_ticket(actor, 'ticker:view', actor.account_id):
+            raise PermissionError('authorization_denied')
+        # The broker-selected account is the entire listing scope, including for
+        # administrators. Cross-account discovery requires a separate Core grant.
+        rows = self.service.repository.list_tickets(
+            owner_account_id=actor.account_id, status=status, priority=priority,
+            query=query, limit=limit, include_internal_search=False)
+        return {'tickets': [self.summary(ticket) for ticket in rows]}
+
+    def read_ticket(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        if not resource_id:
+            raise ValueError('ticket_resource_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        return self.summary(ticket)
+
+    def history(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        if not resource_id:
+            raise ValueError('ticket_resource_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        events = self.service.repository.events(ticket.id, include_internal=False)
+        limit = max(1, min(int(parameters.get('limit', 50)), 100))
+        return {'events': [
+            {key: event[key] for key in ('action', 'old_value', 'new_value', 'created_at')
+             if event.get(key) is not None}
+            for event in events[-limit:]
+        ]}
+
+    def thread(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        if not resource_id:
+            raise ValueError('ticket_resource_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        messages = self.service.repository.messages(ticket.id, include_internal=False)
+        limit = max(1, min(int(parameters.get('limit', 30)), 50))
+        # Never pass internal notes to the assistant, even for an administrative principal.
+        return {'messages': [
+            {'author': 'self' if item.author_id == actor.user_id else 'other',
+             'body': item.body[:4096], 'created_at': item.created_at,
+             'truncated': len(item.body) > 4096}
+            for item in messages if not item.internal
+        ][-limit:]}
+
+    def create_ticket(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        subject = self.service._text(parameters.get('title'), MAX_SUBJECT)
+        body = self.service._text(parameters.get('body'), MAX_BODY)
+        service_name = parameters.get('service', 'other')
+        priority = parameters.get('priority', 'normal')
+        if not isinstance(service_name, str) or not service_name or len(service_name) > 64:
+            raise ValueError('invalid_service')
+        if priority not in PRIORITIES:
+            raise ValueError('invalid_priority')
+        if not actor.account_id or not self.service.authorization.authorize_ticket(
+                actor, 'ticker:create', actor.account_id):
+            raise PermissionError('authorization_denied')
+        payload = {'subject': subject, 'body': body, 'service': service_name,
+                   'priority': priority, 'resource_id': None}
+
+        def operation(db):
+            number = db.execute('SELECT COALESCE(MAX(number),0)+1 FROM ticker_tickets').fetchone()[0]
+            ticket_id, now = uuid.uuid4().hex, _now()
+            db.execute('''INSERT INTO ticker_tickets
+                (id,number,owner_account_id,subject,service,priority,status,created_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,'open',?,?,?)''',
+                (ticket_id, number, actor.account_id, subject, service_name, priority,
+                 actor.user_id, now, now))
+            db.execute('''INSERT INTO ticker_messages
+                (ticket_id,author_id,body,internal,created_at,references_json)
+                VALUES(?,?,?,0,?,'[]')''', (ticket_id, actor.user_id, body, now))
+            db.execute('''INSERT INTO ticker_events(ticket_id,actor_id,action,new_value,created_at)
+                VALUES(?,?,'created','open',?)''', (ticket_id, actor.user_id, now))
+            return {'ticket_id': ticket_id, 'number': number, 'status': 'open'}
+
+        result, executed = self._once(actor, 'ticket.create', idempotency_key, payload, operation)
+        if executed:
+            ticket = self.service.repository.get_ticket(result['ticket_id'])
+            self.service._audit(actor, 'ticket.created', 'created', 'assistant_create', ticket,
+                                permission='ticker:create', state='open')
+            self.service._register_resource(actor, ticket)
+        return result
+
+    def reply(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        if not resource_id:
+            raise ValueError('ticket_resource_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:reply')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        if ticket.status == 'closed':
+            raise ValueError('ticket_closed')
+        permission = 'ticker:admin' if actor.is_superadmin else 'ticker:reply'
+        if not self.service.authorization.authorize_ticket(actor, permission, ticket.owner_account_id):
+            raise PermissionError('authorization_denied')
+        body = self.service._text(parameters.get('body'), MAX_BODY)
+        payload = {'resource_id': ticket.id, 'body': body}
+
+        def operation(db):
+            row = db.execute('SELECT owner_account_id,status FROM ticker_tickets WHERE id=?',
+                             (ticket.id,)).fetchone()
+            if row is None or row['owner_account_id'] != ticket.owner_account_id:
+                raise PermissionError('ticket_unavailable')
+            if row['status'] == 'closed':
+                raise ValueError('ticket_closed')
+            now = _now()
+            cursor = db.execute('''INSERT INTO ticker_messages
+                (ticket_id,author_id,body,internal,created_at,references_json)
+                VALUES(?,?,?,0,?,'[]')''', (ticket.id, actor.user_id, body, now))
+            db.execute('UPDATE ticker_tickets SET updated_at=? WHERE id=?', (now, ticket.id))
+            db.execute('INSERT INTO ticker_events(ticket_id,actor_id,action,created_at) VALUES(?,?,\'reply\',?)',
+                       (ticket.id, actor.user_id, now))
+            return {'ticket_id': ticket.id, 'message_id': cursor.lastrowid,
+                    'created_at': now, 'delivery': 'dashboard_thread_only'}
+
+        result, executed = self._once(actor, 'ticket.reply', idempotency_key, payload, operation,
+                                      account_id=ticket.owner_account_id)
+        if executed:
+            self.service._audit(actor, 'ticket.reply_added', 'created', 'assistant_reply', ticket,
+                                permission=permission, state=ticket.status)
+        return result
+
+    def update(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        actor = self.actor(principal)
+        if not actor.is_superadmin or not resource_id:
+            raise PermissionError('administrative_ticket_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        if not self.service.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+            raise PermissionError('authorization_denied')
+        status, priority = parameters.get('status'), parameters.get('priority')
+        if status is None and priority is None:
+            raise ValueError('ticket_update_empty')
+        if status is not None and status not in STATUSES:
+            raise ValueError('invalid_status')
+        if priority is not None and priority not in PRIORITIES:
+            raise ValueError('invalid_priority')
+        payload = {'resource_id': ticket.id, 'status': status, 'priority': priority}
+
+        def operation(db):
+            row = db.execute('SELECT status,priority,owner_account_id FROM ticker_tickets WHERE id=?',
+                             (ticket.id,)).fetchone()
+            if row is None or row['owner_account_id'] != ticket.owner_account_id:
+                raise PermissionError('ticket_unavailable')
+            new_status = status if status is not None else row['status']
+            new_priority = priority if priority is not None else row['priority']
+            now = _now()
+            for field, old_value, new_value in (
+                    ('status', row['status'], new_status),
+                    ('priority', row['priority'], new_priority)):
+                if old_value != new_value:
+                    db.execute(f'UPDATE ticker_tickets SET {field}=?,updated_at=? WHERE id=?',
+                               (new_value, now, ticket.id))
+                    db.execute('''INSERT INTO ticker_events
+                        (ticket_id,actor_id,action,old_value,new_value,created_at) VALUES(?,?,?,?,?,?)''',
+                        (ticket.id, actor.user_id, field + '_changed', old_value, new_value, now))
+            return {'ticket_id': ticket.id, 'status': new_status, 'priority': new_priority,
+                    'changed_status': row['status'] != new_status,
+                    'changed_priority': row['priority'] != new_priority}
+
+        result, executed = self._once(actor, 'ticket.update', idempotency_key, payload, operation,
+                                      account_id=ticket.owner_account_id)
+        if executed:
+            if result['changed_status']:
+                self.service._audit(actor, 'ticket.state_changed', 'updated', 'assistant_update', ticket,
+                                    permission='ticker:manage', state=result['status'],
+                                    category='administration')
+                if result['status'] == 'closed':
+                    self.service._audit(actor, 'ticket.closed', 'updated', 'assistant_update', ticket,
+                                        permission='ticker:manage', state='closed',
+                                        category='administration')
+            if result['changed_priority']:
+                self.service._audit(actor, 'ticket.priority_changed', 'updated', 'assistant_update', ticket,
+                                    permission='ticker:manage', category='administration')
+        return {key: value for key, value in result.items()
+                if key not in ('changed_status', 'changed_priority')}
+
+    def assign_to_self(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=True)
+
+    def unassign(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+        return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=False)
+
+    def _set_assignee(self, parameters, principal, resource_id, idempotency_key, *, assign):
+        actor = self.actor(principal)
+        if not actor.is_superadmin or not resource_id:
+            raise PermissionError('administrative_ticket_required')
+        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage')
+        if ticket is None:
+            raise LookupError('ticket_not_found')
+        if not self.service.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+            raise PermissionError('authorization_denied')
+        next_ref = self.service._identity_ref(actor.user_id) if assign else None
+        action_id = 'ticket.assign_to_self' if assign else 'ticket.unassign'
+        payload = {'resource_id': ticket.id, 'assignee_ref': next_ref}
+
+        def operation(db):
+            row = db.execute('SELECT assignee_ref,owner_account_id FROM ticker_tickets WHERE id=?',
+                             (ticket.id,)).fetchone()
+            if row is None or row['owner_account_id'] != ticket.owner_account_id:
+                raise PermissionError('ticket_unavailable')
+            previous = row['assignee_ref']
+            now = _now()
+            if previous != next_ref:
+                db.execute('UPDATE ticker_tickets SET assignee_ref=?,updated_at=? WHERE id=?',
+                           (next_ref, now, ticket.id))
+                event = ('assigned' if previous is None else 'reassigned') if assign else 'unassigned'
+                db.execute('''INSERT INTO ticker_events
+                    (ticket_id,actor_id,action,old_value,new_value,created_at) VALUES(?,?,?,?,?,?)''',
+                    (ticket.id, actor.user_id, event,
+                     'unassigned' if previous is None else 'assigned',
+                     'assigned' if assign else 'unassigned', now))
+            else:
+                event = None
+            return {'ticket_id': ticket.id, 'assigned': assign,
+                    'audit_event': event}
+
+        result, executed = self._once(actor, action_id, idempotency_key, payload,
+                                      operation, account_id=ticket.owner_account_id)
+        if executed and result['audit_event']:
+            self.service._audit(actor, 'ticket.' + result['audit_event'], 'updated',
+                                'assistant_assignment', ticket, permission='ticker:manage',
+                                state=ticket.status, category='administration')
+        return {key: value for key, value in result.items() if key != 'audit_event'}
+
+    def _once(self, actor, action_id, idempotency_key, payload, operation, *, account_id=None):
+        repository = self.service.repository
+        once = getattr(repository, 'run_assistant_once', None)
+        if not callable(once):
+            raise RuntimeError('durable_assistant_idempotency_unavailable')
+        return once(actor.user_id, account_id or actor.account_id, action_id,
+                    idempotency_key, payload, operation)
+
+    def _authorized_ticket(self, actor, ticket_id, permission):
+        ticket = self.service.repository.get_ticket(ticket_id)
+        if ticket is None:
+            return None
+        if not actor.is_superadmin and actor.account_id != ticket.owner_account_id:
+            raise PermissionError('authorization_denied')
+        if not self.service.authorization.authorize_ticket(
+                actor, permission, ticket.owner_account_id):
+            raise PermissionError('authorization_denied')
+        return ticket
+
+
+ACTION_IDS = (
+    'ticket.list', 'ticket.read', 'ticket.history', 'ticket.thread', 'ticket.create',
+    'ticket.reply', 'ticket.update', 'ticket.assign_to_self', 'ticket.unassign',
+)
+
+
+def register_assistant_actions(context, service):
+    """Register only actions bound to an officially declared Ticker service.
+
+    The current Ticker manifest has no published service key. Until Atlas decides
+    whether these account-scoped actions require a catalog service, keeping the
+    handlers unregistered prevents an experimental host from exposing them.
+    """
+    register = getattr(context, 'register_assistant_action', None)
+    if not callable(register) or service is None:
+        return ()
+    from importlib.resources import files
+    manifest = json.loads(files(__package__).joinpath('manifest.json').read_text(encoding='utf-8'))
+    services = set(manifest.get('services', ()))
+    declared = {item['id']: item for item in manifest.get('assistant_actions', ())}
+    handlers = TicketAssistantActions(service).handlers()
+    accepted = []
+    for action_id in ACTION_IDS:
+        action_service = declared.get(action_id, {}).get('service')
+        if not action_service or action_service not in services:
+            continue
+        if register(action_id, handlers[action_id]) is True:
+            accepted.append(action_id)
+    return tuple(accepted)

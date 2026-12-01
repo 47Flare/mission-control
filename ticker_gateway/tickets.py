@@ -457,6 +457,15 @@ class TicketService:
             f'Re: [47FL-{ticket.number:06d}] {ticket.subject}',message.body,
             message.message_id or f'<ticker-{ticket.id}-{message.id}@47flare.invalid>',
             message.in_reply_to,tuple(message.references) or thread,f'47FL-{ticket.number:06d}')
+        # Revalidate the exact account and recipient after payload construction,
+        # immediately before crossing the external transport boundary.
+        if not self.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+            self.repository.cancel_outbox_claim(item['id'], attempt)
+            raise PermissionError('authorization_denied')
+        if not callable(recipient_check) or not recipient_check(
+                actor, ticket.owner_account_id, item['recipient'], item['sender_identity']):
+            self.repository.cancel_outbox_claim(item['id'], attempt)
+            raise PermissionError('recipient_not_authorized')
         try:
             result = transport.submit(outbound, attempt)
         except Exception:
@@ -501,7 +510,7 @@ class SQLiteTicketRepository:
             db.execute('CREATE TABLE IF NOT EXISTS ticker_schema_migrations '
                        '(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
             current = db.execute('SELECT COALESCE(MAX(version),0) FROM ticker_schema_migrations').fetchone()[0]
-            if current > 2:
+            if current > 3:
                 raise RuntimeError('ticker_schema_version_newer_than_plugin')
             if current < 1:
                 schema = '''
@@ -579,6 +588,15 @@ class SQLiteTicketRepository:
                 db.execute('ALTER TABLE ticker_tickets ADD COLUMN assignee_ref TEXT')
                 db.execute('CREATE INDEX ticker_tickets_assignee_updated ON ticker_tickets(assignee_ref,updated_at DESC)')
                 db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(2,?)', (_now(),))
+                current = 2
+            if current < 3:
+                db.execute('''CREATE TABLE ticker_assistant_idempotency (
+                    actor_ref TEXT NOT NULL, account_id TEXT NOT NULL, action_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL, payload_hash TEXT NOT NULL,
+                    result_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                    PRIMARY KEY(actor_ref,account_id,action_id,idempotency_key)
+                )''')
+                db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(3,?)', (_now(),))
             db.commit()
         except Exception:
             db.rollback()
@@ -1055,6 +1073,47 @@ class SQLiteTicketRepository:
             row = db.execute('SELECT * FROM ticker_tickets WHERE id=?', (ticket_id,)).fetchone()
             db.commit()
             return self._ticket(row), previous
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def run_assistant_once(self, actor_id, account_id, action_id, idempotency_key,
+                           payload, operation):
+        """Commit a plugin action's effect and replay record in one transaction."""
+        import json, re
+        if (not isinstance(idempotency_key, str)
+                or re.fullmatch(r'[A-Za-z0-9_-]{16,128}', idempotency_key) is None):
+            raise ValueError('invalid_assistant_idempotency_key')
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                               separators=(',', ':'), allow_nan=False)
+        payload_hash = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+        actor_ref = hashlib.sha256(str(actor_id).encode('utf-8')).hexdigest()
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('''SELECT payload_hash,result_json FROM ticker_assistant_idempotency
+                WHERE actor_ref=? AND account_id=? AND action_id=? AND idempotency_key=?''',
+                (actor_ref, str(account_id), str(action_id), idempotency_key)).fetchone()
+            if row is not None:
+                if row['payload_hash'] != payload_hash:
+                    raise ValueError('assistant_idempotency_conflict')
+                result = json.loads(row['result_json'])
+                db.commit()
+                return result, False
+            result = operation(db)
+            encoded = json.dumps(result, ensure_ascii=False, sort_keys=True,
+                                 separators=(',', ':'), allow_nan=False)
+            if len(encoded.encode('utf-8')) > 16_384:
+                raise ValueError('assistant_result_too_large')
+            db.execute('''INSERT INTO ticker_assistant_idempotency
+                (actor_ref,account_id,action_id,idempotency_key,payload_hash,result_json,created_at)
+                VALUES(?,?,?,?,?,?,?)''',
+                (actor_ref, str(account_id), str(action_id), idempotency_key,
+                 payload_hash, encoded, _now()))
+            db.commit()
+            return result, True
         except Exception:
             db.rollback()
             raise

@@ -1,0 +1,242 @@
+"""Synthetic tests for protocol-neutral ticket assistant handlers."""
+import os
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+from ticker_gateway.assistant_actions import TicketAssistantActions, register_assistant_actions
+from ticker_gateway.tickets import SQLiteTicketRepository, TicketActor, TicketService
+
+
+class Authorization:
+    def __init__(self):
+        self.denied = set()
+
+    def authorize_ticket(self, actor, permission, owner_account_id=None):
+        return (actor.user_id, permission, owner_account_id) not in self.denied
+
+    def authorize_email_recipient(self, *_args):
+        return False
+
+
+def principal(user_id, account_id, role='client'):
+    return SimpleNamespace(
+        identity=SimpleNamespace(authenticated=True, subject_id=user_id, role=role),
+        client=SimpleNamespace(access_account_id=account_id),
+    )
+
+
+class AssistantActionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.repo = SQLiteTicketRepository(os.path.join(self.temp.name, 'ticker.sqlite3'))
+        self.repo.initialize()
+        self.authorization = Authorization()
+        self.service = TicketService(self.repo, self.authorization)
+        self.actions = TicketAssistantActions(self.service)
+        self.client_a = principal('client-a', 'account-a')
+        self.client_b = principal('client-b', 'account-b')
+        self.admin = principal('admin-1', 'account-a', 'superadmin')
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_create_list_read_reply_history_and_isolation(self):
+        created = self.actions.create_ticket(
+            parameters={'title': 'synthetic', 'body': 'fixture body'},
+            principal=self.client_a, idempotency_key='create-key-000001')
+        ticket_id = created['ticket_id']
+        self.assertEqual(len(self.actions.list_tickets(
+            parameters={}, principal=self.client_a)['tickets']), 1)
+        self.assertEqual(self.actions.read_ticket(
+            parameters={'view': 'summary'}, principal=self.client_a,
+            resource_id=ticket_id)['number'], created['number'])
+        reply = self.actions.reply(
+            parameters={'body': 'synthetic reply'}, principal=self.client_a,
+            resource_id=ticket_id, idempotency_key='reply-key-000001')
+        self.assertEqual(reply['delivery'], 'dashboard_thread_only')
+        self.assertEqual(len(self.actions.history(
+            parameters={}, principal=self.client_a, resource_id=ticket_id)['events']), 2)
+        self.assertEqual(len(self.actions.thread(
+            parameters={}, principal=self.client_a, resource_id=ticket_id)['messages']), 2)
+        with self.assertRaises(PermissionError):
+            self.actions.read_ticket(parameters={'view': 'summary'},
+                                     principal=self.client_b, resource_id=ticket_id)
+        with self.assertRaises(PermissionError):
+            self.actions.reply(parameters={'body': 'cross account'},
+                               principal=self.client_b, resource_id=ticket_id,
+                               idempotency_key='reply-key-000002')
+
+    def test_internal_notes_are_never_returned_to_assistant_thread(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'public')
+        self.service.reply(TicketActor('admin-1', 'account-a', True), ticket.id,
+                           'private note', internal=True)
+        result = self.actions.thread(parameters={}, principal=self.admin, resource_id=ticket.id)
+        self.assertEqual([item['body'] for item in result['messages']], ['public'])
+
+    def test_concurrent_replay_commits_one_reply_and_rejects_changed_payload(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        def invoke(_):
+            return self.actions.reply(parameters={'body': 'one reply'}, principal=self.client_a,
+                                      resource_id=ticket.id,
+                                      idempotency_key='concurrent-key-0001')
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(invoke, range(16)))
+        self.assertEqual(len({result['message_id'] for result in results}), 1)
+        self.assertEqual(len(self.repo.messages(ticket.id, include_internal=True)), 2)
+        self.assertEqual(self.repo.list_outbox(), ())
+        with self.assertRaisesRegex(ValueError, 'assistant_idempotency_conflict'):
+            self.actions.reply(parameters={'body': 'different'}, principal=self.client_a,
+                               resource_id=ticket.id,
+                               idempotency_key='concurrent-key-0001')
+
+    def test_existing_outbox_dispatch_retries_once_and_rechecks_ticket_authorization(self):
+        from ticker_gateway.models import SubmissionResult
+        self.authorization.authorize_email_recipient = lambda *_args: True
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        message = self.service.reply(TicketActor('admin-1', 'account-a', True), ticket.id,
+                                     'public answer')
+        outbox_id = self.service.deliver_public_reply(
+            TicketActor('admin-1', 'account-a', True), ticket.id, message.id,
+            'client@example.test', 'support@example.test', None)
+
+        class FakeMailer:
+            def __init__(self):
+                self.calls = []
+            def submit(self, outbound, attempt):
+                self.calls.append((outbound, attempt))
+                return SubmissionResult.ACCEPTED
+
+        mailer = FakeMailer()
+        admin = TicketActor('admin-1', 'account-a', True)
+        self.assertEqual(self.service.dispatch_outbox(admin, outbox_id, mailer), 'accepted')
+        self.assertEqual(self.service.dispatch_outbox(admin, outbox_id, mailer), 'accepted')
+        self.assertEqual(len(mailer.calls), 1)
+
+        second = self.service.reply(admin, ticket.id, 'second public answer')
+        second_outbox = self.service.deliver_public_reply(
+            admin, ticket.id, second.id, 'client@example.test', 'support@example.test', None)
+        class RevokeBeforeTransport(Authorization):
+            def __init__(self):
+                super().__init__()
+                self.account_checks = 0
+            def authorize_ticket(self, actor, permission, owner_account_id=None):
+                if permission == 'ticker:manage' and owner_account_id == 'account-a':
+                    self.account_checks += 1
+                    return self.account_checks == 1
+                return super().authorize_ticket(actor, permission, owner_account_id)
+            def authorize_email_recipient(self, *_args):
+                return True
+        self.service.authorization = RevokeBeforeTransport()
+        with self.assertRaises(PermissionError):
+            self.service.dispatch_outbox(admin, second_outbox, mailer)
+        self.assertEqual(self.service.authorization.account_checks, 2)
+        self.assertEqual(len(mailer.calls), 1)
+        self.assertEqual(self.repo.outbox_item(second_outbox)['state'], 'pending')
+
+    def test_reply_action_keeps_dashboard_route_semantics_and_confirmation_metadata(self):
+        import json
+        from pathlib import Path
+        manifest = json.loads((Path(__file__).parents[1] / 'ticker_gateway' / 'manifest.json')
+                              .read_text(encoding='utf-8'))
+        reply_action = next(action for action in manifest['assistant_actions']
+                            if action['id'] == 'ticket.reply')
+        self.assertEqual(reply_action['effect'], 'write')
+        self.assertEqual(reply_action['risk'], 'medium')
+        self.assertIs(reply_action['confirmation_required'], True)
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        result = self.actions.reply(parameters={'body': 'dashboard response'},
+                                    principal=self.client_a, resource_id=ticket.id,
+                                    idempotency_key='dashboard-key-00001')
+        self.assertEqual(result['delivery'], 'dashboard_thread_only')
+        self.assertEqual([m.body for m in self.repo.messages(ticket.id, include_internal=False)],
+                         ['initial', 'dashboard response'])
+        self.assertEqual(self.repo.list_outbox(), ())
+
+    def test_authorization_revocation_is_checked_before_idempotent_replay(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        kwargs = dict(parameters={'body': 'reply'}, principal=self.client_a,
+                      resource_id=ticket.id, idempotency_key='revocation-key-0001')
+        self.actions.reply(**kwargs)
+        self.authorization.denied.add(('client-a', 'ticker:reply', 'account-a'))
+        with self.assertRaises(PermissionError):
+            self.actions.reply(**kwargs)
+
+    def test_superadmin_role_alone_does_not_bypass_core_authorization(self):
+        self.authorization.denied.add(('admin-1', 'ticker:view', 'account-a'))
+        with self.assertRaises(PermissionError):
+            self.actions.list_tickets(parameters={}, principal=self.admin)
+
+    def test_registration_is_optional_and_only_accepts_host_approved_ids(self):
+        class OldContext:
+            pass
+        self.assertEqual(register_assistant_actions(OldContext(), self.service), ())
+
+        class HostContext:
+            def __init__(self):
+                self.registered = {}
+            def register_assistant_action(self, action_id, handler):
+                self.registered[action_id] = handler
+                return action_id == 'ticket.read'
+        context = HostContext()
+        self.assertEqual(register_assistant_actions(context, self.service), ())
+        self.assertEqual(context.registered, {})
+
+    def test_plugin_does_not_register_actions_when_disabled(self):
+        from ticker_gateway.configuration import TickerConfig
+        from ticker_gateway.plugin import TickerPlugin
+
+        class Context:
+            settings = None
+            preferences = None
+            def __init__(self):
+                self.registrations = []
+                self.services = SimpleNamespace(identity=SimpleNamespace(
+                    current_identity=lambda: None), audit=None, plugin_ports={})
+            def add_permission(self, _permission):
+                pass
+            def add_blueprint(self, *_args, **_kwargs):
+                pass
+            def add_menu_item(self, _item):
+                pass
+            def register_assistant_action(self, action_id, _handler):
+                self.registrations.append(action_id)
+                return True
+
+        context = Context()
+        plugin = TickerPlugin(config=TickerConfig(enabled=False), ticket_service=self.service)
+        plugin.register(context)
+        self.assertEqual(context.registrations, [])
+        self.assertEqual(plugin.assistant_actions_registered, ())
+
+        context = Context()
+        plugin = TickerPlugin(config=TickerConfig(enabled=True), ticket_service=self.service)
+        plugin.register(context)
+        self.assertEqual(context.registrations, [])
+        self.assertEqual(plugin.assistant_actions_registered, ())
+
+    def test_manifest_uses_candidate_operation_scopes_strict_schemas_and_no_fabricated_service(self):
+        import json
+        from pathlib import Path
+        manifest = json.loads((Path(__file__).parents[1] / 'ticker_gateway' / 'manifest.json')
+                              .read_text(encoding='utf-8'))
+        self.assertEqual(manifest['services'], [])
+        self.assertEqual(len(manifest['assistant_actions']), 9)
+        for action in manifest['assistant_actions']:
+            self.assertIn(action['operation'], {'read', 'create', 'write', 'admin'})
+            self.assertIn(action['oauth_scope'], {'mcp:read', 'mcp:write', 'mcp:admin'})
+            self.assertIn('result_schema', action)
+            self.assertIs(action['parameters']['additionalProperties'], False)
+            self.assertIs(action['result_schema']['additionalProperties'], False)
+            self.assertNotIn('service', action)  # Atlas has not published a Ticker service key.
+            self.assertNotIn('confirmation_class', action)
+
+
+if __name__ == '__main__':
+    unittest.main()
