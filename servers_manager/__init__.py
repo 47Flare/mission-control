@@ -10,6 +10,7 @@ from flask import (Blueprint, abort, current_app, redirect, render_template_stri
                    jsonify, request, send_from_directory, url_for)
 from markupsafe import Markup
 
+from .assistant_actions import build_read_action_handlers
 from .audit import (emit_operation_refused, emit_registry_sync_failure,
                     local_resource_hash)
 from .store import (InventoryStore, InventoryValidationError, RegistryRelationFailure,
@@ -1758,6 +1759,9 @@ class ServersManagerPlugin:
             "database_archive": {"POST": "core:authenticated"},
         })
         context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index", "roles": ["superadmin"]})
+        context.add_permission("servers-manager:inventory.read")
+        for action_id, handler in build_read_action_handlers(self).items():
+            context.register_assistant_action(action_id, handler)
 
     def initialize(self, _context):
         if self._store is None or self._resources is None:
