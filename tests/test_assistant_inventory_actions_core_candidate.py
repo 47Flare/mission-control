@@ -578,8 +578,10 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                         core_retry = await mcp_client.call_tool(action_tool_name(action_id), {
                             "parameters": create_parameters, "idempotency_key": key})
                         core_retry_data = json.loads(core_retry.content[0].text)
-                        self.assertTrue(core_retry.is_error)
-                        self.assertEqual(core_retry_data["status"], "unavailable")
+                        self.assertFalse(core_retry.is_error)
+                        self.assertEqual(core_retry_data["status"], "completed")
+                        self.assertTrue(core_retry_data["replayed"])
+                        self.assertRegex(core_retry_data["result_digest"], r"^[0-9a-f]{64}$")
                         self.assertEqual(len([row for row in self.store.list_servers()
                                               if "account-a" in row.get("accounts", ())]), 1)
                         db = sqlite3.connect(self.store.path)
