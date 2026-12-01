@@ -27,7 +27,7 @@ class _AssistantActionEntitlementContext:
     service_key: str | None
     permission: str
     client: ClientContext
-    reauthorize: object
+    authorize_permission: object
 
 
 _ASSISTANT_ACTION_ENTITLEMENT: ContextVar[
@@ -153,22 +153,21 @@ class _PluginServiceEntitlements:
         if (action_context.plugin_id != self._plugin_id
                 or not action_context.action_id.startswith(self._plugin_id + ".")
                 or action_context.service_key != service_key
-                or action_context.permission != permission
                 or not isinstance(action_context.client, ClientContext)
                 or (context is not None and context != action_context.client)
-                or not callable(action_context.reauthorize)):
+                or not callable(action_context.authorize_permission)):
             raise ServiceEntitlementsDenied("action_context_mismatch")
-        try:
-            live = action_context.reauthorize()
-        except Exception:
-            live = False
-        if live is not True:
-            raise ServiceEntitlementsDenied("authorization_unavailable")
         client = action_context.client
         service_id = host._service_id_resolver(
             client.access_account_id, service_key, self._plugin_id)
         if not service_id:
             raise ServiceEntitlementsDenied("service_not_active")
+        try:
+            live = action_context.authorize_permission(permission, service_id)
+        except Exception:
+            live = False
+        if live is not True:
+            raise ServiceEntitlementsDenied("authorization_unavailable")
         values = host._store.service_limits_for_account(
             client.access_account_id, service_key)
         if host._audit is not None:

@@ -761,19 +761,30 @@ class AssistantActionBroker:
                 _assistant_action_entitlement_scope,
             )
 
-            def reauthorize_entitlement():
+            def authorize_entitlement_permission(entitlement_permission, service_id):
                 current = self._principal()
                 current_client = self._context_for_action(action, current)
                 if current_client != client:
                     return False
                 self._authorize(action, current, resource_id, current_client)
-                return True
+                entitlement_identity = current.identity
+                if entitlement_identity.role == "client":
+                    entitlement_identity = Identity(
+                        entitlement_identity.subject_id,
+                        current_client.access_account_id, "client", True)
+                decision = self.authorization.authorize(AuthorizationRequest(
+                    identity=entitlement_identity, permission=entitlement_permission,
+                    client=current_client, resource_id=service_id,
+                    resource_type="service"))
+                return (isinstance(decision, AuthorizationDecision)
+                        and decision.allowed is True)
 
             action_scope = _assistant_action_entitlement_scope(
                 _AssistantActionEntitlementContext(
                     plugin_id=action.id.split(".", 1)[0], action_id=action.id,
                     service_key=action.service, permission=action.capability,
-                    client=client, reauthorize=reauthorize_entitlement))
+                    client=client,
+                    authorize_permission=authorize_entitlement_permission))
         try:
             if action_scope is None:
                 result = handler(parameters=dict(parameters), principal=principal,

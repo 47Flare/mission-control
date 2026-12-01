@@ -140,8 +140,9 @@ class AssistantActionRuntimeTests(unittest.TestCase):
         self.assertEqual(calls, [("synthetic-account", "maily.email")])
 
     def test_oauth_action_entitlement_revalidates_permission_family_and_service(self):
-        selected = replace(action(), service="maily.email")
-        state = {"family": True, "permission": True, "service": True, "revoke": None}
+        selected = replace(action(), service="maily.email", capability="fixture:manage")
+        state = {"family": True, "permissions": {"fixture:manage", "fixture:view"},
+                 "service": True, "revoke": None}
         limit_reads = []
 
         class LimitsStore:
@@ -156,15 +157,17 @@ class AssistantActionRuntimeTests(unittest.TestCase):
             authorization=Authorization(False), client_context=lambda: None,
             account_context_resolver=lambda _account_id: None,
             service_id_resolver=lambda *_args: "svc-synthetic")
-        view = entitlement_port.for_plugin("fixture", ("fixture:view",))
+        view = entitlement_port.for_plugin("fixture", ("fixture:view", "fixture:manage"))
 
         class DynamicAuthorization(Authorization):
             def authorize(self, request):
-                return AuthorizationDecision(state["permission"])
+                return AuthorizationDecision(request.permission in state["permissions"])
 
         def handler(**kwargs):
-            if state["revoke"] == "permission":
-                state["permission"] = False
+            if state["revoke"] == "action_permission":
+                state["permissions"].discard("fixture:manage")
+            elif state["revoke"] == "entitlement_permission":
+                state["permissions"].discard("fixture:view")
             elif state["revoke"] == "family":
                 state["family"] = False
             elif state["revoke"] == "service":
@@ -191,8 +194,10 @@ class AssistantActionRuntimeTests(unittest.TestCase):
                 account_id, account_id, True))
 
         runtime = AssistantActionRuntime(broker)
-        for index, revocation in enumerate(("permission", "family", "service"), start=1):
-            state.update(family=True, permission=True, service=True, revoke=revocation)
+        for index, revocation in enumerate(("action_permission", "entitlement_permission",
+                                            "family", "service"), start=1):
+            state.update(family=True, permissions={"fixture:manage", "fixture:view"},
+                         service=True, revoke=revocation)
             before = len(limit_reads)
             result = runtime.call_action(selected.id, {
                 "parameters": {"query": "synthetic"},

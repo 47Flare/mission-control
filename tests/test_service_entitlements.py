@@ -149,21 +149,23 @@ class ServiceEntitlementsTests(unittest.TestCase):
         action_context = _AssistantActionEntitlementContext(
             plugin_id="maily", action_id="maily.mailboxes.list",
             service_key=service_key, permission="maily:read", client=context,
-            reauthorize=lambda: checks.append("reauthorized") or True)
+            authorize_permission=lambda permission, service_id: (
+                checks.append((permission, service_id)) or permission == "maily:read"
+                and service_id == "svc-oauth-test"))
 
         with _assistant_action_entitlement_scope(action_context):
             limits = view.limits_for_service(
                 service_key, permission="maily:read", context=context)
         self.assertEqual(limits["mailboxes"]["value"], 4)
         self.assertEqual(limits["storage"]["value"], 2048)
-        self.assertEqual(checks, ["reauthorized"])
+        self.assertEqual(checks, [("maily:read", "svc-oauth-test")])
         self.assertEqual(audit.events[-1][1]["source"], "oauth_assistant_action")
 
         with _assistant_action_entitlement_scope(action_context):
             with self.assertRaisesRegex(ServiceEntitlementsDenied, "action_context_mismatch"):
                 view.limits_for_service(
                     "other-service.mailbox", permission="maily:read", context=context)
-            with self.assertRaisesRegex(ServiceEntitlementsDenied, "action_context_mismatch"):
+            with self.assertRaisesRegex(ServiceEntitlementsDenied, "authorization_unavailable"):
                 view.limits_for_service(
                     service_key, permission="maily:write", context=context)
             other_account = ClientContext("synthetic-account-b", "synthetic-account-b", True)
@@ -183,7 +185,7 @@ class ServiceEntitlementsTests(unittest.TestCase):
         action_context = _AssistantActionEntitlementContext(
             plugin_id="maily", action_id="maily.mailboxes.list",
             service_key="maily.email", permission="maily:read", client=context,
-            reauthorize=lambda: False)
+            authorize_permission=lambda _permission, _service_id: False)
         with _assistant_action_entitlement_scope(action_context):
             with self.assertRaisesRegex(ServiceEntitlementsDenied, "authorization_unavailable"):
                 view.limits_for_service(
