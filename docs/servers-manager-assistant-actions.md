@@ -84,6 +84,8 @@ Não contornar estas lacunas com IDs de ator/conta não verificados, CSV, contex
 
 `tests/test_assistant_inventory_actions_core_candidate.py` corre com `ATLAS_ASSISTANT_ACTIONS_CORE` apontado para a worktree candidate. O teste cria um `PluginManager` e `PluginSource` temporários com aprovação explícita de leitura, usa o handler real de `build_read_action_handlers`, obtém bearer OAuth sintético pelo Core, descobre a ação no endpoint REST e percorre o SDK MCP `tools/list`/`tools/call`. A resposta A contém apenas o servidor sintético A; após seleção B guardada no Core, pesquisa devolve apenas B e não encontra A. O teste de schemas candidate continua a validar as 32 declarações de mutação no parser Core. Nenhum recurso DEV é consultado ou alterado.
 
+O mesmo harness exercita `server.create` num inventário SQLite descartável: catálogo MCP → chamada `awaiting_confirmation` → página Core de confirmação → POST com sessão autenticada e CSRF → `assistant_actions_execute_approved` no MCP → criação local, audit outbox, Registry outbox e recibo atómico. A repetição direta do handler retorna o mesmo ID com `replayed=true`, sem segunda linha/outbox/auditoria; expiração invalida a confirmação e a revogação OAuth bloqueia UI/execução. Foi observado um limite no Core candidate: repetir a chamada MCP original após conclusão devolve `unavailable` em vez de reproduzir a resposta concluída, embora não gere um segundo efeito. A correção pertence ao ledger/runtime Core; o recibo local do plugin continua idempotente.
+
 ## Fixtures descartáveis e testes de aceitação
 
 Usar SQLite temporária, contas sintéticas `acct_a`/`acct_b`, Registry falso fiel à API host e identidade Superadmin de teste. Nunca usar inventário DEV real.
