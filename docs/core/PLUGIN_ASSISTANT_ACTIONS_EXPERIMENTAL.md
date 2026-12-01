@@ -1,6 +1,6 @@
 # Ações para assistentes — contrato experimental
 
-**Estado:** o candidato commitado e publicado na branch `feature/mission-control-mcp-operations` chega a `37e9065`; continua **não aprovado para deployment e não publicado em DEV**. Existe uma extensão local ainda não commitada para grants Superadmin OAuth-family-bound em `core.resource_authorization`; aguarda revisão Atlas. A implementação separa preflight sem autoridade de execução, apresentação da confirmação Core sessão+CSRF e grant final revalidado antes do handler. A seleção de conta permanece server-held e limitada ao consentimento OAuth. Não existem scopes de escrita publicados em DEV.
+**Estado:** o candidato na branch `feature/mission-control-mcp-operations` inclui o commit local `5df1821`, que adiciona grants Superadmin OAuth-family-bound em `core.resource_authorization`; ainda não foi enviado ao remoto nem aprovado para deployment e não está publicado em DEV. A implementação separa preflight sem autoridade de execução, leituras com preflight live por pedido e sem grant persistente, confirmação Core sessão+CSRF para operações mutáveis, e grant final revalidado antes do handler. A seleção de conta permanece server-held e limitada ao consentimento OAuth. Não existem scopes de escrita publicados em DEV.
 
 Este contrato é uma extensão opcional do SDK de plugins v1.0. Os campos legados `ai_actions` continuam a aceitar strings e mantêm o significado de metadata descritiva. Um manifesto v1 que não declare `assistant_actions` continua válido. Não existe dependência da OpenAI no Core.
 
