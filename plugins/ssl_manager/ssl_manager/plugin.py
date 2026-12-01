@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from flask import Blueprint, abort, current_app, render_template_string, request
@@ -315,10 +316,18 @@ class SslManagerPlugin:
     @staticmethod
     def _canonical_domain_names(resource):
         """Return only canonical names supplied by the Core Registry resource."""
-        values = getattr(resource, "canonical_names", None)
-        if values is None:
-            values = (getattr(resource, "canonical_name", None),
-                      getattr(resource, "name", None))
+        metadata = getattr(resource, "metadata", None)
+        if isinstance(metadata, Mapping):
+            # The Core Resource Registry exposes Domain Watcher `fqdn` through
+            # metadata. Once the real Registry shape is present, do not fall
+            # back to plugin/test-only attributes that could disagree with it.
+            values = metadata.get("fqdn")
+        else:
+            # Compatibility for narrow test doubles predating the Core model.
+            values = getattr(resource, "canonical_names", None)
+            if values is None:
+                values = (getattr(resource, "canonical_name", None),
+                          getattr(resource, "name", None))
         if isinstance(values, str):
             values = (values,)
         if not isinstance(values, (tuple, list, set, frozenset)):

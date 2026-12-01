@@ -706,6 +706,37 @@ class CoreContractTests(unittest.TestCase):
             storage.directory.cleanup()
 
 
+class CoreResourceShapeTests(unittest.TestCase):
+    def test_domain_name_comes_from_real_registry_metadata_fqdn(self):
+        import sys
+        repository = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(repository))
+        try:
+            from core.resource_registry import Resource
+            from ssl_manager.plugin import SslManagerPlugin
+            resource = Resource(
+                id="res_" + "a" * 32, type="domain", account_id="account-a",
+                provider_id="domain-watcher", service_id="domain.hosting",
+                status="active", metadata={"fqdn": "Lab.Example.Test."},
+                revision=7, last_validated_at="2026-12-01T00:00:00+00:00")
+            self.assertEqual(SslManagerPlugin._canonical_domain_names(resource),
+                             frozenset({"lab.example.test"}))
+
+            # A present Registry metadata object is authoritative; never use
+            # a conflicting ad-hoc attribute as a fallback.
+            conflicting = type("Domain", (), {
+                "metadata": {"fqdn": "lab.example.test"},
+                "canonical_name": "other.example.test"})()
+            self.assertEqual(SslManagerPlugin._canonical_domain_names(conflicting),
+                             frozenset({"lab.example.test"}))
+            malformed = type("Domain", (), {
+                "metadata": {}, "canonical_name": "other.example.test"})()
+            with self.assertRaisesRegex(ValueError, "worker_domain_names_invalid"):
+                SslManagerPlugin._canonical_domain_names(malformed)
+        finally:
+            sys.path.remove(str(repository))
+
+
 class PublicProbeTests(unittest.TestCase):
     def test_validation_failure_is_inconclusive_and_sanitized(self):
         original_resolve = socket.getaddrinfo
