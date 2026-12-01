@@ -51,7 +51,8 @@ class AssistantActionTests(unittest.TestCase):
         self.repo.bind_resource_reference('reg-thread-a', 'ticket_thread', 'account-a', ticket_id)
         self.assertNotIn('ticket_id', created)
         self.assertEqual(len(self.actions.list_tickets(
-            parameters={}, principal=self.client_a)['tickets']), 1)
+            parameters={}, principal=self.client_a,
+            client=SimpleNamespace(access_account_id='account-a'))['tickets']), 1)
         self.assertEqual(self.actions.read_ticket(
             parameters={'view': 'summary'}, principal=self.client_a,
             resource_id='reg-ticket-a')['number'], created['number'])

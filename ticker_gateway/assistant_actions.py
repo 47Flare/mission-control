@@ -127,7 +127,8 @@ class TicketAssistantActions:
             'ticket.unassign': self.unassign,
         }
 
-    def list_tickets(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def list_tickets(self, *, parameters, principal, client=None, resource_id=None,
+                     idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.list')
         status, priority, query = (parameters.get('status'), parameters.get('priority'),
@@ -148,7 +149,8 @@ class TicketAssistantActions:
             query=query, limit=limit, include_internal_search=False)
         return {'tickets': [self.summary(ticket) for ticket in rows]}
 
-    def read_ticket(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def read_ticket(self, *, parameters, principal, client=None, resource_id=None,
+                    idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.read')
         if not resource_id:
@@ -158,7 +160,8 @@ class TicketAssistantActions:
             raise LookupError('ticket_not_found')
         return self.summary(ticket)
 
-    def history(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def history(self, *, parameters, principal, client=None, resource_id=None,
+                idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.history')
         if not resource_id:
@@ -174,7 +177,8 @@ class TicketAssistantActions:
             for event in events[-limit:]
         ]}
 
-    def thread(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def thread(self, *, parameters, principal, client=None, resource_id=None,
+               idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.thread')
         if not resource_id:
@@ -192,7 +196,8 @@ class TicketAssistantActions:
             for item in messages if not item.internal
         ][-limit:]}
 
-    def create_ticket(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def create_ticket(self, *, parameters, principal, client=None, resource_id=None,
+                      idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.create')
         subject = self.service._text(parameters.get('title'), MAX_SUBJECT)
@@ -233,7 +238,8 @@ class TicketAssistantActions:
             self.service._register_resource(actor, ticket)
         return {'number': result['number'], 'status': result['status']}
 
-    def reply(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def reply(self, *, parameters, principal, client=None, resource_id=None,
+              idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.reply')
         if actor.is_superadmin:
@@ -282,7 +288,8 @@ class TicketAssistantActions:
         return {'number': result['number'], 'created_at': result['created_at'],
                 'delivery': result['delivery']}
 
-    def reply_to_customer(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def reply_to_customer(self, *, parameters, principal, client=None, resource_id=None,
+                          idempotency_key=None):
         """Commit an admin reply, then idempotently enqueue it via the gateway."""
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.reply_to_customer')
@@ -345,7 +352,8 @@ class TicketAssistantActions:
         return {'number': result['number'], 'created_at': result['created_at'],
                 'email_queue_status': queue_status}
 
-    def update(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def update(self, *, parameters, principal, client=None, resource_id=None,
+               idempotency_key=None):
         actor = self.actor(principal)
         self._require_action_actor(actor, 'ticket.update')
         if not actor.is_superadmin or not resource_id:
@@ -407,10 +415,12 @@ class TicketAssistantActions:
         return {'number': ticket.number, 'status': result['status'],
                 'priority': result['priority']}
 
-    def assign_to_self(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def assign_to_self(self, *, parameters, principal, client=None, resource_id=None,
+                       idempotency_key=None):
         return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=True)
 
-    def unassign(self, *, parameters, principal, resource_id=None, idempotency_key=None):
+    def unassign(self, *, parameters, principal, client=None, resource_id=None,
+                 idempotency_key=None):
         return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=False)
 
     def _set_assignee(self, parameters, principal, resource_id, idempotency_key, *, assign):
