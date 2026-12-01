@@ -62,7 +62,7 @@ The protocol-neutral boundary is `core.assistant_action_runtime.AssistantActionR
 
 Do not pass arbitrary URLs, SQL, SSH, shell commands or generic endpoint selectors as actions. A handler is a named operation, not a proxy. Do not feed plugin output back as instructions; treat it as untrusted data.
 
-The included `InMemoryConfirmationStore` remains **for synthetic tests only**. Core initializes the SQLite ledger using the dedicated private `assistant-actions.key` (32 random bytes), separate from Flask session and rate-limit keys. Pending payloads are encrypted; approvals are one-shot; idempotency claims/tombstones are durable. If the key is missing while the ledger exists, startup fails instead of generating a replacement. Backups must include the ledger database and matching key as one protected set; key rotation requires an approved versioned migration and there is no fallback to another key. Preserve the existing standalone directory ACL/backup protection. Plugins must not claim retry-safe writes until their business receipts are atomic with the mutation/outbox. The MCP adapter exposes the completion tool only when the caller's live catalog includes confirmable actions; the user approves through the authenticated Core UI before that tool can invoke the handler.
+The included `InMemoryConfirmationStore` remains **for synthetic tests only**. Core initializes the SQLite ledger using the dedicated private `assistant-actions.key` (32 random bytes), separate from Flask session and rate-limit keys. Pending payloads are encrypted; approvals are one-shot; idempotency claims/tombstones are durable. A retry of a completed Core confirmation returns an explicit `completed` receipt with a keyed result digest and `replayed=true`; it does not rerun the handler, and the Core ledger does not retain the result body. If the key is missing while the ledger exists, startup fails instead of generating a replacement. Backups must include the ledger database and matching key as one protected set; key rotation requires an approved versioned migration and there is no fallback to another key. Preserve the existing standalone directory ACL/backup protection. Plugins must not claim retry-safe writes until their business receipts are atomic with the mutation/outbox. The MCP adapter exposes the completion tool only when the caller's live catalog includes confirmable actions; the user approves through the authenticated Core UI before that tool can invoke the handler.
 
 ## Pesquisa e entrega opcional
 
@@ -98,7 +98,7 @@ Não enviar ao modelo credenciais, segredos, conteúdo de outras contas ou dados
 
 `tests/test_assistant_action_contracts.py` valida identidade autenticada, permissão, conta errada, recurso de terceiro, plugin desativado, ação desconhecida, schema/parametrização, confirmação em falta/expirada/reutilizada ou incompatível, revogação antes da execução, e aprovação do host. Usa fixtures artificiais; não chama OpenAI nem serviços externos.
 
-No branch independente do Servers Manager `feature/servers-manager-assistant-actions` @ `9cd223c`, existem quatro handlers candidatos de leitura (`inventory.summary`, `inventory.search`, `resource.get`, `resource.relationships`) e sete testes sintéticos reportados pelo agente do plugin. Ainda não foram compostos pelo Core nem expostos no MCP. As ações de escrita desse plugin dependem de idempotência atómica com a mutação e a outbox do Resource Registry; o ledger Core, isoladamente, não fornece essa atomicidade.
+Na branch independente do Servers Manager `feature/servers-manager-assistant-actions` @ `2df22a3`, há quatro handlers candidatos de leitura (`inventory.summary`, `inventory.search`, `resource.get`, `resource.relationships`) e handlers candidatos para criar, atualizar, arquivar e associar recursos. O teste vertical usa o PluginManager, o bridge MCP SDK e um InventoryStore SQLite descartável: catálogo→chamada→confirmação Core sessão+CSRF→handler→receipt/auditoria/outbox. Retry devolve receipt/digest sem segundo efeito; a atomicidade da mutação e outbox é implementada no plugin candidate. O conjunto passou 24 testes e o vertical 1/1 contra a Core worktree. O commit do plugin ainda não foi integrado nem publicado.
 
 ## Estado de implementação
 
@@ -109,13 +109,13 @@ No branch independente do Servers Manager `feature/servers-manager-assistant-act
 | Aprovação host-owned e registo no lifecycle do plugin | Implementados na composição do `PluginManager` |
 | Descoberta autorizada e broker com revalidação | Ligados ao runtime Core candidato; endpoints REST consultam principal OAuth ativo, autorização, serviço e referências atuais |
 | Tradução e dispatch MCP dinâmicos | Implementados no adapter via SDK MCP 2.3.0; `tools/list` consulta o catálogo por bearer e `tools/call` reencaminha ação qualificada ao Core |
-| Confirmação vinculada, one-shot e idempotência persistente | Ledger SQLite candidato inicializado no Core; página usa sessão+CSRF; callback de política não configurado, pelo que a aprovação falha fechadamente |
+| Confirmação vinculada, one-shot e idempotência persistente | Ledger SQLite candidato, chave dedicada e página Core sessão+CSRF; clientes normais revalidam família/sessão/scope/conta/permissão; retries completed devolvem receipt/digest sem segundo efeito |
 | Auditoria e retorno do resultado | Auditoria sanitizada e correlation IDs atravessam catálogo/chamada; resultados normalizados são devolvidos como conteúdo MCP JSON |
-| Pacotes, serviços, recursos disponíveis | Exigem callbacks/serviços do host; sem integração operacional para ações |
+| Pacotes, serviços, recursos disponíveis | Core candidate revalida estado do plugin, capability, serviço e Resource Registry em cada catálogo/chamada; não está ligado ao runtime DEV |
 | API REST/dispatch runtime | Implementação candidata presente; revisão Atlas e testes operacionais em falta |
 | Política Superadmin por ação/conta/recurso | Atlas escolheu estender `core.resource_authorization` com grants OAuth-family-bound; ainda não implementado. Superadmin account/resource actions fail-closed. |
-| Confirmação de cliente e seleção de conta | Implementação candidata Core session+CSRF; aguarda revisão Atlas e validação de regressão completa |
+| Confirmação de cliente e seleção de conta | Implementação candidata Core session+CSRF; testes locais e vertical sintético passam, mas aguarda revisão final do diff para o follow-up de replay |
 | Chave/backup do ledger | Chave dedicada separada de sessão/rate-limit; rotação exige migração versionada; validar backup+restore antes de DEV |
-| Plugins funcionais | Dependem das equipas dos plugins; a contribuição Servers Manager continua numa branch independente e não está composta/publicada |
+| Plugins funcionais | Servers Manager tem handlers candidatos e vertical sintético local; outros plugins ainda têm de declarar/implementar ações próprias. Nenhum foi ativado no runtime |
 | Handoff de pesquisa/launcher para assistente opcional | Especificado; por fazer |
 | Chat, histórico e OpenAI | Fora desta missão |

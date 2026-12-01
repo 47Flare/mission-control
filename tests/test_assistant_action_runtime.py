@@ -9,7 +9,8 @@ from unittest.mock import patch
 from core.assistant_action_runtime import AssistantActionRuntime
 from core.assistant_actions import (AssistantActionError, AssistantActionBroker,
                                     ConfirmationTicket, parse_assistant_action)
-from core.assistant_action_store import ActionClaim, ActionOutcomeUncertain
+from core.assistant_action_store import (ActionClaim, ActionOutcomeUncertain,
+                                         ActionReceipt)
 from core.contracts import AuthorizationDecision, ClientContext, Identity
 
 
@@ -95,6 +96,75 @@ class AssistantActionRuntimeTests(unittest.TestCase):
         self.assertEqual(result["status"], "awaiting_confirmation")
         self.assertEqual(result["operation_id"], "a" * 32)
         self.assertEqual(called, [])
+
+    def test_completed_confirmation_replay_returns_receipt_without_new_ticket(self):
+        broker, audit = self.make_broker(effect="write", confirmation=True)
+
+        class CompletedReceiptStore:
+            def receipt(self, _binding):
+                return ActionReceipt("a" * 32, "completed", "d" * 64)
+
+            def issue(self, *_args, **_kwargs):
+                raise AssertionError("completed idempotency key must not issue a ticket")
+
+        broker.confirmation_store = CompletedReceiptStore()
+        result = AssistantActionRuntime(broker).call_action("fixture.fixture.lookup", {
+            "parameters": {"query": "synthetic"},
+            "idempotency_key": "runtime_request_replay_0001",
+        })
+
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["replayed"])
+        self.assertEqual(result["result_digest"], "d" * 64)
+        self.assertEqual([event for event, _fields in audit.events],
+                         ["assistant_action_catalog_discovered",
+                          "assistant_action_replayed"])
+
+    def test_completion_between_receipt_lookup_and_issue_is_still_idempotent(self):
+        broker, audit = self.make_broker(effect="write", confirmation=True)
+        calls = []
+        broker.handlers["fixture.fixture.lookup"] = lambda **kwargs: calls.append(kwargs)
+
+        class InterleavedCompletionStore:
+            def receipt(self, _binding):
+                # Another request completes after this miss and before issue().
+                return None
+
+            def issue(self, *_args, **_kwargs):
+                return ConfirmationTicket(None, time.time(), "a" * 32,
+                                          replayed=True, result_digest="e" * 64)
+
+        broker.confirmation_store = InterleavedCompletionStore()
+        result = AssistantActionRuntime(broker).call_action("fixture.fixture.lookup", {
+            "parameters": {"query": "synthetic"},
+            "idempotency_key": "runtime_interleaved_replay_01",
+        })
+
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["replayed"])
+        self.assertEqual(result["result_digest"], "e" * 64)
+        self.assertEqual(calls, [])
+        self.assertEqual([event for event, _fields in audit.events],
+                         ["assistant_action_catalog_discovered",
+                          "assistant_action_replayed"])
+
+    def test_completed_nonconfirmation_retry_is_marked_replayed(self):
+        broker, _audit = self.make_broker()
+
+        class CompletedClaimStore:
+            def claim(self, *_args, **_kwargs):
+                return ActionClaim("b" * 32, replayed=True, state="completed",
+                                   result_digest="c" * 64)
+
+        broker.confirmation_store = CompletedClaimStore()
+        result = AssistantActionRuntime(broker).call_action("fixture.fixture.lookup", {
+            "parameters": {"query": "synthetic"},
+            "idempotency_key": "runtime_nonconfirm_replay_1",
+        })
+
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["replayed"])
+        self.assertEqual(result["result_digest"], "c" * 64)
 
     def test_denial_unknown_tool_and_bad_request_are_sanitized(self):
         denied, _audit = self.make_broker(allowed=False)

@@ -280,12 +280,17 @@ class SQLiteActionStateStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT operation_id,binding_hash,state,expires_at,approved_at FROM "
+            row = db.execute("SELECT operation_id,binding_hash,state,expires_at,approved_at,"
+                             "result_digest FROM "
                              "assistant_action_invocations WHERE idempotency_hash=?",
                              (key_hash,)).fetchone()
             if row is not None:
                 if not hmac.compare_digest(row["binding_hash"], binding_hash):
                     raise IdempotencyConflict("idempotency key payload conflict")
+                if row["state"] == "completed":
+                    db.commit()
+                    return ConfirmationTicket(None, float(now), row["operation_id"],
+                        replayed=True, result_digest=row["result_digest"])
                 if row["state"] != "awaiting_confirmation":
                     raise ActionLedgerError("idempotency key is already in use")
                 if row["expires_at"] <= now or row["approved_at"] is not None:

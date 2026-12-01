@@ -101,6 +101,8 @@ def action_to_mcp_tool(action: Mapping, *, locale: str = "en") -> dict:
         "operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
         "confirmation_path": {"type": "string", "maxLength": 256},
         "expires_at": {"type": "number"},
+        "replayed": {"type": "boolean"},
+        "result_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     }
     response_properties["result"] = (_mcp_schema(result_schema)
         if result_schema is not None else {"type": "object"})

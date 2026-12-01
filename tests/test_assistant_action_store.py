@@ -157,6 +157,18 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             self.store.claim(binding(parameters_hash="e" * 64), confirmation_token=None,
                              confirmation_required=False)
 
+    def test_confirmation_issue_atomically_returns_completed_receipt(self):
+        current = binding()
+        claim = self.store.claim(current, confirmation_token=None,
+                                 confirmation_required=False)
+        self.store.finish(claim.operation_id, success=True, result_digest="f" * 64)
+
+        replay = self.store.issue(current, ttl_seconds=300, payload={})
+
+        self.assertTrue(replay.replayed)
+        self.assertEqual(replay.operation_id, claim.operation_id)
+        self.assertEqual(replay.result_digest, "f" * 64)
+
     def test_concurrent_same_key_claim_has_exactly_one_executor(self):
         current = binding()
         barrier = threading.Barrier(8)

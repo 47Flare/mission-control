@@ -38,6 +38,10 @@ class ActionProtocolTests(unittest.TestCase):
         self.assertEqual(tool["annotations"]["readOnlyHint"], True)
         self.assertEqual(tool["_meta"]["47flare/action_id"], self.action["id"])
         self.assertIn("status", tool["outputSchema"]["properties"])
+        self.assertEqual(tool["outputSchema"]["properties"]["replayed"],
+                         {"type": "boolean"})
+        self.assertEqual(tool["outputSchema"]["properties"]["result_digest"],
+                         {"type": "string", "pattern": "^[0-9a-f]{64}$"})
         self.assertEqual(tool["outputSchema"]["properties"]["result"], {
             "type": "object"})
 

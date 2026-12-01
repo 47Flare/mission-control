@@ -67,11 +67,19 @@ class AssistantActionRuntime:
             if action.get("confirmation_required") is True:
                 ticket = self.broker.request_confirmation(
                     action_id, parameters, **args)
+                if ticket.replayed:
+                    return {"status": "completed", "correlation_id": correlation_id,
+                            "replayed": True,
+                            "result_digest": ticket.result_digest}
                 return {"status": "awaiting_confirmation",
                         "correlation_id": correlation_id,
                         "operation_id": ticket.operation_id,
                         "expires_at": ticket.expires_at}
             result = self.broker.invoke(action_id, parameters, **args)
+            if isinstance(result, Mapping) and result.get("replayed") is True:
+                return {"status": "completed", "correlation_id": correlation_id,
+                        "replayed": True,
+                        "result_digest": result.get("result_digest")}
             # Validate that the result can cross JSON-RPC/HTTP boundaries. The
             # plugin's result schema is checked by the broker before this point.
             json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False)

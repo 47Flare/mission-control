@@ -192,6 +192,8 @@ class ConfirmationTicket:
     token: str | None
     expires_at: float
     operation_id: str | None = None
+    replayed: bool = False
+    result_digest: str | None = None
 
 
 class ConfirmationStore(Protocol):
@@ -569,6 +571,21 @@ class AssistantActionBroker:
         }
         ticket = None
         try:
+            def replay_ticket(replay):
+                self.audit.emit("assistant_action_replayed", {
+                    **fields,
+                    "operation_ref": self.audit_reference(replay.operation_id),
+                    "result_digest": replay.result_digest,
+                })
+                return replay
+
+            receipt = getattr(self.confirmation_store, "receipt", None)
+            if callable(receipt):
+                previous = receipt(binding)
+                if previous is not None and previous.state == "completed":
+                    return replay_ticket(ConfirmationTicket(
+                        None, self.clock(), previous.operation_id, replayed=True,
+                        result_digest=previous.result_digest))
             try:
                 ticket = self.confirmation_store.issue(
                     binding, ttl_seconds=300, payload=pending_payload)
@@ -577,6 +594,8 @@ class AssistantActionBroker:
                 if self.require_durable_ledger:
                     raise
                 ticket = self.confirmation_store.issue(binding, ttl_seconds=300)
+            if ticket.replayed:
+                return replay_ticket(ticket)
             fields["operation_ref"] = self.audit_reference(ticket.operation_id or "")
             self.audit.emit("assistant_action_confirmation_requested", fields)
             return ticket
@@ -658,7 +677,7 @@ class AssistantActionBroker:
                 raise ActionUnavailable("durable action ledger is unavailable") from None
             if claim.replayed:
                 return {"operation_id": claim.operation_id, "status": claim.state,
-                        "result_digest": claim.result_digest}
+                        "replayed": True, "result_digest": claim.result_digest}
             # Consume/claim is atomic; re-check current authority immediately before work.
             try:
                 current = self._principal()
