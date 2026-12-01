@@ -15,6 +15,8 @@ class Domain:
     verified: bool
     created_at: datetime
     updated_at: datetime
+    # Existing rows are conservatively unclassified until an explicit review.
+    domain_kind: str = "legacy_unclassified"
 
 
 @dataclass(frozen=True)

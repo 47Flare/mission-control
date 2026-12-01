@@ -20,7 +20,9 @@ class StorageUnavailable(RuntimeError):
 class SQLiteDomainWatcherStore:
     """Domain/monitor repositories over Core plugin_storage or isolated DEV SQLite."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
+    DOMAIN_KINDS = frozenset({"customer_associated", "platform_managed",
+                              "external_monitor_only", "legacy_unclassified"})
 
     def __init__(self, database_path: str | os.PathLike | None = None, *,
                  storage=None, timeout_seconds: float = 5.0, initialize: bool = True):
@@ -126,7 +128,8 @@ class SQLiteDomainWatcherStore:
             raise ValueError("Domain Watcher SQLite path cannot be a symlink")
         if self.storage is not None:
             # Core owns migration serialization, user_version, and rollback.
-            self.storage.migrate({self.SCHEMA_VERSION: self._create_schema})
+            self.storage.migrate({1: self._create_schema,
+                                  2: self._migrate_domain_classifications})
             return
         # journal_mode is a database property and must be set outside a write
         # transaction. All DDL and migration markers below remain atomic.
@@ -139,12 +142,19 @@ class SQLiteDomainWatcherStore:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if version > self.SCHEMA_VERSION:
                     raise StorageUnavailable("plugin storage schema is newer than this adapter")
-                if version < self.SCHEMA_VERSION:
+                if version < 1:
                     self._create_schema(connection)
                     connection.execute(
                         "INSERT INTO schema_migrations(version,applied_at) VALUES(1,?)",
                         (datetime.now(timezone.utc).isoformat(),))
-                    connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
+                    connection.execute("PRAGMA user_version=1")
+                    version = 1
+                if version < 2:
+                    self._migrate_domain_classifications(connection)
+                    connection.execute(
+                        "INSERT INTO schema_migrations(version,applied_at) VALUES(2,?)",
+                        (datetime.now(timezone.utc).isoformat(),))
+                    connection.execute("PRAGMA user_version=2")
         if self.path is not None and os.name != "nt":
             os.chmod(self.path, 0o600)
 
@@ -205,13 +215,38 @@ class SQLiteDomainWatcherStore:
             if statement.strip():
                 connection.execute(statement)
 
+    @classmethod
+    def _migrate_domain_classifications(cls, connection):
+        """Add classification sidecar without rewriting domain/monitor IDs."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS domain_classifications (
+            domain_id TEXT PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
+            domain_kind TEXT NOT NULL CHECK(domain_kind IN (
+                'customer_associated','platform_managed','external_monitor_only',
+                'legacy_unclassified')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""")
+        now = datetime.now(timezone.utc).isoformat()
+        connection.execute("""INSERT OR IGNORE INTO domain_classifications
+            (domain_id,domain_kind,created_at,updated_at)
+            SELECT id,CASE WHEN account_id IS NULL THEN 'legacy_unclassified'
+                           ELSE 'customer_associated' END,?,?
+            FROM domains""", (now, now))
+
     @staticmethod
     def _domain(row):
         if row is None:
             return None
         return Domain(row["id"], row["name"], row["account_id"], bool(row["archived"]),
                       bool(row["verified"]), datetime.fromisoformat(row["created_at"]),
-                      datetime.fromisoformat(row["updated_at"]))
+                      datetime.fromisoformat(row["updated_at"]),
+                      row["domain_kind"] if "domain_kind" in row.keys()
+                      else "legacy_unclassified")
+
+    @staticmethod
+    def _domain_select():
+        return ("SELECT d.*,COALESCE(c.domain_kind,'legacy_unclassified') AS domain_kind "
+                "FROM domains d LEFT JOIN domain_classifications c ON c.domain_id=d.id")
 
     @staticmethod
     def _monitor(row):
@@ -223,13 +258,17 @@ class SQLiteDomainWatcherStore:
 
     def get_domain(self, domain_id: str) -> Domain | None:
         with self._connection() as db:
-            return self._domain(db.execute("SELECT * FROM domains WHERE id=?", (domain_id,)).fetchone())
+            return self._domain(db.execute(self._domain_select() + " WHERE d.id=?",
+                                           (domain_id,)).fetchone())
 
     def find_domain(self, canonical_name: str) -> Domain | None:
         with self._connection() as db:
-            return self._domain(db.execute("SELECT * FROM domains WHERE name=?", (canonical_name,)).fetchone())
+            return self._domain(db.execute(self._domain_select() + " WHERE d.name=?",
+                                           (canonical_name,)).fetchone())
 
     def save_domain(self, domain: Domain) -> None:
+        if domain.domain_kind not in self.DOMAIN_KINDS:
+            raise ValueError("domain_kind_invalid")
         with self.transaction():
             with self._connection() as db:
                 db.execute("""INSERT INTO domains
@@ -239,13 +278,20 @@ class SQLiteDomainWatcherStore:
                     verified=excluded.verified,updated_at=excluded.updated_at""",
                     (domain.id, domain.name, domain.account_id, int(domain.archived),
                      int(domain.verified), domain.created_at.isoformat(), domain.updated_at.isoformat()))
+                db.execute("""INSERT INTO domain_classifications
+                    (domain_id,domain_kind,created_at,updated_at) VALUES(?,?,?,?)
+                    ON CONFLICT(domain_id) DO UPDATE SET domain_kind=excluded.domain_kind,
+                        updated_at=excluded.updated_at""",
+                    (domain.id, domain.domain_kind, domain.created_at.isoformat(),
+                     domain.updated_at.isoformat()))
 
     def list_domains(self, account_id: str | None = None):
         query, args = "SELECT * FROM domains", ()
         if account_id is not None:
-            query += " WHERE account_id=?"
+            query += " WHERE d.account_id=?"
             args = (account_id,)
-        query += " ORDER BY name,id"
+        query = self._domain_select() + query[len("SELECT * FROM domains"):]
+        query += " ORDER BY d.name,d.id"
         with self._connection() as db:
             return tuple(self._domain(row) for row in db.execute(query, args))
 

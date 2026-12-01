@@ -17,6 +17,8 @@ class VerificationError(ValueError): pass
 
 
 class DomainService:
+    DEFAULT_RECORD_PREFIX = "47flare-verification="
+
     def __init__(self, repository, dns, clock, *, token_ttl=timedelta(hours=1)):
         self.repo, self.dns, self.clock, self.token_ttl = repository, dns, clock, token_ttl
 
@@ -25,7 +27,8 @@ class DomainService:
         with self.repo.transaction():
             if self.repo.find_domain(name): raise DomainConflict("domain already exists")
             now = self.clock.now()
-            domain = Domain(str(uuid.uuid4()), name, account_id, False, False, now, now)
+            kind = "customer_associated" if account_id else "platform_managed"
+            domain = Domain(str(uuid.uuid4()), name, account_id, False, False, now, now, kind)
             self.repo.save_domain(domain)
         return domain
 
@@ -36,7 +39,10 @@ class DomainService:
         challenge = {"token_hash": hashlib.sha256(token.encode()).hexdigest(),
                      "account_id": account_id,
                      "expires_at": (self.clock.now() + self.token_ttl).isoformat(),
-                     "used": False}
+                     "used": False,
+                     "state": "pending_verification",
+                     "record_name": "_47flare-verification." + name,
+                     "record_value_prefix": self.DEFAULT_RECORD_PREFIX}
         with self.repo.transaction():
             existing = self.repo.find_domain(name)
             if existing and existing.account_id != account_id:
@@ -51,23 +57,38 @@ class DomainService:
     def confirm_verification(self, name, account_id):
         name = canonical_domain(name)
         challenge = self.repo.get_state("challenge:" + name)
-        if not challenge or challenge.get("used") or challenge.get("account_id") != account_id:
+        if (not challenge or challenge.get("used")
+                or challenge.get("state", "pending_verification") != "pending_verification"
+                or challenge.get("account_id") != account_id):
             raise VerificationError("challenge unavailable")
         if self.clock.now().isoformat() >= str(challenge.get("expires_at")):
+            self._expire_imported_challenge(name, challenge)
             raise VerificationError("challenge expired")
         # Compare hashes of complete TXT values; malformed TXT entries are ignored.
         try:
-            records = self.dns.txt_records("_47flare-verification." + name)
+            record_name = challenge.get("record_name") or ("_47flare-verification." + name)
+            records = self.dns.txt_records(record_name)
         except DNSResolutionError as exc:
+            self._record_imported_failure(name, challenge)
             raise VerificationError("DNS proof is not currently resolvable") from exc
         matched = False
+        prefix = challenge.get("record_value_prefix", self.DEFAULT_RECORD_PREFIX)
         for record in records:
-            prefix = "47flare-verification="
-            if isinstance(record, str) and record.startswith(prefix):
-                got = hashlib.sha256(record[len(prefix):].encode()).hexdigest()
+            if not isinstance(record, str):
+                continue
+            if prefix:
+                if not record.startswith(prefix):
+                    continue
+                proof = record[len(prefix):]
+            else:
+                proof = record
+            if proof:
+                got = hashlib.sha256(proof.encode()).hexdigest()
                 matched = secrets.compare_digest(got, str(challenge["token_hash"]))
                 if matched: break
-        if not matched: raise VerificationError("DNS proof not found")
+        if not matched:
+            self._record_imported_failure(name, challenge)
+            raise VerificationError("DNS proof not found")
         with self.repo.transaction():
             # Re-check association inside the commit boundary to prevent a
             # competing transfer/verification racing the DNS lookup.
@@ -76,12 +97,42 @@ class DomainService:
                 raise DomainConflict("domain conflict requires administrator transfer")
             now = self.clock.now()
             if domain is None:
-                domain = Domain(str(uuid.uuid4()), name, account_id, False, True, now, now)
+                domain = Domain(str(uuid.uuid4()), name, account_id, False, True, now, now,
+                                "customer_associated")
             else:
-                domain = replace(domain, account_id=account_id, verified=True, updated_at=now)
+                domain = replace(domain, account_id=account_id, verified=True,
+                                 domain_kind="customer_associated", updated_at=now)
             self.repo.save_domain(domain)
-            self.repo.set_state("challenge:" + name, {**challenge, "used": True, "token_hash": ""})
+            self.repo.set_state("challenge:" + name, {**challenge, "used": True,
+                "state": "completed", "token_hash": ""})
         return domain
+
+    def _record_imported_failure(self, name, challenge):
+        limit = challenge.get("attempt_limit")
+        if type(limit) is not int or limit < 1:
+            return
+        key = "challenge:" + name
+        with self.repo.transaction():
+            current = self.repo.get_state(key)
+            if (not current or current.get("used")
+                    or current.get("token_hash") != challenge.get("token_hash")):
+                return
+            failures = int(current.get("verification_failures", 0)) + 1
+            updated = {**current, "verification_failures": failures}
+            if failures >= limit:
+                updated.update(used=True, state="expired", token_hash="")
+            self.repo.set_state(key, updated)
+
+    def _expire_imported_challenge(self, name, challenge):
+        if type(challenge.get("attempt_limit")) is not int:
+            return
+        key = "challenge:" + name
+        with self.repo.transaction():
+            current = self.repo.get_state(key)
+            if (current and not current.get("used")
+                    and current.get("token_hash") == challenge.get("token_hash")):
+                self.repo.set_state(key, {**current, "used": True, "state": "expired",
+                                          "token_hash": ""})
 
     def list_for(self, account_id=None, *, superadmin=False):
         if superadmin: return tuple(self.repo.list_domains())
@@ -98,7 +149,8 @@ class DomainService:
                 history = list((self.repo.get_state("associations:" + domain_id) or {}).get("history", []))
                 history.append({"from": domain.account_id, "to": account_id, "at": now.isoformat()})
                 self.repo.set_state("associations:" + domain_id, {"history": history})
-            updated = replace(domain, account_id=account_id, updated_at=now)
+            kind = "customer_associated" if account_id else "legacy_unclassified"
+            updated = replace(domain, account_id=account_id, domain_kind=kind, updated_at=now)
             self.repo.save_domain(updated)
         return updated
 

@@ -1,5 +1,13 @@
 # Domain Watcher — manual técnico e estado
 
+## Identidade Domainer e CONSOLIDATION 02 (01-12-2026)
+
+A identidade comercial aprovada passa a **Domainer**; os IDs técnicos `domain-watcher`, serviço `domain-watcher.domains`, permissões, tipo Registry `domain` e relação `domain-watcher.domain.hosted_on` ficam preservados. A preparação local de inventário único, reconciliação, desafios TXT e cutover está em [`domain-consolidation-02.md`](domain-consolidation-02.md). O modelo de classificação e migration sidecar v2 foram adicionados apenas no código local; testes sintéticos usam SQLite temporária. Não foi feita importação, consulta de DB Core, migration DEV, freeze/cutover ou publicação.
+
+O plugin continua a ser a autoridade candidata de escrita funcional pós-cutover, mas o Core tem ainda o inventário separado e a sua interface `core.domain_ownership` read-only não fornece export completo. Até existir export autorizado, reconciliação completa e cutover coordenado, a consolidação **não está concluída** e não se assume que já exista uma única autoridade operacional.
+
+As alterações concorrentes de idioma global e templates do Dashboard/histórico foram preservadas na worktree; não fazem parte da preparação de consolidação.
+
 ## MC-DOMAIN-LOGS-01 — integração candidata MC-LOGS-02 (28-11-2026)
 
 Relatório detalhado: [`domain-watcher-mc-logs-01.md`](domain-watcher-mc-logs-01.md). A branch 0.2.6 está publicada em `a172dbefd978e456ab880c7e85b95194802333f9`; o deploy DEV pelo helper oficial foi bloqueado antes de alterar o host porque não suporta o subdiretório `domain_watcher/`. O Manager continua em 0.2.5 Active; os testes sintéticos passaram, mas o percurso live na Central Logs ainda não foi validado.

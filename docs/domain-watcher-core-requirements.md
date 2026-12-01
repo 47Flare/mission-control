@@ -1,5 +1,11 @@
 # Domain Watcher — requisitos do Core e do Registry
 
+## CONSOLIDATION 02 — export Domain Ownership necessário (01-12-2026)
+
+O Domainer não pode consolidar o inventário Core por leitura SQLite. `core.domain_ownership` é read-only, scoped por conta e sem cursor de snapshot completo; não expõe o hash/convenção dos desafios pendentes nem todos os campos/crosswalks necessários para reconciliação. Requer-se um export administrativo host-owned, autenticado/auditado, paginado e consistente, conforme [`domain-consolidation-02.md`](domain-consolidation-02.md). O Core conserva responsabilidade por autorização e auditoria; o Domainer só assume a autoridade funcional de escrita após import validado e cutover sem writers concorrentes.
+
+O dry-run candidate falha fechado em snapshots incompletos, emite relatório sanitizado por HMAC e planeia apenas inserts sem transferências. A outbox/auditoria Core permanece no Core. A relação Registry existente continua a ser `domain-watcher.domain.hosted_on`; não se substitui o inventário pelo Registry. A interface de export, freeze/lock, crosswalk completo de refs e cutover continuam bloqueios Atlas.
+
 ## MC-DOMAIN-LOGS-01 — contrato oficial confirmado (28-11-2026)
 
 A release ativa consultada pelo fluxo MC-DEVOPS-01 é `atlas-mc-logs-02-a4c7ea7` (commit `a4c7ea7ed1ae4c467b48a502dd9a3bfa2dbe7cd5`), com Core/worker ativos, health 200 e Domain Watcher 0.2.5 aplicado. O contrato normativo é `docs/core/PLUGIN_AUDIT_LOG_CONTRACT_V1.md` na branch `feature/mc-logs-02` do Core, commit `e343230441e9cad51b2150ab906e6545212dd2de`.
