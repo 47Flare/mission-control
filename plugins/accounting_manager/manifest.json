@@ -19,7 +19,7 @@
     "accounting:payments_manage",
     "accounting:reports_read"
   ],
-  "services": ["accounting-manager.tenant-books", "accounting-manager.platform-billing", "accounting-manager.platform-internal"],
+  "services": ["accounting-manager.tenant-books", "accounting-manager.platform-billing"],
   "resource_registry": {
     "version": 1,
     "types": [

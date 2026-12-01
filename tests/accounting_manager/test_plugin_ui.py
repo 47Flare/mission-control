@@ -93,7 +93,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "acct-b": [self._service("acct-b", "accounting-manager.tenant-books"),
                        self._service("acct-b", "accounting-manager.platform-billing")],
             "acct-platform": [self._service(
-                "acct-platform", "accounting-manager.platform-internal")],
+                "acct-platform", "accounting-manager.tenant-books")],
         }
         registry = SQLiteResourceRegistry(
             root / "core-resource-registry.sqlite3",
@@ -126,7 +126,6 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             service_limits={
                 "accounting-manager.tenant-books": {"max_entries": {"value": 10000, "unit": "count"}},
                 "accounting-manager.platform-billing": {"max_entries": {"value": 10000, "unit": "count"}},
-                "accounting-manager.platform-internal": {"max_entries": {"value": 10000, "unit": "count"}},
             })
         self.assignments = {account: self.administration.assign_package(actor, account, package)
                             for account in ("acct-a", "acct-b", "acct-platform")}
@@ -144,7 +143,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             audit=self.audit)
         self.platform_context = PlatformContextProvider(
             bindings={"accounting-manager": {
-                "accounting-manager.platform-internal": "acct-platform"}},
+                "accounting-manager.tenant-books": "acct-platform"}},
             identity=self.identity, authorization=self.authorization,
             account_is_active=lambda account: self.active.get(account, False),
             account_has_memberships=self.administration.account_has_memberships,
@@ -168,8 +167,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         }
         policies = tuple(PluginResourceAuthorizationPolicy("accounting-manager",
             service_key, "financial-ledger", operations) for service_key in (
-                "accounting-manager.tenant-books", "accounting-manager.platform-billing",
-                "accounting-manager.platform-internal"))
+                "accounting-manager.tenant-books", "accounting-manager.platform-billing"))
         manager_ref = {}
 
         def admin_allowed(identity, context, resource_policy, operation_policy, resource_id):
@@ -247,7 +245,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             trusted_plugins={"accounting-manager"}, csrf_protector=self.csrf)
         manager_ref["manager"] = self.manager
         source = create_core_source(module_name="accounting_manager",
-            platform_contexts={"accounting-manager.platform-internal": "acct-platform"})
+            platform_contexts={"accounting-manager.tenant-books": "acct-platform"})
         self.manager.discover((source,))
         self.manager.activate(("accounting-manager",))
         self.app.jinja_env.globals["core_csrf_token"] = self.csrf.token
@@ -535,13 +533,14 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         parsed = manifest_from_mapping(load_manifest())
         self.assertEqual(parsed.version, "0.1.4")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
-                                           "accounting-manager.platform-billing",
-                                           "accounting-manager.platform-internal"))
+                                           "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
         self.assertTrue(all(key.startswith("accounting-manager.")
                             for key in parsed.events))
         source = create_core_source(module_name="accounting_manager")
         self.assertEqual(source.resource_read_types, ("financial-ledger",))
+        self.assertIn("core.platform_context", source.port_keys)
+        self.assertEqual(source.platform_contexts, {})
         self.assertEqual(self.manager.states["accounting-manager"], "enabled")
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
@@ -632,7 +631,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             cookie["standalone_gateway_binding"] = "synthetic-admin-session"
             cookie["standalone_session_version"] = 7
         self._register_ledger_resource("acct-platform",
-            "accounting-manager.platform-internal", "platform_internal")
+            "accounting-manager.tenant-books", "platform_internal")
         response = self.client.get(
             "/dashboard/accounting?ledger_scope=platform_internal")
         self.assertEqual(response.status_code, 200)
@@ -663,7 +662,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
     def test_internal_scope_is_host_bound_and_rejects_browser_account_ids(self):
         self._superadmin_session()
         self._register_ledger_resource("acct-platform",
-            "accounting-manager.platform-internal", "platform_internal")
+            "accounting-manager.tenant-books", "platform_internal")
         clean = self.client.get("/dashboard/accounting")
         self.assertEqual(clean.status_code, 200)
         self.assertIn(b"Finan\xc3\xa7as internas 47Flare", clean.data)
@@ -686,14 +685,14 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             session["standalone_gateway_binding"] = "synthetic-admin-session"
             session["standalone_session_version"] = 7
             resource = self._register_ledger_resource(
-                "acct-platform", "accounting-manager.platform-internal", "platform_internal")
+                "acct-platform", "accounting-manager.tenant-books", "platform_internal")
             grant = resource_auth.authorize(account_id="acct-platform",
                 resource_type="financial-ledger", resource_id=resource.id,
                 operation="accounting.read",
-                service_key="accounting-manager.platform-internal")
+                service_key="accounting-manager.tenant-books")
             self.assertTrue(resource_auth.revalidate(grant.authorization_ref,
                 operation="accounting.read", resource_id=resource.id,
-                service_key="accounting-manager.platform-internal",
+                service_key="accounting-manager.tenant-books",
                 resource_type="financial-ledger"))
             self.assertTrue(resource_auth.revoke(grant.authorization_ref))
             self.assertFalse(resource_auth.revalidate(grant.authorization_ref,
@@ -831,7 +830,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             cookie["standalone_gateway_binding"] = "synthetic-admin-session"
             cookie["standalone_session_version"] = 7
         self._register_ledger_resource(
-            "acct-platform", "accounting-manager.platform-internal", "platform_internal")
+            "acct-platform", "accounting-manager.tenant-books", "platform_internal")
         page = self.client.get(
             "/dashboard/accounting?ledger_scope=platform_internal")
         page = self.client.get(
@@ -909,8 +908,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertIn(self.client.get("/dashboard/accounting").status_code, (403, 503))
         self.allowed_services["acct-a"] = [
             self._service("acct-a", "accounting-manager.tenant-books"),
-            self._service("acct-a", "accounting-manager.platform-billing"),
-            self._service("acct-platform", "accounting-manager.platform-internal")]
+            self._service("acct-a", "accounting-manager.platform-billing")]
         self.entitlement_active["acct-a"] = False
         self.assertEqual(self.client.get("/dashboard/accounting").status_code, 403)
 
@@ -978,7 +976,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 manager = PluginManager(app, services,
                     trusted_plugins={"accounting-manager"}, csrf_protector=SessionCSRF())
                 manager.discover((create_core_source(module_name="accounting_manager",
-                    platform_contexts={"accounting-manager.platform-internal": "acct-platform"}),))
+                    platform_contexts={"accounting-manager.tenant-books": "acct-platform"}),))
                 with self.assertRaises(PluginFatalError):
                     manager.activate(("accounting-manager",))
 

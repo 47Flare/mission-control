@@ -130,7 +130,7 @@ class AccountingManagerPlugin:
         if ledger == LedgerScope.PLATFORM_CUSTOMER:
             return "accounting-manager.platform-billing"
         if ledger == LedgerScope.PLATFORM_INTERNAL:
-            return "accounting-manager.platform-internal"
+            return "accounting-manager.tenant-books"
         abort(403)
 
     @staticmethod
@@ -174,7 +174,7 @@ class AccountingManagerPlugin:
             resolve = getattr(provider, "resolve", None)
             if not callable(resolve):
                 abort(503)
-            client = resolve("accounting-manager.platform-internal")
+            client = resolve("accounting-manager.tenant-books")
             access_id = getattr(client, "access_account_id", None)
             if (client is None or not isinstance(access_id, str) or not access_id
                     or getattr(client, "owner_account_id", None) != access_id
