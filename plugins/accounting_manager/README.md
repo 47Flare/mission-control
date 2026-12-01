@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.6
+# Accounting Manager 0.1.7
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -44,6 +44,10 @@ The request-context Core event API accepts authenticated client context. The plu
 The Superadmin overview provides per-ledger receivables, overdue status, partial-payment registration and a local reminder draft preview. Reminder policies and drafts are stored in the plugin ledger only. The worker may materialize due reminder drafts and cancel local drafts after settlement or expiry, but it does not publish them to Core. Policies can be configured at global, customer, service-reference or receivable level; the most-specific matching rule replaces broader rules. No email address, SMTP credential or recipient is accepted from plugin input. Draft text is capped at 240 characters for compatibility with the current Core notification body-field limit.
 
 This manifest declares only the three financial domain event IDs; there are no notification policies or notification channels in 0.1.6. Local reminder drafts are not sent, queued in Core, or delivered by email or inbox. Do not approve notification delivery until Core provides permission-aware admin recipients and a post-enqueue eligibility/cancellation contract for settled or changed receivables. The existing `core.account_directory` can list active accounts, but the current API has no pagination/limit and its audit read is best-effort; do not use it to claim a bounded, audited central collection queue. The customer service catalog and scoped document upload/attachment APIs are also unresolved; this version only stores external document reference text and does not create a duplicate catalog or file store.
+
+## Mission Control asset routing (0.1.7)
+
+Accounting CSS is served by the plugin blueprint at `/dashboard/accounting/assets/<filename>`, under the plugin's `accounting:read` route policy. This avoids the Core-wide `/dashboard/static` route collision. The stylesheet and layout remain scoped to Accounting pages; no global Core CSS was changed.
 
 ## Validation
 

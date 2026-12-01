@@ -533,7 +533,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.6")
+        self.assertEqual(parsed.version, "0.1.7")
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")
@@ -937,6 +937,23 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             "selector_type": "global", "recipient_type": "admin", "days_offset": "1",
         })
         self.assertIn(no_csrf.status_code, (400, 403))
+
+    def test_accounting_stylesheet_uses_plugin_scoped_static_route(self):
+        self._register_ledger_resource("acct-a", "accounting-manager.tenant-books", "tenant_books")
+        page = self.client.get("/dashboard/accounting?lang=en")
+        self.assertEqual(page.status_code, 200)
+        match = re.search(rb'href="([^"]*accounting\.css[^"]*)"', page.data)
+        self.assertIsNotNone(match)
+        stylesheet_url = match.group(1).decode()
+        self.assertEqual(stylesheet_url, "/dashboard/accounting/assets/accounting.css")
+        stylesheet = self.client.get(stylesheet_url)
+        try:
+            self.assertEqual(stylesheet.status_code, 200)
+            self.assertTrue(stylesheet.mimetype.startswith("text/css"))
+            self.assertIn(b".am-tabs{display:flex", stylesheet.get_data())
+            self.assertNotEqual(stylesheet_url, "/dashboard/static/accounting.css")
+        finally:
+            stylesheet.close()
 
     def test_manual_notice_stays_local_until_host_notification_contract_is_approved(self):
         self._superadmin_session()

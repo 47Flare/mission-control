@@ -1,3 +1,9 @@
+## 0.1.7
+
+- Give the plugin stylesheet a unique route at `/dashboard/accounting/assets/` so it does not collide with Core's `/dashboard/static/` handler.
+- Add real-Core integration coverage that reads the rendered URL and verifies the CSS route returns the Accounting stylesheet under the plugin read policy.
+- No manifest capabilities, event declarations, service policies or financial behavior changed from 0.1.6.
+
 # 0.1.3 review candidate
 
 - Add a Superadmin-only, CSRF-protected explicit ledger provisioning screen and POST action; reads never register resources.

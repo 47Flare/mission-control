@@ -48,7 +48,8 @@ class AccountingManagerPlugin:
     def register(self, context):
         self._context = context
         blueprint = Blueprint("accounting_manager", __name__,
-                              template_folder="templates", static_folder="static")
+                              template_folder="templates", static_folder="static",
+                              static_url_path="/accounting/assets")
         @blueprint.errorhandler(HTTPException)
         def accounting_http_error(error):
             status = error.code if isinstance(error.code, int) else 500
