@@ -1,7 +1,7 @@
 # Maily assistant actions — Core candidate integration
 
 **Maily package:** 1.8.2 (local candidate)  
-**Core reference:** `feature/mission-control-mcp-operations` at `c02841b`  
+**Core reference:** `feature/mission-control-mcp-operations` at `6e09eff`  
 **Status:** local and synthetic only; not published or enabled in DEV.
 
 ## Registered action declarations
