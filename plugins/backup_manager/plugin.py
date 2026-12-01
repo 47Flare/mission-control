@@ -103,42 +103,20 @@ class BackupManagerPlugin:
                 history = []
                 for record in self._store.list_metadata(account_id=scope[1].access_account_id):
                     try:
-                        if record.get("bundle_json"):
-                            bundle = json.loads(record["bundle_json"])
-                            if not isinstance(bundle, list) or not bundle or len(bundle) > _MAX_BUNDLE_SITES:
-                                continue
-                            labels = []
-                            for item in bundle:
-                                checked, _dbs, _server = self._resolve_site(
-                                    context, item["site_id"],
-                                    expected_database_ids=set(item["database_ids"]),
-                                    expected_server_id=item["server_id"])
-                                if checked.service_id != item["service_id"]:
-                                    raise LookupError("backup_service_changed")
-                                labels.append(item["domain"])
-                            label = f"{len(labels)} sites"
-                            site_labels = labels
-                            backup_type = "bundle"
-                            database_count = sum(len(item["database_ids"]) for item in bundle)
-                        else:
-                            checked, _dbs, _server = self._resolve_site(
-                                context, record["site_id"],
-                                expected_database_ids=set(json.loads(record["database_ids"])))
-                            if checked.service_id != record["service_id"]:
-                                raise LookupError("backup_service_changed")
-                            label = self._safe_label(_metadata(checked).get("name"), checked.id)
-                            site_labels = [label]
-                            backup_type = "individual"
-                            database_count = len(json.loads(record["database_ids"]))
-                        self._record_storage_measurement(
+                        summary = self._authorized_archive_summary(
                             context, record, scope[1].access_account_id)
-                        history.append({"label": label, "site_labels": site_labels,
-                                        "backup_type": backup_type, "state": "available",
-                                        "site_count": len(site_labels), "database_count": database_count,
-                                        "size_bytes": record["size_bytes"],
-                                        "created_at": datetime.fromtimestamp(record["created_at"], timezone.utc),
-                                        "expires_at": datetime.fromtimestamp(record["expires_at"], timezone.utc),
-                                        "download_url": f"/dashboard/client/backups/download/{record['id']}"})
+                        history.append({
+                            "label": summary["label"],
+                            "site_labels": summary["site_labels"],
+                            "backup_type": summary["type"],
+                            "state": summary["state"],
+                            "site_count": summary["site_count"],
+                            "database_count": summary["database_count"],
+                            "size_bytes": summary["size_bytes"],
+                            "created_at": summary["created_at"],
+                            "expires_at": summary["expires_at"],
+                            "download_url": f"/dashboard/client/backups/download/{record['id']}",
+                        })
                     except Exception as exc:
                         # A removed grant/resource hides the artifact; download rechecks again.
                         self._audit_refusal("backup.history_entry_denied",
@@ -183,45 +161,9 @@ class BackupManagerPlugin:
                 return self._user_error(429,
                     "Já há backups a ser preparados. Aguarda que terminem e tenta novamente.",
                     "Other backups are being prepared. Wait for them to finish and try again.")
-            chunks = None
             try:
-                self._cleanup_task(measure_pending=False)
-                site, databases, server = self._resolve_site(context, site_id)
-                if not databases or len(databases) > 32:
-                    abort(403)
-                executor_config = self._executor_map.get(server.id)
-                if executor_config is None:
-                    abort(503)
-                database_ids = [record.id for record in databases]
-                transport = self._executor_factory(executor_config)
-                chunks = transport.stream_backup(site.id, database_ids)
-                service_id = site.service_id
-                expires = self._now() + self._config["artifact_ttl_seconds"]
-                self._audit_event("backup.requested", result="accepted", operation="backup:create",
-                                  resource_type="site", resource_id=site.id)
-
-                def before_publish():
-                    self._resolve_site(context, site_id, expected_database_ids=set(database_ids),
-                                       expected_server_id=server.id)
-                    if _identity_scope(context) != scope:
-                        raise PermissionError("backup_scope_changed")
-
-                artifact_id = self._store.create(
-                    account_id=scope[1].access_account_id, service_id=service_id,
-                    site_id=site.id, database_ids=database_ids, expires_at=expires,
-                    chunks=chunks, max_archive_bytes=self._config["max_archive_bytes"],
-                    max_account_bytes=self._config["max_account_bytes"],
-                    max_service_bytes=self._config["max_service_bytes"],
-                    max_global_bytes=self._config["max_global_bytes"],
-                    max_artifacts=self._config["max_artifacts"], before_publish=before_publish)
-                self._record_storage_measurement(
-                    context,
-                    self._store.metadata(artifact_id,
-                                         account_id=scope[1].access_account_id),
-                    scope[1].access_account_id)
-                self._audit_event("backup.created", result="created", operation="backup:create",
-                                  resource_type="archive", resource_id=artifact_id,
-                                  count=len(database_ids))
+                record = self._create_single_archive(context, site_id, scope)
+                artifact_id, expires = record["id"], record["expires_at"]
                 if request.accept_mimetypes.accept_html and not request.is_json:
                     return redirect(f"/dashboard/client/backups/download/{artifact_id}", code=303)
                 return jsonify({"id": artifact_id,
@@ -262,9 +204,6 @@ class BackupManagerPlugin:
                     abort(503)
                 abort(503)
             finally:
-                close_chunks = getattr(chunks, "close", None)
-                if callable(close_chunks):
-                    close_chunks()
                 self._slots.release()
 
         @bp.post("/dashboard/client/backups/all")
@@ -282,69 +221,11 @@ class BackupManagerPlugin:
                 return self._user_error(429,
                     "Já há backups a ser preparados. Aguarda que terminem e tenta novamente.",
                     "Other backups are being prepared. Wait for them to finish and try again.")
-            chunks = None
             site_ids = []
             try:
-                self._cleanup_task(measure_pending=False)
-                # Re-discover on submission; browser-provided resource lists are never trusted.
-                listed = self._eligible_sites(context)
-                site_ids = sorted({item["id"] for item in listed})
-                if not site_ids or len(site_ids) > _MAX_BUNDLE_SITES:
-                    abort(400 if not site_ids else 413)
-                bundle = []
-                for site_id in site_ids:
-                    site, databases, server = self._resolve_site(context, site_id)
-                    if not databases or len(databases) > 32:
-                        abort(403)
-                    executor_config = self._executor_map.get(server.id)
-                    if executor_config is None:
-                        abort(503)
-                    bundle.append({"site_id": site.id, "service_id": site.service_id,
-                                   "server_id": server.id,
-                                   "database_ids": [item.id for item in databases],
-                                   "domain": self._safe_label(_metadata(site).get("name"), site.id),
-                                   "database_names": [self._safe_label(_metadata(db).get("name"), db.id)
-                                                      for db in databases]})
-                if len({row["service_id"] for row in bundle}) != 1:
-                    abort(403)
-                self._make_bundle_names_unique(bundle)
-                service_id = bundle[0]["service_id"]
-                layout = self._bundle_layout(bundle)
-                chunks = self._bundle_chunks(bundle)
-                expires = self._now() + self._config["artifact_ttl_seconds"]
-                self._audit_event("backup.bundle_requested", result="accepted",
-                                  operation="backup:create", resource_type="site",
-                                  count=len(bundle))
-
-                def before_publish():
-                    if _identity_scope(context) != scope:
-                        raise PermissionError("backup_scope_changed")
-                    for record in bundle:
-                        site, _dbs, server = self._resolve_site(
-                            context, record["site_id"],
-                            expected_database_ids=set(record["database_ids"]),
-                            expected_server_id=record["server_id"])
-                        if site.service_id != record["service_id"]:
-                            raise LookupError("backup_service_changed")
-
-                artifact_id = self._store.create(
-                    account_id=scope[1].access_account_id, service_id=service_id,
-                    site_id="bundle", database_ids=[db for row in bundle for db in row["database_ids"]],
-                    expires_at=expires, chunks=chunks,
-                    max_archive_bytes=self._config["max_archive_bytes"],
-                    max_account_bytes=self._config["max_account_bytes"],
-                    max_service_bytes=self._config["max_service_bytes"],
-                    max_global_bytes=self._config["max_global_bytes"],
-                    max_artifacts=self._config["max_artifacts"], before_publish=before_publish,
-                    bundle=bundle, expected_layout=layout)
-                self._record_storage_measurement(
-                    context,
-                    self._store.metadata(artifact_id,
-                                         account_id=scope[1].access_account_id),
-                    scope[1].access_account_id)
-                self._audit_event("backup.bundle_created", result="created",
-                                  operation="backup:create", resource_type="archive",
-                                  resource_id=artifact_id, count=len(bundle))
+                record = self._create_bundle_archive(context, scope)
+                site_ids = [item["site_id"] for item in json.loads(record["bundle_json"])]
+                artifact_id = record["id"]
                 return redirect(f"/dashboard/client/backups/download/{artifact_id}", code=303)
             except Exception as exc:
                 from werkzeug.exceptions import HTTPException
@@ -383,9 +264,6 @@ class BackupManagerPlugin:
                                             "The complete backup exceeds the contracted size limit.")
                 abort(503)
             finally:
-                close_chunks = getattr(chunks, "close", None)
-                if callable(close_chunks):
-                    close_chunks()
                 self._slots.release()
 
         @bp.get("/dashboard/client/backups/download/<artifact_id>")
@@ -504,6 +382,8 @@ class BackupManagerPlugin:
                               resource_id=artifact_id)
             return ("", 204)
 
+        self._register_assistant_actions(context)
+
         context.add_blueprint(bp, policies={
             "client_home": {"GET": "backup:view"},
             "request_backup": {"POST": "backup:view"},
@@ -518,6 +398,298 @@ class BackupManagerPlugin:
         task = getattr(context, "register_periodic_task", None)
         if callable(task):
             task("backup.cleanup", self._cleanup_task)
+
+    def _register_assistant_actions(self, context):
+        register = getattr(context, "register_assistant_action", None)
+        if not callable(register):
+            return
+        handlers = {
+            "sites.list": lambda **call: self._action_list_sites(context, **call),
+            "archives.list": lambda **call: self._action_list_archives(context, **call),
+            "archives.create": lambda **call: self._action_create_site(context, **call),
+        }
+        for action_id, handler in handlers.items():
+            register(action_id, handler)
+
+    @staticmethod
+    def _action_parameters(parameters, resource_id, *, expected_keys, resource_required=False):
+        if (not isinstance(parameters, dict) or set(parameters) != set(expected_keys)
+                or (resource_required and not resource_id)
+                or (not resource_required and resource_id is not None)):
+            raise ValueError("backup_action_arguments_invalid")
+
+    def _action_scope(self, context, principal, *, resource_id=None, resource_type=None):
+        scope = _identity_scope(context)
+        if scope is None:
+            raise PermissionError("authentication_required")
+        identity, client = scope
+        supplied_identity = getattr(principal, "identity", None)
+        supplied_client = getattr(principal, "client", None)
+        if (supplied_identity is None or supplied_client is None
+                or getattr(supplied_identity, "authenticated", False) is not True
+                or getattr(supplied_identity, "subject_id", None) != identity.subject_id
+                or getattr(supplied_identity, "account_id", None) != identity.account_id
+                or getattr(supplied_identity, "role", None) != "client"
+                or getattr(supplied_client, "access_account_id", None) != client.access_account_id
+                or getattr(supplied_client, "owner_account_id", None) != client.owner_account_id
+                or getattr(supplied_client, "delegated", None) != client.delegated):
+            raise PermissionError("backup_action_context_changed")
+        self._authorize(context, identity, client, "backup:view", resource_id, resource_type)
+        if _identity_scope(context) != scope:
+            raise PermissionError("backup_action_context_changed")
+        return scope
+
+    def _action_list_sites(self, context, *, parameters, principal, resource_id,
+                           idempotency_key):
+        del idempotency_key
+        self._action_parameters(parameters, resource_id, expected_keys={"limit", "offset"})
+        try:
+            self._action_scope(context, principal)
+            limit = parameters["limit"]
+            offset = parameters["offset"]
+            if (type(limit) is not int or not 1 <= limit <= 100
+                    or type(offset) is not int or not 0 <= offset < _MAX_REGISTRY_RESOURCES):
+                raise ValueError("backup_action_limit_invalid")
+            rows = self._eligible_sites(context)[offset:offset + limit]
+            return {"sites": [{"id": row["id"],
+                                "label": self._safe_label(row["domain"], row["id"]),
+                                "database_count": row["database_count"],
+                                "backup_ready": row["executor_ready"]}
+                               for row in rows]}
+        except Exception as exc:
+            self._audit_action_failure("backup.list_failed", "backup:list", exc)
+            raise
+
+    def _action_list_archives(self, context, *, parameters, principal, resource_id,
+                              idempotency_key):
+        del idempotency_key
+        self._action_parameters(parameters, resource_id, expected_keys={"limit"})
+        try:
+            scope = self._action_scope(context, principal)
+            limit = parameters["limit"]
+            if type(limit) is not int or not 1 <= limit <= 32:
+                raise ValueError("backup_action_limit_invalid")
+            self._cleanup_task(measure_pending=False)
+            archives = []
+            for record in self._store.list_metadata(account_id=scope[1].access_account_id,
+                                                    limit=limit):
+                try:
+                    summary = self._authorized_archive_summary(
+                        context, record, scope[1].access_account_id)
+                    summary["created_at"] = summary["created_at"].isoformat()
+                    summary["expires_at"] = summary["expires_at"].isoformat()
+                    archives.append(summary)
+                except Exception as exc:
+                    self._audit_refusal("backup.history_entry_denied",
+                                        self._reason_for_exception(exc), "backup:list",
+                                        resource_type="archive", resource_id=record.get("id"))
+            return {"archives": archives}
+        except Exception as exc:
+            self._audit_action_failure("backup.list_failed", "backup:list", exc)
+            raise
+
+    def _action_create_site(self, context, *, parameters, principal, resource_id,
+                            idempotency_key):
+        del idempotency_key  # The host broker owns durable request deduplication.
+        self._action_parameters(parameters, resource_id,
+                                expected_keys={"archive_contents"}, resource_required=True)
+        if parameters["archive_contents"] != "site_files_and_associated_sql":
+            raise ValueError("backup_action_contents_invalid")
+        acquired = False
+        try:
+            scope = self._action_scope(context, principal, resource_id=resource_id,
+                                       resource_type="site")
+            if not isinstance(resource_id, str) or not _ID.fullmatch(resource_id):
+                raise LookupError("site_not_found")
+            acquired = self._slots.acquire(blocking=False)
+            if not acquired:
+                self._audit_event("backup.request_throttled", result="blocked", severity="warning",
+                                  operation="backup:create", resource_type="site",
+                                  resource_id=resource_id)
+                raise ArtifactStoreError("artifact_concurrency_limit")
+            record = self._create_single_archive(context, resource_id, scope)
+            return self._action_archive_result(record, backup_type="individual")
+        except Exception as exc:
+            self._audit_action_failure("backup.failed", "backup:create", exc,
+                                       resource_type="site", resource_id=resource_id)
+            raise
+        finally:
+            if acquired:
+                self._slots.release()
+
+    def _create_single_archive(self, context, site_id, scope):
+        chunks = None
+        try:
+            self._cleanup_task(measure_pending=False)
+            site, databases, server = self._resolve_site(context, site_id)
+            if not databases or len(databases) > 32:
+                abort(403)
+            executor_config = self._executor_map.get(server.id)
+            if executor_config is None:
+                abort(503)
+            database_ids = [record.id for record in databases]
+            chunks = self._executor_factory(executor_config).stream_backup(site.id, database_ids)
+            expires = self._now() + self._config["artifact_ttl_seconds"]
+            self._audit_event("backup.requested", result="accepted", operation="backup:create",
+                              resource_type="site", resource_id=site.id)
+
+            def before_publish():
+                self._resolve_site(context, site_id, expected_database_ids=set(database_ids),
+                                   expected_server_id=server.id)
+                if _identity_scope(context) != scope:
+                    raise PermissionError("backup_scope_changed")
+
+            artifact_id = self._store.create(
+                account_id=scope[1].access_account_id, service_id=site.service_id,
+                site_id=site.id, database_ids=database_ids, expires_at=expires,
+                chunks=chunks, max_archive_bytes=self._config["max_archive_bytes"],
+                max_account_bytes=self._config["max_account_bytes"],
+                max_service_bytes=self._config["max_service_bytes"],
+                max_global_bytes=self._config["max_global_bytes"],
+                max_artifacts=self._config["max_artifacts"], before_publish=before_publish)
+            record = self._store.metadata(artifact_id, account_id=scope[1].access_account_id)
+            self._record_storage_measurement(context, record, scope[1].access_account_id)
+            self._audit_event("backup.created", result="created", operation="backup:create",
+                              resource_type="archive", resource_id=artifact_id,
+                              count=len(database_ids))
+            return record
+        finally:
+            close_chunks = getattr(chunks, "close", None)
+            if callable(close_chunks):
+                close_chunks()
+
+    def _create_bundle_archive(self, context, scope):
+        chunks = None
+        try:
+            self._cleanup_task(measure_pending=False)
+            listed = self._eligible_sites(context)
+            site_ids = sorted({item["id"] for item in listed})
+            if not site_ids or len(site_ids) > _MAX_BUNDLE_SITES:
+                abort(400 if not site_ids else 413)
+            bundle = []
+            for site_id in site_ids:
+                site, databases, server = self._resolve_site(context, site_id)
+                if not databases or len(databases) > 32:
+                    abort(403)
+                if self._executor_map.get(server.id) is None:
+                    abort(503)
+                bundle.append({"site_id": site.id, "service_id": site.service_id,
+                               "server_id": server.id,
+                               "database_ids": [item.id for item in databases],
+                               "domain": self._safe_label(_metadata(site).get("name"), site.id),
+                               "database_names": [self._safe_label(_metadata(db).get("name"), db.id)
+                                                  for db in databases]})
+            if len({item["service_id"] for item in bundle}) != 1:
+                abort(403)
+            self._make_bundle_names_unique(bundle)
+            service_id = bundle[0]["service_id"]
+            chunks = self._bundle_chunks(bundle)
+            expires = self._now() + self._config["artifact_ttl_seconds"]
+            self._audit_event("backup.bundle_requested", result="accepted",
+                              operation="backup:create", resource_type="site",
+                              count=len(bundle))
+
+            def before_publish():
+                if _identity_scope(context) != scope:
+                    raise PermissionError("backup_scope_changed")
+                for item in bundle:
+                    site, _dbs, server = self._resolve_site(
+                        context, item["site_id"],
+                        expected_database_ids=set(item["database_ids"]),
+                        expected_server_id=item["server_id"])
+                    if site.service_id != item["service_id"]:
+                        raise LookupError("backup_service_changed")
+
+            artifact_id = self._store.create(
+                account_id=scope[1].access_account_id, service_id=service_id,
+                site_id="bundle", database_ids=[db for item in bundle for db in item["database_ids"]],
+                expires_at=expires, chunks=chunks,
+                max_archive_bytes=self._config["max_archive_bytes"],
+                max_account_bytes=self._config["max_account_bytes"],
+                max_service_bytes=self._config["max_service_bytes"],
+                max_global_bytes=self._config["max_global_bytes"],
+                max_artifacts=self._config["max_artifacts"], before_publish=before_publish,
+                bundle=bundle, expected_layout=self._bundle_layout(bundle))
+            record = self._store.metadata(artifact_id, account_id=scope[1].access_account_id)
+            self._record_storage_measurement(context, record, scope[1].access_account_id)
+            self._audit_event("backup.bundle_created", result="created",
+                              operation="backup:create", resource_type="archive",
+                              resource_id=artifact_id, count=len(bundle))
+            return record
+        finally:
+            close_chunks = getattr(chunks, "close", None)
+            if callable(close_chunks):
+                close_chunks()
+
+    def _authorized_archive_summary(self, context, record, account_id):
+        bundle_json = record.get("bundle_json")
+        if bundle_json:
+            bundle = json.loads(bundle_json)
+            if not isinstance(bundle, list) or not bundle or len(bundle) > _MAX_BUNDLE_SITES:
+                raise LookupError("archive_association_invalid")
+            labels = []
+            for item in bundle:
+                if not isinstance(item, dict) or not isinstance(item.get("database_ids"), list):
+                    raise LookupError("archive_association_invalid")
+                site, _dbs, _server = self._resolve_site(
+                    context, item["site_id"],
+                    expected_database_ids=set(item["database_ids"]),
+                    expected_server_id=item["server_id"])
+                if site.service_id != item["service_id"]:
+                    raise LookupError("archive_service_changed")
+                labels.append(item["domain"])
+            site_label = f"{len(labels)} sites"
+            backup_type = "bundle"
+            site_count = len(labels)
+            site_labels = labels
+            database_count = sum(len(item["database_ids"]) for item in bundle)
+        else:
+            site, databases, _server = self._resolve_site(
+                context, record["site_id"],
+                expected_database_ids=set(json.loads(record["database_ids"])))
+            if site.service_id != record["service_id"]:
+                raise LookupError("archive_service_changed")
+            site_label = self._safe_label(_metadata(site).get("name"), site.id)
+            backup_type = "individual"
+            site_count = 1
+            site_labels = [site_label]
+            database_count = len(json.loads(record["database_ids"]))
+        measured_bytes = self._store.file_usage_bytes(record)
+        # A missing ZIP is never presented as a zero-byte measured archive.
+        if measured_bytes is None or measured_bytes != record.get("size_bytes"):
+            raise LookupError("archive_file_unavailable")
+        self._record_storage_measurement(context, record, account_id)
+        return {"id": record["id"], "label": site_label, "site_labels": site_labels,
+                "type": backup_type, "site_count": site_count,
+                "database_count": database_count, "size_bytes": measured_bytes,
+                "created_at": datetime.fromtimestamp(record["created_at"], timezone.utc),
+                "expires_at": datetime.fromtimestamp(record["expires_at"], timezone.utc),
+                "state": "available"}
+
+    @staticmethod
+    def _action_archive_result(record, *, backup_type):
+        if not isinstance(record, dict):
+            raise LookupError("archive_unavailable")
+        return {"id": record["id"], "type": backup_type, "state": "created",
+                "size_bytes": record["size_bytes"],
+                "created_at": datetime.fromtimestamp(record["created_at"], timezone.utc).isoformat(),
+                "expires_at": datetime.fromtimestamp(record["expires_at"], timezone.utc).isoformat(),
+                "download_requires_dashboard_authorization": True}
+
+    def _audit_action_failure(self, event, operation, exc, *, resource_type=None,
+                              resource_id=None):
+        if isinstance(exc, (PermissionError, LookupError)):
+            refusal_event = {
+                "backup.list_failed": "backup.list_denied",
+                "backup.failed": "backup.request_denied",
+                "backup.bundle_failed": "backup.bundle_request_denied",
+            }.get(event, event)
+            self._audit_refusal(refusal_event, self._reason_for_exception(exc), operation,
+                                resource_type=resource_type, resource_id=resource_id)
+        else:
+            self._audit_event(event, result="failed", severity="error",
+                              reason_code=self._reason_for_exception(exc), operation=operation,
+                              resource_type=resource_type, resource_id=resource_id)
 
     def _read_config(self, context):
         values = {"artifact_ttl_seconds": 3600, "max_archive_bytes": 1024**3,

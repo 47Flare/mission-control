@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0, str(ROOT / "plugins"))
+
+from backup_manager.plugin import BackupManagerPlugin
+from core.contracts import AuthorizationDecision, ClientContext, Identity
+from core.plugin_registry import manifest_from_mapping
+
+
+class AuditRecorder:
+    def __init__(self):
+        self.events = []
+
+    def emit(self, event, fields, *, context=None):
+        self.events.append((event, dict(fields)))
+
+
+class StoreRecorder:
+    def __init__(self):
+        self.account_queries = []
+
+    def list_metadata(self, *, account_id, limit=32):
+        self.account_queries.append((account_id, limit))
+        return []
+
+
+class BackupManagerAssistantActionTests(unittest.TestCase):
+    def setUp(self):
+        self.identity = Identity("synthetic-user-a", "synthetic-account-a", "client", True)
+        self.client = ClientContext("synthetic-account-a", "synthetic-account-a")
+        self.audit = AuditRecorder()
+        self.store = StoreRecorder()
+        self.calls = []
+        self.context = SimpleNamespace(
+            services=SimpleNamespace(
+                identity=SimpleNamespace(current_identity=lambda: self.identity),
+                client_context=lambda: self.client,
+                authorization=SimpleNamespace(
+                    authorize=lambda _request: AuthorizationDecision(True)),
+            ),
+        )
+        self.handlers = {}
+        self.context.register_assistant_action = lambda action_id, handler: (
+            self.handlers.__setitem__(action_id, handler) or True)
+        self.plugin = BackupManagerPlugin(store=self.store)
+        self.plugin._audit = self.audit
+        self.plugin._context = self.context
+        self.plugin._eligible_sites = lambda _context: [{
+            "id": "site-a", "domain": "a.example.test", "database_count": 1,
+            "executor_ready": True,
+        }]
+        self.plugin._authorized_archive_summary = lambda _context, record, account_id: {
+            "id": record["id"], "label": "a.example.test", "site_labels": ["a.example.test"],
+            "type": "individual", "site_count": 1, "database_count": 1,
+            "size_bytes": 128,
+            "created_at": datetime(2026, 12, 1, 10, tzinfo=timezone.utc),
+            "expires_at": datetime(2026, 12, 1, 11, tzinfo=timezone.utc),
+            "state": "available",
+        }
+        self.plugin._create_single_archive = Mock(return_value=self._archive_record())
+        self.plugin._create_bundle_archive = Mock(return_value=self._archive_record())
+        self.plugin._register_assistant_actions(self.context)
+        self.principal = SimpleNamespace(identity=self.identity, client=self.client)
+
+    @staticmethod
+    def _archive_record():
+        return {"id": "archive-" + "a" * 32, "size_bytes": 128,
+                "created_at": 1796128800, "expires_at": 1796132400,
+                "bundle_json": None}
+
+    def _invoke(self, action, *, resource_id=None):
+        parameters = ({"limit": 10, "offset": 0} if action == "sites.list"
+                      else {"limit": 10} if action == "archives.list"
+                      else {"archive_contents": "site_files_and_associated_sql"})
+        return self.handlers[action](parameters=parameters, principal=self.principal,
+                                     resource_id=resource_id,
+                                     idempotency_key="synthetic_request_0001")
+
+    def test_manifest_declares_only_supported_client_actions_and_requires_confirmation_for_writes(self):
+        data = json.loads((ROOT / "plugins" / "backup_manager" / "manifest.json").read_text())
+        manifest = manifest_from_mapping(data)
+        actions = {item["id"]: item for item in manifest.assistant_actions}
+        self.assertEqual(set(actions), {
+            "sites.list", "archives.list", "archives.create"})
+        for action_id in ("archives.create",):
+            self.assertEqual(actions[action_id]["effect"], "write")
+            self.assertTrue(actions[action_id]["confirmation_required"])
+        self.assertNotIn("archives.download", actions)
+        self.assertNotIn("archives.create_all", actions)
+        self.assertNotIn("archives.revoke", actions)
+        self.assertEqual(actions["archives.create"]["resource_type"], "site")
+
+    def test_registration_is_opt_in_and_read_actions_use_core_account_context(self):
+        self.assertEqual(set(self.handlers), {
+            "sites.list", "archives.list", "archives.create"})
+        self.assertEqual(self._invoke("sites.list")["sites"][0]["id"], "site-a")
+        self.assertEqual(self._invoke("archives.list"), {"archives": []})
+        self.assertEqual(self.store.account_queries, [("synthetic-account-a", 10)])
+
+    def test_foreign_principal_and_resource_are_rejected_against_live_context(self):
+        self.identity = Identity("synthetic-user-b", "synthetic-account-b", "client", True)
+        self.client = ClientContext("synthetic-account-b", "synthetic-account-b")
+        with self.assertRaises(PermissionError):
+            self._invoke("sites.list")
+        with self.assertRaises(PermissionError):
+            self._invoke("archives.create", resource_id="site-b")
+        self.plugin._create_single_archive.assert_not_called()
+        self.assertIn(self.audit.events[-1][0], {"backup.list_denied", "backup.request_denied"})
+        self.assertNotIn("site-b", repr(self.audit.events[-1][1]))
+
+    def test_create_actions_reuse_shared_business_methods_and_return_no_file_or_url(self):
+        individual = self._invoke("archives.create", resource_id="site-a")
+        self.plugin._create_single_archive.assert_called_once()
+        self.assertEqual(individual["state"], "created")
+        self.assertEqual(individual["size_bytes"], 128)
+        self.assertNotIn("url", individual)
+        self.assertTrue(individual["download_requires_dashboard_authorization"])
+        self.assertNotIn("content", individual)
+        self.assertNotIn("path", individual)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

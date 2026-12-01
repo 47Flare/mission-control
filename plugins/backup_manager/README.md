@@ -1,4 +1,4 @@
-# 47Flare Backup Manager 1.3.2
+# 47Flare Backup Manager 1.4.0
 
 Plugin modular para Core Plugin Contract v1.0 / Core API 1.1.0. Usa o loader verificado, lifecycle `register` / `initialize` / `shutdown`, rotas Core, políticas de permissões, CSRF do host, navegação PT/EN, configuração secreta e tarefa de limpeza.
 
@@ -45,3 +45,11 @@ O plugin declara o tipo canónico `backup_archive` no Resource Registry e mede o
 O histórico existente do cliente é medido na primeira listagem autorizada. Novos artefactos são medidos após criação; o worker tenta novamente medições que ficaram pendentes. Ficheiros ausentes são comunicados como `unavailable` com `usage_bytes=None`, nunca como zero. Expiração e revogação invalidam o recurso Registry antes da remoção do ZIP; a associação canónica e revisão ficam como referências no registo já existente dos artefactos, sem criar uma segunda tabela de inventário.
 
 O catálogo host-owned tem de aprovar `core.customer_storage` em `port_keys` e a alteração do manifesto Resource Registry. Sem essa aprovação, o plugin não regista nem envia medições. `assigned_bytes` permanece nulo; não é inferida uma quota atribuída nem imposto qualquer limite de armazenamento global.
+
+## Ações para assistentes (1.4.0)
+
+O manifesto declara ações tipadas `sites.list`, `archives.list` e `archives.create`. O Core tem de aprovar cada ID no catálogo host-owned; sem essa aprovação, o registo do plugin não expõe handlers. As ações leem a identidade e conta do contexto Core e voltam a validar `backup:view` e a propriedade do site antes de executar. A criação individual é uma escrita e exige confirmação host-side vinculada ao site e aos parâmetros. Mantém a capability existente `backup:view`, que também protege a rota Web de criação; separar `backup:create` exigiria aprovação host-owned e revisão dos grants. O broker Core tem de fornecer idempotência persistente antes de ativar a execução operacional.
+
+As respostas contêm apenas rótulos e metadados mínimos. Não incluem conteúdo do ZIP, dump SQL, paths privados, credenciais ou URLs de descarga. A descarga permanece no Dashboard autenticado. A criação de backup completo não é oferecida como ação enquanto a confirmação host-side não puder apresentar e vincular o conjunto exato de sites elegíveis. Revogação não é uma ação de cliente: a operação administrativa existente remove permanentemente o artefacto e exige `backup:manage` e Superadmin. Restauro não existe no plugin.
+
+A superfície `assistant_actions` ainda depende do broker, confirmação persistente, idempotência e aprovação host-owned do Core. A presença destas declarações no manifesto não ativa ações em DEV.

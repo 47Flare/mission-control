@@ -8,7 +8,9 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from jinja2 import ChoiceLoader, DictLoader
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_ROOT = Path(os.environ.get("MC_MODULAR_CORE_ROOT", Path(__file__).resolve().parents[1]))
@@ -56,7 +58,10 @@ def plugin_spec():
 def installed_source():
     spec = plugin_spec()
     sources = core_plugin_sources(additional_plugin_specs=(spec,))
-    return next(source for source in sources if source.manifest.name == "backup-manager")
+    source = next(source for source in sources if source.manifest.name == "backup-manager")
+    # Explicit synthetic host approval; manifest declaration alone must not expose actions.
+    return replace(source, approved_assistant_actions=(
+        "sites.list", "archives.list", "archives.create"))
 
 
 def clear_importer():
@@ -74,10 +79,14 @@ def clear_importer():
 def make_app(*, source=None, enabled=(), allowed=True):
     host = _Host(allowed)
     services = CoreServices(identity=host, authorization=host, audit=host)
-    return create_core_app(
+    app = create_core_app(
         secret_key="synthetic-backup-manager-key-at-least-32-bytes",
         services=services, sources=() if source is None else (source,),
         enabled_plugins=enabled, trusted_plugins={"backup-manager"})
+    app.jinja_loader = ChoiceLoader([app.jinja_loader, DictLoader({
+        "client_base.html": "<html><body>{% block content %}{% endblock %}</body></html>"
+    })])
+    return app
 
 
 class InstalledBackupManagerTests(unittest.TestCase):
@@ -119,7 +128,7 @@ class InstalledBackupManagerTests(unittest.TestCase):
                          tuple(entry["resource_read_relations"]))
         source = next(item for item in core_plugin_sources(additional_plugin_specs=specs)
                       if item.manifest.name == "backup-manager")
-        self.assertEqual(source.manifest.version, "1.3.2")
+        self.assertEqual(source.manifest.version, "1.4.0")
 
     def test_installed_but_disabled_has_no_route_or_import(self):
         source = installed_source()
@@ -137,6 +146,18 @@ class InstalledBackupManagerTests(unittest.TestCase):
         self.assertEqual(app.test_client().get("/dashboard/client/backups").status_code, 403)
         self.assertEqual(app.test_client().post("/dashboard/client/backups/all").status_code, 400)
         self.assertIn("backup:view", manager.services.identity.permissions)
+        self.assertEqual(set(manager.assistant_action_handlers), {
+            "backup-manager.sites.list", "backup-manager.archives.list",
+            "backup-manager.archives.create"})
+
+    def test_manifest_actions_are_not_exposed_without_host_allowlist(self):
+        source = next(item for item in core_plugin_sources(
+            additional_plugin_specs=(plugin_spec(),))
+            if item.manifest.name == "backup-manager")
+        self.assertEqual(source.approved_assistant_actions, ())
+        app = make_app(source=source, enabled={"backup-manager"})
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.assistant_action_handlers, {})
 
     def test_core_denial_is_enforced_by_real_route_policy(self):
         app = make_app(source=installed_source(), enabled={"backup-manager"}, allowed=False)

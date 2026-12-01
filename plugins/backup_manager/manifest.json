@@ -1,6 +1,6 @@
 {
   "name": "backup-manager",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "entrypoint": "backup_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -15,6 +15,50 @@
   ],
   "services": [
     "backup-manager.archives"
+  ],
+  "assistant_actions": [
+    {
+      "id": "sites.list",
+      "name": {"pt": "Listar sites elegíveis para backup", "en": "List backup-eligible sites"},
+      "description": {"pt": "Lista sites autorizados por páginas na conta ativa.", "en": "Lists authorized sites by page in the active account."},
+      "result": {"pt": "Devolve identificadores e rótulos seguros dos sites elegíveis.", "en": "Returns safe identifiers and labels for eligible sites."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}, "offset": {"type": "integer", "minimum": 0, "maximum": 2047}}, "required": ["limit", "offset"], "additionalProperties": false},
+      "capability": "backup:view",
+      "scope": "account",
+      "resource_type": null,
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "archives.list",
+      "name": {"pt": "Consultar backups disponíveis", "en": "List available backups"},
+      "description": {"pt": "Lista metadados mínimos de backups ativos da conta.", "en": "Lists minimal metadata for active backups in the account."},
+      "result": {"pt": "Devolve tipo, site, tamanho, criação e expiração; não devolve caminhos nem URLs.", "en": "Returns type, site, size, creation and expiry; no paths or URLs."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 32}}, "required": ["limit"], "additionalProperties": false},
+      "capability": "backup:view",
+      "scope": "account",
+      "resource_type": null,
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "archives.create",
+      "name": {"pt": "Criar backup de um site", "en": "Create a site backup"},
+      "description": {"pt": "Cria um ZIP de um site e das bases autorizadas associadas.", "en": "Creates a ZIP of one site and its authorized associated databases."},
+      "result": {"pt": "Devolve estado e metadados mínimos do novo backup, sem conteúdo ou URL de download.", "en": "Returns status and minimal metadata for the new backup, without content or download URL."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"archive_contents": {"type": "string", "minLength": 1, "maxLength": 64, "enum": ["site_files_and_associated_sql"]}}, "required": ["archive_contents"], "additionalProperties": false},
+      "capability": "backup:view",
+      "scope": "resource",
+      "resource_type": "site",
+      "risk": "medium",
+      "effect": "write",
+      "confirmation_required": true
+    }
   ],
   "resource_registry": {
     "version": 1,

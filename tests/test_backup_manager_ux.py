@@ -23,6 +23,10 @@ class HistoryStore:
         assert account_id == "synthetic-account"
         return self.rows
 
+    @staticmethod
+    def file_usage_bytes(record):
+        return record["size_bytes"]
+
 
 class BackupManagerUXTests(unittest.TestCase):
     def test_history_lists_type_sites_state_size_date_and_expiry(self):
