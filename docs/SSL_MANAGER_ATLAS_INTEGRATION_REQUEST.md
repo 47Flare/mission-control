@@ -1,5 +1,15 @@
 # SSL Manager — proposta de integração Atlas
 
+## Atualização — 2026-12-01 — Registry real e assistant actions
+
+- Branch local `feature/ssl-manager`, HEAD `1a805da4db87308c360a556eb6247800fff3747e`, worktree limpa. Commits locais coerentes: `0240fc4` corrige a leitura do FQDN do Resource Registry e `1a805da` acrescenta handlers candidatos de ações read-only.
+- Corrigida incompatibilidade real: o Core `Resource` expõe o nome canónico de Domain em `metadata.fqdn`; o reconciliador procurava apenas atributos ad hoc e falharia com recursos reais. Teste regressivo usa o dataclass real de `core.resource_registry.Resource`, valida normalização e exige falha fechada quando metadata não contém `fqdn`.
+- Foram declaradas as ações candidatas `inventory.by_domain`, `certificate.validity` e `domain.preflight`. São `effect=read`, risco baixo, sem confirmação, scope resource `domain`, capabilities `ssl-manager:view`/`ssl-manager:diagnose` e serviço do plugin `ssl.hosting`. Handlers revalidam Domain, conta e associação a hosting via `context.resources`; inventário só devolve nomes/SAN que correspondem ao Domain autorizado. Preflight só usa `core.domain_dns_snapshot` quando disponível e devolve sempre `issuance_ready=false`; sem port DNS, devolve `unavailable` sem fallback.
+- Não existem ações de emissão, renovação ou revogação. `OperationQueue`/staging existentes são locais e sintéticos; os adapters nativos continuam a recusar emissão/renovação sem port operacional autorizado. Não há handler de revogação. Nenhum receipt de operação real, retries remotos, outbox ou confirmação persistente foi implementado.
+- Validação local após estas alterações: package SSL 80/80, `py_compile` de 9 módulos, manifesto JSON e `git diff --check` aprovados. São testes sintéticos; não demonstram uma superfície MCP/HTTP do Core nem execução operacional DEV.
+- Compatibilidade de schema confirmada pelo Atlas na release DEV Core `atlas-mcp-available-accounts-8a945aa` (base `60e95f3`): o parser ativo aceita exatamente `id/name/description/result/version/parameters/capability/scope/resource_type/risk/effect/confirmation_required`. As declarações SSL usam esse shape; não incluem `operation`, `oauth_scope`, `result_schema`, `schema` ou `confirmation_class` do candidate MCP posterior. O parser/registry e broker são experimentais: não há endpoint HTTP, confirmação persistente, API OpenAPI ou integração de UX/pesquisa. A documentação Core proíbe ligar ações em DEV ainda; mantêm-se locais/candidatas e não operacionais.
+- Nenhuma alteração ao catálogo, manifesto ativo, CT, serviços reais, publicação ou permissões foi efetuada. M2.5 continua bloqueada pelo producer Caddy/Certbot real e prova Linux de ACL/isolamento; ações MCP também não estão integradas/publicadas.
+
 **Estado:** proposta técnica para revisão Atlas; ainda não é um contrato Core nem uma autorização de operação.
 
 ## Versões e compatibilidade
