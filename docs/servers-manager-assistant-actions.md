@@ -2,9 +2,9 @@
 
 ## Estado e base
 
-Este documento prepara a integração do plugin com `assistant_actions`, protocolo-neutral e mediada pelo Core. Base de código: branch `feature/servers-manager` em `f1cdf20cccd639badb6f24607fcc0b6e40dfaf3e`. Contratos revistos: Plugin Contract v1.0, Core API 1.1.0 e `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md` da branch Atlas `feature/atlas-assistant-action-contracts` em `3e2c90b29d0a54ce0ca64cb2ffcd7c1e7d21d9b3`.
+Este documento prepara a integração do plugin com `assistant_actions`, protocolo-neutral e mediada pelo Core. Branch de trabalho do plugin: `feature/servers-manager-assistant-actions` (a tranche de mutações está em `33123ec`). Contratos revistos: Plugin Contract v1.0, Core API 1.1.0 e `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`. A validação vertical mais recente usou o candidato Core local `feature/mission-control-mcp-operations` em `177eecd`; essa worktree estava em evolução e não representa uma release publicada.
 
-O broker ainda é experimental e não há dispatch HTTP/MCP nem fluxo de aprovação humana publicado. O Servers Manager continua exclusivo do Superadmin. O manifesto deste branch não declara nem regista ações assistant; os handlers são candidatos locais e não autorizam ativação/publicação.
+O broker/dispatch continuam candidatos, sem aprovação Atlas nem publicação DEV. O Servers Manager continua exclusivo do Superadmin. O manifesto real do plugin não declara ações assistant. Os testes constroem um manifesto temporário e um `PluginSource` com ações aprovadas pelo host de teste, para validar lifecycle/dispatch sem ativar ações no package.
 
 ## Lógica existente a reutilizar
 
@@ -35,7 +35,7 @@ Implementadas e testadas localmente, mas desativadas no manifesto, quatro açõe
 | `resource.get` | `read` / `mcp:read` | conta selecionada pelo Core | tipo + `local_id`; detalhe sanitizado |
 | `resource.relationships` | `read` / `mcp:read` | conta selecionada pelo Core | tipo + `local_id`; relações navegáveis locais |
 
-Os handlers recebem o `ClientContext` resolvido pelo Core fora dos parâmetros e filtram novamente pela associação explícita a `access_account_id`. As projeções distinguem `local_id` de `registry_resource_id`, omitem paths, hostname/IP administrativos e fingerprint SSH; `local_outbox_state` não afirma disponibilidade efetiva no Registry. Não estão registados no lifecycle enquanto a API não for final e aprovada.
+Os handlers recebem o `ClientContext` resolvido pelo Core fora dos parâmetros e filtram novamente pela associação explícita a `access_account_id`. As projeções distinguem `local_id` de `registry_resource_id`, omitem paths, hostname/IP administrativos e fingerprint SSH; `local_outbox_state` não afirma disponibilidade efetiva no Registry. O lifecycle só foi exercitado num `PluginManager` descartável com manifesto candidato e allowlist host-owned de teste; o manifesto real continua sem declarações e sem registo.
 
 Há 32 declarações e handlers de mutação candidatos em `assistant_action_mutations.py` (create/update/archive/associate_account para os oito tipos do inventário). Usam as operações existentes do store, referências tipadas do Registry e contexto da conta resolvido pelo Core. Não estão no manifesto, não são registados e não podem ser invocados pelo host.
 
@@ -72,11 +72,17 @@ O Core ainda precisa ligar a aprovação humana ao dispatch final, revalidar ide
 
 O broker Core em edição na worktree `mission-control-mcp-operations` aceita `operation`, OAuth scope, serviço, `result_schema` e `format=resource_ref`, e o teste de contrato parseia as 32 declarações candidatas. Isso ainda não é contrato publicado/revisto para DEV.
 
-O MCP ainda depende de catálogo, dispatch, aprovação humana e grants atuais no Core. O plugin continua Superadmin-only: o Core tem de restringir as capabilities do plugin a Superadmin. A resolução candidata de conta depende de consentimento OAuth; o contrato não descreve ainda a seleção de conta-alvo administrativa fora dos parâmetros, necessária para mutações de Superadmin e associação. A API de referência typed resource é compatível com os tipos atuais do manifesto, e as declarações foram validadas no parser candidato. A integração continua desativada.
+O Core candidate foi exercitado localmente com este handler: manifesto/allowlist de teste → registo pelo `PluginManager` → catálogo OAuth REST → projeção `tools/list` do SDK MCP → `tools/call` → rota Core → resposta do InventoryStore sintético. O teste comprova isolamento A/B com OAuth client e conta ativa guardada no host, sem `target_account_id` no broker. Isto valida integração contratual candidata, não uma release aprovada nem deployment DEV. A API de referência typed resource continua a ser validada separadamente; as quatro ações atuais de leitura usam `local_id` e o handler revalida pertença à conta no store.
+
+O plugin continua Superadmin-only no Dashboard: o Core tem de restringir capabilities sem tratar o papel isolado como delegação de ação. A resolução de alvo administrativa para mutações ainda requer política Core OAuth-bound/`resource_authorization` que autorize conta e refs fora dos parâmetros. A API de referência typed resource não equivale à validação de associação do inventário local. Nenhuma ação está ativa no manifesto nem no catálogo operacional.
 
 Cada ação tem um contexto de conta por invocação. Associação altera apenas a conta selecionada e exige que a política Core possa autorizar a referência e a conta alvo administrativa; o handler não aceita um ID de conta como parâmetro. O broker precisa suportar esse modo Superadmin antes da ativação.
 
 Não contornar estas lacunas com IDs de ator/conta não verificados, CSV, contexto sintético, permissões locais ou chamadas diretas ao Core. Nenhuma ação está no manifesto ou registada no lifecycle; manter assim até o Core publicar o contrato final e aprovar scope Superadmin e contexto-alvo.
+
+## Validação vertical atual
+
+`tests/test_assistant_inventory_actions_core_candidate.py` corre com `ATLAS_ASSISTANT_ACTIONS_CORE` apontado para a worktree candidate. O teste cria um `PluginManager` e `PluginSource` temporários com aprovação explícita de leitura, usa o handler real de `build_read_action_handlers`, obtém bearer OAuth sintético pelo Core, descobre a ação no endpoint REST e percorre o SDK MCP `tools/list`/`tools/call`. A resposta A contém apenas o servidor sintético A; após seleção B guardada no Core, pesquisa devolve apenas B e não encontra A. O teste de schemas candidate continua a validar as 32 declarações de mutação no parser Core. Nenhum recurso DEV é consultado ou alterado.
 
 ## Fixtures descartáveis e testes de aceitação
 
@@ -94,4 +100,4 @@ Usar SQLite temporária, contas sintéticas `acct_a`/`acct_b`, Registry falso fi
 
 ## Próximo gate
 
-O Atlas/MCP deve publicar o contrato/broker, integração do catálogo e dispatch OAuth/MCP, confirmação humana, política Superadmin e seleção de conta-alvo externa aos parâmetros. Depois disso, integrar e validar as quatro ações de leitura e 32 mutações candidatas com A/B sintéticos. A versão atual fica local, sem wheel/deploy.
+Atlas deve rever/publicar o contrato/broker, catálogo e dispatch OAuth/MCP, confirmação humana, política Superadmin e seleção de conta-alvo externa aos parâmetros. Depois disso, integrar as declarações aprovadas ao manifesto e repetir os testes de leitura e mutação A/B. A versão atual fica local, sem wheel/deploy.
