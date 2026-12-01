@@ -21,9 +21,11 @@ O V2 candidato do Core (`integration/domainer-consolidation-05` @ `15d03a6a26b28
 
 ## Testes locais
 
-Executados no worktree local, sobre SQLite temporária e snapshots sintéticos: aprovação de plano limpo; persistência/readback após reabrir a store; retry idempotente; rollback; recusa de rollback após adulteração; deteção de import parcial; recuperação após falha dentro da transação; bloqueio de unfreeze; revisão manual recusada; isolamento por conta/plugin e falha fechada sem autorização do host; filtros/UI e shell.
+No worktree, sobre SQLite temporária e snapshots sintéticos: 91 testes focados passaram (1 ignorado); a suíte completa passou com 1.217 testes e 18 ignorados. Também passaram `py_compile` dos módulos alterados, validação JSON do manifesto e `git diff --check`.
 
-Os resultados exatos da suíte e validações de sintaxe serão anotados após a execução final. Não são testes de integração ao Core nem provam operação DEV/cutover.
+Os testes cobrem plano limpo; persistência/readback após reabrir a store; retry idempotente; rollback; recusa de rollback após adulteração; deteção de import parcial; rollback transacional e recuperação após exceção durante escrita; bloqueio de unfreeze; preservação de domínio/monitor/resultado/incidente/preferências já existentes; revisão manual recusada; isolamento por conta/plugin e falha fechada sem autorização do host; filtros/UI e Dashboard Shell.
+
+Não foi executado o cenário completo de inventários parcialmente sobrepostos com resolução explícita de conflitos, evidências adulteradas na fronteira do host, consulta da interface Core pós-cutover ou teste de compatibilidade completa com consumidores existentes. Isto não é integração ao Core nem prova operação DEV/cutover.
 
 ## Handoff ao owner Core/Atlas
 
@@ -32,3 +34,7 @@ Os resultados exatos da suíte e validações de sintaxe serão anotados após a
 3. Definir revisão auditada de crosswalk/findings manuais e decisão separada de cutover.
 4. Publicar porta para leitura de Domain Ownership que injete identidade/conta/serviço/permissões autorizadas; não aceitar contexto de request.
 5. Testar a composição em DEV com snapshot sintético antes de qualquer janela de migração real.
+
+## Critério de conclusão
+
+Esta entrega é parcial face à missão: o importador/readback/facade estão implementados e cobertos localmente, mas revisão de conflitos/crosswalk, integração do callback/provider no host e fluxo de autorização/aprovação de cutover continuam necessários. O código aqui não transfere autoridade funcional nem autoriza importar inventário real.

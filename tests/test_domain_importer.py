@@ -92,6 +92,33 @@ class DomainImporterTests(unittest.TestCase):
         self.assertEqual(self.manager.rollback_import(self.proposal.plan_digest,
             operation_id=OP)["state"], "rolled_back")
 
+    def test_import_preserves_existing_operational_records_and_preferences(self):
+        from domain_watcher.contracts import Domain, Monitor, ProbeResult
+        from domain_watcher.preferences import NotificationPreferences
+        local_domain = Domain("local-domain", "local.example.test", "acct-local", False,
+            True, NOW, NOW, "customer_associated")
+        self.store.save_domain(local_domain)
+        monitor = Monitor("local-monitor", local_domain.id, "https://local.example.test/",
+                          interval_seconds=60, timeout_seconds=9, enabled=True)
+        self.store.save_monitor(monitor)
+        result = ProbeResult(monitor.id, NOW, "ONLINE", 200, 17, None)
+        self.store.append_result(result)
+        preferences = NotificationPreferences(self.store)
+        preferences.set_user_enabled("synthetic-user", "local-domain", False)
+        preferences.set_admin_suppressed("local-domain", True)
+        self.store.set_state("incident:local-monitor", {"incident_id": "incident-local",
+            "state": "open", "failure_count": 2})
+        self.manager.approve(self.proposal.plan_digest, operation_id=OP,
+                             actor_id="synthetic-superadmin")
+        self.manager.import_approved(self.proposal.plan_digest, operation_id=OP)
+        self.assertEqual(self.store.get_domain(local_domain.id), local_domain)
+        self.assertEqual(self.store.get_monitor(monitor.id), monitor)
+        self.assertEqual(self.store.results(monitor.id), (result,))
+        self.assertEqual(preferences.should_notify("synthetic-user", "local-domain"), False)
+        self.assertEqual(self.store.get_state("incident:local-monitor"), {
+            "incident_id": "incident-local", "state": "open", "failure_count": 2})
+        self.assertEqual(len(self.store.list_domains()), 2)
+
     def test_readback_detects_tampered_import_and_rollback_refuses(self):
         self.manager.approve(self.proposal.plan_digest, operation_id=OP,
                              actor_id="synthetic-superadmin")
