@@ -1,0 +1,18 @@
+{
+  "name": "vhost-manager",
+  "version": "0.1.0",
+  "entrypoint": "vhost_manager:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "features": ["vhost-manager.discovery.read-only"],
+  "permissions": [],
+  "services": [],
+  "navigation": [],
+  "configuration": [],
+  "resource_registry": {
+    "version": 1,
+    "types": [],
+    "relations": []
+  }
+}

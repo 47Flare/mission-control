@@ -1,27 +1,48 @@
-# 47Flare Mission Control
+# VHost Manager — Discovery Engine
 
-O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O estado publicado nesse endereço não representa, por si só, uma produção comercial.
+Pacote do plugin `vhost-manager` 0.1.0, compatível com Plugin Contract v1.0 / Core API 1.1.0 e Resource Registry v1. Esta versão fornece descoberta local, apenas de leitura. Não implementa SSH, escrita de configuração, importação de propriedade, criação de recursos no Registry ou publicação de dashboard.
 
-O GitHub privado `47Flare/mission-control` é a referência central do código. O código no ambiente publicado pode diferir das branches: confirmar a referência e o estado do ambiente antes de publicar. Uma publicação de desenvolvimento expressamente autorizada não é equivalente a alterar serviços partilhados do node1.
+## Estrutura
 
-A aplicação usa Flask, SQLite, Google OAuth e integrações específicas de monitorização e inventário. `dev/run_local.py` fornece pré-visualização em loopback, com SQLite temporária, dados fictícios e serviços simulados. `tests/` fornece regressão e testes de segurança da pré-visualização; `migrations/` contém o esquema de referência extraído dos inicializadores, não um sistema de migrações por versão.
+- `vhost_manager/models.py`: DTOs imutáveis para snapshots, observações, relações e diagnósticos.
+- `vhost_manager/snapshot.py`: validação de tamanho/caminhos e expansão de includes apenas sobre ficheiros fornecidos pelo provider.
+- `vhost_manager/parsers/`: subconjuntos de configuração Caddyfile, Nginx, Apache e PHP-FPM.
+- `vhost_manager/discovery.py`: fingerprints determinísticos e resolução conservadora de relações.
+- `vhost_manager/manifest.json`: manifesto compatível. Declara Resource Registry v1 sem tipos/relações públicas, evitando competir com o recurso `site` existente no Servers Manager.
+- `vhost_manager_tests/fixtures/`: fixtures sintéticas sanitizadas, inspiradas na topologia observada Caddy → Nginx → PHP-FPM; não foi copiada configuração de clientes.
 
-Para instalação, execução, testes e colaboração com worktrees, consultar `AGENTS.md`. O estado e os limites operacionais estão em `docs/development-status.md`. Antes de fazer commit executar `python dev/check_secrets.py --staged`; uma análise automatizada reduz risco mas não demonstra ausência absoluta de segredos. Rever também o diff e os nomes dos ficheiros.
+## Fronteira do Snapshot Provider
 
-## Validação inicial
+`SnapshotProvider.read_snapshot(server_ref, config_format) -> ConfigSnapshot` é um protocolo read-only que o host deverá implementar. O motor não aceita caminhos como argumento e não abre ficheiros ou sockets. O provider deverá autenticar e autorizar o servidor antes da leitura; devolver um snapshot imutável, completo e limitado; resolver caminhos dentro de raízes aprovadas pelo host sem seguir symlinks; identificar origem, snapshot e instante; e incluir todos os ficheiros que os includes referenciados podem alcançar. O parser expande includes apenas contra esse mapeamento. Caminhos fornecidos no pedido, execução de comandos e credenciais da origem estão fora deste contrato.
 
-## Email Manager: operações bloqueadas
+DTO proposto para o host: `snapshot_id`, `server_ref`, `provider_id`, `format`, `captured_at` e um tuplo de registos `(caminho_absoluto_canónico, conteúdo UTF-8)`. Um futuro transporte deverá usar allowlist de operações, raízes fixas, limites de bytes/ficheiros/profundidade/tempo, autorização no servidor, auditoria, identidade atómica do snapshot e uma resposta sem segredos. Este pacote não implementa esse provider operacional.
 
-O catálogo de email é exclusivamente experimental e de consulta. Criação, suspensão, reativação, eliminação, aliases e encaminhamentos estão desativados no backend, mesmo em modo de laboratório. Dados anteriores não constituem observações confirmadas e são apresentados como desconhecidos. A opção `FLAREBO_LAB` não ativa um fornecedor real.
+## Observações normalizadas
 
-Antes de reativar operações é necessário implementar e testar uma máquina de estados persistente com identificador idempotente, intenção transacional, estado observado separado, confirmação independente, estado desconhecido em timeout, reconciliação antes de nova tentativa, bloqueio de operações incompatíveis, verificação de associação após revogação, auditoria transacional e recuperação após interrupção. É também necessária validação rigorosa de aliases e destinatários, migração aditiva, testes concorrentes reais e revisão de segurança. Nenhuma destas capacidades está concluída nesta versão; não integrar como gestor operacional.
+O motor devolve instâncias de servidores web observadas, virtual hosts, hostnames, listeners, roots/aliases, upstreams, pools PHP-FPM, relações resolvidas, fingerprint SHA-256 da configuração, proveniência por ficheiro e códigos de diagnóstico fixos. TLS é representado apenas como configurado/não configurado e por um marcador do tipo de origem; caminhos e conteúdo de certificados/chaves não são devolvidos. `service_state` é `unknown`: a configuração analisada não prova que o serviço está ativo. Não são produzidas entidades de websites ou de propriedade; observações de hostnames não provam titularidade, acessibilidade ou autoridade de gestão.
 
-Foram executados 37 testes automáticos locais com fixtures e dados artificiais, incluindo autenticação simulada, migrações, isolamento, transações e bloqueio de ligações/subprocessos. A pré-visualização de administrador e cliente abriu em loopback. As dependências da validação foram disponibilizadas localmente; a instalação limpa com `requirements-dev.txt` requer acesso ao repositório de pacotes Python. Não foi feito teste Google real neste ambiente.
+## Cobertura e limites dos parsers
 
-## Gestão SQL — estado da Missão 9C
+- **Caddy:** endereços de sites, hostnames/wildcards, listeners, imports de globs absolutos fornecidos pelo snapshot, `reverse_proxy`, `root`, `file_server`, `redir`, `tls` e contextos comuns `route`/`handle`/matcher nomeado. Não interpreta JSON da Caddy Admin API nem certificados. Snippets dinâmicos, semântica complexa de matchers, transports, placeholders e diretivas menos comuns ficam condicionais ou por resolver.
+- **Nginx:** blocos `http`/`server`, `server_name`, `listen`, `root`, `alias`, `location`, `proxy_pass`, `fastcgi_pass`, `return`, grupos upstream e includes. `stream`, routing com variáveis, maps, semântica de rewrite, herança e a gramática completa do Nginx não são avaliados integralmente.
+- **Apache:** `VirtualHost`, `ServerName`, `ServerAlias`, `DocumentRoot`, `ProxyPass`, `SetHandler` FastCGI, `Listen`, redirects básicos, presença de TLS e includes absolutos. Expansão de macros, semântica rewrite/condições, `.htaccess`, comportamento de módulos e gramática Apache completa não são suportados.
+- **PHP-FPM:** pool, versão inferida do caminho do ficheiro do pool ou listener, `listen`, utilizador/grupo de processo e uma allowlist restrita de limites. A versão CLI nunca é usada. `env[]`, palavras-passe e diretivas não aprovadas são descartadas.
 
-O catálogo continua disponível para consulta e associação. As operações SQL estão desativadas incondicionalmente: nenhuma configuração ou função injetada as ativa. Não foi encontrado um ambiente SQL descartável cujo isolamento pudesse ser comprovado; não houve validação contra MariaDB ou MySQL. Os registos de operações anteriores não comprovam o estado de um servidor e não são apresentados como resultados confirmados.
+Os parsers não prometem interpretação completa. Sintaxe inválida, includes em falta, upstreams por resolver, valores dinâmicos/não suportados e ciclos prováveis geram diagnósticos fixos ou relações inconclusivas. Nunca devolvem texto bruto de diretivas, credenciais, variáveis de ambiente, caminhos de chaves de certificados ou detalhes de exceções do parser. Caminhos de document root são dados de configuração observados e exigiriam autorização do provider antes de qualquer apresentação futura.
 
-Antes de qualquer futura ativação é necessário desenvolver e rever um executor de operações enumeradas e isolado por mecanismos independentes da configuração da aplicação, com identidade e destino exclusivos de laboratório. A implementação terá de persistir intenção e identidade do proprietário, serializar pedidos, revalidar autorização imediatamente antes de executar, distinguir resultado desconhecido de falha e reconciliar o estado observado antes de repetir. A alteração de propriedade não deve permitir continuação automática. São também necessários testes reais em instância descartável, tratamento de credenciais, migração versionada revista, e testes de concorrência e falhas de auditoria. Não integrar ou publicar esta funcionalidade como gestão SQL operacional.
+A branch local do SSL Manager 0.1.0 contém `CaddyAdapter.discover_config()`, um parser puro para JSON limitado da Caddy Admin API. Identifica host matchers e TLS automation subjects, não rotas Caddyfile, listeners, roots ou upstreams. O código é privado desse plugin e não existe contrato de parser partilhado, por isso este pacote não o importa. A extração de um contrato público revisto com o SSL Manager fica como dependência de coordenação; descoberta de certificados está fora desta missão.
 
-Pontos de integração sujeitos a conflito: `databases.py`, `templates/database_detail.html`, `templates/databases.html`, `static/preferences.js` e `migrations/current_databases.sql`. A referência de esquema não autoriza migrações em produção.
+## Proposta para a transição do recurso `site`
+
+Não são migrados nem reescritos recursos `site` existentes. Até o Atlas decidir a semântica de propriedade, este plugin não declara tipo público de website/site nem guarda website autoritativo ou atribuição a clientes. O grafo de descoberta é apenas um DTO de observações. Coordenação proposta: (1) Atlas documenta a identidade, propriedade e consumidores do `site` existente no Servers Manager; (2) Atlas escolhe um tipo/canonical owner e uma estratégia de mapping estável; (3) Servers Manager e VHost Manager definem janela de compatibilidade e migração/reconciliação com verificações explícitas de conta e auditoria; (4) consumidores migram por relação/alias aprovado e o tipo antigo só é retirado após inventário dos consumidores. Sem tipo público `site` duplicado ou inferência de propriedade por hostname.
+
+## Validação
+
+Executar a suite nova a partir desta pasta:
+
+```powershell
+$env:PYTHONDONTWRITEBYTECODE='1'
+& 'C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe' -m unittest discover -s vhost_manager_tests -p 'test_*.py'
+```
+
+Os testes usam apenas fixtures sintéticas e um provider falso. Validação de snapshots DEV reais, instalação/ativação, build de wheel e publicação estão fora do âmbito.

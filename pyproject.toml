@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools==84.2.1", "wheel==0.48.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "47flare-vhost-manager"
+version = "0.1.0"
+description = "Read-only web configuration discovery for 47Flare Atlas"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.entry-points."47flare.core.plugins"]
+vhost-manager = "vhost_manager:create_plugin"
+
+[tool.setuptools]
+packages = ["vhost_manager", "vhost_manager.parsers"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+vhost_manager = ["manifest.json"]

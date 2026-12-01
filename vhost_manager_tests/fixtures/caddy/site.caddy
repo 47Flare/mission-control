@@ -1,0 +1,18 @@
+example.test, www.example.test {
+    @api path /api/*
+    handle @api {
+        reverse_proxy 127.0.0.1:8080
+    }
+    root * /srv/www/example
+    file_server
+    tls internal
+}
+
+*.static.test {
+    root * /srv/static/{http.request.host}
+    file_server
+}
+
+https://redirect.test {
+    redir / https://example.test/ permanent
+}
