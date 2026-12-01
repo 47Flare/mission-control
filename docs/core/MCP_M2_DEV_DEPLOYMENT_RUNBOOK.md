@@ -106,11 +106,11 @@ Estado observado após a janela de publicação:
 - Discovery Authorization Server e Protected Resource Metadata respondem 200. O endpoint MCP sem bearer responde 401 com challenge de metadata, como esperado. A publicação está no domínio canónico `mc.47flare.com`.
 - Testes da publicação: bundle/runtime/Caddy 15/15; testes OAuth Core 19/19; compilação Python e `git diff --check` passaram. O teste de recuperação de password foi executado separadamente após corrigir uma fixture preexistente: 7/7.
 
-**Validação E2E ainda pendente:** o cliente externo compatível, com callback loopback, chegou ao consentimento real do Core e pede apenas `mcp:read`. O teste ainda aguarda aprovação explícita para selecionar exclusivamente as duas contas sintéticas SQL E2E A/B. Não foi emitido token nem executada chamada MCP real nesta sessão. Portanto login/consentimento, as cinco ferramentas contra dados DEV, isolamento A/B e revogação permanecem por comprovar; a missão não está concluída até esses passos serem executados e a revogação confirmar HTTP 401 posterior.
+**Validação E2E ainda pendente:** o cliente externo chegou ao consentimento real do Core para `mcp:read`; o utilizador autorizou as contas sintéticas A/B e a auditoria registou consentimento aceite, emissão do código e resposta HTTP 302. O Chrome não chegou ao callback loopback, não houve troca de token nem chamadas MCP. As cinco ferramentas, isolamento A/B, renovação e revogação com token continuam por comprovar. O cliente DCR desta tentativa tem de ser revogado no fim da validação e confirmado sem clientes de teste ativos.
 
 Branch de integração: `integration/mission-control-mcp-m2-dev-20261130`, commit `bde35ee4e9902201896ddb19e6645064e8bfc59e`, confirmado no remoto. A correção de fixture de password está isolada em `fix/mc-password-recovery-test-fixture`, commit `18f034dcdf9edfd11fdaab2b2d4f076cff45e91e`.
 
-### Regressão de consentimento do browser e estado da publicação
+### Regressão anterior de consentimento do browser
 
 Uma nova tentativa real, já autorizada apenas para SQL E2E A/B, reproduziu HTTP 400 no POST de consentimento. O Core chegou ao handler OAuth e `Authlib` rejeitou a repetição dos parâmetros OAuth. A causa é o formulário sem `action`: o browser conserva os parâmetros OAuth do URL na query do POST e também os envia nos campos ocultos. O teste anterior usava POST sem query e não representava esse comportamento do browser.
 
@@ -118,4 +118,14 @@ Correção mínima preparada: o formulário envia para `request.path`, sem query
 
 Commit publicado: `1e5b6504e9bb84ffa207664e7643829a82a56d37`. A promoção pelo MC-DEVOPS-CORE-01 foi tentada contra a release esperada, mas o helper recusou antes do preflight e antes de criar backup/trocar `current`, porque falta o ficheiro de exclusão mútua existente que o contrato exige: `/run/lock/47flare-plugin-deploy.lock`. Não criei o lock nem usei outro executor. A verificação oficial imediatamente depois confirmou a release `atlas-mcp-mcp-read-scope-3dac037` inalterada, serviços ativos, health 200 e oito plugins Desired=Applied. A correção ainda não está publicada.
 
-Para retomar, o operador host-owned tem de restaurar o pré-requisito do lock global pelo procedimento de manutenção autorizado; depois repetir o promotor oficial, que cria backup e valida health/composição automaticamente. Até então, não repetir o consentimento no browser nem declarar o E2E operacional. O cliente Python local foi encerrado e não existe bearer ativo emitido por esta tentativa.
+Para retomar, o operador host-owned tem de restaurar o pré-requisito do lock global pelo procedimento de manutenção autorizado; depois repetir o promotor oficial, que cria backup e valida health/composição automaticamente. Este diagnóstico foi ultrapassado pela publicação posterior da release MCP OAuth de observabilidade; o próximo bloqueio é o CSP do consentimento descrito abaixo.
+
+### Callback loopback bloqueado pela CSP (2026-12-01)
+
+DevTools Network mostra o POST nativo do formulário como navegação `document` e a resposta do Core como HTTP 302. A auditoria confirma consentimento aceite, código de autorização emitido e resposta construída; o listener não recebeu callback e não houve token exchange nem chamada a ferramentas. A consola Chromium regista uma violação de `form-action 'self'`.
+
+Topologia: browser Chrome e harness Python executam no mesmo Windows; o listener usa `127.0.0.1` na mesma porta inscrita no `redirect_uri`. Um callback sintético de Chrome chegou ao listener nessa topologia. O formulário é HTML nativo `POST`, não fetch/XHR/HTMX. O vhost Caddy ativo encaminha ao Core sem reescrever `Location`. A reprodução local de Atlas, com POST same-origin e 302 para outra porta loopback, falha com `form-action 'self'` e chega ao callback quando é permitida apenas a origem exata do callback.
+
+Causa: a CSP global do Dashboard usa `form-action 'self'` também na página iniciadora. Chromium revalida a diretiva no destino do redirect do formulário; o callback `http://127.0.0.1:<porta>` é uma origem diferente da página HTTPS, pelo que o browser não faz o GET subsequente. Não é CORS, falha geral de rede loopback nem erro de emissão OAuth. Uma submissão posterior com o mesmo formulário pode resultar em 400 por o CSRF ser de uso único.
+
+Correção candidata local, ainda não publicada: apenas na resposta HTML 200 do endpoint de consentimento OAuth, manter `'self'` e acrescentar a origem scheme/host/port derivada do `redirect_uri` exato já validado para o pedido. A CSP global e as outras páginas mantêm-se inalteradas; não há wildcard. Testes locais de Core OAuth + Dashboard: 29 passaram, 1 ignorado por SDK opcional não instalado; `py_compile` e `git diff --check` passaram. Falta a revisão final Atlas deste patch, promoção oficial e nova validação E2E completa. Não repetir consentimento até a correção estar publicada e health confirmado.

@@ -16,6 +16,7 @@ from flask import Flask, request
 
 from core.contracts import AuthorizationDecision, Identity
 from core.external_oauth import MCPReadAdapter, OAuthStore, register_external_oauth
+from core.dashboard_shell import install_modular_dashboard_shell
 
 
 class _IdentityService:
@@ -173,6 +174,12 @@ class CoreExternalOAuthTests(unittest.TestCase):
             plugin_manager=manager, resource_registry=_Registry(),
             account_directory=self.account_directory, account_context=object(), audit=self.audit,
             csrf=_TestCsrf())
+        install_modular_dashboard_shell(self.app)
+
+        @self.app.get("/test/unrelated")
+        def unrelated_page():
+            return "ok"
+
         self.client = self.app.test_client()
         with self.client.session_transaction() as session:
             session["standalone_client_version"] = 4
@@ -315,6 +322,35 @@ class CoreExternalOAuthTests(unittest.TestCase):
         callback = parse_qs(urlsplit(consent.headers["Location"]).query)
         self.assertEqual(callback.get("state"), ["browser-state"])
         self.assertEqual(callback.get("iss"), ["https://core.test"])
+
+    def test_consent_csp_allows_only_the_validated_redirect_origin(self):
+        callback = "http://127.0.0.1:53179/callback"
+        other_callback = "https://other.example/oauth/callback"
+        registration = self.client.post("/oauth/register", json={
+            "client_name": "Scoped CSP Test",
+            "redirect_uris": [callback, other_callback],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]})
+        self.assertEqual(registration.status_code, 201)
+        query = {"response_type": "code", "client_id": registration.json["client_id"],
+                 "redirect_uri": callback, "scope": "mcp:read", "state": "csp-state",
+                 "code_challenge": self._challenge("z" * 48),
+                 "code_challenge_method": "S256", "resource": "https://core.test/mcp"}
+
+        consent = self.client.get("/oauth/authorize", query_string=query)
+        self.assertEqual(consent.status_code, 200)
+        csp = consent.headers["Content-Security-Policy"]
+        self.assertIn("form-action 'self' http://127.0.0.1:53179;", csp)
+        self.assertNotIn("https://other.example", csp)
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("script-src 'self'", csp)
+        self.assertIn("frame-ancestors 'none'", csp)
+        unrelated = self.client.get("/test/unrelated")
+        self.assertEqual(unrelated.status_code, 200)
+        unrelated_csp = unrelated.headers["Content-Security-Policy"]
+        self.assertIn("form-action 'self';", unrelated_csp)
+        self.assertNotIn("127.0.0.1:53179", unrelated_csp)
 
     def test_authorization_metadata_and_denial_redirect_advertise_issuer(self):
         metadata = self.client.get("/.well-known/oauth-authorization-server")
