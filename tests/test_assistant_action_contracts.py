@@ -109,6 +109,35 @@ class AssistantActionContractTests(unittest.TestCase):
             parse_assistant_action(action, plugin_id="mailer",
                                    plugin_permissions=("mailbox:create",))
 
+    def test_action_operation_requires_its_exact_oauth_scope(self):
+        value = manifest_action(effect="write")
+        value["operation"] = "delete"
+        value["oauth_scope"] = "mcp:delete"
+        parsed = parse_assistant_action(value, plugin_id="mailer",
+                                        plugin_permissions=("mailbox:create",))
+        self.assertEqual(parsed.operation, "delete")
+        self.assertEqual(parsed.oauth_scope, "mcp:delete")
+        value["oauth_scope"] = "mcp:write"
+        with self.assertRaises(ValueError):
+            parse_assistant_action(value, plugin_id="mailer",
+                                   plugin_permissions=("mailbox:create",))
+
+    def test_action_can_declare_strict_output_schema(self):
+        value = manifest_action(effect="read", confirmation=False)
+        value["result_schema"] = {
+            "type": "object", "properties": {
+                "resource_ref": {"type": "string", "minLength": 1, "maxLength": 128},
+            }, "required": ["resource_ref"], "additionalProperties": False,
+        }
+        parsed = parse_assistant_action(value, plugin_id="mailer",
+                                        plugin_permissions=("mailbox:create",))
+        self.assertEqual(parsed.result_schema, value["result_schema"])
+        value["result_schema"]["properties"]["secret"] = {
+            "type": "string", "minLength": 1, "maxLength": 128}
+        with self.assertRaises(ValueError):
+            parse_assistant_action(value, plugin_id="mailer",
+                                   plugin_permissions=("mailbox:create",))
+
     def test_plugin_context_publishes_only_host_approved_declared_handlers(self):
         manifest = manifest_from_mapping({
             "name": "mailer", "version": "1.0.0", "entrypoint": "mailer:create_plugin",
@@ -152,6 +181,20 @@ class AssistantActionContractTests(unittest.TestCase):
         self.assertFalse(unapproved.registered)
         self.assertEqual(manager.assistant_action_handlers, {})
 
+        dynamic = Plugin()
+        dynamic_source = PluginSource(
+            manifest, lambda: dynamic, assistant_action_catalog_enabled=True)
+        app = create_core_app(
+            secret_key="synthetic-assistant-contract-secret-32-bytes",
+            services=services, sources=[dynamic_source], enabled_plugins={"mailer"},
+            trusted_plugins={"mailer"})
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertTrue(dynamic.registered)
+        self.assertEqual(tuple(manager.assistant_action_handlers), ("mailer.mailbox.create",))
+        exposed = PluginRegistry([dynamic_source]).describe("mailer", state="enabled")
+        self.assertEqual([item["id"] for item in exposed["assistant_actions"]],
+                         ["mailbox.create"])
+
     def test_authorized_discovery_and_execution(self):
         rows = self.broker.discover()
         self.assertEqual([row["id"] for row in rows], ["mailer.mailbox.create"])
@@ -162,8 +205,40 @@ class AssistantActionContractTests(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         self.assertEqual(len(self.called), 1)
         self.assertEqual([event for event, _fields in self.audit.events],
-                         ["assistant_action_started", "assistant_action_executed"])
+                         ["assistant_action_confirmation_requested",
+                          "assistant_action_started", "assistant_action_executed"])
         self.assertNotIn("email", self.audit.events[-1][1])
+
+    def test_oauth_discovery_uses_only_consent_bound_accounts_for_clients(self):
+        identity = Identity("synthetic-client-user", None, "client")
+        account_contexts = {
+            "synthetic-account-a": ClientContext("synthetic-account-a", "synthetic-account-a"),
+            "synthetic-account-b": ClientContext("synthetic-account-b", "synthetic-account-b"),
+        }
+        broker = AssistantActionBroker(
+            actions={self.action.id: self.action}, handlers=self.handlers,
+            plugin_states={"mailer": "enabled"}, identity=lambda: identity,
+            client_context=lambda: None, authorization=self.host, audit=self.audit,
+            availability_check=lambda _action, _client: True,
+            audit_reference=lambda value: "synthetic-ref-" + value,
+            oauth_context=lambda: {
+                "client_id": "synthetic-oauth-client", "scopes": ["mcp:read", "mcp:write"],
+                "session_version": 3,
+                "account_ids": ["synthetic-account-a", "synthetic-account-b"],
+                "family_id": "synthetic-family",
+            },
+            oauth_family_is_active=lambda family, client: (
+                family == "synthetic-family" and client == "synthetic-oauth-client"),
+            oauth_account_context=lambda _principal, account_id: account_contexts.get(account_id),
+        )
+
+        rows = broker.discover()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["available_accounts"],
+                         ("synthetic-account-a", "synthetic-account-b"))
+        self.assertTrue(all(call.client.access_account_id in account_contexts
+                            for call in self.host.calls))
 
     def test_permission_revocation_hides_discovery_and_blocks_invoke(self):
         self.host.allowed = False
@@ -219,6 +294,23 @@ class AssistantActionContractTests(unittest.TestCase):
             self.broker.invoke(self.action.id, {"email": "x", "endpoint": "/arbitrary"},
                 idempotency_key="request_key_00000001")
         self.assertEqual(self.called, [])
+
+    def test_admin_operation_is_never_available_to_client_identity(self):
+        value = manifest_action(scope="user", effect="write", confirmation=True,
+                                capability="mailbox:create")
+        value["operation"] = "admin"
+        action = parse_assistant_action(value, plugin_id="mailer",
+                                        plugin_permissions=("mailbox:create",))
+        broker = AssistantActionBroker(
+            actions={action.id: action}, handlers={action.id: lambda **_kwargs: None},
+            plugin_states={"mailer": "enabled"}, identity=lambda: self.identity,
+            client_context=lambda: self.context, authorization=self.host,
+            audit=self.audit, confirmation_store=self.store,
+            availability_check=lambda _action, _client: True,
+            audit_reference=lambda value: "synthetic-ref-" + value)
+        with self.assertRaises(ActionDenied):
+            broker.request_confirmation(action.id, self.params,
+                idempotency_key="request_key_00000009")
 
     def test_confirmation_is_required_expiring_and_single_use(self):
         with self.assertRaises(ConfirmationRequired):

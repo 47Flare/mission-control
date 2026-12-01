@@ -303,6 +303,7 @@ class PluginRegistry:
             return None
         manifest = source.manifest
         approved_actions = set(source.approved_assistant_actions)
+        expose_declared_actions = source.assistant_action_catalog_enabled
         return {
             "id": manifest.name, "version": manifest.version,
             "compatibility": {"api_min": manifest.api_min, "api_max": manifest.api_max},
@@ -317,7 +318,7 @@ class PluginRegistry:
             "ai_actions": manifest.ai_actions,
             "assistant_actions": tuple(
                 dict(item) for item in manifest.assistant_actions
-                if item.get("id") in approved_actions),
+                if expose_declared_actions or item.get("id") in approved_actions),
             "resource_types": tuple(dict(item) for item in manifest.resource_types),
             "resource_relations": tuple(dict(item) for item in manifest.resource_relations),
             "resource_registry_version": manifest.resource_registry_version,

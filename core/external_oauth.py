@@ -27,7 +27,7 @@ from flask import (Blueprint, abort, current_app, g, has_request_context, jsonif
 
 from .contracts import AuthorizationDecision, AuthorizationRequest, ClientContext, Identity
 
-_SCOPES = frozenset({"mcp:read"})
+_SCOPES = frozenset({"mcp:read", "mcp:write", "mcp:execute", "mcp:delete", "mcp:admin"})
 _TEST_CLIENT_NAME_PREFIX = "47Flare MCP DEV validation"
 _RESOURCE = "https://mc.47flare.com/mcp"
 _READ_ONLY_TOOL_NAMES = frozenset({
@@ -594,6 +594,21 @@ class OAuthStore:
             db.close()
         if reason == "refresh_reuse" and callable(self.refresh_reuse_audit):
             self.refresh_reuse_audit(row["client_id"] if row else None)
+
+    def family_is_active(self, family_id, client_id):
+        """Revalidate an OAuth family without exposing token material."""
+        if (not isinstance(family_id, str) or not family_id
+                or not isinstance(client_id, str) or not client_id):
+            return False
+        now = int(self.clock())
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT 1 FROM oauth_tokens
+                WHERE family_id=? AND client_id=? AND revoked=0 AND expires_at>?
+                LIMIT 1""", (family_id, client_id, now)).fetchone()
+            return row is not None and self.client_is_active(client_id)
+        finally:
+            db.close()
 
     def revoke_token(self, raw_token):
         item = self.token(raw_token)
@@ -1448,12 +1463,19 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 <title>Autorizar integração MCP</title><main><h1>Autorizar {{ client.name }}</h1>
 <p>Destinos de redirecionamento registados para este cliente:</p>
 <ul>{% for uri in client.redirect_uris %}<li><code>{{ uri }}</code></li>{% endfor %}</ul>
-<p>A integração poderá consultar a identidade, contas, serviços, permissões e recursos selecionados.</p>
+<p>Permissões pedidas:</p><ul>{% for scope in scopes %}<li><code>{{ scope }}</code> — {{ scope_labels[scope] }}</li>{% endfor %}</ul>
+<p>O acesso fica limitado às contas selecionadas e às permissões efetivas do Core.</p>
 <form method=post action=\"{{ form_action }}\"><input type=hidden name=csrf value=\"{{ csrf }}\">
 {% for key, value in oauth_params %}<input type=hidden name=\"{{ key }}\" value=\"{{ value }}\">{% endfor %}
 {% for account in accounts %}<label><input type=checkbox name=account_id value=\"{{ account.id }}\">{{ account.name }}</label><br>{% endfor %}
-<button name=decision value=allow>Autorizar leitura</button><button name=decision value=deny>Recusar</button></form></main></html>""",
+<button name=decision value=allow>Autorizar permissões selecionadas</button><button name=decision value=deny>Recusar</button></form></main></html>""",
                 client=client, csrf=token,
+                scopes=sorted(requested),
+                scope_labels={"mcp:read": "consultar dados autorizados",
+                              "mcp:write": "criar e atualizar recursos",
+                              "mcp:execute": "executar operações",
+                              "mcp:delete": "eliminar ou arquivar recursos",
+                              "mcp:admin": "gerir operações administrativas disponíveis"},
                 form_action=request.path,
                 oauth_params=[(key, value) for key, value in request.args.items(multi=True)
                               if key not in {"account_id", "decision", "csrf"}],

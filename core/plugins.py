@@ -118,6 +118,9 @@ class PluginSource:
     initialize_on_startup: bool = True
     # Host-owned approval per action. Manifest declarations alone are not approval.
     approved_assistant_actions: tuple[str, ...] = ()
+    # Opt-in for the plugin-owned dynamic catalog; capabilities still require
+    # canonical Core authorization and action handlers must match declarations.
+    assistant_action_catalog_enabled: bool = False
     # Host-owned list of resource and relation IDs this plugin may discover.
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
@@ -146,7 +149,7 @@ class _Staged:
 class PluginContext:
     """Restricted plugin-facing registration context; registration is staged."""
     def __init__(self, name, services, config, stage, *, manifest=None,
-                 approved_assistant_actions=()):
+                 approved_assistant_actions=(), assistant_action_catalog_enabled=False):
         self.name = name
         self.services = services
         self.config = config.for_plugin(name)
@@ -158,6 +161,7 @@ class PluginContext:
         self._assistant_action_ids = frozenset(
             item.get("id") for item in getattr(manifest, "assistant_actions", ()))
         self._approved_assistant_actions = frozenset(approved_assistant_actions)
+        self._assistant_action_catalog_enabled = assistant_action_catalog_enabled
         self._periodic_task_declarations = {
             item.get("id"): item for item in getattr(manifest, "periodic_tasks", ())}
 
@@ -225,7 +229,8 @@ class PluginContext:
         """Stage an explicitly host-approved manifest action; never exposes arbitrary tools."""
         if action_id not in self._assistant_action_ids:
             raise ValueError("assistant action is not declared in the plugin manifest")
-        if action_id not in self._approved_assistant_actions:
+        if (not self._assistant_action_catalog_enabled
+                and action_id not in self._approved_assistant_actions):
             return False
         if not callable(handler) or action_id in self._stage.assistant_actions:
             raise ValueError("assistant action handler is invalid or duplicated")
@@ -426,7 +431,10 @@ class PluginManager:
                 raise PluginFatalError(f"menu endpoint is outside plugin blueprints for {name}")
         source = self.sources[name]
         self._validate_assistant_action_allowlist(source)
-        if set(stage.assistant_actions) != set(source.approved_assistant_actions):
+        declared_actions = {item.get("id") for item in source.manifest.assistant_actions}
+        expected_actions = (declared_actions if source.assistant_action_catalog_enabled
+                            else set(source.approved_assistant_actions))
+        if set(stage.assistant_actions) != expected_actions:
             raise PluginFatalError(
                 f"approved assistant actions were not fully registered by plugin {name}")
         declared_tasks = {item["id"] for item in source.manifest.periodic_tasks}
@@ -518,10 +526,12 @@ class PluginManager:
     def _validate_assistant_action_allowlist(source):
         allowed = source.approved_assistant_actions
         declared = {item.get("id") for item in source.manifest.assistant_actions}
-        if (not isinstance(allowed, tuple)
+        if (type(source.assistant_action_catalog_enabled) is not bool
+                or not isinstance(allowed, tuple)
                 or any(not isinstance(item, str) for item in allowed)
                 or len(set(allowed)) != len(allowed)
-                or not set(allowed).issubset(declared)):
+                or not set(allowed).issubset(declared)
+                or source.assistant_action_catalog_enabled and allowed):
             raise PluginFatalError(
                 f"invalid assistant action allowlist for {source.manifest.name}")
 
@@ -642,7 +652,8 @@ class PluginManager:
             context = PluginContext(
                 name, self._scoped_services(source), self.config, stage,
                 manifest=manifest,
-                approved_assistant_actions=source.approved_assistant_actions)
+                approved_assistant_actions=source.approved_assistant_actions,
+                assistant_action_catalog_enabled=source.assistant_action_catalog_enabled)
             plugin = None
             phase = "loader"
             try:

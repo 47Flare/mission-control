@@ -254,7 +254,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         return base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
 
     def _authorize(self, redirect_uri, challenge, *, account_id="account-a",
-                   account_ids=None):
+                   account_ids=None, scope="mcp:read"):
         client = self.client.post("/oauth/register", json={
             "client_name": "Interop Test", "redirect_uris": [redirect_uri],
             "token_endpoint_auth_method": "none",
@@ -263,11 +263,13 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(client.status_code, 201)
         client_id = client.json["client_id"]
         query = {"response_type": "code", "client_id": client_id,
-                 "redirect_uri": redirect_uri, "scope": "mcp:read", "state": "state-123",
+                 "redirect_uri": redirect_uri, "scope": scope, "state": "state-123",
                  "code_challenge": challenge, "code_challenge_method": "S256",
                  "resource": "https://core.test/mcp"}
         authorize = self.client.get("/oauth/authorize", query_string=query)
         self.assertEqual(authorize.status_code, 200)
+        for requested_scope in scope.split():
+            self.assertIn(requested_scope, authorize.get_data(as_text=True))
         self.assertIn(redirect_uri, authorize.get_data(as_text=True))
         match = re.search(rb'name=csrf value="([^"]+)"', authorize.data)
         self.assertIsNotNone(match, authorize.get_data(as_text=True))
@@ -695,6 +697,23 @@ class CoreExternalOAuthTests(unittest.TestCase):
             "code_challenge": self._challenge(verifier), "code_challenge_method": "S256",
             "resource": "https://other.test/mcp"})
         self.assertEqual(wrong_resource.status_code, 400)
+
+        invalid_scope = self.client.get("/oauth/authorize", query_string={
+            "response_type": "code", "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1/callback", "scope": "mcp:root",
+            "code_challenge": self._challenge(verifier), "code_challenge_method": "S256"})
+        self.assertEqual(invalid_scope.status_code, 400)
+
+    def test_write_scope_is_explicitly_shown_and_preserved_in_token(self):
+        verifier = "w" * 48
+        redirect_uri = "http://127.0.0.1/callback"
+        client_id, code = self._authorize(redirect_uri, self._challenge(verifier),
+                                          scope="mcp:read mcp:write")
+        token = self._token(client_id, code, verifier)
+        self.assertEqual(set(token["scope"].split()), {"mcp:read", "mcp:write"})
+        token_row = self.app.extensions["47flare.external_oauth.store"].token(
+            token["access_token"], "access")
+        self.assertEqual(set(token_row.row["scope"].split()), {"mcp:read", "mcp:write"})
 
     def test_concurrent_refresh_replay_revokes_the_entire_family_atomically(self):
         verifier = "c" * 48
