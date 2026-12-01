@@ -39,6 +39,12 @@ O lock impede intervenientes cooperantes de alterar o estado partilhado ao mesmo
 
 `dev/plugin-dev.ps1 deploy` verifica o SHA-256 local, o commit fonte publicado no branch indicado e a igualdade de conteúdo da wheel reconstruída numa árvore limpa. Depois confirma a versão predecessor, a allowlist host-owned e o manifesto, transfere a wheel por SSH com verificação de hash no node1 e no CT, e invoca `/usr/local/sbin/47flare-plugin-deploy.py` **exclusivamente no CT 47000**. A execução é offline e não corre no processo web. O executor serializa deployments, cria backups consistentes das SQLite, instala numa cópia da venv, troca a venv com Core/worker parados, confirma health e restaura a venv anterior automaticamente em falha. Não modifica `plugins.json`, permissões ou configuração de outros serviços.
 
+Para projetos Python em subdiretório, `deploy` aceita `-ProjectPath` (caminho relativo dentro do checkout). O valor predefinido é `.` para preservar projetos na raiz. Os subdiretórios são uma allowlist mantida no helper; atualmente `domain-watcher` pode usar `-ProjectPath domain_watcher` (a barra final também é aceite). Caminhos absolutos, traversal, junctions/symlinks e submodules na árvore de build, ou diretórios fora da allowlist são recusados. O helper reconstrói o commit publicado nessa pasta e verifica a identidade de distribuição/manifesto e o payload completo antes de continuar com as verificações e publicação normais. Exemplo:
+
+```powershell
+.\dev\plugin-dev.ps1 deploy -Plugin domain-watcher -Version 0.2.7 -Predecessor <versao-atual> -Wheel <caminho-wheel> -Sha256 <sha256> -SourceRepository <checkout> -SourceBranch <branch-publicada> -SourceCommit <commit-publicado> -ProjectPath domain_watcher
+```
+
 Exemplo real, na worktree Core, executado com elevação aprovada para o helper GitHub quando necessário:
 
 ```powershell

@@ -10,6 +10,7 @@ param(
     [string]$SourceRepository,
     [string]$SourceBranch,
     [string]$SourceCommit,
+    [string]$ProjectPath = '.',
     [string]$Python = 'C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe',
     [string]$Repository = (Get-Location).Path
 )
@@ -59,6 +60,11 @@ if ($Action -eq 'deploy') {
     $item = Get-Item -LiteralPath $Wheel -ErrorAction Stop
     if ($item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
         $item.Name -notmatch '^[A-Za-z0-9._-]+\.whl$') { throw 'plugin_dev_wheel_invalid' }
+    $projectResolver = Join-Path $PSScriptRoot 'plugin_project.py'
+    $sourceProject = & $Python $projectResolver --checkout $SourceRepository --plugin $Plugin --project-path $ProjectPath --commit $SourceCommit
+    if ($LASTEXITCODE -ne 0 -or -not $sourceProject) { throw 'plugin_dev_project_path_invalid' }
+    & $Python $projectResolver --checkout $SourceRepository --plugin $Plugin --project-path $ProjectPath --metadata
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_project_metadata_invalid' }
     $actual = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $Sha256.ToLowerInvariant()) { throw 'plugin_dev_wheel_hash_mismatch' }
     $remoteCommit = (& git -C $SourceRepository ls-remote origin ("refs/heads/" + $SourceBranch)) -split '\s+' | Select-Object -First 1
@@ -79,12 +85,18 @@ if ($Action -eq 'deploy') {
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_archive_failed' }
     $sourceDir = Join-Path $proofRoot 'source'
     Expand-Archive -LiteralPath $archive -DestinationPath $sourceDir
+    $buildProject = & $Python $projectResolver --checkout $sourceDir --plugin $Plugin --project-path $ProjectPath
+    if ($LASTEXITCODE -ne 0 -or -not $buildProject) { throw 'plugin_dev_archived_project_path_invalid' }
     $builtDir = Join-Path $proofRoot 'wheel'
     New-Item -ItemType Directory -Path $builtDir | Out-Null
-    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $builtDir $sourceDir | Out-Null
+    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $builtDir $buildProject | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_build_failed' }
     $built = @(Get-ChildItem -LiteralPath $builtDir -Filter '*.whl')
     if ($built.Count -ne 1) { throw 'plugin_dev_source_build_ambiguous' }
+    & $Python $projectResolver --checkout $sourceDir --plugin $Plugin --project-path $ProjectPath --wheel $built[0].FullName --version $Version
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_built_wheel_identity_invalid' }
+    & $Python $projectResolver --checkout $sourceDir --plugin $Plugin --project-path $ProjectPath --wheel $item.FullName --version $Version
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_candidate_wheel_identity_invalid' }
     & $Python (Join-Path $PSScriptRoot 'compare_wheel_payload.py') $built[0].FullName $item.FullName
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_payload_mismatch' }
     $hostScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
