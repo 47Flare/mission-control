@@ -15,6 +15,7 @@
     @media(max-width:700px){main{padding-bottom:180px}}
   </style>
   <script src="/dashboard/preferences.js" defer></script>
+  {% if dashboard_google_back_prompt|default(false) %}<script src="/dashboard/google-session-back-guard.js" defer></script>{% endif %}
 </head>
 <body>
   <main>

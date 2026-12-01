@@ -328,6 +328,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 if external_oauth_return:
                     session["external_oauth_return"] = external_oauth_return
                     return redirect(external_oauth_return, code=303)
+                session["standalone_google_back_prompt"] = True
             elif not client_access.establish_google_identity(identity.subject_id):
                 return "Conta Google não autorizada.", 403
             auth_store.emit("auth.google_login", {"actor_hash": identity.subject_id,
@@ -341,6 +342,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
             if external_oauth_return:
                 session["external_oauth_return"] = external_oauth_return
                 return redirect(external_oauth_return, code=303)
+            session["standalone_google_back_prompt"] = True
             if len(contexts) == 1:
                 client_access.select(contexts[0]["account_id"])
                 return redirect("/dashboard/client/", code=303)

@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import (abort, current_app, g, redirect, render_template, request,
-                   send_from_directory)
+                   send_from_directory, session)
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import BuildError
 
@@ -326,6 +326,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                     and client_access.current_context() is None
                     and _path_available(current_app, "/dashboard/select-account")):
                 return redirect("/dashboard/select-account", code=303)
+        google_back_logout_prompt = (
+            session.pop("standalone_google_back_prompt", False) is True)
         data = _dashboard_data(identity)
         admin = data["admin"]
         tools = data["tools"]
@@ -393,6 +395,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 or
                 "47flare.lab.oauth_flow" in current_app.extensions
                 or "47flare.identity.oauth_flow" in current_app.extensions),
+            dashboard_google_back_prompt=google_back_logout_prompt,
             client_module_links=data["client_links"],
             ticket_module_access=data["ticket_access"],
             ticket_unread_count=data["unread"], client_context=data["client_context"],
@@ -433,6 +436,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                     return redirect("/dashboard/select-account")
                 abort(403)
 
+            google_back_logout_prompt = (
+                session.pop("standalone_google_back_prompt", False) is True)
             # Reuse the same client catalogue and policies as the shared shell.
             data = _dashboard_data(identity)
             tools = _authorized_dashboard_tools(
@@ -461,6 +466,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                     "47flare.identity.local_auth" in current_app.extensions
                     or "47flare.lab.oauth_flow" in current_app.extensions
                     or "47flare.identity.oauth_flow" in current_app.extensions),
+                dashboard_google_back_prompt=google_back_logout_prompt,
                 client_module_links=data["client_links"],
                 ticket_module_access=data["ticket_access"],
                 ticket_unread_count=data["unread"],
@@ -542,6 +548,15 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             abort(401)
         return send_from_directory(static_root, "preferences.js",
                                    mimetype="application/javascript")
+
+    @app.get("/dashboard/google-session-back-guard.js",
+             endpoint="core_dashboard_google_session_back_guard_js")
+    def modular_google_session_back_guard_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "google-session-back-guard.js",
+                                   mimetype="application/javascript",
+                                   max_age=0)
 
     @app.get("/dashboard/core-customers.js", endpoint="core_dashboard_customers_js")
     def modular_core_customers_js():

@@ -209,6 +209,18 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             with browser.session_transaction() as browser_session:
                 self.assertEqual(browser_session["standalone_client_id"], user_id)
                 self.assertEqual(browser_session["standalone_client_account_id"], account_a)
+            client_dashboard = browser.get("/dashboard/")
+            self.assertEqual(client_dashboard.status_code, 200)
+            self.assertIn(b"/dashboard/google-session-back-guard.js",
+                          client_dashboard.data)
+            back_guard = browser.get("/dashboard/google-session-back-guard.js")
+            self.assertEqual(back_guard.status_code, 200)
+            self.assertIn(b"requestSubmit()", back_guard.data)
+            self.assertIn(b"window.confirm(message)", back_guard.data)
+            with browser.session_transaction() as browser_session:
+                self.assertNotIn("standalone_google_back_prompt", browser_session)
+            self.assertNotIn(b"/dashboard/google-session-back-guard.js",
+                             browser.get("/dashboard/").data)
 
             # A stale/back-button callback is rejected, but it cannot change
             # the signed-in identity or selected account. The login entry
@@ -251,7 +263,11 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 self.assertEqual(browser_session["standalone_admin_id"], admin_id)
                 self.assertNotIn("standalone_client_id", browser_session)
                 self.assertNotIn("standalone_client_account_id", browser_session)
-            self.assertEqual(browser.get("/dashboard/").status_code, 200)
+                self.assertTrue(browser_session["standalone_google_back_prompt"])
+            admin_dashboard = browser.get("/dashboard/")
+            self.assertEqual(admin_dashboard.status_code, 200)
+            self.assertIn(b"/dashboard/google-session-back-guard.js",
+                          admin_dashboard.data)
 
             with browser.session_transaction() as browser_session:
                 csrf = browser_session["csrf"]
