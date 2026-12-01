@@ -360,7 +360,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.accounts(server["id"]), ["acct_a"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 6)
         finally:
             db.close()
 
@@ -483,7 +483,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_instance(instance["id"])["id"], instance["id"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 6)
             self.assertEqual([row[0] for row in db.execute(
                 "SELECT account_id FROM instance_accounts WHERE instance_id=?", (instance["id"],))], ["acct_a"])
         finally:
@@ -503,7 +503,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_instance(instance["id"])["accounts"], ["acct_a"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 6)
             self.assertIsNone(db.execute("SELECT 1 FROM directory_registry_outbox").fetchone())
         finally:
             db.close()
@@ -549,7 +549,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_directory(directory["id"])["id"], directory["id"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 6)
             for table, id_column, ident, resource_id, _revision in ref_rows:
                 self.assertEqual(db.execute(f"SELECT resource_id FROM {table} WHERE {id_column}=? AND account_id='acct_a'",
                                             (ident,)).fetchone()[0], resource_id)
@@ -1694,7 +1694,7 @@ class PluginIntegrationTests(unittest.TestCase):
             with self.assertRaises(InventoryValidationError):
                 migrated.add_server_port_preset("Bad port", "70000")
             db = sqlite3.connect(path)
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 6)
             db.close()
 
     def test_http_saved_port_preset_is_superadmin_csrf_protected_and_applied(self):

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -9,6 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sqlite3
 import uuid
+from contextvars import ContextVar
 
 
 class InventoryValidationError(ValueError):
@@ -17,6 +20,37 @@ class InventoryValidationError(ValueError):
 
 class RegistrySyncError(RuntimeError):
     pass
+
+
+class ActionIdempotencyConflict(RuntimeError):
+    """An action key was reused with a different operation payload."""
+
+
+class _ActionTransactionConnection:
+    """Connection facade that keeps legacy store methods in the outer tx."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, parameters=()):
+        if isinstance(sql, str) and re.match(r"\s*BEGIN(?:\s|$)", sql, re.IGNORECASE):
+            return self._connection.cursor()
+        return self._connection.execute(sql, parameters)
+
+    def executemany(self, sql, parameters):
+        return self._connection.executemany(sql, parameters)
+
+    def commit(self):
+        return None
+
+    def rollback(self):
+        return None
+
+    def close(self):
+        return None
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
 
 
 class RegistryRelationFailure(RegistrySyncError):
@@ -156,14 +190,154 @@ class InventoryStore:
             except OSError:
                 pass
         self.path = path
+        self._active_action_connection = ContextVar(
+            f"servers_manager_action_connection_{id(self)}", default=None)
         self._init_db()
 
     def _connect(self):
+        active = self._active_action_connection.get()
+        if active is not None:
+            return _ActionTransactionConnection(active)
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=10000")
         return db
+
+    def execute_idempotent_action(self, *, actor_id, account_id, action_id,
+                                  idempotency_key, parameters, operation):
+        """Run one inventory mutation and persist its receipt in the same tx.
+
+        Existing business methods keep owning validation and outbox writes. The
+        connection facade suppresses their inner commits so mutation, audit,
+        Registry outbox, and this receipt commit or roll back together.
+        """
+        if (not isinstance(actor_id, str) or not actor_id or len(actor_id) > 256
+                or not isinstance(account_id, str) or not account_id or len(account_id) > 128
+                or not isinstance(action_id, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", action_id)
+                or not isinstance(idempotency_key, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", idempotency_key)
+                or not callable(operation)):
+            raise ValueError("assistant_action_receipt_context_invalid")
+        if self._active_action_connection.get() is not None:
+            raise RuntimeError("assistant_action_transaction_nested")
+        try:
+            canonical = json.dumps(parameters, ensure_ascii=False, sort_keys=True,
+                                   separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("assistant_action_parameters_invalid") from exc
+        payload_hash = hashlib.sha256(canonical.encode("utf-8", "strict")).hexdigest()
+        receipt_key = hashlib.sha256(json.dumps(
+            [actor_id, account_id, action_id, idempotency_key],
+            ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8", "strict")).hexdigest()
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=10000")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute(
+                "SELECT payload_hash,result_json FROM assistant_action_receipts WHERE receipt_key=?",
+                (receipt_key,),
+            ).fetchone()
+            if prior is not None:
+                if not hmac.compare_digest(prior["payload_hash"], payload_hash):
+                    raise ActionIdempotencyConflict("assistant_action_idempotency_conflict")
+                result = json.loads(prior["result_json"])
+                db.commit()
+                return result, True
+            token = self._active_action_connection.set(db)
+            try:
+                result = operation()
+            finally:
+                self._active_action_connection.reset(token)
+            try:
+                result_json = json.dumps(result, ensure_ascii=False, sort_keys=True,
+                                         separators=(",", ":"), allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("assistant_action_result_invalid") from exc
+            if len(result_json.encode("utf-8")) > 32768:
+                raise ValueError("assistant_action_result_too_large")
+            db.execute(
+                "INSERT INTO assistant_action_receipts(receipt_key,payload_hash,result_json,created_at) "
+                "VALUES(?,?,?,?)",
+                (receipt_key, payload_hash, result_json, _now()),
+            )
+            db.commit()
+            return result, False
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @staticmethod
+    def _registry_ref_table(kind):
+        return {
+            "server": ("registry_refs", "server_id", "resource_id", None),
+            "virtual_machine": ("instance_registry_refs", "instance_id", "resource_id", None),
+            "container": ("instance_registry_refs", "instance_id", "resource_id", None),
+            "hosting": ("hosting_registry_refs", "hosting_id", "resource_id", None),
+            "site": ("site_registry_refs", "site_id", "resource_id", None),
+            "directory": ("directory_registry_refs", "directory_id", "resource_id", None),
+            "database_service": ("database_registry_refs", "object_id", "registry_resource_id", "database_service"),
+            "database": ("database_registry_refs", "object_id", "registry_resource_id", "database"),
+        }.get(kind)
+
+    def registry_ref_for_local(self, kind, local_id, account_id):
+        spec = self._registry_ref_table(kind)
+        if spec is None:
+            return None
+        table, id_column, ref_column, resource_kind = spec
+        db = self._connect()
+        try:
+            if resource_kind is None:
+                row = db.execute(
+                    f"SELECT {ref_column} FROM {table} WHERE {id_column}=? AND account_id=?",
+                    (local_id, account_id),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    f"SELECT {ref_column} FROM {table} WHERE resource_kind=? AND {id_column}=? AND account_id=?",
+                    (resource_kind, local_id, account_id),
+                ).fetchone()
+            return row[0] if row else None
+        finally:
+            db.close()
+
+    def local_id_for_registry_ref(self, kind, registry_ref, account_id=None):
+        spec = self._registry_ref_table(kind)
+        if spec is None:
+            return None
+        table, id_column, ref_column, resource_kind = spec
+        db = self._connect()
+        try:
+            if resource_kind is None and account_id is not None:
+                row = db.execute(
+                    f"SELECT {id_column} FROM {table} WHERE {ref_column}=? AND account_id=?",
+                    (registry_ref, account_id),
+                ).fetchone()
+            elif resource_kind is None:
+                rows = db.execute(
+                    f"SELECT DISTINCT {id_column} FROM {table} WHERE {ref_column}=? LIMIT 2",
+                    (registry_ref,),
+                ).fetchall()
+                row = rows[0] if len(rows) == 1 else None
+            elif account_id is not None:
+                row = db.execute(
+                    f"SELECT {id_column} FROM {table} WHERE resource_kind=? AND {ref_column}=? AND account_id=?",
+                    (resource_kind, registry_ref, account_id),
+                ).fetchone()
+            else:
+                rows = db.execute(
+                    f"SELECT DISTINCT {id_column} FROM {table} WHERE resource_kind=? AND {ref_column}=? LIMIT 2",
+                    (resource_kind, registry_ref),
+                ).fetchall()
+                row = rows[0] if len(rows) == 1 else None
+            return row[0] if row else None
+        finally:
+            db.close()
 
     def _init_db(self):
         db = self._connect()
@@ -194,6 +368,11 @@ class InventoryStore:
                 CREATE TABLE IF NOT EXISTS audit_outbox (
                   id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL,
                   fields_json TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS assistant_action_receipts (
+                  receipt_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
+                  result_json TEXT NOT NULL CHECK(length(result_json)<=32768),
+                  created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS inventory_schema (version INTEGER NOT NULL);
                 INSERT INTO inventory_schema(version)
@@ -395,11 +574,11 @@ class InventoryStore:
             if "generation" not in outbox_columns:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
-            if schema_version > 5:
+            if schema_version > 6:
                 raise RuntimeError("servers_manager_schema_newer_than_plugin")
             db.execute("INSERT OR IGNORE INTO server_port_presets(name,port,created_at) VALUES('SSH',22,?)", (_now(),))
-            if schema_version < 5:
-                db.execute("UPDATE inventory_schema SET version=5")
+            if schema_version < 6:
+                db.execute("UPDATE inventory_schema SET version=6")
             db.commit()
             try:
                 self.path.chmod(0o600)

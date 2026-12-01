@@ -4,7 +4,7 @@
 
 Este documento prepara a integração do plugin com `assistant_actions`, protocolo-neutral e mediada pelo Core. Base de código: branch `feature/servers-manager` em `f1cdf20cccd639badb6f24607fcc0b6e40dfaf3e`. Contratos revistos: Plugin Contract v1.0, Core API 1.1.0 e `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md` da branch Atlas `feature/atlas-assistant-action-contracts` em `3e2c90b29d0a54ce0ca64cb2ffcd7c1e7d21d9b3`.
 
-O broker ainda é experimental: não há dispatch HTTP/MCP, confirmação persistente nem idempotência operacional. O Servers Manager continua exclusivo do Superadmin. Este documento não declara ações ativadas nem autoriza publicação.
+O broker ainda é experimental e não há dispatch HTTP/MCP nem fluxo de aprovação humana publicado. O Servers Manager continua exclusivo do Superadmin. O manifesto deste branch não declara nem regista ações assistant; os handlers são candidatos locais e não autorizam ativação/publicação.
 
 ## Lógica existente a reutilizar
 
@@ -26,7 +26,7 @@ As operações `hosting.measure` e `registry.reconcile` têm semântica e risco 
 
 IDs são candidatos locais; o Core qualifica-os com `servers-manager.` e o host aprova cada ID. Reads não necessitam de confirmação. Toda a escrita exige confirmação explícita do Core. Arquivar é soft archive de metadados e revoga a publicação Registry; não apaga serviços reais.
 
-Implementadas nesta branch, apenas como leitura por conta OAuth autorizada:
+Implementadas e testadas localmente, mas desativadas no manifesto, quatro ações de leitura por conta:
 
 | ID local | Operação OAuth | Contexto | Parâmetros/resposta |
 |---|---|---|---|
@@ -35,20 +35,16 @@ Implementadas nesta branch, apenas como leitura por conta OAuth autorizada:
 | `resource.get` | `read` / `mcp:read` | conta selecionada pelo Core | tipo + `local_id`; detalhe sanitizado |
 | `resource.relationships` | `read` / `mcp:read` | conta selecionada pelo Core | tipo + `local_id`; relações navegáveis locais |
 
-Todas declaram `servers-manager:inventory.read`, serviço `servers-manager.inventory`, `confirmation_required=false` e `result_schema` estrito. Os handlers recebem o `ClientContext` resolvido pelo Core fora dos parâmetros de negócio e voltam a filtrar a associação explícita ao `access_account_id`. Resultados rotulam IDs como locais, omitem paths, hostname/IP administrativos e fingerprint SSH; `local_outbox_state` descreve apenas o estado local da outbox e não afirma disponibilidade efetiva no Registry. Os métodos de leitura não sincronizam, alteram nem escrevem no inventário.
+Os handlers recebem o `ClientContext` resolvido pelo Core fora dos parâmetros e filtram novamente pela associação explícita a `access_account_id`. As projeções distinguem `local_id` de `registry_resource_id`, omitem paths, hostname/IP administrativos e fingerprint SSH; `local_outbox_state` não afirma disponibilidade efetiva no Registry. Não estão registados no lifecycle enquanto a API não for final e aprovada.
 
-As ações de escrita abaixo são planeadas, mas ainda não estão declaradas nem registadas no manifesto.
+Há 32 declarações e handlers de mutação candidatos em `assistant_action_mutations.py` (create/update/archive/associate_account para os oito tipos do inventário). Usam as operações existentes do store, referências tipadas do Registry e contexto da conta resolvido pelo Core. Não estão no manifesto, não são registados e não podem ser invocados pelo host.
 
 | Grupo | Ações | Risco/efeito | Resolução de alvo |
 |---|---|---|---|
 | Descoberta | `inventory.summary`, `inventory.search`, `resource.get`, `resource.relationships`, `registry.status` | baixo/read | contexto administrativo e referências canónicas/local explicitamente rotuladas |
-| Servidores | `server.create`, `server.update`, `server.archive` | médio ou alto/write; confirmação | `local_id` para alteração; campos validados pelo store |
-| Instâncias | `instance.create`, `instance.update`, `instance.archive` | médio ou alto/write; confirmação | tipo VM/container e host validado pelo store |
-| Alojamentos/sites | `hosting.create/update/archive`, `site.create/update/archive` | médio ou alto/write; confirmação | host e alojamento existentes; relações revalidadas |
-| Diretórios | `directory.create/update/archive` | alto/write; confirmação | caminhos são metadados privados; nunca devolver ao MCP sem necessidade/autoridade explícita |
-| Bases | `database_service.create/update/archive`, `database.create/update/archive` | médio ou alto/write; confirmação | referências locais e relações site/serviço revalidadas |
+| Inventário | `*.create`, `*.update`, `*.archive`, `*.associate_account` para servidor, VM, container, alojamento, site, diretório, serviço BD e base | write/delete/admin; confirmação obrigatória | IDs Registry tipados nos parâmetros; IDs locais apenas dentro do adaptador |
 
-`archive` e alterações de associações que revoguem acesso/Registry devem ser apresentados ao operador com efeito e recursos afetados antes da confirmação. Associação multi-conta deve ser operação explícita; o inventário não assume que uma instância herda todas as contas do host.
+`archive` é soft archive e enfileira revogação; não executa operações remotas. A associação altera apenas a conta escolhida pelo Core e preserva as associações existentes. O store valida novamente hosts, relações, contas e dependências. O handler de diretório aceita path como input administrativo, mas nunca o devolve; endpoints de serviço BD, IPs, SSH e fingerprints não são editáveis por estas ações candidatas.
 
 ## Autoridade, contexto e permissões
 
@@ -61,26 +57,26 @@ As ações de escrita abaixo são planeadas, mas ainda não estão declaradas ne
 
 ## Idempotência, confirmação e auditoria necessárias
 
-O outbox Registry já possui gerações/retries recuperáveis, mas métodos de criação do store geram IDs novos e não aceitam chave de idempotência. A confirmação do broker atual vincula ator, conta, ação/versão, hash canónico dos parâmetros, recurso e idempotency key, mas o único store fornecido é em memória para testes.
+O schema SQLite do plugin foi aditivamente atualizado de 5 para 6 com `assistant_action_receipts`. `InventoryStore.execute_idempotent_action()` abre `BEGIN IMMEDIATE`, executa os métodos de negócio existentes usando uma ligação partilhada cuja operação inner commit/close é suprimida, e grava o recibo/result JSON antes do único commit. Mutação, auditoria local, Registry outbox e recibo são confirmados ou revertidos juntos. A chave persistida é um digest composto por ator/conta/ação/idempotency key; o payload tem hash e o resultado fica limitado a 32 KiB.
 
-Para escrita MCP segura, falta contrato Core/Plugin de receipt persistente e atómico com a mutação e a outbox:
+O ledger Core continua responsável por confirmação one-shot e estados de execução. O recibo do plugin fecha a atomicidade de negócio local; não substitui nem concede autorização Core:
 
 1. Core emite confirmação one-shot curta, ligada ao ator autenticado, ação/versão, conta-alvo, refs, parâmetros canónicos e chave de idempotência; a UI apresenta o efeito exato. Um parâmetro booleano `confirm` não conta.
 2. No handler, revalidar principal, autorização, entitlement, composição, conta, associações e relações; consumir a confirmação atomicamente.
-3. Na mesma transação SQLite que aplica a operação e incrementa/enfileira Registry/audit outbox, inserir receipt `(idempotency_key, action_id, payload_hash, result_ref, state)`. Mesmo key+hash devolve resultado anterior e retoma outbox pendente; mesma key com hash diferente responde conflito.
+3. Na mesma transação SQLite que aplica a operação e incrementa/enfileira Registry/audit outbox, o plugin insere recibo com hash de payload e resposta sanitizada. Mesma chave+payload devolve resultado anterior; mesma chave com payload diferente dá conflito. Uma falha ao enfileirar Registry reverte mutação, auditoria e recibo; retry pode executar novamente. O estado pendente da outbox continua a indicar sincronização local recuperável.
 4. Persistir auditoria Core de início/resultado e usar o audit outbox do plugin existente. Registar IDs pseudonimizados, ação, estado e correlation ID; omitir parâmetros livres, paths, prompts, secrets e payloads completos.
 
-O Core deve definir quem gera/escopa a chave e a sua retenção. O plugin não declara retry-safe antes do receipt atómico estar implementado e testado.
+O Core ainda precisa ligar a aprovação humana ao dispatch final, revalidar identidade/conta/permissão/recurso e manter idempotency key estável nos retries.
 
 ## Limitações e gates atuais
 
-O broker Core em edição na worktree `mission-control-mcp-operations` agora aceita `operation`, OAuth scope, serviço e `result_schema`; valida schemas estruturados limitados e deriva a conta-alvo fora dos parâmetros através do contexto OAuth consentido. A integração sintética deste branch validou quatro ações com esse parser/broker e demonstrou recusa de conta não consentida. Esta referência ainda não é um contrato publicado/revisto para o DEV.
+O broker Core em edição na worktree `mission-control-mcp-operations` aceita `operation`, OAuth scope, serviço, `result_schema` e `format=resource_ref`, e o teste de contrato parseia as 32 declarações candidatas. Isso ainda não é contrato publicado/revisto para DEV.
 
-O MCP ainda depende de catálogo e dispatch dinâmicos no Core, de aprovação host-owned do plugin/ações e de grants atuais. O plugin continua Superadmin-only no Dashboard; o Core tem de limitar `servers-manager:inventory.read` a principals administrativos antes de ativar estas ações. Não existe scope administrativo próprio no contrato atual; a leitura é deliberadamente presa a uma conta consentida e à capability. O broker/ledger candidato não torna automaticamente atómica a idempotência de uma mutação plugin+outbox. Antes de declarar ações de escrita, o Atlas e o plugin têm de fechar o boundary do recibo, retry/estado incerto e confirmação humana persistente.
+O MCP ainda depende de catálogo, dispatch, aprovação humana e grants atuais no Core. O plugin continua Superadmin-only: o Core tem de restringir as capabilities do plugin a Superadmin. A resolução candidata de conta depende de consentimento OAuth; o contrato não descreve ainda a seleção de conta-alvo administrativa fora dos parâmetros, necessária para mutações de Superadmin e associação. A API de referência typed resource é compatível com os tipos atuais do manifesto, e as declarações foram validadas no parser candidato. A integração continua desativada.
 
-As associações em lote continuam fora do catálogo implementado. Para leituras, o contexto contém uma conta por invocação; relações são calculadas no conjunto de recursos associados a essa conta. Operações futuras de associação devem ter alvos tipados, validados, confirmação vinculada e grants explícitos; não aceitar listas como fonte de autoridade.
+Cada ação tem um contexto de conta por invocação. Associação altera apenas a conta selecionada e exige que a política Core possa autorizar a referência e a conta alvo administrativa; o handler não aceita um ID de conta como parâmetro. O broker precisa suportar esse modo Superadmin antes da ativação.
 
-Não contornar estas lacunas com IDs de ator/conta não verificados, CSV, contexto sintético, permissões locais ou chamadas diretas ao Core. A integração deste branch declara apenas leituras por conta; não as ativar no host até a autorização limitar `servers-manager:inventory.read` aos atores administrativos aprovados e o contrato/broker sair do estado candidato.
+Não contornar estas lacunas com IDs de ator/conta não verificados, CSV, contexto sintético, permissões locais ou chamadas diretas ao Core. Nenhuma ação está no manifesto ou registada no lifecycle; manter assim até o Core publicar o contrato final e aprovar scope Superadmin e contexto-alvo.
 
 ## Fixtures descartáveis e testes de aceitação
 
@@ -98,4 +94,4 @@ Usar SQLite temporária, contas sintéticas `acct_a`/`acct_b`, Registry falso fi
 
 ## Próximo gate
 
-O Atlas/MCP deve concluir revisão e publicação do contrato/broker, integração do catálogo e dispatch OAuth/MCP, e restringir a capability ao Superadmin. Depois, o host pode aprovar as quatro ações de leitura e validar o fluxo no DEV com A/B sintéticos. Escritas exigem aprovação diretamente verificável para esse âmbito e contrato final para confirmação/idempotência atómica; não fazem parte deste candidato read-only.
+O Atlas/MCP deve publicar o contrato/broker, integração do catálogo e dispatch OAuth/MCP, confirmação humana, política Superadmin e seleção de conta-alvo externa aos parâmetros. Depois disso, integrar e validar as quatro ações de leitura e 32 mutações candidatas com A/B sintéticos. A versão atual fica local, sem wheel/deploy.

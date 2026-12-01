@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from servers_manager.assistant_actions import build_read_action_handlers
+from servers_manager.assistant_actions import action_declarations, build_read_action_handlers
+from servers_manager.assistant_action_mutations import mutation_action_declarations
 from servers_manager.store import InventoryStore
 
 
@@ -46,13 +47,13 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         plugin = SimpleNamespace(_store=self.store)
         handlers = build_read_action_handlers(plugin)
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
-        self.manifest = self.manifest_from_mapping(json.loads(
-            manifest_path.read_text(encoding="utf-8")))
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.manifest = self.manifest_from_mapping(raw_manifest)
         self.actions = {}
-        for declaration in self.manifest.assistant_actions:
+        for declaration in action_declarations():
             from core.assistant_actions import parse_assistant_action
             action = parse_assistant_action(declaration, plugin_id=self.manifest.name,
-                plugin_permissions=self.manifest.permissions)
+                plugin_permissions=("servers-manager:inventory.read",))
             self.actions[action.id] = action
         self.handlers = {f"servers-manager.{key}": value for key, value in handlers.items()}
         self.identity = self.Identity("synthetic-superadmin", None, "superadmin")
@@ -112,6 +113,21 @@ class CoreCandidateReadActionTests(unittest.TestCase):
             self.broker.invoke(
                 "servers-manager.inventory.search", {"query": "synthetic"},
                 target_account_id="acct_b", idempotency_key="synthetic-read-key-0003")
+
+    def test_candidate_write_schemas_match_core_resource_reference_contract(self):
+        from core.assistant_actions import parse_assistant_action
+        declarations = mutation_action_declarations()
+        self.assertEqual(len(declarations), 32)
+        resource_types = tuple(item["id"] for item in
+            json.loads((Path(__file__).parents[1] / "servers_manager" /
+                        "manifest.json").read_text(encoding="utf-8"))["resource_registry"]["types"])
+        for declaration in declarations:
+            parse_assistant_action(declaration, plugin_id="servers-manager",
+                plugin_permissions=("servers-manager:inventory.write",
+                    "servers-manager:inventory.archive", "servers-manager:inventory.associate"),
+                plugin_resource_types=resource_types)
+        self.assertFalse(json.loads((Path(__file__).parents[1] / "servers_manager" /
+                                    "manifest.json").read_text(encoding="utf-8")).get("assistant_actions"))
 
 
 if __name__ == "__main__":

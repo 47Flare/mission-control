@@ -40,6 +40,7 @@ _RESOURCE_RESULT = _object({
     "environment": _string(32),
     "category": _string(80),
     "local_outbox_state": _string(16, enum=("pending", "synced", "unknown")),
+    "registry_resource_id": _string(128),
 }, ("local_id", "resource_type", "name", "status", "environment", "category", "local_outbox_state"))
 
 _COUNT_RESULT = _object({
@@ -180,7 +181,7 @@ def _category(kind, row):
     return str(value)[:80] if value not in (None, "") else ""
 
 
-def _public_resource(kind, row):
+def _public_resource(kind, row, registry_resource_id=None):
     """Return a bounded inventory projection, omitting paths and host details."""
     status = row.get("status", row.get("administrative_status", "unknown"))
     environment = row.get("environment", "")
@@ -188,7 +189,7 @@ def _public_resource(kind, row):
     ident = row.get("id", "")
     if not all(isinstance(value, str) for value in (status, environment, name, ident)):
         raise InventoryActionDenied("inventory_projection_invalid")
-    return {
+    result = {
         "local_id": ident,
         "resource_type": kind,
         "name": name[:160],
@@ -198,6 +199,13 @@ def _public_resource(kind, row):
         # This is the plugin's local outbox state, not effective Registry state.
         "local_outbox_state": str(row.get("registry_sync", "unknown"))[:16],
     }
+    if isinstance(registry_resource_id, str) and registry_resource_id:
+        result["registry_resource_id"] = registry_resource_id[:128]
+    return result
+
+
+def _project(store, account_id, kind, row):
+    return _public_resource(kind, row, store.registry_ref_for_local(kind, row["id"], account_id))
 
 
 def action_declarations():
@@ -211,7 +219,7 @@ def _matching(rows, kind, local_id):
     return next((row for row in values if row.get("id") == local_id), None)
 
 
-def _related(rows, kind, row):
+def _related(rows, kind, row, project):
     """Build navigable local-ID edges from the plugin's already-loaded rows."""
     parents = []
     children = []
@@ -230,19 +238,19 @@ def _related(rows, kind, row):
         else:
             candidate = _matching(rows, parent_kind, host_id)
         if parent_kind and candidate:
-            parents.append(_public_resource(parent_kind, candidate))
+            parents.append(project(parent_kind, candidate))
 
     for field, parent_kind in (("hosting_id", "hosting"),
                                ("database_service_id", "database_service")):
         parent_id = row.get(field)
         candidate = _matching(rows, parent_kind, parent_id) if parent_id else None
         if candidate:
-            parents.append(_public_resource(parent_kind, candidate))
+            parents.append(project(parent_kind, candidate))
 
     def add_children(child_kind, predicate):
         for child in rows.get(child_kind, ()):
             if predicate(child):
-                children.append(_public_resource(child_kind, child))
+                children.append(project(child_kind, child))
 
     if kind in {"server", "virtual_machine", "container"}:
         add_children("virtual_machine", lambda child: child.get("host_kind") == kind
@@ -266,11 +274,11 @@ def _related(rows, kind, row):
     elif kind == "directory":
         for site in rows.get("site", ()):
             if site.get("id") in row.get("site_ids", ()):
-                parents.append(_public_resource("site", site))
+                parents.append(project("site", site))
     elif kind == "database":
         for site in rows.get("site", ()):
             if site.get("id") in row.get("site_ids", ()):
-                parents.append(_public_resource("site", site))
+                parents.append(project("site", site))
 
     # Store helpers may expose derived arrays with labels; de-duplicate edges
     # by local reference so one relation cannot inflate or leak the result.
@@ -325,7 +333,7 @@ def build_read_action_handlers(plugin):
                     continue
                 if selected_environment and row.get("environment") != selected_environment:
                     continue
-                safe = _public_resource(kind, row)
+                safe = _project(store, account_id, kind, row)
                 if query and query not in " ".join(str(safe[key]) for key in
                         ("local_id", "resource_type", "name", "status", "environment", "category")).casefold():
                     continue
@@ -341,7 +349,7 @@ def build_read_action_handlers(plugin):
         if row is None:
             # Do not distinguish a missing resource from a resource in another account.
             raise InventoryActionDenied("resource_not_available")
-        return {"resource": _public_resource(kind, row)}
+        return {"resource": _project(store, account_id, kind, row)}
 
     def relationships(*, parameters, principal, client, resource_id, idempotency_key):
         account_id = _account(client)
@@ -350,8 +358,9 @@ def build_read_action_handlers(plugin):
         row = _matching(inventory, kind, local_id)
         if row is None:
             raise InventoryActionDenied("resource_not_available")
-        parents, children = _related(inventory, kind, row)
-        return {"resource": _public_resource(kind, row),
+        project = lambda related_kind, related_row: _project(store, account_id, related_kind, related_row)
+        parents, children = _related(inventory, kind, row, project)
+        return {"resource": _project(store, account_id, kind, row),
                 "parents": parents, "children": children}
 
     return {

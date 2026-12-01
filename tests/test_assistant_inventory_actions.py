@@ -58,13 +58,13 @@ class AssistantInventoryActionTests(unittest.TestCase):
         }, "server", self.shared_server["id"], self.hosting_a["id"], "acct_a",
             [self.site_a["id"]], [self.site_a["id"]])
 
-    def test_manifest_declares_only_account_scoped_read_actions(self):
+    def test_candidate_read_declarations_are_not_enabled_in_manifest(self):
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["assistant_actions"], action_declarations())
-        self.assertEqual(manifest["permissions"], ["servers-manager:inventory.read"])
-        self.assertEqual(set(self.handlers), {item["id"] for item in manifest["assistant_actions"]})
-        for action in manifest["assistant_actions"]:
+        self.assertNotIn("assistant_actions", manifest)
+        self.assertEqual(manifest["permissions"], [])
+        self.assertEqual(set(self.handlers), {item["id"] for item in action_declarations()})
+        for action in action_declarations():
             self.assertEqual(action["scope"], "account")
             self.assertEqual(action["effect"], "read")
             self.assertEqual(action["operation"], "read")
@@ -72,7 +72,7 @@ class AssistantInventoryActionTests(unittest.TestCase):
             self.assertFalse(action["confirmation_required"])
             self.assertEqual(action["service"], "servers-manager.inventory")
 
-    def test_plugin_registers_exactly_its_declared_read_handlers(self):
+    def test_plugin_does_not_register_unapproved_candidate_actions(self):
         class Context:
             def __init__(self, path):
                 self.settings = {"servers-manager.database_path": path}
@@ -98,8 +98,8 @@ class AssistantInventoryActionTests(unittest.TestCase):
         context = Context(str(Path(self.temp.name) / "registration.sqlite3"))
         plugin = create_plugin()
         plugin.register(context)
-        self.assertEqual(set(context.actions), {item["id"] for item in action_declarations()})
-        self.assertEqual(context.permissions, ["servers-manager:inventory.read"])
+        self.assertEqual(context.actions, {})
+        self.assertEqual(context.permissions, [])
 
     def test_summary_search_and_relationships_are_account_scoped(self):
         summary_a = invoke(self.handlers, "inventory.summary", "acct_a", {})
