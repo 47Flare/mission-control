@@ -2,6 +2,16 @@
 
 Pacote do plugin `vhost-manager` 0.1.0, compatível com Plugin Contract v1.0 / Core API 1.1.0 e Resource Registry v1. Esta versão fornece descoberta local, apenas de leitura. Não implementa SSH, escrita de configuração, importação de propriedade, criação de recursos no Registry ou publicação de dashboard.
 
+## Ação protocol-neutral para assistentes/MCP
+
+O manifesto declara `vhost-manager.discover_configuration`, capability `vhost-manager:discover`, escopo `resource` e tipo `server`, efeito `read`, risco `medium` e sem confirmação interativa. A ação está registada no handler do plugin através de `context.register_assistant_action`; o broker Core revalida identidade, conta, capability e recurso em cada invocação. A chave de idempotência é exigida pelo broker, mas não representa deduplicação de leitura nem ledger durável. O broker emite eventos de tentativa/resultado com pseudónimos fornecidos pelo host; a durabilidade e retenção dependem do sink host. No contrato atual, os eventos não incluem referência pseudonimizada ao recurso alvo; o Atlas deverá acrescentá-la antes de ativar a ação num ambiente operacional que exija auditoria por recurso.
+
+Esta é uma declaração no contrato experimental `assistant_actions`, que pode ser transportada por MCP ou outra integração. Não implementa transporte MCP, endpoint HTTP, aprovação host, disponibilidade de pacote/serviço, confirmation store persistente ou integração com um modelo. Não declarar a ação ativa até o host aprovar `discover_configuration` e configurar a disponibilidade, `resource_read_types=("server",)`, `port_keys=("vhost-manager.snapshot-provider",)` e o provider autorizado. A associação do serviço de negócio não foi declarada porque ainda não existe serviço/catálogo VHost operacional acordado.
+
+O handler usa o ID opaco do recurso Core; volta a consultar `context.resources.get(..., permission="vhost-manager:discover")` antes de usar a porta. O provider host-owned deve mapear esse ID para o servidor e devolver apenas snapshots limitados, autorizados e coerentes com o ID/formato pedido. O contrato não aceita caminhos, endereços, comandos, contas ou IDs de ator como parâmetros. A resposta omite caminhos de configuração/proveniência e texto bruto; contém observações estruturadas, destinos upstream e códigos de diagnóstico sanitizados. A ação não confirma estado de serviço, acessibilidade, ownership do website ou autorização do hostname.
+
+Não há ações mutáveis declaradas. Operações futuras de escrita terão IDs, capabilities e handlers separados, revalidação da autorização imediatamente antes do efeito, confirmação one-shot ligada ao recurso/parâmetros/chave e idempotência durável partilhada pelo host; o broker atual não fornece um ledger durável e a API de confirmação não tem endpoint operacional.
+
 ## Estrutura
 
 - `vhost_manager/models.py`: DTOs imutáveis para snapshots, observações, relações e diagnósticos.

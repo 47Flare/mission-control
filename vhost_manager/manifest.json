@@ -6,10 +6,47 @@
   "api_max": "1.1.0",
   "dependencies": [],
   "features": ["vhost-manager.discovery.read-only"],
-  "permissions": [],
+  "permissions": ["vhost-manager:discover"],
   "services": [],
   "navigation": [],
   "configuration": [],
+  "assistant_actions": [
+    {
+      "id": "discover_configuration",
+      "name": {
+        "pt": "Descobrir configuração web",
+        "en": "Discover web configuration"
+      },
+      "description": {
+        "pt": "Analisa um snapshot read-only autorizado de um servidor e devolve observações estruturadas, sem alterar configuração.",
+        "en": "Analyzes an authorized read-only server snapshot and returns structured observations without changing configuration."
+      },
+      "result": {
+        "pt": "Devolve virtual hosts, listeners, upstreams, runtimes, fingerprint e diagnósticos; não confirma que o serviço está ativo.",
+        "en": "Returns virtual hosts, listeners, upstreams, runtimes, fingerprint, and diagnostics; it does not confirm the service is running."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "config_format": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 9,
+            "enum": ["apache", "caddyfile", "nginx", "phpfpm"]
+          }
+        },
+        "required": ["config_format"],
+        "additionalProperties": false
+      },
+      "capability": "vhost-manager:discover",
+      "scope": "resource",
+      "resource_type": "server",
+      "risk": "medium",
+      "effect": "read",
+      "confirmation_required": false
+    }
+  ],
   "resource_registry": {
     "version": 1,
     "types": [],
