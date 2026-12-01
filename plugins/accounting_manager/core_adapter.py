@@ -28,5 +28,6 @@ def create_core_source(*, module_name="accounting_manager", platform_contexts=No
 
     return manager.PluginSource(manifest=manifest, loader=lazy_loader,
         port_keys=PORT_KEYS, initialize_on_startup=True,
+        approved_assistant_actions=(),
         resource_read_types=("financial-ledger",),
         platform_contexts=platform_contexts or {})

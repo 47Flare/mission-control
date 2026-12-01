@@ -1,3 +1,9 @@
+## 0.1.12
+
+- Add three read actions and five Superadmin write mappings for receivables, payment allocation and payment-report decisions.
+- Reuse AccountingService transactions, scoped idempotency, domain audit and event outbox methods; revalidate account, entitlement, Registry binding and Superadmin Resource Authorization.
+- Keep the adapter host-approval allowlist empty. Core action API and durable confirmation/idempotency service remain absent, so no action is approved for DEV execution.
+- Add Core parser/lifecycle/broker/Registry integration coverage using only synthetic account/ledger data and the in-memory test confirmation store.
 ## 0.1.11
 
 - Report manual notices as locally prepared until `publish_from_worker` returns a Core event ID; never claim Core queue acceptance from the POST response.

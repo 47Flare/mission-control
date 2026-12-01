@@ -1,6 +1,6 @@
 {
   "name": "accounting-manager",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "entrypoint": "accounting_manager:create_plugin",
@@ -22,11 +22,20 @@
     "accounting:payment_report",
     "accounting:reports_read"
   ],
-  "services": ["accounting-manager.tenant-books", "accounting-manager.platform-billing"],
+  "services": [
+    "accounting-manager.tenant-books",
+    "accounting-manager.platform-billing"
+  ],
   "resource_registry": {
     "version": 1,
     "types": [
-      {"id": "financial-ledger", "version": "1.0.0", "metadata": {"ledger_scope": "string"}}
+      {
+        "id": "financial-ledger",
+        "version": "1.0.0",
+        "metadata": {
+          "ledger_scope": "string"
+        }
+      }
     ],
     "relations": []
   },
@@ -34,7 +43,10 @@
     {
       "key": "accounting-manager.home",
       "path": "/dashboard/accounting",
-      "label": {"pt": "Financeiro", "en": "Accounting"},
+      "label": {
+        "pt": "Financeiro",
+        "en": "Accounting"
+      },
       "permission": "accounting:read"
     }
   ],
@@ -46,15 +58,381 @@
     "accounting-manager.expense.recorded",
     "accounting-manager.billing.customer-notice"
   ],
+  "assistant_actions": [
+    {
+      "id": "receivables.list",
+      "name": {
+        "pt": "Consultar cobranças",
+        "en": "List receivables"
+      },
+      "description": {
+        "pt": "Consulta cobranças pendentes da conta ativa.",
+        "en": "Lists open receivables for the active account."
+      },
+      "result": {
+        "pt": "Cobranças pendentes, sem dados de custos internos.",
+        "en": "Open receivables without internal cost data."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "overdue",
+              "due_soon",
+              "all"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "status",
+          "limit"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:read",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "receivables.aging",
+      "name": {
+        "pt": "Antiguidade de cobranças",
+        "en": "Receivables aging"
+      },
+      "description": {
+        "pt": "Resume cobranças pendentes por antiguidade.",
+        "en": "Summarizes open receivables by age."
+      },
+      "result": {
+        "pt": "Totais por moeda e intervalo de atraso.",
+        "en": "Currency totals by overdue age bucket."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 10
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "capability": "accounting:read",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "billing.summary",
+      "name": {
+        "pt": "Resumo de faturação",
+        "en": "Billing summary"
+      },
+      "description": {
+        "pt": "Resume faturação operacional da conta ativa.",
+        "en": "Summarizes operational billing for the active account."
+      },
+      "result": {
+        "pt": "Totais de faturação, pagamentos e pendentes.",
+        "en": "Billing, payment and outstanding totals."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "month_to_date",
+              "year_to_date"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          }
+        },
+        "required": [
+          "period"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:read",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "low",
+      "effect": "read",
+      "confirmation_required": false
+    },
+    {
+      "id": "receivables.create",
+      "name": {
+        "pt": "Criar cobrança",
+        "en": "Create receivable"
+      },
+      "description": {
+        "pt": "Regista uma cobrança no livro da conta selecionada.",
+        "en": "Records a receivable in the selected account ledger."
+      },
+      "result": {
+        "pt": "Identificador da cobrança registada.",
+        "en": "Identifier of the recorded receivable."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "amount_minor": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "EUR",
+              "USD",
+              "GBP"
+            ],
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "due_date": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 10
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          }
+        },
+        "required": [
+          "customer_id",
+          "amount_minor",
+          "currency",
+          "due_date",
+          "description"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:manage",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "high",
+      "effect": "write",
+      "confirmation_required": true
+    },
+    {
+      "id": "receivables.reverse",
+      "name": {
+        "pt": "Corrigir cobrança",
+        "en": "Reverse receivable"
+      },
+      "description": {
+        "pt": "Cria um movimento compensatório para uma cobrança.",
+        "en": "Creates a compensating entry for a receivable."
+      },
+      "result": {
+        "pt": "Identificador do movimento compensatório.",
+        "en": "Identifier of the compensating entry."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "effective_date": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 10
+          }
+        },
+        "required": [
+          "entry_id",
+          "effective_date"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:manage",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true
+    },
+    {
+      "id": "payments.record",
+      "name": {
+        "pt": "Registar pagamento",
+        "en": "Record payment"
+      },
+      "description": {
+        "pt": "Regista e aloca um pagamento a uma cobrança pendente.",
+        "en": "Records and allocates a payment to an open receivable."
+      },
+      "result": {
+        "pt": "Identificador do pagamento e alocação.",
+        "en": "Payment and allocation identifier."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "invoice_entry_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "amount_minor": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000
+          },
+          "effective_date": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 10
+          }
+        },
+        "required": [
+          "invoice_entry_id",
+          "amount_minor",
+          "effective_date"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:payments_manage",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true
+    },
+    {
+      "id": "payments.confirm_report",
+      "name": {
+        "pt": "Confirmar pagamento reportado",
+        "en": "Confirm reported payment"
+      },
+      "description": {
+        "pt": "Confirma um pagamento reportado pelo cliente.",
+        "en": "Confirms a payment reported by the customer."
+      },
+      "result": {
+        "pt": "Identificador do movimento de pagamento.",
+        "en": "Payment entry identifier."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "report_id"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:payments_manage",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true
+    },
+    {
+      "id": "payments.reject_report",
+      "name": {
+        "pt": "Rejeitar pagamento reportado",
+        "en": "Reject reported payment"
+      },
+      "description": {
+        "pt": "Rejeita um pagamento reportado pelo cliente.",
+        "en": "Rejects a payment reported by the customer."
+      },
+      "result": {
+        "pt": "Confirmação da rejeição.",
+        "en": "Rejection confirmation."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 240
+          }
+        },
+        "required": [
+          "report_id",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "accounting:payments_manage",
+      "scope": "resource",
+      "resource_type": "financial-ledger",
+      "risk": "high",
+      "effect": "write",
+      "confirmation_required": true
+    }
+  ],
   "notification_events": [
     {
       "event": "accounting-manager.billing.customer-notice",
       "permission": "accounting:read",
       "service_key": "accounting-manager.platform-billing",
       "severity": "warning",
-      "title": {"pt": "Aviso de renovação ou pagamento 47Flare", "en": "47Flare renewal or payment reminder"},
-      "body_fields": ["message", "due_date", "days_delta"],
-      "channels": ["in_app"],
+      "title": {
+        "pt": "Aviso de renovação ou pagamento 47Flare",
+        "en": "47Flare renewal or payment reminder"
+      },
+      "body_fields": [
+        "message",
+        "due_date",
+        "days_delta"
+      ],
+      "channels": [
+        "in_app"
+      ],
       "suppression_field": "notifications_suppressed",
       "resource_field": "resource_id",
       "delivery_guard": "accounting.notice.eligibility",
@@ -63,6 +441,10 @@
     }
   ],
   "periodic_tasks": [
-    {"id": "deliver-domain-events", "interval_seconds": 60, "timeout_seconds": 30}
+    {
+      "id": "deliver-domain-events",
+      "interval_seconds": 60,
+      "timeout_seconds": 30
+    }
   ]
 }

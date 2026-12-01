@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.11
+# Accounting Manager 0.1.12
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -74,3 +74,13 @@ Pop-Location
 ```
 
 The domain-only suite can use `AccountingStore.for_testing()` and does not require Atlas. Never use it with customer financial data.
+
+## Assistant Actions (0.1.12 experimental candidate)
+
+The manifest declares three read actions (`receivables.list`, `receivables.aging`, `billing.summary`) and five Superadmin write actions (`receivables.create`, `receivables.reverse`, `payments.record`, `payments.confirm_report`, `payments.reject_report`). Reads use `accounting:read`; writes require `accounting:manage` or `accounting:payments_manage` and Core confirmation. All target the validated `platform_customer` ledger and require one active Registry resource plus a matching active local ledger binding. Read output is purpose-built and contains no internal suppliers, expenses, costs, margins, or profitability. No action accepts an account, identity, service, or resource selector from model parameters. Customer IDs, entry IDs and report IDs are resolved only inside the validated ledger.
+
+Write handlers reuse `AccountingService.post_entry`, `reverse_entry`, `record_payment`, `confirm_payment_report`, and `reject_payment_report`; the service owns local transaction, scoped idempotency, domain audit and event outbox. Handlers require a Superadmin selected through `core.account_context` and a scoped `core.resource_authorization` grant for the requested operation, revalidated immediately before mutation. The Core grant store and plugin ledger store are independent, so they cannot make authorization revocation atomic with the local transaction. This is one reason the writes must remain unavailable until the host supplies and approves its durable confirmation/action execution contract.
+
+Declaration is not activation: the adapter sets `approved_assistant_actions=()`; no Assistant Action is registered in a default composition. A trusted host must approve exact IDs and permissions in `PluginSource`. The Core Assistant Actions broker remains an experimental Python surface, without an operational REST/API/UI or persistent confirmation/idempotency service. Write handlers were exercised only in synthetic tests with `InMemoryConfirmationStore`, which is explicitly test-only. Do not expose this candidate to a model or enable DEV action execution until Core provides persistent, one-shot, parameter/resource/identity-bound confirmations and a supported operational execution surface. `resource_read_types=("financial-ledger",)` remains a separate trusted host approval.
+
+Integration coverage uses the official Core manifest parser, PluginManager lifecycle, AssistantActionBroker, Core service entitlement view, Resource Authorization provider and SQLite Resource Registry with synthetic accounts/data. It tests A/B isolation, deny behavior, confirmed write dispatch through existing accounting service methods, and same-transaction audit/outbox effects. The in-memory confirmation fixture does not establish operational confirmation durability.
