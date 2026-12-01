@@ -3743,6 +3743,18 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def active_account_summary(self, account_id):
+        """Resolve one active account by ID; caller must enforce authorization."""
+        account_id = _text(account_id, 64)
+        db = self._connect()
+        try:
+            row = db.execute(
+                "SELECT id,name FROM core_accounts WHERE id=? AND status='active'",
+                (account_id,)).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            db.close()
+
     def notification_recipients(self, account_id, permission):
         """Resolve current authorized recipients inside the host, never for plugins.
 

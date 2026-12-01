@@ -25,6 +25,18 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def add_account(self, name="Example account"):
         return self.store.mutate(self.actor, "account_create", {"name": name})
 
+    def test_active_account_summary_resolves_only_one_active_account(self):
+        active_id = self.add_account("Synthetic active account")
+        disabled_id = self.add_account("Synthetic disabled account")
+        self.store.mutate(self.actor, "account_disable", {"id": disabled_id})
+
+        self.assertEqual(self.store.active_account_summary(active_id), {
+            "id": active_id, "name": "Synthetic active account"})
+        self.assertIsNone(self.store.active_account_summary(disabled_id))
+        self.assertIsNone(self.store.active_account_summary("missing-account"))
+        with self.assertRaisesRegex(ValueError, "invalid_input"):
+            self.store.active_account_summary(" " * 65)
+
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()
         user = self.store.mutate(self.actor, "user_create", {
