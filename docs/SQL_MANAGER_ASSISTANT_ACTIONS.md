@@ -28,7 +28,31 @@ A criação de utilizadores SQL, definição/rotação de passwords e apresenta�
 
 ## Writes, recibos e aprovação do host
 
-Cada ação de escrita exige que o adapter exponha `execute_assistant_action_once(idempotency_key, action_id, resource_id, operation)`. O método deve gravar o recibo de negócio/outbox e a mutação numa unidade atómica, devolver exatamente `{result, replayed}`, e nunca repetir uma operação ambígua automaticamente. Sem esse método, o handler recusa antes de chamar SQL (`sql_action_receipt_unavailable`). O adapter MariaDB atual não implementa esse protocolo; portanto, **não aprovar no host nenhuma das cinco ações de escrita**. O adapter sintético dos testes demonstra replay único e rollback, mas não prova atomicidade MariaDB/Registry nem é utilizável fora dos testes.
+Cada ação de escrita exige que o adapter exponha `execute_assistant_action_once(idempotency_key, action_id, resource_id, request_hash, operation)`. O hash SHA-256 cobre ação, resource ref e parâmetros canónicos. O recibo tem de rejeitar uma chave reutilizada com payload diferente e devolver exatamente `{result, replayed}` para uma repetição idêntica. Sem esse método, o handler recusa antes de chamar SQL (`sql_action_receipt_unavailable`). O adapter MariaDB real não implementa o protocolo; **nenhuma das cinco ações de escrita deve ser aprovada no host**.
+
+### Porque não existe atomicidade MariaDB + Core/plugin store
+
+Isto não pode ser implementado corretamente como uma transação genérica do plugin sobre o adapter atual:
+
+- As operações SQL Manager são `CREATE/DROP DATABASE`, `CREATE/DROP USER`, `GRANT` e `REVOKE`. A documentação MariaDB classifica-as como operações que causam commit implícito; uma transação InnoDB não as consegue reverter. [Lista oficial de comandos que causam commit implícito](https://mariadb.com/docs/server/reference/sql-statements/transactions/sql-statements-that-cause-an-implicit-commit).
+- O `_provision_lock()` atual usa `GET_LOCK` para serializar quota/provisionamento; esse lock não torna DDL/DCL transacional.
+- O `PluginStorage.transaction()` do Core é SQLite do plugin e não participa na ligação MariaDB. O ledger de Assistant Actions do Core também grava a claim antes do handler, numa store separada.
+- `context.services.audit.emit(event, fields, *, context=None)` é uma emissão ao Core, não uma escrita no mesmo commit MariaDB; não há contrato que permita ao plugin enfileirar esse evento na transação SQL.
+- O Core candidate `4cad3d3` não declara nem fornece `PluginActionContext` ou uma fachada pública de recibos/outbox ligada ao provider. O contexto OAuth-aware de Service Entitlements é interno e request-scoped; não é uma API de unidade de trabalho.
+
+Logo, não se deve anunciar “exactly once” nem rollback de writes MariaDB. Mesmo um recibo SQLite anterior/posterior deixa uma janela de falha entre a mutação MariaDB e a gravação do resultado. A ação pode terminar em estado incerto e requer reconciliação; retry automático pode duplicar ou contrariar a operação original.
+
+### Fachada comum necessária
+
+O Core/host precisa publicar e aprovar uma fachada de operação para providers, distinta do `PluginActionContext` de autorização. Contrato mínimo proposto para discussão (não implementado nem assumido como API atual):
+
+1. Receber `operation_id` do ledger Core, `action_id/version`, conta/serviço/resource canónicos, `request_hash` e correlation ID; nunca receber segredo MCP.
+2. Fazer claim durável por `(provider, operation_id)`, recusar hash diferente, bloquear concorrência e permitir replay idempotente apenas quando o resultado estiver confirmado.
+3. Executar uma operação nomeada no provider, guardar intent antes do efeito e permitir reconciliação por estado observável do MariaDB.
+4. Persistir resultado/outbox sanitizada e expor estados explícitos `completed`, `failed` e `uncertain`; não repetir automaticamente `uncertain`.
+5. Propagar correlation ID para `context.services.audit` e manter confirmação/revalidação Core imediatamente antes do provider.
+
+Como MariaDB não permite transacionar estes DDL/DCL com uma store externa, essa fachada só pode oferecer um protocolo durável de intent, idempotência e reconciliação/compensação específica por operação, ou usar um provider que ofereça uma transação comum. Não pode prometer atomicidade física distribuída onde ela não existe. O host tem de definir retenção, limpeza, estados de reconciliação e responsabilidade do operador antes de habilitar writes.
 
 Antes de aprovar leituras: aprovar individualmente os IDs necessários, serviço e scopes OAuth; garantir que a política Core aplica membership/grants para clientes e Resource Authorization family-bound por conta/recurso/operação para Superadmin. O papel Superadmin por si só não concede acesso. O plugin repete a validação do Registry e do mapeamento confiável do servidor. Operações destrutivas (`database.delete`, `user.delete`) continuam indisponíveis para Superadmin neste candidate, porque os contratos atuais do plugin não suportam escrita administrativa no Registry.
 
@@ -36,6 +60,6 @@ O Core mantém ledger/idempotência de invocações e auditoria. O plugin emite 
 
 ## Validação local
 
-`tests/test_sql_manager_assistant_actions.py` usa exclusivamente um provider sintético em memória. Verifica isolamento A/B, referências canónicas, Registry/servidor, leituras, quotas OAuth-aware, confirmações, replay, outbox sintética, rollback, falha fechada quando falta protocolo de recibo, registo dos nove handlers e schemas sem segredos.
+`tests/test_sql_manager_assistant_actions.py` usa exclusivamente um provider sintético em memória. Verifica isolamento A/B, referências canónicas, Registry/servidor, leituras, quotas OAuth-aware, confirmação, replay com a mesma chave, conflito de payload, concorrência (um único efeito), rollback sintético, quarentena de efeito parcial/incerto sem retry, falha fechada quando falta protocolo de recibo, registo dos nove handlers e schemas sem segredos. A transação sintética é uma fixture de teste; não representa garantia do provider MariaDB.
 
-O parser oficial `manifest_from_mapping` e o contrato de entitlements foram consultados na revisão Core indicada acima. Não houve ligação a MariaDB, Gateway, CTs ou Core DEV. Esta documentação não declara aprovação do host, integração MCP executada, garantia transacional com MariaDB real, publicação ou funcionamento real do phpMyAdmin.
+O parser oficial `manifest_from_mapping` e o contrato de entitlements foram consultados na revisão Core indicada acima. Não foi encontrada API pública `PluginActionContext` nessa revisão. Não houve ligação a MariaDB, Gateway, CTs ou Core DEV. Esta documentação não declara aprovação do host, integração MCP executada, garantia transacional com MariaDB real, publicação ou funcionamento real do phpMyAdmin.

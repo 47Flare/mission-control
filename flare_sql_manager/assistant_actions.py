@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+import hashlib
+import json
 import re
 
 from .audit import SqlAuditUnavailable, emit_sql_event
@@ -82,7 +84,8 @@ class SqlManagerActionService:
                         "database_ref": resource.id, "revision": resource.revision}
 
             return self._run_mutation(
-                manager, action_id, idempotency_key, None, create_and_register)
+                manager, action_id, idempotency_key, None, {"name": name},
+                create_and_register)
 
         if action_id in {"database.list", "database.detail", "database.privileges.list",
                          "database.privileges.set", "database.privileges.revoke",
@@ -119,13 +122,16 @@ class SqlManagerActionService:
                     principal, client, account_id, record, manager, action_id,
                     idempotency_key,
                     lambda: manager.set_database_privileges(username, name, privileges),
-                    resource_id)
+                    resource_id,
+                    {"database_ref": resource_id, "username": username,
+                     "privileges": list(privileges)})
             if action_id == "database.privileges.revoke":
                 username = validate_identifier(parameters.get("username"), kind="user")
                 return self._resource_write(
                     principal, client, account_id, record, manager, action_id,
                     idempotency_key,
-                    lambda: manager.revoke_database_access(username, name), resource_id)
+                    lambda: manager.revoke_database_access(username, name), resource_id,
+                    {"database_ref": resource_id, "username": username})
             if action_id == "database.delete":
                 if getattr(getattr(principal, "identity", None), "role", None) == "superadmin":
                     raise PermissionError("superadmin_database_delete_not_supported")
@@ -145,7 +151,10 @@ class SqlManagerActionService:
                     return {"status": "deleted", "database_name": result["name"]}
 
                 return self._run_mutation(manager, action_id, idempotency_key,
-                                          resource_id, delete_and_invalidate)
+                                          resource_id,
+                                          {"database_ref": resource_id,
+                                           "confirm_name": confirm_name},
+                                          delete_and_invalidate)
 
         if action_id == "user.delete":
             if getattr(getattr(principal, "identity", None), "role", None) == "superadmin":
@@ -159,7 +168,9 @@ class SqlManagerActionService:
                 self._audit("sql_manager.assistant_user_delete", "deleted",
                             required=True, operation_completed=True)
                 return {"status": "deleted", "username": result.get("username", username)}
-            return self._run_mutation(manager, action_id, idempotency_key, None, delete_user)
+            return self._run_mutation(
+                manager, action_id, idempotency_key, None,
+                {"username": username, "confirm_username": username}, delete_user)
 
         raise ValueError("unknown_sql_manager_action")
 
@@ -278,15 +289,21 @@ class SqlManagerActionService:
         return limit
 
     @staticmethod
-    def _run_mutation(manager, action_id, idempotency_key, resource_id, operation):
+    def _run_mutation(manager, action_id, idempotency_key, resource_id,
+                      parameters, operation):
         executor = getattr(manager._adapter, "execute_assistant_action_once", None)
         if not callable(executor):
             # Existing MariaDB adapters do not yet provide an operation
             # receipt/outbox atomic with this action. Never run a write anyway.
             raise RuntimeError("sql_action_receipt_unavailable")
+        canonical = json.dumps({
+            "action_id": action_id, "resource_id": resource_id,
+            "parameters": parameters,
+        }, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         receipt = executor(
             idempotency_key=idempotency_key, action_id=action_id,
-            resource_id=resource_id, operation=operation)
+            resource_id=resource_id, request_hash=request_hash, operation=operation)
         if (not isinstance(receipt, Mapping) or set(receipt) != {"result", "replayed"}
                 or type(receipt["replayed"]) is not bool):
             raise RuntimeError("sql_action_receipt_invalid")
@@ -335,7 +352,8 @@ class SqlManagerActionService:
         return {"users": result[:limit], "truncated": len(result) > limit}
 
     def _resource_write(self, principal, client, account_id, record, manager,
-                        action_id, idempotency_key, callback, resource_id):
+                        action_id, idempotency_key, callback, resource_id,
+                        parameters):
         # AssistantActionBroker has just revalidated the exact action grant,
         # account, resource, operation, and (for Superadmin) OAuth family.
         # The Registry and SQL adapter are rechecked here immediately before
@@ -346,7 +364,7 @@ class SqlManagerActionService:
                         required=True, operation_completed=True)
             return result
         result = self._run_mutation(manager, action_id, idempotency_key,
-                                    resource_id, mutate_and_audit)
+                                    resource_id, parameters, mutate_and_audit)
         return {"status": "updated", "database_name": record.metadata["database_name"],
                 "username": result.get("username") if isinstance(result, Mapping) else None}
 

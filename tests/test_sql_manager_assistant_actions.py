@@ -4,12 +4,17 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from flare_sql_manager.assistant_actions import SqlManagerActionService, register_actions
 from flare_sql_manager.service import SqlManagerService
+
+
+class SyntheticOutcomeUncertain(RuntimeError):
+    pass
 
 
 class AuditSink:
@@ -42,22 +47,36 @@ class Adapter:
         self._lock = threading.Lock()
 
     def execute_assistant_action_once(self, *, idempotency_key, action_id,
-                                      resource_id, operation):
+                                      resource_id, request_hash, operation):
         with self._lock:
             key = (action_id, idempotency_key)
             if key in self.action_receipts:
-                return {"result": self.action_receipts[key], "replayed": True}
+                receipt = self.action_receipts[key]
+                if receipt["request_hash"] != request_hash:
+                    raise ValueError("sql_action_idempotency_conflict")
+                if receipt["state"] == "uncertain":
+                    raise RuntimeError("sql_action_outcome_uncertain")
+                return {"result": receipt["result"], "replayed": True}
             before = deepcopy((self.databases, self.users, self.privileges, self.calls))
             try:
                 result = operation()
-                self.outbox.append({"action": action_id,
+            except SyntheticOutcomeUncertain:
+                self.outbox.append({"action": action_id, "state": "uncertain",
                     "resource_hash": sha256(resource_id.encode()).hexdigest()
                     if resource_id else None})
-                self.action_receipts[key] = deepcopy(result)
-                return {"result": result, "replayed": False}
+                self.action_receipts[key] = {"request_hash": request_hash,
+                                             "state": "uncertain", "result": None}
+                raise
             except Exception:
                 self.databases, self.users, self.privileges, self.calls = before
                 raise
+            self.outbox.append({"action": action_id,
+                "resource_hash": sha256(resource_id.encode()).hexdigest()
+                if resource_id else None})
+            self.action_receipts[key] = {"request_hash": request_hash,
+                                         "state": "completed",
+                                         "result": deepcopy(result)}
+            return {"result": result, "replayed": False}
 
     def list_databases(self):
         return list(self.databases)
@@ -322,6 +341,84 @@ class SQLAssistantActionTests(unittest.TestCase):
         self.assertEqual(adapter.privileges, ["SELECT"])
         self.assertEqual(adapter.outbox, [])
         self.assertEqual(adapter.action_receipts, {})
+
+    def test_retry_same_key_after_rolled_back_failure_executes_once(self):
+        adapter = self.port.by_account["acct-a"]
+        original = adapter.set_database_privileges
+        should_fail = [True]
+
+        def fail_once(username, database, privileges):
+            if should_fail[0]:
+                should_fail[0] = False
+                raise RuntimeError("synthetic_pre_effect_failure")
+            return original(username, database, privileges)
+
+        adapter.set_database_privileges = fail_once
+        params = {"database_ref": "opaque-a-db1", "username": "a_user",
+                  "privileges": ["INSERT"]}
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            with self.assertRaisesRegex(RuntimeError, "synthetic_pre_effect_failure"):
+                self.invoke("database.privileges.set", params,
+                            resource_id="opaque-a-db1", key="retry_after_failure_0001")
+            result = self.invoke("database.privileges.set", params,
+                                 resource_id="opaque-a-db1", key="retry_after_failure_0001")
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(adapter.privileges, ["INSERT"])
+        self.assertEqual(len(adapter.calls), 1)
+        self.assertEqual(len(adapter.outbox), 1)
+
+    def test_same_idempotency_key_with_different_payload_is_conflict(self):
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            self.invoke("database.privileges.set",
+                {"database_ref": "opaque-a-db1", "username": "a_user",
+                 "privileges": ["SELECT"]}, resource_id="opaque-a-db1",
+                key="payload_conflict_key_00001")
+            with self.assertRaisesRegex(ValueError, "sql_action_idempotency_conflict"):
+                self.invoke("database.privileges.set",
+                    {"database_ref": "opaque-a-db1", "username": "a_user",
+                     "privileges": ["INSERT"]}, resource_id="opaque-a-db1",
+                    key="payload_conflict_key_00001")
+        self.assertEqual(self.port.by_account["acct-a"].calls,
+                         [("set_privileges", "a_user", "a_db1", ("SELECT",))])
+
+    def test_concurrent_retry_with_same_key_applies_effect_once(self):
+        def invoke():
+            with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                       return_value=self.registry):
+                return self.invoke("database.privileges.set",
+                    {"database_ref": "opaque-a-db1", "username": "a_user",
+                     "privileges": ["SELECT", "INSERT"]}, resource_id="opaque-a-db1",
+                    key="concurrent_retry_key_0001")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _index: invoke(), range(2)))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(len(self.port.by_account["acct-a"].calls), 1)
+        self.assertEqual(len(self.port.by_account["acct-a"].outbox), 1)
+
+    def test_uncertain_partial_effect_is_quarantined_without_retry(self):
+        adapter = self.port.by_account["acct-a"]
+        original = adapter.set_database_privileges
+
+        def mutate_then_lose_result(username, database, privileges):
+            original(username, database, privileges)
+            raise SyntheticOutcomeUncertain("synthetic response lost after side effect")
+
+        adapter.set_database_privileges = mutate_then_lose_result
+        params = {"database_ref": "opaque-a-db1", "username": "a_user",
+                  "privileges": ["INSERT"]}
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            with self.assertRaises(SyntheticOutcomeUncertain):
+                self.invoke("database.privileges.set", params,
+                            resource_id="opaque-a-db1", key="uncertain_action_key_0001")
+            with self.assertRaisesRegex(RuntimeError, "sql_action_outcome_uncertain"):
+                self.invoke("database.privileges.set", params,
+                            resource_id="opaque-a-db1", key="uncertain_action_key_0001")
+        self.assertEqual(adapter.privileges, ["INSERT"])
+        self.assertEqual(len(adapter.calls), 1)
+        self.assertEqual(len(adapter.outbox), 1)
 
     def test_database_create_reads_oauth_bound_entitlement_before_synthetic_write(self):
         entitlements = self.context.services.plugin_ports["core.service_entitlements"]
