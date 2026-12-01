@@ -88,6 +88,12 @@ O mesmo harness exercita `server.create` num inventário SQLite descartável: ca
 
 Este vertical exercita apenas o dispatcher candidate com um `PluginSource` de teste e o handler transacional do plugin. **Não demonstra paridade com o workflow das rotas administrativas.** Atualmente os handlers candidatos invocam `InventoryStore` diretamente: não passam pelo `_identity()` Superadmin das rotas, pela validação de contas `validate_accounts()`/`AccountContext`, nem pelo `flush_audit()` e `sync_*` pós-commit. Também não recebem prova host-owned de Resource Authorization Superadmin vinculada à família OAuth; o cenário OAuth client sintético não satisfaz esse requisito. O manifesto real mantém-se sem `assistant_actions` e o plugin não regista estes handlers. Esta integração permanece desativada até rotas e handlers usarem a mesma façade de aplicação, com contexto Core autorizado, validação comum, sincronização pós-commit recuperável e testes de paridade; não tratar a outbox persistida como Registry já sincronizado.
 
+## Gate de autorização para reutilização
+
+O broker Core candidate revalida o grant Superadmin antes de chamar um handler `operation=admin`, mas passa ao handler `ActionPrincipal` e um único `ClientContext` da conta ativa; não fornece um objeto de grant verificável nem a lista de contas cobertas pela autorização. Isto é insuficiente para reproduzir com segurança ações globais do inventário: `update`/`archive` alteram um recurso partilhado e `associate_account` pode adicionar/remover uma associação entre contas. A referência Registry tipada é validada para a conta ativa, não prova autorização nas outras contas afetadas.
+
+Antes de habilitar mutações, a política Core tem de impor operação administrativa para o plugin Superadmin-only e oferecer ao application service uma decisão/referência host-owned que cubra o recurso e todas as contas cujo estado possa mudar. Para associação entre contas, a autorização deve cobrir explicitamente recurso, conta de origem e conta destino. Até esse contrato e o after-commit retry de audit/Registry estarem disponíveis, handlers mutáveis devem permanecer não registados; não basta verificar `identity.role`, receber `account_id` ou usar `resource_check` na conta selecionada.
+
 ## Fixtures descartáveis e testes de aceitação
 
 Usar SQLite temporária, contas sintéticas `acct_a`/`acct_b`, Registry falso fiel à API host e identidade Superadmin de teste. Nunca usar inventário DEV real.
