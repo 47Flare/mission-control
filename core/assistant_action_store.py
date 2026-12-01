@@ -23,6 +23,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from .assistant_actions import ConfirmationBinding, ConfirmationTicket
 
 
+EXECUTION_LEASE_SECONDS = 300
+
+
 class ActionLedgerError(RuntimeError):
     pass
 
@@ -37,6 +40,10 @@ class ActionAlreadyRunning(ActionLedgerError):
 
 class ActionOutcomeUncertain(ActionLedgerError):
     """A prior side effect may have completed; automatic retry is unsafe."""
+
+    def __init__(self, message: str, *, transitioned: bool = False):
+        super().__init__(message)
+        self.transitioned = transitioned
 
 
 class ActionPreviouslyFailed(ActionLedgerError):
@@ -62,7 +69,8 @@ class SQLiteActionStateStore:
     """SQLite-backed one-shot confirmations and durable idempotency records.
 
     The database is expected to be in the private Core data directory. The
-    caller supplies a stable host secret used only for domain-separated HMACs.
+    caller supplies the dedicated stable v1 ledger key, separate from session
+    and rate-limit keys.
     Invocation tombstones are retained indefinitely so an old key cannot become
     executable again after a cleanup window.
     """
@@ -82,6 +90,77 @@ class SQLiteActionStateStore:
     def _mac(self, purpose: str, value: str) -> str:
         message = purpose.encode("ascii") + b"\0" + value.encode("utf-8", "strict")
         return hmac.new(self._key, message, hashlib.sha256).hexdigest()
+
+    def select_oauth_account_context(self, *, family_id: str, client_id: str,
+                                     actor_id: str, session_version: int,
+                                     account_id: str, expires_at: int) -> bool:
+        """Persist a human-selected account encrypted and bound to an OAuth family."""
+        if (not all(isinstance(value, str) and value and len(value) <= 256
+                    for value in (family_id, client_id, actor_id, account_id))
+                or type(session_version) is not int or session_version < 0
+                or type(expires_at) is not int or expires_at <= int(self._clock())
+                or expires_at > int(self._clock()) + 30 * 24 * 60 * 60):
+            return False
+        family_hash = self._mac("oauth-family", family_id)
+        client_hash = self._mac("oauth-client", client_id)
+        actor_hash = self._mac("actor", actor_id)
+        aad = f"v1:{family_hash}:{client_hash}:{actor_hash}:{session_version}".encode("ascii")
+        nonce = os.urandom(12)
+        ciphertext = self._payload_cipher.encrypt(
+            nonce, account_id.encode("utf-8", "strict"), aad)
+        now = int(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""INSERT INTO assistant_action_account_contexts
+                (family_hash,client_hash,actor_hash,session_version,key_version,
+                 account_nonce,account_ciphertext,selected_at,expires_at)
+                VALUES(?,?,?,?, 'v1',?,?,?,?)
+                ON CONFLICT(family_hash,client_hash) DO UPDATE SET
+                    actor_hash=excluded.actor_hash,session_version=excluded.session_version,
+                    key_version=excluded.key_version,account_nonce=excluded.account_nonce,
+                    account_ciphertext=excluded.account_ciphertext,
+                    selected_at=excluded.selected_at,expires_at=excluded.expires_at""",
+                (family_hash, client_hash, actor_hash, session_version, nonce,
+                 ciphertext, now, expires_at))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def selected_oauth_account_context(self, *, family_id: str, client_id: str,
+                                       actor_id: str, session_version: int) -> str | None:
+        if (not all(isinstance(value, str) and value and len(value) <= 256
+                    for value in (family_id, client_id, actor_id))
+                or type(session_version) is not int or session_version < 0):
+            return None
+        family_hash = self._mac("oauth-family", family_id)
+        client_hash = self._mac("oauth-client", client_id)
+        actor_hash = self._mac("actor", actor_id)
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT actor_hash,session_version,key_version,
+                account_nonce,account_ciphertext,expires_at
+                FROM assistant_action_account_contexts
+                WHERE family_hash=? AND client_hash=?""",
+                (family_hash, client_hash)).fetchone()
+            if (row is None or row["expires_at"] <= int(self._clock())
+                    or row["session_version"] != session_version
+                    or row["key_version"] != "v1"
+                    or not hmac.compare_digest(row["actor_hash"], actor_hash)):
+                return None
+            aad = f"v1:{family_hash}:{client_hash}:{actor_hash}:{session_version}".encode("ascii")
+            try:
+                account_id = self._payload_cipher.decrypt(
+                    row["account_nonce"], row["account_ciphertext"], aad).decode("utf-8", "strict")
+            except Exception:
+                raise ActionLedgerError("selected account context is unavailable") from None
+            return account_id if account_id and len(account_id) <= 256 else None
+        finally:
+            db.close()
 
     def _connect(self):
         if not self.path.exists() or self.path.is_symlink():
@@ -125,6 +204,18 @@ class SQLiteActionStateStore:
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS assistant_action_invocation_state "
                        "ON assistant_action_invocations(state,updated_at)")
+            db.execute("""CREATE TABLE IF NOT EXISTS assistant_action_account_contexts(
+                family_hash TEXT NOT NULL,
+                client_hash TEXT NOT NULL,
+                actor_hash TEXT NOT NULL,
+                session_version INTEGER NOT NULL,
+                key_version TEXT NOT NULL CHECK(key_version='v1'),
+                account_nonce BLOB NOT NULL,
+                account_ciphertext BLOB NOT NULL,
+                selected_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                PRIMARY KEY(family_hash,client_hash)
+            )""")
             db.commit()
         except Exception:
             db.rollback()
@@ -362,7 +453,7 @@ class SQLiteActionStateStore:
             scope_hash = (hashlib.sha256(" ".join(sorted(scopes)).encode()).hexdigest()
                           if isinstance(scopes, list) else None)
             binding = ConfirmationBinding(
-                actor_id=payload["actor_id"], account_id=payload.get("target_account_id"),
+                actor_id=payload["actor_id"], account_id=payload.get("account_id"),
                 action_id=payload["action_id"], action_version=payload["action_version"],
                 parameters_hash=hashlib.sha256(canonical).hexdigest(),
                 resource_id=payload.get("resource_id"),
@@ -423,6 +514,16 @@ class SQLiteActionStateStore:
                 return ActionClaim(operation_id, replayed=True, state=state,
                                    result_digest=row["result_digest"])
             if state == "executing":
+                if row["updated_at"] <= now - EXECUTION_LEASE_SECONDS:
+                    changed = db.execute("""UPDATE assistant_action_invocations
+                        SET state='uncertain',updated_at=?,error_code='execution_lease_expired',
+                            payload_nonce=NULL,payload_ciphertext=NULL
+                        WHERE operation_id=? AND state='executing' AND updated_at<=?""",
+                        (now, operation_id, now - EXECUTION_LEASE_SECONDS)).rowcount
+                    db.commit()
+                    raise ActionOutcomeUncertain(
+                        "operation lease expired; outcome requires reconciliation",
+                        transitioned=changed == 1)
                 raise ActionAlreadyRunning("operation is already running")
             if state == "uncertain":
                 raise ActionOutcomeUncertain("operation outcome requires reconciliation")
@@ -432,6 +533,50 @@ class SQLiteActionStateStore:
         except Exception:
             if db.in_transaction:
                 db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def reconcile_stale_executions(self, *, lease_seconds: int = EXECUTION_LEASE_SECONDS) -> int:
+        """Atomically quarantine expired execution leases; never requeue side effects.
+
+        The host may call this during startup/maintenance. A concurrent caller
+        also performs the single-operation transition in ``claim`` before it
+        reports an expired execution as uncertain.
+        """
+        if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
+            raise ValueError("assistant_action_execution_lease_invalid")
+        now = int(self._clock())
+        cutoff = now - lease_seconds
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE assistant_action_invocations
+                SET state='uncertain',updated_at=?,error_code='execution_lease_expired',
+                    payload_nonce=NULL,payload_ciphertext=NULL
+                WHERE state='executing' AND updated_at<=?""",
+                (now, cutoff)).rowcount
+            db.commit()
+            return changed
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def renew_execution_lease(self, operation_id: str) -> bool:
+        """Extend a live execution lease while its handler is still running."""
+        if not isinstance(operation_id, str) or not re_full_operation_id(operation_id):
+            return False
+        db = self._connect()
+        try:
+            changed = db.execute("""UPDATE assistant_action_invocations
+                SET updated_at=? WHERE operation_id=? AND state='executing'""",
+                (int(self._clock()), operation_id)).rowcount
+            db.commit()
+            return changed == 1
+        except Exception:
+            db.rollback()
             raise
         finally:
             db.close()

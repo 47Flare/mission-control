@@ -14,7 +14,7 @@ from core.assistant_actions import (
 )
 from core.contracts import AuthorizationDecision, ClientContext, Identity
 from core.assistant_action_store import (
-    ActionAlreadyRunning, ActionLedgerError, ActionOutcomeUncertain,
+    EXECUTION_LEASE_SECONDS, ActionAlreadyRunning, ActionLedgerError, ActionOutcomeUncertain,
     IdempotencyConflict, SQLiteActionStateStore,
 )
 
@@ -87,6 +87,39 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_oauth_account_context_is_encrypted_family_bound_and_expires(self):
+        expiry = int(self.clock()) + 60
+        self.assertTrue(self.store.select_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-a",
+            session_version=4, account_id="synthetic-account-a", expires_at=expiry))
+        self.assertEqual(self.store.selected_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-a",
+            session_version=4), "synthetic-account-a")
+        self.assertIsNone(self.store.selected_oauth_account_context(
+            family_id="family-b", client_id="client-a", actor_id="actor-a",
+            session_version=4))
+        self.assertIsNone(self.store.selected_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-b",
+            session_version=4))
+        self.assertIsNone(self.store.selected_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-a",
+            session_version=5))
+        self.clock.value += 61
+        self.assertIsNone(self.store.selected_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-a",
+            session_version=4))
+
+    def test_oauth_account_context_fails_closed_after_unversioned_key_change(self):
+        self.assertTrue(self.store.select_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-a",
+            session_version=4, account_id="synthetic-account-a",
+            expires_at=int(self.clock()) + 60))
+        rotated = SQLiteActionStateStore(
+            self.path, key=b"different-synthetic-ledger-key-32bytes", clock=self.clock)
+        self.assertIsNone(rotated.selected_oauth_account_context(
+            family_id="family-a", client_id="client-a", actor_id="actor-a",
+            session_version=4))
+
     def test_confirmation_is_bound_one_shot_and_persistent(self):
         current = binding()
         ticket = self.store.issue(current, ttl_seconds=300, payload=pending_payload(current))
@@ -141,6 +174,59 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             outcomes = list(pool.map(lambda _i: claim(), range(8)))
         self.assertEqual(sum(status == "claimed" for status, _ in outcomes), 1)
         self.assertEqual(sum(status == "running" for status, _ in outcomes), 7)
+
+    def test_crashed_execution_lease_is_quarantined_and_never_replayed(self):
+        current = binding()
+        claim = self.store.claim(current, confirmation_token=None,
+                                 confirmation_required=False)
+        self.clock.value += EXECUTION_LEASE_SECONDS + 1
+
+        self.assertEqual(self.store.reconcile_stale_executions(), 1)
+        self.assertEqual(self.store.receipt(current).state, "uncertain")
+        with self.assertRaises(ActionOutcomeUncertain):
+            self.store.claim(current, confirmation_token=None,
+                             confirmation_required=False)
+        with self.assertRaises(ActionLedgerError):
+            self.store.finish(claim.operation_id, success=True, result_digest="a" * 64)
+        self.assertEqual(self.store.reconcile_stale_executions(), 0)
+
+    def test_live_long_execution_renews_lease_before_stale_reconciliation(self):
+        current = binding()
+        claim = self.store.claim(current, confirmation_token=None,
+                                 confirmation_required=False)
+        self.clock.value += EXECUTION_LEASE_SECONDS - 10
+        self.assertTrue(self.store.renew_execution_lease(claim.operation_id))
+        self.clock.value += EXECUTION_LEASE_SECONDS - 10
+
+        self.assertEqual(self.store.reconcile_stale_executions(), 0)
+        with self.assertRaises(ActionAlreadyRunning):
+            self.store.claim(current, confirmation_token=None,
+                             confirmation_required=False)
+        self.assertEqual(self.store.receipt(current).state, "executing")
+
+    def test_stale_execution_concurrent_retries_are_all_quarantined(self):
+        current = binding()
+        self.store.claim(current, confirmation_token=None, confirmation_required=False)
+        self.clock.value += EXECUTION_LEASE_SECONDS + 1
+        barrier = threading.Barrier(8)
+
+        def claim():
+            barrier.wait()
+            try:
+                self.store.claim(current, confirmation_token=None,
+                                 confirmation_required=False)
+                return "claimed"
+            except ActionOutcomeUncertain:
+                return "uncertain"
+            except ActionAlreadyRunning:
+                return "running"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(lambda _i: claim(), range(8)))
+        self.assertEqual(outcomes.count("claimed"), 0)
+        self.assertEqual(outcomes.count("running"), 0)
+        self.assertEqual(outcomes.count("uncertain"), 8)
+        self.assertEqual(self.store.receipt(current).state, "uncertain")
 
     def test_confirmation_replay_race_has_one_executor(self):
         current = binding()
@@ -280,7 +366,7 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
                 idempotency_key="broker_request_key_00002")
         self.assertEqual(calls, [])
 
-    def test_broker_rejects_known_cross_tenant_target_outside_consent_set(self):
+    def test_broker_uses_only_the_server_selected_consented_account(self):
         action = parse_assistant_action(
             manifest_action(), plugin_id="fixture", plugin_permissions=("fixture:create",))
         calls = []
@@ -288,12 +374,13 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             actions={action.id: action},
             handlers={action.id: lambda **kwargs: calls.append(kwargs)},
             plugin_states={"fixture": "enabled"},
-            identity=lambda: Identity("synthetic-actor", None, "superadmin"),
+            identity=lambda: Identity("synthetic-actor", None, "client"),
             client_context=lambda: None,
             authorization=AllowAuthorization(), audit=ActionAudit(),
             confirmation_store=self.store,
             oauth_account_context=lambda _principal, account_id: ClientContext(
                 account_id, account_id),
+            oauth_active_account=lambda _principal: "synthetic-account-a",
             availability_check=lambda _action, _context: True,
             audit_reference=lambda value: "ref-" + value,
             oauth_context=lambda: {
@@ -305,14 +392,14 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
                 family == "synthetic-family" and client == "synthetic-client"),
             require_durable_ledger=True)
         rows = broker.discover()
-        self.assertEqual(rows[0]["available_accounts"], ("synthetic-account-a",))
-        with self.assertRaises(ActionDenied):
-            broker.request_confirmation(action.id, {"label": "disposable"},
-                target_account_id="synthetic-account-b",
-                idempotency_key="broker_request_key_00003")
-        with self.assertRaises(ActionDenied):
+        self.assertNotIn("available_accounts", rows[0])
+        ticket = broker.request_confirmation(action.id, {"label": "disposable"},
+            idempotency_key="broker_request_key_00003")
+        pending = self.store.pending_for_approval(
+            ticket.operation_id, actor_id="synthetic-actor", session_version=3)
+        self.assertEqual(pending["account_id"], "synthetic-account-a")
+        with self.assertRaises(InvalidConfirmation):
             broker.invoke(action.id, {"label": "disposable"},
-                target_account_id="synthetic-account-b",
                 idempotency_key="broker_request_key_00003")
         self.assertEqual(calls, [])
 
@@ -326,16 +413,18 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             value, plugin_id="fixture", plugin_permissions=("fixture:create",),
             plugin_resource_types=("fixture.resource",))
         calls = []
+        audit = ActionAudit()
         broker = AssistantActionBroker(
             actions={action.id: action}, handlers={action.id: lambda **kw: calls.append(kw)},
             plugin_states={"fixture": "enabled"},
             identity=lambda: Identity("synthetic-actor", None, "superadmin"),
             client_context=lambda: None,
-            authorization=AllowAuthorization(), audit=ActionAudit(),
+            authorization=AllowAuthorization(), audit=audit,
             confirmation_store=self.store,
             oauth_account_context=lambda _principal, account_id: ClientContext(
                 account_id, account_id),
-            resource_check=lambda _type, resource_id, _client: resource_id == "synthetic-a-ref",
+            resource_check=lambda _action, _type, resource_id, _client:
+                resource_id == "synthetic-a-ref",
             availability_check=lambda _action, _context: True,
             audit_reference=lambda value: "ref-" + value,
             oauth_context=lambda: {
@@ -348,9 +437,9 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
         with self.assertRaises(ActionDenied):
             broker.request_confirmation(action.id,
                 {"label": "disposable", "related_ref": "synthetic-b-ref"},
-                target_account_id="synthetic-account-a",
                 idempotency_key="nested_reference_request_01")
         self.assertEqual(calls, [])
+        self.assertNotIn("synthetic-b-ref", repr(audit.events))
 
     def test_broker_fails_closed_when_oauth_family_was_revoked(self):
         action = parse_assistant_action(
@@ -396,7 +485,7 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             confirmation_store=self.store,
             oauth_account_context=lambda _principal, account_id: ClientContext(
                 account_id, account_id),
-            resource_check=lambda _type, _id, _client: True,
+            resource_check=lambda _action, _type, _id, _client: True,
             resource_revision=lambda _action, _id, _client: revision[0],
             availability_check=lambda _action, _context: True,
             audit_reference=lambda value: "ref-" + value,

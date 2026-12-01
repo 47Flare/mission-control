@@ -136,18 +136,6 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     if not isinstance(raw_assistant_actions, list) or len(raw_assistant_actions) > 100:
         raise PluginManifestError("invalid assistant actions")
     assistant_actions = []
-    seen_action_ids = set()
-    for action in raw_assistant_actions:
-        try:
-            parsed_action = parse_assistant_action(
-                action, plugin_id=name, plugin_permissions=permissions)
-        except (TypeError, ValueError) as exc:
-            raise PluginManifestError("invalid assistant action") from exc
-        local_id = parsed_action.id.split(".", 1)[1]
-        if local_id in seen_action_ids:
-            raise PluginManifestError("duplicate assistant action ID")
-        seen_action_ids.add(local_id)
-        assistant_actions.append(dict(action))
     raw_resource_registry = data.get("resource_registry")
     if raw_resource_registry is None:
         resource_registry_version = None
@@ -186,6 +174,20 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         seen_resource_types.add(item["id"])
         resource_types.append({"id": item["id"], "version": item["version"],
                                "metadata": metadata})
+    seen_action_ids = set()
+    declared_resource_types = tuple(seen_resource_types)
+    for action in raw_assistant_actions:
+        try:
+            parsed_action = parse_assistant_action(
+                action, plugin_id=name, plugin_permissions=permissions,
+                plugin_resource_types=declared_resource_types)
+        except (TypeError, ValueError) as exc:
+            raise PluginManifestError("invalid assistant action") from exc
+        local_id = parsed_action.id.split(".", 1)[1]
+        if local_id in seen_action_ids:
+            raise PluginManifestError("duplicate assistant action ID")
+        seen_action_ids.add(local_id)
+        assistant_actions.append(dict(action))
     if not isinstance(raw_resource_relations, list) or len(raw_resource_relations) > 200:
         raise PluginManifestError("invalid resource relations")
     resource_relations = []

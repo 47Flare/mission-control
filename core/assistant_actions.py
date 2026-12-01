@@ -1,8 +1,8 @@
-"""Experimental, host-mediated plugin actions for optional assistants.
+"""Host-mediated, protocol-neutral plugin actions for assistant clients.
 
-This module defines contracts and a fail-closed broker. It is not wired to an
-HTTP endpoint or a production confirmation store; callers must provide those
-host-owned components before enabling action execution.
+The broker is composed by Core with live identity, authorization, plugin,
+resource, audit, confirmation, and idempotency services. Deployments must keep
+the host-owned policy callbacks fail-closed until their contracts are approved.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import time
 from typing import Any, Callable, Protocol
 
 from .assistant_action_schema import (
-    iter_resource_references, resource_reference_types,
+    iter_resource_references, redact_write_only_parameters, resource_reference_types,
     validate_parameters, validate_parameters_schema,
 )
 from .contracts import (AuthorizationDecision, AuthorizationRequest, ClientContext,
@@ -42,6 +42,14 @@ class ConfirmationRequired(AssistantActionError):
 
 class InvalidConfirmation(AssistantActionError):
     pass
+
+
+def _action_correlation_id(value: str | None = None) -> str:
+    if value is None:
+        return secrets.token_hex(16)
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{32}", value) is None:
+        raise ValueError("assistant_action_correlation_invalid")
+    return value
 
 
 @dataclass(frozen=True)
@@ -98,7 +106,7 @@ def parse_assistant_action(value: Mapping, *, plugin_id: str,
     if not isinstance(version, str) or re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", version) is None:
         raise ValueError("assistant action version is invalid")
     parameters = value["parameters"]
-    validate_parameters_schema(parameters)
+    validate_parameters_schema(parameters, allow_write_only=True)
     referenced_types = set(resource_reference_types(parameters))
     if referenced_types and not referenced_types.issubset(set(plugin_resource_types)):
         raise ValueError("assistant action references an undeclared resource type")
@@ -235,6 +243,8 @@ class AssistantActionBroker:
                  oauth_context: Callable[[], Mapping[str, Any] | None] | None = None,
                  oauth_family_is_active: Callable[[str, str], bool] | None = None,
                  oauth_account_context: Callable[[ActionPrincipal, str], ClientContext | None] | None = None,
+                 oauth_active_account: Callable[[ActionPrincipal], str | None] | None = None,
+                 superadmin_action_authorizer: Callable[[AssistantAction, ActionPrincipal, ClientContext | None, str | None], bool] | None = None,
                  resource_revision: Callable[[AssistantAction, str, ClientContext | None], str | None] | None = None,
                  require_durable_ledger: bool = False,
                  clock: Callable[[], float] = time.time):
@@ -253,6 +263,8 @@ class AssistantActionBroker:
         self.oauth_context = oauth_context
         self.oauth_family_is_active = oauth_family_is_active
         self.oauth_account_context = oauth_account_context
+        self.oauth_active_account = oauth_active_account
+        self.superadmin_action_authorizer = superadmin_action_authorizer
         self.resource_revision = resource_revision
         self.require_durable_ledger = require_durable_ledger
         self.clock = clock
@@ -262,10 +274,14 @@ class AssistantActionBroker:
         """Build the broker inputs from one composed PluginManager snapshot."""
         actions = {}
         handlers = {}
-        for action_id, metadata in manager.assistant_actions.items():
+        catalog = getattr(manager, "assistant_actions", {})
+        sources = getattr(manager, "sources", {})
+        states = getattr(manager, "states", {})
+        registered_handlers = getattr(manager, "assistant_action_handlers", {})
+        for action_id, metadata in catalog.items():
             plugin_id = action_id.split(".", 1)[0]
-            source = manager.sources.get(plugin_id)
-            if source is None or manager.states.get(plugin_id) != "enabled":
+            source = sources.get(plugin_id)
+            if source is None or states.get(plugin_id) != "enabled":
                 continue
             if (source.assistant_action_catalog_enabled
                     and metadata.get("result_schema") is None):
@@ -279,13 +295,13 @@ class AssistantActionBroker:
                 raise ActionUnavailable("manager action identity is inconsistent")
             if source.assistant_action_catalog_enabled and parsed.service not in source.manifest.services:
                 continue
-            handler = manager.assistant_action_handlers.get(action_id)
+            handler = registered_handlers.get(action_id)
             if handler is None:
                 continue
             actions[action_id] = parsed
             handlers[action_id] = handler
         return cls(actions=actions, handlers=handlers,
-                   plugin_states=manager.states, **host_services)
+                   plugin_states=states, **host_services)
 
     def _principal(self) -> ActionPrincipal:
         identity = self.identity()
@@ -327,16 +343,13 @@ class AssistantActionBroker:
         return self.plugin_states.get(plugin_id) == "enabled" and action.id in self.handlers
 
     def _context_for_action(self, action: AssistantAction, principal: ActionPrincipal,
-                            target_account_id: str | None) -> ClientContext | None:
+                            ) -> ClientContext | None:
         if action.scope == "user":
-            if target_account_id is not None:
-                raise ActionDenied("user-scoped action cannot select an account")
             return self.client_context()
         if principal.oauth_scopes is None:
-            if target_account_id is not None:
-                raise ActionDenied("account selection is unavailable")
             return self.client_context()
-        account_id = target_account_id
+        account_id = (self.oauth_active_account(principal)
+                      if self.oauth_active_account is not None else None)
         if account_id is None and len(principal.account_ids) == 1:
             account_id = principal.account_ids[0]
         if (not isinstance(account_id, str) or account_id not in principal.account_ids
@@ -352,7 +365,8 @@ class AssistantActionBroker:
         return context
 
     def _authorize(self, action: AssistantAction, principal: ActionPrincipal,
-                   resource_id: str | None, client: ClientContext | None = None) -> None:
+                   resource_id: str | None, client: ClientContext | None = None,
+                   *, check_resource: bool = True) -> None:
         if action.scope != "resource" and resource_id is not None:
             raise ActionDenied("action does not accept a target resource")
         if action.operation == "admin" and principal.identity.role != "superadmin":
@@ -369,16 +383,31 @@ class AssistantActionBroker:
             raise ActionUnavailable("action service or package is unavailable")
         if action.scope in {"account", "resource"} and client is None:
             raise ActionDenied("active account is required")
-        if action.scope == "resource":
+        if action.scope == "resource" and check_resource:
             if (not resource_id or self.resource_check is None
-                    or self.resource_check(action.resource_type, resource_id, client) is not True):
+                    or self.resource_check(action, action.resource_type,
+                                           resource_id, client) is not True):
                 raise ActionDenied("resource is unavailable in the active account")
+        authorization_identity = principal.identity
+        if principal.identity.role == "client" and client is not None:
+            authorization_identity = Identity(
+                principal.identity.subject_id, client.access_account_id, "client", True)
         decision = self.authorization.authorize(AuthorizationRequest(
-            identity=principal.identity, permission=action.capability,
+            identity=authorization_identity, permission=action.capability,
             client=client,
             resource_id=resource_id, resource_type=action.resource_type))
         if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
             raise ActionDenied("action is not authorized")
+        if (principal.identity.role == "superadmin"
+                and (action.scope in {"account", "resource"}
+                     or action.operation == "admin")):
+            # Superadmin's broad plugin permission is not an account/resource
+            # delegation. Until the host supplies an exact policy decision,
+            # account-bound actions must remain unavailable.
+            if (self.superadmin_action_authorizer is None
+                    or self.superadmin_action_authorizer(
+                        action, principal, client, resource_id) is not True):
+                raise ActionDenied("superadmin action delegation is unavailable")
 
     def _authorize_parameter_references(self, action: AssistantAction,
                                         parameters: Mapping[str, Any],
@@ -389,51 +418,37 @@ class AssistantActionBroker:
         if (action.scope == "user" or client is None or self.resource_check is None):
             raise ActionDenied("resource reference is outside an authorized account")
         for resource_type, resource_id in references:
-            if self.resource_check(resource_type, resource_id, client) is not True:
+            if self.resource_check(action, resource_type, resource_id, client) is not True:
                 raise ActionDenied("resource reference is unavailable in the active account")
 
-    def discover(self) -> tuple[Mapping[str, Any], ...]:
+    def discover(self, *, correlation_id: str | None = None) -> tuple[Mapping[str, Any], ...]:
+        correlation_id = _action_correlation_id(correlation_id)
         principal = self._principal()
         rows = []
         for action_id, action in sorted(self.actions.items()):
             if not self._is_live(action):
                 continue
             try:
-                authorized_resources = []
-                authorized_accounts = []
                 if action.scope == "user":
                     account_ids = (None,)
                 elif principal.oauth_scopes is None:
                     account_ids = (None,)
                 else:
-                    account_ids = principal.account_ids
-                for account_id in account_ids:
-                    client = self._context_for_action(action, principal, account_id)
-                    resource_ids = (None,)
-                    if action.scope == "resource":
-                        if client is None or self.resources_for_action is None:
-                            continue
-                        resource_ids = tuple(self.resources_for_action(action, client))
-                        if (len(resource_ids) > 500
-                                or any(not isinstance(item, str) or not item or len(item) > 256
-                                       for item in resource_ids)):
-                            continue
-                    account_allowed = False
-                    for resource_id in resource_ids:
-                        try:
-                            self._authorize(action, principal, resource_id, client)
-                        except ActionDenied:
-                            if action.scope != "resource":
-                                raise
-                            continue
-                        account_allowed = True
-                        if resource_id is not None:
-                            authorized_resources.append(resource_id)
-                    if account_allowed and client is not None:
-                        authorized_accounts.append(client.access_account_id)
-                if (action.scope == "resource" and not authorized_resources
-                        or action.scope == "account" and not authorized_accounts):
+                    selected_account = (self.oauth_active_account(principal)
+                        if self.oauth_active_account is not None else None)
+                    if selected_account is None and len(principal.account_ids) == 1:
+                        selected_account = principal.account_ids[0]
+                    account_ids = ((selected_account,)
+                        if selected_account in principal.account_ids else ())
+                if not account_ids:
                     continue
+                for account_id in account_ids:
+                    client = self._context_for_action(action, principal)
+                    # Catalog disclosure checks the action capability and
+                    # active context, but never enumerates account/resource IDs.
+                    # Resource ownership is revalidated at call time.
+                    self._authorize(action, principal, None, client,
+                                    check_resource=False)
             except Exception:
                 # Discovery is advisory; any unavailable policy/provider fails closed.
                 continue
@@ -450,11 +465,16 @@ class AssistantActionBroker:
                          "parameters": dict(action.parameters)}
             if action.result_schema is not None:
                 row["result_schema"] = dict(action.result_schema)
-            if action.scope == "resource":
-                row["available_resources"] = tuple(authorized_resources)
-            if action.scope in {"account", "resource"} and principal.oauth_scopes is not None:
-                row["available_accounts"] = tuple(authorized_accounts)
             rows.append(row)
+        try:
+            self.audit.emit("assistant_action_catalog_discovered", {
+                "actor_ref": (self.audit_reference(principal.identity.subject_id)
+                              if self.audit_reference else None),
+                "correlation_id": correlation_id,
+                "action_count": len(rows),
+            })
+        except Exception:
+            raise ActionUnavailable("durable audit is unavailable") from None
         return tuple(rows)
 
     def _binding(self, action: AssistantAction, principal: ActionPrincipal,
@@ -498,14 +518,15 @@ class AssistantActionBroker:
 
     def request_confirmation(self, action_id: str, parameters: Mapping[str, Any], *,
                              resource_id: str | None = None,
-                             target_account_id: str | None = None,
-                             idempotency_key: str) -> ConfirmationTicket:
+                             idempotency_key: str,
+                             correlation_id: str | None = None) -> ConfirmationTicket:
+        correlation_id = _action_correlation_id(correlation_id)
         action = self.actions.get(action_id)
         if action is None or action_id not in self.handlers:
             raise ActionUnavailable("unknown action")
-        validate_parameters(action.parameters, parameters)
+        validate_parameters(action.parameters, parameters, allow_write_only=True)
         principal = self._principal()
-        client = self._context_for_action(action, principal, target_account_id)
+        client = self._context_for_action(action, principal)
         self._authorize_parameter_references(action, parameters, client)
         self._authorize(action, principal, resource_id, client)
         if not action.confirmation_required:
@@ -530,11 +551,12 @@ class AssistantActionBroker:
             "account_ref": (self.audit_reference(client.access_account_id)
                             if client else None),
             "effect": action.effect, "risk": action.risk,
+            "correlation_id": correlation_id,
         }
         pending_payload = {
             "action_id": action.id, "action_version": action.version,
             "parameters": dict(parameters), "resource_id": resource_id,
-            "target_account_id": client.access_account_id if client else None,
+            "account_id": client.access_account_id if client else None,
             "idempotency_key": idempotency_key,
             "resource_revision": binding.resource_revision,
             "actor_id": principal.identity.subject_id,
@@ -543,6 +565,7 @@ class AssistantActionBroker:
             "family_id": principal.oauth_family_id,
             "oauth_scopes": sorted(principal.oauth_scopes)
                 if principal.oauth_scopes is not None else None,
+            "correlation_id": correlation_id,
         }
         ticket = None
         try:
@@ -568,15 +591,17 @@ class AssistantActionBroker:
             raise ActionUnavailable("confirmation request could not be durably recorded") from None
 
     def invoke(self, action_id: str, parameters: Mapping[str, Any], *,
-               resource_id: str | None = None, target_account_id: str | None = None,
+               resource_id: str | None = None,
                idempotency_key: str,
-               confirmation_token: str | None = None) -> Any:
+               confirmation_token: str | None = None,
+               correlation_id: str | None = None) -> Any:
+        correlation_id = _action_correlation_id(correlation_id)
         action = self.actions.get(action_id)
         if action is None or action_id not in self.handlers:
             raise ActionUnavailable("unknown action")
-        validate_parameters(action.parameters, parameters)
+        validate_parameters(action.parameters, parameters, allow_write_only=True)
         principal = self._principal()
-        client = self._context_for_action(action, principal, target_account_id)
+        client = self._context_for_action(action, principal)
         self._authorize_parameter_references(action, parameters, client)
         # Re-evaluate current identity, account, resource and grants on every call.
         self._authorize(action, principal, resource_id, client)
@@ -611,6 +636,18 @@ class AssistantActionBroker:
                 if isinstance(exc, ActionAlreadyRunning):
                     raise AssistantActionError("operation is already in progress") from None
                 if isinstance(exc, ActionOutcomeUncertain):
+                    if getattr(exc, "transitioned", False):
+                        try:
+                            self.audit.emit("assistant_action_outcome_uncertain", {
+                                "actor_ref": self.audit_reference(principal.identity.subject_id),
+                                "account_ref": (self.audit_reference(client.access_account_id)
+                                                if client else None),
+                                "action": action.id,
+                                "correlation_id": correlation_id,
+                                "reason_code": "execution_lease_expired",
+                            })
+                        except Exception:
+                            raise ActionUnavailable("durable audit is unavailable") from None
                     raise AssistantActionError("operation outcome requires reconciliation") from None
                 if isinstance(exc, ActionPreviouslyFailed):
                     raise AssistantActionError("operation cannot be retried automatically") from None
@@ -625,7 +662,7 @@ class AssistantActionBroker:
             # Consume/claim is atomic; re-check current authority immediately before work.
             try:
                 current = self._principal()
-                current_client = self._context_for_action(action, current, target_account_id)
+                current_client = self._context_for_action(action, current)
                 self._authorize_parameter_references(action, parameters, current_client)
                 self._authorize(action, current, resource_id, current_client)
             except Exception:
@@ -646,7 +683,7 @@ class AssistantActionBroker:
                 if not self.confirmation_store.consume(confirmation_token, binding):
                     raise InvalidConfirmation("confirmation is invalid, expired, mismatched, or already used")
                 current = self._principal()
-                current_client = self._context_for_action(action, current, target_account_id)
+                current_client = self._context_for_action(action, current)
                 self._authorize_parameter_references(action, parameters, current_client)
                 self._authorize(action, current, resource_id, current_client)
         handler = self.handlers[action_id]
@@ -658,6 +695,7 @@ class AssistantActionBroker:
             "account_ref": (self.audit_reference(client.access_account_id)
                             if self.audit_reference and client else None),
             "effect": action.effect, "risk": action.risk,
+            "correlation_id": correlation_id,
         }
         if claim is not None:
             fields["operation_ref"] = self.audit_reference(claim.operation_id)
@@ -671,6 +709,26 @@ class AssistantActionBroker:
                 except Exception:
                     pass
             raise ActionUnavailable("durable audit is unavailable") from None
+        heartbeat_stop = None
+        heartbeat_thread = None
+        renew_execution_lease = (getattr(self.confirmation_store, "renew_execution_lease", None)
+                                 if claim is not None else None)
+        if callable(renew_execution_lease):
+            from .assistant_action_store import EXECUTION_LEASE_SECONDS
+            heartbeat_stop = threading.Event()
+
+            def renew_lease_while_running():
+                interval = max(1, EXECUTION_LEASE_SECONDS // 3)
+                while not heartbeat_stop.wait(interval):
+                    try:
+                        if renew_execution_lease(claim.operation_id) is not True:
+                            return
+                    except Exception:
+                        return
+
+            heartbeat_thread = threading.Thread(target=renew_lease_while_running,
+                                                name="assistant-action-lease", daemon=True)
+            heartbeat_thread.start()
         try:
             result = handler(parameters=dict(parameters), principal=principal,
                              client=client, resource_id=resource_id,
@@ -690,6 +748,11 @@ class AssistantActionBroker:
                     except Exception:
                         pass
             raise
+        finally:
+            if heartbeat_stop is not None:
+                heartbeat_stop.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=1)
         try:
             self.audit.emit("assistant_action_executed", fields)
         except Exception:
@@ -734,5 +797,5 @@ class AssistantActionBroker:
             raise ActionUnavailable("approved action has changed or is unavailable")
         return self.invoke(action_id, parameters,
             resource_id=payload.get("resource_id"),
-            target_account_id=payload.get("target_account_id"),
-            idempotency_key=idempotency_key)
+            idempotency_key=idempotency_key,
+            correlation_id=payload.get("correlation_id"))

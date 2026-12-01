@@ -23,12 +23,15 @@ _RESERVED_AUTHORITY_FIELDS = {
 }
 
 
-def _validate_node_schema(spec, *, depth):
+def _validate_node_schema(spec, *, depth, allow_write_only=False):
     if depth > 4 or not isinstance(spec, Mapping) or not isinstance(spec.get("type"), str):
         raise AssistantActionSchemaError("parameter schema is invalid or too deeply nested")
+    if "writeOnly" in spec and (not allow_write_only or spec["writeOnly"] is not True):
+        raise AssistantActionSchemaError("writeOnly is allowed only as true on input schemas")
     kind = spec["type"]
     if kind == "object":
-        if set(spec) != {"type", "properties", "required", "additionalProperties"}:
+        required_keys = {"type", "properties", "required", "additionalProperties"}
+        if set(spec) - (required_keys | {"writeOnly"}) or not required_keys.issubset(spec):
             raise AssistantActionSchemaError("nested objects must use a strict schema")
         properties, required = spec.get("properties"), spec.get("required")
         if (spec.get("additionalProperties") is not False
@@ -41,20 +44,24 @@ def _validate_node_schema(spec, *, depth):
         for name, child in properties.items():
             if not isinstance(name, str) or not name or len(name) > 80:
                 raise AssistantActionSchemaError("object property name is invalid")
-            _validate_node_schema(child, depth=depth + 1)
+            _validate_node_schema(child, depth=depth + 1,
+                                  allow_write_only=allow_write_only)
         return
     if kind == "array":
-        if set(spec) != {"type", "items", "minItems", "maxItems", "uniqueItems"}:
+        required_keys = {"type", "items", "minItems", "maxItems", "uniqueItems"}
+        if set(spec) - (required_keys | {"writeOnly"}) or not required_keys.issubset(spec):
             raise AssistantActionSchemaError("arrays require bounded item schemas")
         if (type(spec.get("minItems")) is not int or type(spec.get("maxItems")) is not int
                 or not 0 <= spec["minItems"] <= spec["maxItems"] <= 100
                 or type(spec.get("uniqueItems")) is not bool):
             raise AssistantActionSchemaError("array bounds are invalid")
-        _validate_node_schema(spec["items"], depth=depth + 1)
+        _validate_node_schema(spec["items"], depth=depth + 1,
+                              allow_write_only=allow_write_only)
         return
     if kind not in _SCALAR_TYPES:
         raise AssistantActionSchemaError("unsupported parameter type")
-    allowed = {"type", "enum", "minimum", "maximum", "minLength", "maxLength"}
+    allowed = {"type", "enum", "minimum", "maximum", "minLength", "maxLength",
+               "writeOnly"}
     if kind == "string":
         allowed.add("format")
         if spec.get("format") == "resource_ref":
@@ -108,10 +115,10 @@ def _reject_authority_fields(schema):
         _reject_authority_fields(schema["items"])
 
 
-def validate_parameters_schema(schema):
+def validate_parameters_schema(schema, *, allow_write_only=False):
     if not isinstance(schema, Mapping) or schema.get("type") != "object":
         raise AssistantActionSchemaError("parameters schema must be a strict object schema")
-    _validate_node_schema(schema, depth=0)
+    _validate_node_schema(schema, depth=0, allow_write_only=allow_write_only)
     _reject_authority_fields(schema)
     try:
         encoded = json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -122,8 +129,8 @@ def validate_parameters_schema(schema):
     return True
 
 
-def validate_parameters(schema, parameters):
-    validate_parameters_schema(schema)
+def validate_parameters(schema, parameters, *, allow_write_only=False):
+    validate_parameters_schema(schema, allow_write_only=allow_write_only)
     if not isinstance(parameters, Mapping):
         raise AssistantActionSchemaError("parameters must be an object")
     try:
@@ -135,6 +142,23 @@ def validate_parameters(schema, parameters):
         raise AssistantActionSchemaError("parameters exceed size limit")
     _validate_node_value(schema, parameters, depth=0)
     return True
+
+
+def redact_write_only_parameters(schema, parameters, *, marker="[valor sensível omitido]"):
+    """Return a confirmation-display projection, preserving the bound input."""
+    if schema.get("writeOnly") is True:
+        return marker
+    kind = schema["type"]
+    if kind == "object":
+        return {
+            name: redact_write_only_parameters(child_schema, parameters[name], marker=marker)
+            for name, child_schema in schema["properties"].items()
+            if name in parameters
+        }
+    if kind == "array":
+        return [redact_write_only_parameters(schema["items"], value, marker=marker)
+                for value in parameters]
+    return parameters
 
 
 def iter_resource_references(schema, value):

@@ -3,7 +3,8 @@ from __future__ import annotations
 import unittest
 
 from core.assistant_action_schema import (
-    AssistantActionSchemaError, validate_parameters, validate_parameters_schema,
+    AssistantActionSchemaError, redact_write_only_parameters,
+    validate_parameters, validate_parameters_schema,
 )
 
 
@@ -79,6 +80,48 @@ class AssistantActionSchemaTests(unittest.TestCase):
                     }, "required": [], "additionalProperties": False,
                 }
                 validate_parameters_schema(invalid)
+
+    def test_write_only_is_input_only_true_annotation_and_recursively_redacted(self):
+        schema = {
+            "type": "object", "properties": {
+                "display": {"type": "string", "minLength": 1, "maxLength": 40},
+                "settings": {"type": "object", "properties": {
+                    "private_note": {"type": "string", "minLength": 1,
+                                     "maxLength": 80, "writeOnly": True},
+                    "items": {"type": "array", "minItems": 1, "maxItems": 2,
+                              "uniqueItems": False,
+                              "items": {"type": "object", "properties": {
+                                  "label": {"type": "string", "minLength": 1,
+                                            "maxLength": 30},
+                                  "internal_value": {"type": "string", "minLength": 1,
+                                                     "maxLength": 80, "writeOnly": True},
+                              }, "required": ["label", "internal_value"],
+                                  "additionalProperties": False}},
+                }, "required": ["private_note", "items"], "additionalProperties": False},
+            }, "required": ["display", "settings"], "additionalProperties": False,
+        }
+        parameters = {"display": "visible", "settings": {
+            "private_note": "SYNTH_WRITEONLY_OUTER_93f2",
+            "items": [{"label": "shown", "internal_value": "SYNTH_WRITEONLY_NESTED_7ac1"}],
+        }}
+        validate_parameters_schema(schema, allow_write_only=True)
+        validate_parameters(schema, parameters, allow_write_only=True)
+        projected = redact_write_only_parameters(schema, parameters)
+        self.assertEqual(projected["display"], "visible")
+        self.assertEqual(projected["settings"]["items"][0]["label"], "shown")
+        self.assertEqual(projected["settings"]["private_note"], "[valor sensível omitido]")
+        self.assertEqual(projected["settings"]["items"][0]["internal_value"],
+                         "[valor sensível omitido]")
+        self.assertNotIn("SYNTH_WRITEONLY", repr(projected))
+        self.assertIn("SYNTH_WRITEONLY_OUTER_93f2", repr(parameters))
+
+        false_annotation = {**schema, "properties": {
+            **schema["properties"], "display": {**schema["properties"]["display"],
+                                                  "writeOnly": False}}}
+        with self.assertRaises(AssistantActionSchemaError):
+            validate_parameters_schema(false_annotation, allow_write_only=True)
+        with self.assertRaises(AssistantActionSchemaError):
+            validate_parameters_schema(schema)
 
 
 if __name__ == "__main__":

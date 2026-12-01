@@ -7,6 +7,7 @@ from core.assistant_actions import (
     ActionDenied, ActionUnavailable, AssistantActionBroker, ConfirmationRequired,
     InMemoryConfirmationStore, InvalidConfirmation, parse_assistant_action,
 )
+from core.assistant_action_schema import redact_write_only_parameters
 from core.contracts import (AuthorizationDecision, ClientContext, Identity)
 from core.plugin_registry import PluginManifestError, manifest_from_mapping
 from core.plugin_registry import PluginRegistry
@@ -96,6 +97,33 @@ class AssistantActionContractTests(unittest.TestCase):
             "mailer", state="discovered")
         self.assertEqual(unapproved["assistant_actions"], ())
 
+    def test_manifest_action_resource_refs_are_validated_against_registry_types(self):
+        value = manifest_action(scope="account", effect="read", confirmation=False,
+                                capability="servers-manager:inventory.read")
+        value["id"] = "inventory.search"
+        value["parameters"]["properties"]["server_ref"] = {
+            "type": "string", "format": "resource_ref",
+            "resource_type": "servers-manager.server",
+            "minLength": 1, "maxLength": 256}
+        value["parameters"]["required"].append("server_ref")
+        manifest = {
+            "name": "servers-manager", "version": "1.0.0",
+            "entrypoint": "servers_manager:create_plugin", "api_min": "1.1.0",
+            "api_max": "1.1.0", "permissions": ["servers-manager:inventory.read"],
+            "assistant_actions": [value],
+            "resource_registry": {"version": 1, "types": [{
+                "id": "servers-manager.server", "version": "1.0.0", "metadata": {}}],
+                "relations": []},
+        }
+        parsed = manifest_from_mapping(manifest)
+        self.assertEqual(parsed.resource_types[0]["id"], "servers-manager.server")
+        self.assertEqual(parsed.assistant_actions[0]["id"], "inventory.search")
+
+        missing_type = {**manifest, "resource_registry": {
+            "version": 1, "types": [], "relations": []}}
+        with self.assertRaises(PluginManifestError):
+            manifest_from_mapping(missing_type)
+
     def test_manifest_rejects_unowned_permission_and_model_selected_identity(self):
         with self.assertRaises(PluginManifestError):
             manifest_from_mapping({
@@ -137,6 +165,33 @@ class AssistantActionContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_assistant_action(value, plugin_id="mailer",
                                    plugin_permissions=("mailbox:create",))
+
+    def test_write_only_input_annotation_is_not_allowed_in_result_schema(self):
+        value = manifest_action(effect="read", confirmation=False)
+        value["result_schema"] = {"type": "object", "properties": {
+            "echo": {"type": "string", "minLength": 1, "maxLength": 80,
+                     "writeOnly": True}}, "required": [], "additionalProperties": False}
+        with self.assertRaises(ValueError):
+            parse_assistant_action(value, plugin_id="mailer",
+                                   plugin_permissions=("mailbox:create",))
+
+    def test_confirmation_redaction_does_not_change_bound_parameter_hash(self):
+        value = manifest_action(extra_properties={
+            "operator_note": {"type": "string", "minLength": 1,
+                              "maxLength": 80, "writeOnly": True}})
+        action = parse_assistant_action(value, plugin_id="mailer",
+                                        plugin_permissions=("mailbox:create",))
+        parameters = {"email": "apoio@example.invalid",
+                      "operator_note": "SYNTH_WRITEONLY_BINDING_441c"}
+        principal = self.broker._principal()
+        before = self.broker._binding(action, principal, parameters, None,
+                                      "request_key_00000001", self.context)
+        display_only = redact_write_only_parameters(action.parameters, parameters)
+        after = self.broker._binding(action, principal, parameters, None,
+                                     "request_key_00000001", self.context)
+        self.assertEqual(before.parameters_hash, after.parameters_hash)
+        self.assertEqual(display_only["operator_note"], "[valor sensível omitido]")
+        self.assertNotIn("SYNTH_WRITEONLY_BINDING_441c", repr(display_only))
 
     def test_plugin_context_publishes_only_host_approved_declared_handlers(self):
         manifest = manifest_from_mapping({
@@ -205,7 +260,8 @@ class AssistantActionContractTests(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         self.assertEqual(len(self.called), 1)
         self.assertEqual([event for event, _fields in self.audit.events],
-                         ["assistant_action_confirmation_requested",
+                         ["assistant_action_catalog_discovered",
+                          "assistant_action_confirmation_requested",
                           "assistant_action_started", "assistant_action_executed"])
         self.assertNotIn("email", self.audit.events[-1][1])
 
@@ -230,14 +286,17 @@ class AssistantActionContractTests(unittest.TestCase):
             oauth_family_is_active=lambda family, client: (
                 family == "synthetic-family" and client == "synthetic-oauth-client"),
             oauth_account_context=lambda _principal, account_id: account_contexts.get(account_id),
+            oauth_active_account=lambda _principal: "synthetic-account-a",
         )
 
         rows = broker.discover()
 
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["available_accounts"],
-                         ("synthetic-account-a", "synthetic-account-b"))
+        self.assertNotIn("available_accounts", rows[0])
+        self.assertNotIn("available_resources", rows[0])
         self.assertTrue(all(call.client.access_account_id in account_contexts
+                            for call in self.host.calls))
+        self.assertTrue(all(call.client.access_account_id == "synthetic-account-a"
                             for call in self.host.calls))
 
     def test_permission_revocation_hides_discovery_and_blocks_invoke(self):
@@ -273,11 +332,12 @@ class AssistantActionContractTests(unittest.TestCase):
             actions={action.id: action}, handlers={action.id: lambda **kw: "ok"},
             plugin_states={"mailer": "enabled"}, identity=lambda: self.identity,
             client_context=lambda: self.context, authorization=self.host, audit=self.audit,
-            resource_check=lambda kind, resource, _ctx: kind == "mailbox" and resource in owned,
+            resource_check=lambda _action, kind, resource, _ctx:
+                kind == "mailbox" and resource in owned,
             resources_for_action=lambda _action, _ctx: ("box-one", "box-two"),
             availability_check=lambda _action, _client: True,
             audit_reference=lambda value: "synthetic-ref-" + value)
-        self.assertEqual(broker.discover()[0]["available_resources"], ("box-one",))
+        self.assertNotIn("available_resources", broker.discover()[0])
         with self.assertRaises(ActionDenied):
             broker.invoke(action.id, self.params, resource_id="box-two",
                           idempotency_key="request_key_00000001")
@@ -311,6 +371,34 @@ class AssistantActionContractTests(unittest.TestCase):
         with self.assertRaises(ActionDenied):
             broker.request_confirmation(action.id, self.params,
                 idempotency_key="request_key_00000009")
+
+    def test_superadmin_plugin_permission_without_exact_resource_grant_is_denied(self):
+        calls = []
+        broker = AssistantActionBroker(
+            actions={self.action.id: self.action},
+            handlers={self.action.id: lambda **kwargs: calls.append(kwargs)},
+            plugin_states={"mailer": "enabled"},
+            identity=lambda: Identity("synthetic-admin", None, "superadmin"),
+            client_context=lambda: None, authorization=self.host, audit=self.audit,
+            confirmation_store=self.store,
+            availability_check=lambda _action, _client: True,
+            audit_reference=lambda value: "synthetic-ref-" + value,
+            oauth_context=lambda: {
+                "client_id": "synthetic-admin-client", "scopes": ["mcp:read", "mcp:write"],
+                "session_version": 8, "account_ids": ["synthetic-account-a"],
+                "family_id": "synthetic-admin-family",
+            },
+            oauth_family_is_active=lambda family, client: (
+                family == "synthetic-admin-family" and client == "synthetic-admin-client"),
+            oauth_account_context=lambda _principal, account_id: ClientContext(
+                account_id, account_id),
+            oauth_active_account=lambda _principal: "synthetic-account-a",
+        )
+        self.assertEqual(broker.discover(), ())
+        with self.assertRaises(ActionDenied):
+            broker.request_confirmation(self.action.id, self.params,
+                idempotency_key="request_key_00000010")
+        self.assertEqual(calls, [])
 
     def test_confirmation_is_required_expiring_and_single_use(self):
         with self.assertRaises(ConfirmationRequired):

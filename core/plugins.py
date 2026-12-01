@@ -390,7 +390,10 @@ class PluginManager:
         try:
             for item in manifest.assistant_actions:
                 parsed = parse_assistant_action(
-                    item, plugin_id=manifest.name, plugin_permissions=manifest.permissions)
+                    item, plugin_id=manifest.name,
+                    plugin_permissions=manifest.permissions,
+                    plugin_resource_types=tuple(
+                        resource_type["id"] for resource_type in manifest.resource_types))
                 local_id = parsed.id.split(".", 1)[1]
                 if local_id in seen_action_ids:
                     raise ValueError("duplicate assistant action")

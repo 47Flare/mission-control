@@ -223,6 +223,19 @@ def _load_instance(root: Path) -> tuple[dict, str]:
     return config, key
 
 
+def _load_assistant_action_store_key(root: Path) -> bytes:
+    path = root / "assistant-actions.key"
+    _check_private_path(path)
+    try:
+        value = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as exc:
+        raise StandaloneConfigurationError(
+            "assistant action ledger key is unavailable") from exc
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise StandaloneConfigurationError("assistant action ledger key is invalid")
+    return bytes.fromhex(value)
+
+
 def _load_plugin_catalog(root: Path):
     """Read strict host approvals; package metadata alone never enables code."""
     from .plugin_sources import PluginDistributionSpec
@@ -359,6 +372,15 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
     if not key_path.exists():
         _write_new_file(key_path, (secrets.token_hex(32) + "\n").encode("ascii"), 0o600)
     _load_instance(root)
+
+    action_key_path = root / "assistant-actions.key"
+    if not action_key_path.exists():
+        if (root / "assistant-action-state.sqlite3").exists():
+            raise StandaloneConfigurationError(
+                "assistant action ledger key is missing for existing state")
+        _write_new_file(action_key_path,
+                        (secrets.token_hex(32) + "\n").encode("ascii"), 0o600)
+    _load_assistant_action_store_key(root)
 
     database_path = root / _INSTANCE_CONFIG["database"]
     plugin_state_path = root / _INSTANCE_CONFIG["plugin_state_database"]
@@ -540,6 +562,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
+    assistant_action_store_key = _load_assistant_action_store_key(root)
     from .local_auth import create_local_auth_components
     dev_environment = os.environ.get("CORE_ENVIRONMENT", "").strip().casefold() == "development"
     explicitly_noncommercial = os.environ.get("CORE_COMMERCIAL_PRODUCTION", "").strip() == "0"
@@ -1053,7 +1076,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         store=administration, auth_store=auth.store,
         local_authorization=services.authorization, plugin_manager=manager,
         resource_registry=resource_registry, account_directory=account_directory,
-        account_context=account_context, audit=services.audit, csrf=auth.csrf)
+        account_context=account_context, audit=services.audit, csrf=auth.csrf,
+        action_store_key=assistant_action_store_key)
 
     @app.context_processor
     def standalone_template_identity():

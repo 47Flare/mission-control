@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from flask import Flask, Response, request
 
+from core.assistant_actions import ConfirmationBinding
 from core.contracts import AuthorizationDecision, Identity
 from core.external_oauth import (MCPReadAdapter, OAuthStore,
                                  _safe_authorization_response_fields,
@@ -529,6 +530,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         with open(self.root + "/external-oauth.sqlite3", "rb") as database:
             raw_db = database.read()
         self.assertNotIn(tokens["access_token"].encode(), raw_db)
+
         self.assertNotIn(tokens["refresh_token"].encode(), raw_db)
 
         identity = self.client.post("/oauth/mcp/v1/tools/current_identity",
@@ -571,6 +573,239 @@ class CoreExternalOAuthTests(unittest.TestCase):
         after_reuse = self.client.post("/oauth/mcp/v1/tools/current_identity",
             headers={"Authorization": "Bearer " + refresh.json["access_token"]}, json={})
         self.assertEqual(after_reuse.status_code, 401)
+
+    def test_protocol_neutral_action_runtime_catalog_call_and_correlation(self):
+        from types import SimpleNamespace
+
+        manager = self.app.extensions["47flare.plugin_manager"]
+        metadata = {
+            "id": "fixture.lookup", "name": {"pt": "Consultar", "en": "Lookup"},
+            "description": {"pt": "Consulta sintética", "en": "Synthetic lookup"},
+            "result": {"pt": "Resultado", "en": "Result"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 80}},
+                "required": ["query"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "found": {"type": "boolean"}}, "required": ["found"],
+                "additionalProperties": False},
+            "capability": "servers:view", "scope": "account", "resource_type": None,
+            "risk": "low", "effect": "read", "operation": "read",
+            "oauth_scope": "mcp:read", "confirmation_required": False, "service": None,
+        }
+        source = SimpleNamespace(
+            manifest=SimpleNamespace(name="fixture", permissions=("servers:view",),
+                                     resource_types=(), services=(), resource_relations=()),
+            assistant_action_catalog_enabled=False,
+            approved_assistant_actions=("fixture.lookup",))
+        manager.sources = {"fixture": source}
+        manager.states = {"fixture": "enabled"}
+        manager.permissions = {"servers:view"}
+        manager.assistant_actions = {"fixture.fixture.lookup": metadata}
+        manager.assistant_action_handlers = {
+            "fixture.fixture.lookup": lambda **_kwargs: {"found": True}}
+        self.adapter.configure_action_runtime(self.root, b"r" * 32)
+        self.assertIn("fixture.fixture.lookup", self.adapter.action_runtime.broker.actions)
+
+        verifier = "k" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+                                          self._challenge(verifier), scope="mcp:read")
+        tokens = self._token(client_id, code, verifier)
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+        catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
+        self.assertEqual(catalog.status_code, 200)
+        self.assertIn("actions", catalog.json, catalog.get_json())
+        self.assertEqual([row["id"] for row in catalog.json["actions"]],
+                         ["fixture.fixture.lookup"])
+
+        result = self.client.post("/oauth/mcp/v1/actions/fixture.fixture.lookup",
+            headers=headers, json={"parameters": {"query": "synthetic"},
+                "idempotency_key": "core_runtime_request_0001"})
+        self.assertEqual(result.status_code, 200, result.get_json())
+        self.assertEqual(result.json["status"], "completed")
+        self.assertEqual(result.json["result"], {"found": True})
+        correlation_id = result.json["correlation_id"]
+        self.assertRegex(correlation_id, r"^[0-9a-f]{32}$")
+        self.assertTrue(any(event == "assistant_action_executed"
+                            and fields.get("correlation_id") == correlation_id
+                            for event, fields in self.audit.events))
+
+    def test_account_context_selection_is_session_csrf_bound_to_active_oauth_family(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.assistant_actions = {}
+        manager.assistant_action_handlers = {}
+        self.adapter.configure_action_runtime(self.root, b"a" * 32)
+        verifier = "q" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a", "account-b"])
+        self._token(client_id, code, verifier)
+        page = self.client.get("/dashboard/assistant-actions/account-context")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Account A", page.data)
+        self.assertIn(b"Account B", page.data)
+        self.assertNotIn(b"account-a", page.data)
+        self.assertNotIn(b"account-b", page.data)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        selectors = re.findall(rb'<option value="([0-9a-f]{64})">', page.data)
+        family_selector = re.search(
+            rb'name="family" value="([0-9a-f]{64})"', page.data).group(1).decode()
+        self.assertEqual(len(selectors), 2)
+        family = self.adapter.oauth_store.active_families_for_subject(
+            "user-1", "client", 4)[0]
+        account_b_selector = selectors[1].decode()
+        selected = self.client.post("/dashboard/assistant-actions/account-context", data={
+            "csrf": csrf, "family": family_selector, "account": account_b_selector,
+        })
+        self.assertEqual(selected.status_code, 303)
+        self.assertEqual(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="user-1", session_version=4), "account-b")
+        self.adapter.oauth_store.revoke_family(family["family_id"])
+        self.assertFalse(self.adapter.oauth_store.family_is_active(
+            family["family_id"], client_id))
+
+    def test_client_write_confirmation_and_execution_revalidate_live_oauth_context(self):
+        from types import SimpleNamespace
+        manager = self.app.extensions["47flare.plugin_manager"]
+        action_id = "fixture.fixture.create"
+        metadata = {
+            "id": "fixture.create", "name": {"pt": "Criar teste", "en": "Create test"},
+            "description": {"pt": "Cria recurso descartável", "en": "Creates disposable resource"},
+            "result": {"pt": "Resultado", "en": "Result"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "label": {"type": "string", "minLength": 1, "maxLength": 40},
+                "operator_note": {"type": "string", "minLength": 1,
+                                  "maxLength": 80, "writeOnly": True}},
+                "required": ["label"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "created": {"type": "boolean"}}, "required": ["created"],
+                "additionalProperties": False},
+            "capability": "servers:view", "scope": "account", "resource_type": None,
+            "risk": "low", "effect": "write", "operation": "create",
+            "oauth_scope": "mcp:write", "confirmation_required": True, "service": None,
+        }
+        source = SimpleNamespace(
+            manifest=SimpleNamespace(name="fixture", permissions=("servers:view",),
+                resource_types=(), services=(), resource_relations=()),
+            assistant_action_catalog_enabled=False,
+            approved_assistant_actions=("fixture.create",))
+        manager.sources = {"fixture": source}
+        manager.states = {"fixture": "enabled"}
+        manager.permissions = {"servers:view"}
+        manager.assistant_actions = {action_id: metadata}
+        calls = []
+        manager.assistant_action_handlers = {action_id:
+            lambda **kwargs: calls.append(kwargs) or {"created": True}}
+        self.adapter.configure_action_runtime(self.root, b"w" * 32)
+        verifier = "v" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), scope="mcp:read mcp:write")
+        tokens = self._token(client_id, code, verifier)
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+        requested = self.client.post("/oauth/mcp/v1/actions/" + action_id,
+            headers=headers, json={"parameters": {"label": "synthetic-disposable",
+                "operator_note": "SYNTH_WRITEONLY_CONFIRM_74bd"},
+                "idempotency_key": "confirm_flow_request_0001"})
+        self.assertEqual(requested.status_code, 202, requested.get_json())
+        operation_id = requested.json["operation_id"]
+        page = self.client.get("/dashboard/assistant-actions/" + operation_id + "/confirm")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"synthetic-disposable", page.data)
+        self.assertIn("[valor sensível omitido]".encode(), page.data)
+        self.assertNotIn(b"SYNTH_WRITEONLY_CONFIRM_74bd", page.data)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        approved = self.client.post("/dashboard/assistant-actions/" + operation_id + "/confirm",
+                                    data={"csrf": csrf})
+        self.assertEqual(approved.status_code, 303)
+        self.assertEqual(calls, [])
+        completed = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(completed.status_code, 200, completed.get_json())
+        self.assertEqual(completed.json["status"], "completed")
+        self.assertNotIn(b"SYNTH_WRITEONLY_CONFIRM_74bd", completed.data)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["client"].access_account_id, "account-a")
+        audit_text = repr(self.audit.events)
+        self.assertNotIn("SYNTH_WRITEONLY_CONFIRM_74bd", audit_text)
+        replay = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(replay.status_code, 403)
+        self.assertEqual(len(calls), 1)
+
+        def request_pending(label, key):
+            response = self.client.post("/oauth/mcp/v1/actions/" + action_id,
+                headers=headers, json={"parameters": {"label": label},
+                    "idempotency_key": key})
+            self.assertEqual(response.status_code, 202, response.get_json())
+            return response.json["operation_id"]
+
+        hidden_by_permission = "never-render-after-permission-revoke"
+        permission_operation = request_pending(
+            hidden_by_permission, "confirm_permission_revoke_01")
+        self.store.allowed = False
+        permission_page = self.client.get(
+            "/dashboard/assistant-actions/" + permission_operation + "/confirm")
+        self.assertEqual(permission_page.status_code, 404)
+        self.assertNotIn(hidden_by_permission.encode(), permission_page.data)
+        self.store.allowed = True
+
+        hidden_by_account = "never-render-after-account-disable"
+        inactive_operation = request_pending(
+            hidden_by_account, "confirm_account_disable_001")
+        with patch.object(self.store, "account_is_active", return_value=False):
+            inactive_page = self.client.get(
+                "/dashboard/assistant-actions/" + inactive_operation + "/confirm")
+        self.assertEqual(inactive_page.status_code, 404)
+        self.assertNotIn(hidden_by_account.encode(), inactive_page.data)
+
+        hidden_by_family = "never-render-after-family-revoke"
+        revoked_operation = request_pending(
+            hidden_by_family, "confirm_family_revoke_0001")
+        before_revoke_page = self.client.get(
+            "/dashboard/assistant-actions/" + revoked_operation + "/confirm")
+        self.assertEqual(before_revoke_page.status_code, 200)
+        revoke_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                                before_revoke_page.data).group(1).decode()
+        revoke_approval = self.client.post(
+            "/dashboard/assistant-actions/" + revoked_operation + "/confirm",
+            data={"csrf": revoke_csrf})
+        self.assertEqual(revoke_approval.status_code, 303)
+        family = next(row for row in self.adapter.oauth_store.active_families_for_subject(
+            "user-1", "client", 4) if row["client_id"] == client_id)
+        self.adapter.oauth_store.revoke_family(family["family_id"])
+        revoked_page = self.client.get(
+            "/dashboard/assistant-actions/" + revoked_operation + "/confirm")
+        self.assertEqual(revoked_page.status_code, 404)
+        self.assertNotIn(hidden_by_family.encode(), revoked_page.data)
+        revoked_execution = self.client.post(
+            "/oauth/mcp/v1/actions/execute-approved", headers=headers,
+            json={"operation_id": revoked_operation})
+        self.assertEqual(revoked_execution.status_code, 401)
+        self.assertEqual(len(calls), 1)
+
+    def test_action_runtime_startup_quarantines_stale_execution_and_audits_count(self):
+        self.adapter.configure_action_runtime(self.root, b"w" * 32)
+        binding = ConfirmationBinding(
+            actor_id="user-1", account_id="account-a",
+            action_id="fixture.fixture.create", action_version="1.0.0",
+            parameters_hash="a" * 64, resource_id=None,
+            idempotency_key="startup_stale_execution_001", client_id="client-a",
+            session_version=4, oauth_scope_hash=None, resource_revision=None,
+            oauth_family_id="family-a")
+        claim = self.adapter.action_store.claim(
+            binding, confirmation_token=None, confirmation_required=False)
+        db = sqlite3.connect(self.adapter.action_store.path)
+        try:
+            db.execute("UPDATE assistant_action_invocations SET updated_at=0 WHERE operation_id=?",
+                       (claim.operation_id,))
+            db.commit()
+        finally:
+            db.close()
+        self.adapter.configure_action_runtime(self.root, b"w" * 32)
+
+        self.assertEqual(self.adapter.action_store.receipt(binding).state, "uncertain")
+        event = next(fields for name, fields in self.audit.events
+                     if name == "assistant_action_stale_executions_quarantined")
+        self.assertEqual(event, {"count": 1, "reason_code": "execution_lease_expired"})
 
     def test_multiple_account_consent_and_client_logout_take_effect(self):
         verifier = "m" * 48
@@ -1012,12 +1247,62 @@ class CoreExternalOAuthTests(unittest.TestCase):
         except ImportError as exc:
             self.skipTest(f"MCP SDK test dependency unavailable: {type(exc).__name__}")
 
-        from mission_control_mcp.server import CoreReadClient, CoreTokenVerifier, Settings, create_server
+        from mission_control_mcp.server import (CoreReadClient, CoreTokenVerifier,
+            Settings, create_server)
+        from types import SimpleNamespace
 
         issuer = "https://core.test"
         settings = Settings(public_url=issuer, core_url=issuer, issuer_url=issuer,
                             introspection_secret="i" * 40)
-        server = create_server(settings)
+        manager = self.app.extensions["47flare.plugin_manager"]
+        action = {
+            "id": "fixture.lookup", "name": {"pt": "Consultar", "en": "Lookup"},
+            "description": {"pt": "Consulta sintética", "en": "Synthetic lookup"},
+            "result": {"pt": "Resultado", "en": "Result"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 80}},
+                "required": ["query"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "found": {"type": "boolean"}}, "required": ["found"],
+                "additionalProperties": False},
+            "capability": "servers:view", "scope": "account", "resource_type": None,
+            "risk": "low", "effect": "read", "operation": "read",
+            "oauth_scope": "mcp:read", "confirmation_required": False, "service": None,
+        }
+        manager.sources = {"fixture": SimpleNamespace(
+            manifest=SimpleNamespace(name="fixture", permissions=("servers:view",),
+                resource_types=(), services=(), resource_relations=()),
+            assistant_action_catalog_enabled=False,
+            approved_assistant_actions=("fixture.lookup",))}
+        manager.states = {"fixture": "enabled"}
+        manager.assistant_actions = {"fixture.fixture.lookup": action}
+        manager.assistant_action_handlers = {"fixture.fixture.lookup":
+            lambda **kwargs: {"found": kwargs["parameters"]["query"] == "synthetic"}}
+        self.adapter.configure_action_runtime(self.root, b"r" * 32)
+
+        from mission_control_mcp.server import get_access_token
+        from mission_control_mcp.action_protocol import action_tool_name
+        class LiveCoreActions:
+            async def list_actions(_self):
+                access = get_access_token()
+                response = self.client.get(
+                    "/oauth/mcp/v1/actions",
+                    headers={"Authorization": "Bearer " + access.token})
+                if response.status_code != 200:
+                    raise AssertionError("Core action catalog was unavailable")
+                return response.get_json()["actions"]
+
+            async def call_action(_self, action_id, arguments):
+                access = get_access_token()
+                response = self.client.post(
+                    "/oauth/mcp/v1/actions/" + action_id,
+                    headers={"Authorization": "Bearer " + access.token}, json=arguments)
+                return response.get_json()
+
+            async def execute_approved(_self, operation_id):
+                raise AssertionError("No confirmation operation in the read test")
+
+        server = create_server(settings, action_client=LiveCoreActions())
         mcp_app = server.streamable_http_app(transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=["core.test"], allowed_origins=[issuer]))
@@ -1089,17 +1374,26 @@ class CoreExternalOAuthTests(unittest.TestCase):
                         tools = await client.list_tools()
                         provider_state["access_token"] = storage.tokens.access_token
                         result = await client.call_tool("current_identity", {})
-                        return [item.name for item in tools.tools], result
+                        action_result = await client.call_tool(
+                            action_tool_name("fixture.fixture.lookup"), {
+                                "parameters": {"query": "synthetic"},
+                                "idempotency_key": "integration_request_0001"})
+                        return [item.name for item in tools.tools], result, action_result
 
         from unittest.mock import patch
         with patch.object(CoreTokenVerifier, "verify_token", new=verify_with_live_core), \
              patch.object(CoreReadClient, "call", new=read_from_live_core):
-            names, result = __import__("asyncio").run(run_client())
+            names, result, action_result = __import__("asyncio").run(run_client())
         self.assertEqual(names, ["current_identity", "available_accounts",
-            "available_services", "effective_permissions", "authorized_resources"])
+            "available_services", "effective_permissions", "authorized_resources",
+            action_tool_name("fixture.fixture.lookup")])
         self.assertFalse(result.is_error)
+        self.assertFalse(action_result.is_error)
+        self.assertIn('"found":true', action_result.content[0].text)
         self.assertEqual(core_results[-1], {"subject_id": "user-1", "role": "client",
                                             "account_ids": ["account-a"]})
+        self.assertTrue(any(event == "assistant_action_executed"
+                            for event, _fields in self.audit.events))
 
     def test_metadata_introspection_and_revocation_are_private_and_immediate(self):
         metadata = self.client.get("/.well-known/oauth-authorization-server")

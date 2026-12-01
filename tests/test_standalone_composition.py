@@ -15,6 +15,7 @@ from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
+                             _load_assistant_action_store_key,
                              _customer_storage_port_is_approved,
                              _load_plugin_catalog,
                              _resource_authorization_policies_for_specs,
@@ -397,8 +398,19 @@ class StandaloneCompositionTests(unittest.TestCase):
              "plugin_state_database": "plugin-state.sqlite", "session_key": "session.key"},
         )
         self.assertEqual(len((root / "session.key").read_text().strip()), 64)
+        self.assertEqual(len((root / "assistant-actions.key").read_text().strip()), 64)
+        self.assertEqual(len(_load_assistant_action_store_key(root)), 32)
         self.assertTrue((root / "standalone.sqlite3").is_file())
         self.assertTrue((root / "plugin-state.sqlite").is_file())
+
+    def test_missing_action_ledger_key_does_not_regenerate_for_existing_state(self):
+        root = initialize_standalone_instance(self.root)
+        key_path = root / "assistant-actions.key"
+        key_path.unlink()
+        (root / "assistant-action-state.sqlite3").write_bytes(b"synthetic existing state")
+        with self.assertRaisesRegex(StandaloneConfigurationError, "key is missing"):
+            initialize_standalone_instance(root)
+        self.assertFalse(key_path.exists())
 
     def test_unmanaged_nonempty_root_is_rejected(self):
         self.root.mkdir()
