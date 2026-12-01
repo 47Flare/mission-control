@@ -245,7 +245,7 @@ def _load_plugin_catalog(root: Path):
         required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
                     "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
         optional = {"resource_read_types", "resource_read_relations",
-                    "resource_authorization_policies"}
+                    "resource_authorization_policies", "platform_contexts"}
         if (not isinstance(item, dict) or not required.issubset(item)
                 or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
@@ -258,6 +258,9 @@ def _load_plugin_catalog(root: Path):
         raw_policies = item.get("resource_authorization_policies", [])
         if not isinstance(raw_policies, list) or len(raw_policies) > 32:
             raise StandaloneConfigurationError("standalone plugin authorization policies are invalid")
+        raw_platform_contexts = item.get("platform_contexts", {})
+        if not isinstance(raw_platform_contexts, dict) or len(raw_platform_contexts) > 16:
+            raise StandaloneConfigurationError("standalone plugin platform contexts are invalid")
         try:
             from .resource_authorization import (
                 PluginResourceAuthorizationPolicy, ResourceOperationPolicy)
@@ -299,7 +302,8 @@ def _load_plugin_catalog(root: Path):
                 initialize_on_startup=item["initialize_on_startup"],
                 resource_read_types=tuple(read_types),
                 resource_read_relations=tuple(read_relations),
-                resource_authorization_policies=tuple(policies)))
+                resource_authorization_policies=tuple(policies),
+                platform_contexts=raw_platform_contexts))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
@@ -626,6 +630,17 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
+    from .platform_context import PlatformContextProvider
+    platform_context_provider = PlatformContextProvider(
+        bindings={spec.name: dict(spec.platform_contexts)
+                  for spec in plugin_specs if spec.platform_contexts},
+        identity=auth.services.identity,
+        authorization=auth.services.authorization,
+        account_is_active=administration.account_is_active,
+        account_has_memberships=administration.account_has_memberships,
+        service_id_resolver=administration.resource_service_id_for_key,
+        service_is_active=administration.resource_service_is_active,
+        audit=lambda event, fields: auth.services.audit.emit(event, fields))
     from .resource_authorization import (
         SQLiteResourceAuthorizationProvider)
 
@@ -793,6 +808,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             **dict(auth.services.plugin_ports),
             "core.plugin_storage": plugin_storage,
             "core.account_context": account_context,
+            "core.platform_context": platform_context_provider,
             "core.account_directory": account_directory,
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,

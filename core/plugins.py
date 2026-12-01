@@ -121,6 +121,8 @@ class PluginSource:
     # Host-owned list of resource and relation IDs this plugin may discover.
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
+    # Private host context bindings scoped to exact declared service keys.
+    platform_contexts: Mapping[str, str] = field(default_factory=dict)
 
 
 def lazy_module_factory(module_name, factory_name="create_plugin"):
@@ -463,6 +465,10 @@ class PluginManager:
                                          source.manifest.services,
                                          tuple(item.get("id") for item in
                                                source.manifest.resource_types))
+                elif callable(scope) and key == "core.platform_context":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.services,
+                                         source.platform_contexts)
                 else:
                     allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)
