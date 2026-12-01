@@ -190,6 +190,66 @@ class AssistantActionTests(unittest.TestCase):
             self.actions.read_ticket(parameters={'view': 'summary'}, principal=self.client_a,
                                      resource_id=ticket.id)
 
+    def test_action_context_revalidates_exact_resource_before_public_reply_enqueue(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
+        checks = []
+        context_state = {'allowed': True}
+        context = SimpleNamespace(
+            identity=SimpleNamespace(subject_id='admin-1', role='superadmin', authenticated=True),
+            client=SimpleNamespace(access_account_id='account-a'),
+            authorize=lambda request: (checks.append(request) or SimpleNamespace(
+                allowed=context_state['allowed'] and request.permission == 'ticker:admin'
+                and request.resource_id == 'reg-ticket-a'
+                and request.resource_type == 'ticket')))
+        class FakeQueue:
+            def __init__(self): self.ids = set(); self.calls = []
+            def prepare_public_reply(self, message_id):
+                self.calls.append(message_id)
+                if message_id in self.ids:
+                    return 'duplicate'
+                self.ids.add(message_id)
+                return 'pending'
+        queue = FakeQueue()
+        actions = TicketAssistantActions(
+            self.service, queue, action_context_provider=lambda: context,
+            request_factory=lambda **fields: SimpleNamespace(**fields),
+            require_action_context=True)
+        # This is test-only host composition; production manifest/catalog stays
+        # service-less and does not declare this administrative action.
+        actions.manifest_services.add('synthetic-test-only-service')
+        actions.actions_by_id['ticket.reply_to_customer'] = {
+            'service': 'synthetic-test-only-service'}
+        result1 = actions.reply_to_customer(
+            parameters={'body': 'public answer'}, principal=self.admin,
+            resource_id='reg-ticket-a', idempotency_key='admin-reply-key-0001')
+        result2 = actions.reply_to_customer(
+            parameters={'body': 'public answer'}, principal=self.admin,
+            resource_id='reg-ticket-a', idempotency_key='admin-reply-key-0001')
+        self.assertIn(result1['email_queue_status'], {'pending', 'duplicate'})
+        self.assertIn(result2['email_queue_status'], {'pending', 'duplicate'})
+        self.assertEqual(len(queue.ids), 1)
+        self.assertEqual(len(queue.calls), 2)
+        self.assertEqual(queue.calls[0], queue.calls[1])
+        self.assertGreaterEqual(len(checks), 6)
+        self.assertEqual(len(self.repo.messages(ticket.id, include_internal=False)), 2)
+
+        # The final handler recheck sees revocation before enqueue and does not
+        # call the queue; the already committed reply remains visible in-app.
+        class RevokeBeforeEnqueue:
+            def __init__(self): self.calls = 0
+            def authorize(self, request):
+                self.calls += 1
+                return SimpleNamespace(allowed=self.calls < 3)
+        revoked = RevokeBeforeEnqueue()
+        context.authorize = revoked.authorize
+        result = actions.reply_to_customer(
+            parameters={'body': 'reply after revoke'}, principal=self.admin,
+            resource_id='reg-ticket-a', idempotency_key='admin-reply-key-0002')
+        self.assertEqual(result['email_queue_status'], 'authorization_revoked')
+        self.assertEqual(len(queue.calls), 2)
+
     def test_superadmin_role_alone_does_not_bypass_core_authorization(self):
         with self.assertRaisesRegex(PermissionError, 'superadmin_service_grant_unavailable'):
             self.actions.list_tickets(parameters={}, principal=self.admin)
