@@ -823,6 +823,15 @@ class CoreExternalOAuthTests(unittest.TestCase):
             ("account-a", "account-b"))
         self.assertEqual(rows, ({"account_id": "account-a", "name": "Account A"},))
 
+        unavailable_auth_resolver = OAuthAccountResolver(
+            object(), self.account_directory.active_summary,
+            self.store.account_is_active)
+        with self.assertRaisesRegex(PermissionError,
+                                    "mcp_account_directory_unavailable"):
+            unavailable_auth_resolver.list_consented_accounts(
+                Identity("admin-1", None, "superadmin", True), 7,
+                ("account-a",))
+
         def unavailable_summary(account_id):
             raise RuntimeError("synthetic storage unavailable")
         self.oauth_account_resolver = OAuthAccountResolver(

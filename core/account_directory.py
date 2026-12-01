@@ -44,8 +44,7 @@ class OAuthAccountResolver:
     """
 
     def __init__(self, authorization, resolve_active_account, account_is_active):
-        if (not callable(getattr(authorization, "authorize_admin_subject", None))
-                or not callable(resolve_active_account)
+        if (not callable(resolve_active_account)
                 or not callable(account_is_active)):
             raise ValueError("oauth_account_resolver_dependencies_required")
         self._authorization = authorization
@@ -71,13 +70,16 @@ class OAuthAccountResolver:
         results = []
         for account_id in dict.fromkeys(account_ids):
             try:
+                authorize = getattr(self._authorization,
+                                    "authorize_admin_subject", None)
+                if not callable(authorize):
+                    raise RuntimeError("oauth_admin_authorization_unavailable")
                 context = ClientContext(account_id, account_id, True)
                 request = AuthorizationRequest(
                     identity=identity, permission="admin:accounts:view",
                     client=context, resource_id=account_id,
                     resource_type="account")
-                decision = self._authorization.authorize_admin_subject(
-                    identity.subject_id, session_version, request)
+                decision = authorize(identity.subject_id, session_version, request)
                 if getattr(decision, "allowed", False) is not True:
                     continue
                 row = self._resolve_active_account(account_id)
@@ -86,8 +88,7 @@ class OAuthAccountResolver:
                         or not isinstance(row.get("name"), str)
                         or self._account_is_active(account_id) is not True):
                     continue
-                decision = self._authorization.authorize_admin_subject(
-                    identity.subject_id, session_version, request)
+                decision = authorize(identity.subject_id, session_version, request)
             except Exception:
                 raise PermissionError("mcp_account_directory_unavailable") from None
             if getattr(decision, "allowed", False) is True:
