@@ -3670,6 +3670,23 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def account_has_memberships(self, account_id):
+        """Return whether any user membership is bound to an account.
+
+        Platform-internal accounts must be isolated from client and user
+        membership paths. Suspended memberships still count, so they cannot
+        silently become active later and expose the internal ledger.
+        """
+        if not isinstance(account_id, str) or not account_id:
+            return True
+        db = self._connect()
+        try:
+            return db.execute(
+                "SELECT 1 FROM core_memberships WHERE account_id=? LIMIT 1",
+                (account_id,)).fetchone() is not None
+        finally:
+            db.close()
+
     def audit_customer_storage(self, actor_id, account_id, event):
         """Record quota and measurement changes in the existing MC-LOGS sink."""
         allowed = {

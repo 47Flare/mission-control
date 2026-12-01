@@ -157,9 +157,10 @@ class StandaloneCompositionTests(unittest.TestCase):
             "entry_point_value": "synthetic_ledger:create_plugin",
             "module_name": "synthetic_ledger",
             "manifest_path": "synthetic_ledger/manifest.json",
-            "port_keys": ["core.resource_authorization"],
+            "port_keys": ["core.resource_authorization", "core.platform_context"],
             "initialize_on_startup": True,
             "resource_read_types": ["financial-ledger"],
+            "platform_contexts": {"synthetic-ledger.books": "acc_internal_synthetic"},
             "resource_authorization_policies": [{
                 "service_key": "synthetic-ledger.books",
                 "resource_type": "financial-ledger",
@@ -177,6 +178,8 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(len(specs), 1)
         spec = specs[0]
         self.assertEqual(spec.resource_read_types, ("financial-ledger",))
+        self.assertEqual(dict(spec.platform_contexts),
+                         {"synthetic-ledger.books": "acc_internal_synthetic"})
         policy = spec.resource_authorization_policies[0]
         self.assertEqual((policy.plugin_id, policy.service_key, policy.resource_type),
                          ("synthetic-ledger", "synthetic-ledger.books", "financial-ledger"))
@@ -184,6 +187,29 @@ class StandaloneCompositionTests(unittest.TestCase):
         configured = _resource_authorization_policies_for_specs(specs)
         self.assertEqual(configured["synthetic-ledger"], spec.resource_authorization_policies)
         self.assertIn("sql-manager", configured)
+
+    def test_platform_context_catalog_requires_approved_port_and_valid_binding(self):
+        initialize_standalone_instance(self.root)
+        entry = {
+            "name": "synthetic-ledger",
+            "distribution_name": "47flare-synthetic-ledger",
+            "entry_point_name": "synthetic-ledger",
+            "entry_point_value": "synthetic_ledger:create_plugin",
+            "module_name": "synthetic_ledger",
+            "manifest_path": "synthetic_ledger/manifest.json",
+            "port_keys": [], "initialize_on_startup": True,
+            "platform_contexts": {"synthetic-ledger.books": "acc_internal_synthetic"},
+        }
+        (self.root / "plugins.json").write_text(
+            json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
+        entry["port_keys"] = ["core.platform_context"]
+        entry["platform_contexts"] = {"invalid service": "acc_internal_synthetic"}
+        (self.root / "plugins.json").write_text(
+            json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
 
     def test_host_policy_config_rejects_duplicate_core_policy_owner(self):
         policy = PluginResourceAuthorizationPolicy(
