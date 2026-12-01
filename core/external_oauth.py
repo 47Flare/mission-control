@@ -146,6 +146,7 @@ class OAuthStore:
         self.clock = clock or time.time
         self.refresh_reuse_audit = None
         self.authorization_code_reuse_audit = None
+        self.assistant_action_family_revoker = None
         self.client_lookup_diagnostic = None
 
     def _connect(self):
@@ -595,6 +596,8 @@ class OAuthStore:
             db.execute("UPDATE oauth_tokens SET revoked=1 WHERE family_id=?", (family_id,))
         finally:
             db.close()
+        if row and callable(self.assistant_action_family_revoker):
+            self.assistant_action_family_revoker(family_id, row["client_id"])
         if reason == "refresh_reuse" and callable(self.refresh_reuse_audit):
             self.refresh_reuse_audit(row["client_id"] if row else None)
 
@@ -858,12 +861,14 @@ class MCPReadAdapter:
     """Five read-only operations over the composed Core services."""
 
     def __init__(self, *, oauth_store, store, auth_store, local_authorization, plugin_manager,
-                 resource_registry, account_directory, account_context, audit):
+                 resource_registry, account_directory, account_context, audit,
+                 resource_authorization=None):
         self.oauth_store = oauth_store
         self.store, self.auth_store = store, auth_store
         self.local_authorization, self.plugin_manager = local_authorization, plugin_manager
         self.resource_registry, self.account_directory = resource_registry, account_directory
         self.account_context, self.audit = account_context, audit
+        self.resource_authorization = resource_authorization
         self.identity_service = _ExternalIdentityService()
         self.client_context = _ExternalClientContext()
         self.authorization = _ExternalAuthorization(store, local_authorization,
@@ -983,12 +988,31 @@ class MCPReadAdapter:
                 return None
             return selected
 
-        def superadmin_action_authorizer(_action, _principal, _client, _resource_id=None):
-            # The current resource-authorization provider binds grants to the
-            # web/Gateway session. Atlas is designing the OAuth-family-bound
-            # extension; do not treat Superadmin role or plugin capability as
-            # its substitute.
-            return False
+        def superadmin_action_authorizer(action, principal, client, resource_id=None):
+            provider = self.resource_authorization
+            if provider is None or principal is None:
+                return False
+            return provider.revalidate_assistant_action_grant(
+                principal=principal, action=action, client_context=client,
+                resource_id=resource_id) is True
+
+        def superadmin_action_preflight(action, principal, client, resource_id=None):
+            """Allow proposal/confirmation UX without granting execution authority."""
+            provider = self.resource_authorization
+            if (provider is None or principal is None or client is None
+                    or principal.client_id is None
+                    or principal.oauth_family_id is None
+                    or principal.session_version is None
+                    or principal.oauth_scopes is None):
+                return False
+            return provider.preflight_assistant_action_grant(
+                identity=principal.identity, client_context=client,
+                action=action, account_id=client.access_account_id,
+                resource_id=resource_id, client_id=principal.client_id,
+                family_id=principal.oauth_family_id,
+                account_ids=principal.account_ids,
+                oauth_scopes=principal.oauth_scopes,
+                session_version=principal.session_version) is True
 
         oauth_context = lambda: ({
             "client_id": principal.client_id,
@@ -1016,6 +1040,7 @@ class MCPReadAdapter:
             oauth_account_context=account_context,
             oauth_active_account=oauth_active_account,
             superadmin_action_authorizer=superadmin_action_authorizer,
+            superadmin_action_preflight=superadmin_action_preflight,
             resource_revision=action_resource_revision,
             require_durable_ledger=True)
         self.action_runtime = AssistantActionRuntime(broker)
@@ -1282,7 +1307,7 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                             account_directory, account_context, audit,
                             resource_uri=None, csrf=None,
                             action_confirmation_authorizer=None,
-                            action_store_key=None):
+                            action_store_key=None, resource_authorization=None):
     """Install Core AS and the authenticated MCP adapter if explicitly configured."""
     if not issuer:
         return None
@@ -1309,10 +1334,14 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
 
     oauth_store = OAuthStore(Path(root) / "external-oauth.sqlite3", rate_key=rate_key)
     oauth_store.initialize_schema()
+    if resource_authorization is not None:
+        oauth_store.assistant_action_family_revoker = (
+            resource_authorization.revoke_assistant_action_family_internal)
     adapter = MCPReadAdapter(oauth_store=oauth_store, store=store, auth_store=auth_store,
         local_authorization=local_authorization, plugin_manager=plugin_manager,
         resource_registry=resource_registry, account_directory=account_directory,
-        account_context=account_context, audit=audit)
+        account_context=account_context, audit=audit,
+        resource_authorization=resource_authorization)
     if action_store_key is not None:
         adapter.configure_action_runtime(root, action_store_key)
     app.config.update(OAUTH2_ACCESS_TOKEN_GENERATOR=True,
@@ -1601,6 +1630,115 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         finally:
             _OAUTH_PRINCIPAL.reset(context_token)
 
+    def authorize_superadmin_action_confirmation(identity, action, pending):
+        provider = adapter.resource_authorization
+        if (provider is None or identity is None or identity.authenticated is not True
+                or identity.role != "superadmin" or not isinstance(pending, dict)
+                or adapter.action_runtime is None or adapter.action_store is None):
+            return False
+        version = live_session_version(identity)
+        if type(version) is not int or pending.get("session_version") != version:
+            return False
+        family_id, client_id = pending.get("family_id"), pending.get("client_id")
+        try:
+            family = next((row for row in oauth_store.active_families_for_subject(
+                identity.subject_id, "superadmin", version)
+                if row.get("family_id") == family_id
+                and row.get("client_id") == client_id), None)
+        except Exception:
+            return False
+        if (family is None or not oauth_store.family_is_active(family_id, client_id)
+                or family.get("subject_id") != identity.subject_id
+                or family.get("role") != "superadmin"
+                or family.get("session_version") != version
+                or not hmac.compare_digest(browser_session_hash(identity) or "",
+                                           family.get("session_hash", ""))
+                or not isinstance(family.get("scope"), str)
+                or "mcp:read" not in family["scope"].split()
+                or action.oauth_scope not in family["scope"].split()
+                or action.operation == "admin" and "mcp:admin" not in family["scope"].split()
+                or action.id != pending.get("action_id")
+                or action.version != pending.get("action_version")):
+            return False
+        account_id = adapter.action_store.selected_oauth_account_context(
+            family_id=family_id, client_id=client_id,
+            actor_id=identity.subject_id, session_version=version)
+        if account_id is None and len(family["account_ids"]) == 1:
+            account_id = family["account_ids"][0]
+        if (account_id not in family["account_ids"]
+                or pending.get("account_id") != account_id
+                or store.account_is_active(account_id) is not True):
+            return False
+        principal = _RequestPrincipal(
+            Identity(identity.subject_id, None, "superadmin", True), version,
+            family["session_hash"], family["account_ids"], client_id,
+            family["scope"], family["expires_at"], family_id)
+        context_token = _OAUTH_PRINCIPAL.set(principal)
+        try:
+            broker = adapter.action_runtime.broker
+            action_principal = broker._principal()
+            client = broker._context_for_action(action, action_principal)
+            if client is None or client.access_account_id != account_id:
+                return False
+            parameters = pending.get("parameters")
+            resource_id = pending.get("resource_id")
+            idempotency_key = pending.get("idempotency_key")
+            if not isinstance(parameters, dict) or not isinstance(idempotency_key, str):
+                return False
+            if (not broker._is_live(action)
+                    or broker.availability_check is None
+                    or broker.availability_check(action, client) is not True):
+                return False
+            broker._authorize_parameter_references(action, parameters, client)
+            from .contracts import AuthorizationRequest
+            decision = broker.authorization.authorize(AuthorizationRequest(
+                identity=action_principal.identity, permission=action.capability,
+                client=client, resource_id=resource_id,
+                resource_type=action.resource_type))
+            if getattr(decision, "allowed", False) is not True:
+                return False
+            if provider.preflight_assistant_action_grant(
+                    identity=action_principal.identity, client_context=client,
+                    action=action, account_id=account_id, resource_id=resource_id,
+                    client_id=client_id, family_id=family_id,
+                    account_ids=family["account_ids"],
+                    oauth_scopes=action_principal.oauth_scopes,
+                    session_version=version) is not True:
+                return False
+            binding = broker._binding(action, action_principal, parameters,
+                                      resource_id, idempotency_key, client)
+            if not (binding.actor_id == identity.subject_id
+                    and binding.account_id == account_id
+                    and binding.action_id == action.id
+                    and binding.action_version == action.version
+                    and binding.client_id == client_id
+                    and binding.session_version == version
+                    and binding.oauth_family_id == family_id
+                    and binding.resource_id == pending.get("resource_id")
+                    and binding.resource_revision == pending.get("resource_revision")):
+                return False
+            if request.method == "POST":
+                provider.issue_assistant_action_grant(
+                    action=action, account_id=account_id, resource_id=resource_id,
+                    client_id=client_id, family_id=family_id,
+                    account_ids=family["account_ids"],
+                    oauth_scopes=action_principal.oauth_scopes,
+                    session_version=version, ttl_seconds=300)
+            return True
+        except Exception:
+            return False
+        finally:
+            _OAUTH_PRINCIPAL.reset(context_token)
+
+    def authorize_action_confirmation(identity, action, pending):
+        if identity is None:
+            return False
+        if identity.role == "client":
+            return authorize_client_action_confirmation(identity, action, pending)
+        if identity.role == "superadmin":
+            return authorize_superadmin_action_confirmation(identity, action, pending)
+        return False
+
     def allowed_accounts(identity):
         if identity.role == "client":
             return [{"account_id": row["account_id"], "name": row["name"]}
@@ -1645,10 +1783,9 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         return _digest(identity.subject_id + ":" + str(live_session_version(identity)))
 
     if action_confirmation_authorizer is None:
-        # Core-owned default permits only a client to approve its own still-live
-        # action. Superadmin confirmations remain denied until the OAuth-bound
-        # Resource Authorization extension is implemented and Atlas-reviewed.
-        action_confirmation_authorizer = authorize_client_action_confirmation
+        # Core-owned default supports client self-confirmation and exact
+        # OAuth-family-bound Superadmin grants through Resource Authorization.
+        action_confirmation_authorizer = authorize_action_confirmation
 
     @bp.get("/.well-known/oauth-authorization-server")
     def authorization_metadata():

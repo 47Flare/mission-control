@@ -80,6 +80,27 @@ def _standalone_resource_admin_authorization_live(*, auth, account_context,
     return getattr(decision, "allowed", False) is True
 
 
+def _standalone_assistant_action_admin_authorization_live(*, auth, administration,
+        actor_id, session_version, account_id, plugin_policy, operation_policy,
+        resource_id):
+    """Revalidate an OAuth action without depending on the browser account resolver."""
+    row = auth.store.get_active_admin(actor_id)
+    if (not row or row.get("role") != "superadmin"
+            or row.get("session_version") != session_version
+            or administration.account_is_active(account_id) is not True):
+        return False
+    authorize_subject = getattr(auth.services.authorization,
+                                "authorize_admin_subject", None)
+    if not callable(authorize_subject):
+        return False
+    context = ClientContext(account_id, account_id, True)
+    identity = Identity(actor_id, None, "superadmin", True)
+    decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
+        identity=identity, permission="admin:resources:authorize", client=context,
+        resource_id=resource_id, resource_type=plugin_policy.resource_type))
+    return getattr(decision, "allowed", False) is True
+
+
 def _validate_standalone_imports(imported_modules, approved_sources):
     """Reject legacy imports and optional packages outside the host allowlist.
 
@@ -289,13 +310,14 @@ def _load_plugin_catalog(root: Path):
                     allowed_fields = {"permission", "required_permissions", "methods",
                                       "gateway_methods", "max_ttl_seconds", "gateway_targets"}
                     if (not isinstance(raw_operation, dict)
-                            or set(raw_operation) - allowed_fields
+                            or set(raw_operation) - (allowed_fields | {"assistant_action_versions"})
                             or not {"permission", "required_permissions", "methods"}.issubset(
                                 raw_operation)
                             or not isinstance(raw_operation["required_permissions"], list)
                             or not isinstance(raw_operation["methods"], list)
                             or not isinstance(raw_operation.get("gateway_methods", []), list)
-                            or not isinstance(raw_operation.get("gateway_targets", []), list)):
+                            or not isinstance(raw_operation.get("gateway_targets", []), list)
+                            or not isinstance(raw_operation.get("assistant_action_versions", {}), dict)):
                         raise ValueError("resource_authorization_operation_invalid")
                     operations[operation_name] = ResourceOperationPolicy(
                         permission=raw_operation["permission"],
@@ -303,7 +325,9 @@ def _load_plugin_catalog(root: Path):
                         methods=tuple(raw_operation["methods"]),
                         gateway_methods=tuple(raw_operation.get("gateway_methods", [])),
                         max_ttl_seconds=raw_operation.get("max_ttl_seconds", 300),
-                        gateway_targets=tuple(raw_operation.get("gateway_targets", [])))
+                        gateway_targets=tuple(raw_operation.get("gateway_targets", [])),
+                        assistant_action_versions=raw_operation.get(
+                            "assistant_action_versions", {}))
                 policies.append(PluginResourceAuthorizationPolicy(
                     plugin_id=item["name"], service_key=raw_policy["service_key"],
                     resource_type=raw_policy["resource_type"], operations=operations))
@@ -620,6 +644,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     }
     from .customer_storage import SQLiteCustomerStorage
     plugin_manager_ref = {}
+    oauth_store_ref = {}
 
     def customer_storage_plugin_active(plugin_id):
         manager = plugin_manager_ref.get("manager")
@@ -707,7 +732,13 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             **values, active_plugin=resource_plugin_active),
         admin_authorize=resource_admin_authorize,
         admin_authorization_is_live=resource_admin_authorization_live,
+        assistant_action_admin_authorization_is_live=lambda **values:
+            _standalone_assistant_action_admin_authorization_live(
+                auth=auth, administration=administration, **values),
         plugin_permission_is_declared=resource_permission_declared,
+        oauth_family_is_active=lambda family_id, client_id: bool(
+            oauth_store_ref.get("store") is not None
+            and oauth_store_ref["store"].family_is_active(family_id, client_id)),
         audit=lambda event, fields: auth.services.audit.emit(event, fields))
     client_context = getattr(auth.services, "client_context", None)
     if not callable(client_context):
@@ -1066,7 +1097,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         client_access=getattr(auth, "client_access", None), csrf=auth.csrf, auth_store=auth.store)
     app.extensions["47flare.google_oidc.enabled"] = google_enabled
     from .external_oauth import register_external_oauth
-    register_external_oauth(
+    oauth_adapter = register_external_oauth(
         app, root=root,
         issuer=os.environ.get("CORE_EXTERNAL_OAUTH_ISSUER", ""),
         rate_key=rate_limit_key,
@@ -1077,7 +1108,10 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         local_authorization=services.authorization, plugin_manager=manager,
         resource_registry=resource_registry, account_directory=account_directory,
         account_context=account_context, audit=services.audit, csrf=auth.csrf,
-        action_store_key=assistant_action_store_key)
+        action_store_key=assistant_action_store_key,
+        resource_authorization=resource_authorization)
+    if oauth_adapter is not None:
+        oauth_store_ref["store"] = oauth_adapter.oauth_store
 
     @app.context_processor
     def standalone_template_identity():

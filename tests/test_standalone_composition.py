@@ -170,6 +170,8 @@ class StandaloneCompositionTests(unittest.TestCase):
                     "required_permissions": ["ledger:read"],
                     "methods": ["GET"],
                     "max_ttl_seconds": 60,
+                    "assistant_action_versions": {
+                        "synthetic-ledger.ledger.read": "1.2.3"},
                 }},
             }],
         }]}
@@ -185,9 +187,18 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual((policy.plugin_id, policy.service_key, policy.resource_type),
                          ("synthetic-ledger", "synthetic-ledger.books", "financial-ledger"))
         self.assertEqual(policy.operations["ledger.read"].permission, "ledger:read")
+        self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_versions),
+                         {"synthetic-ledger.ledger.read": "1.2.3"})
         configured = _resource_authorization_policies_for_specs(specs)
         self.assertEqual(configured["synthetic-ledger"], spec.resource_authorization_policies)
         self.assertIn("sql-manager", configured)
+
+        catalog["plugins"][0]["resource_authorization_policies"][0]["operations"][
+            "ledger.read"]["assistant_action_versions"] = {
+                "other-plugin.ledger.read": "1.2.3"}
+        (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
 
     def test_platform_context_catalog_requires_approved_port_and_valid_binding(self):
         initialize_standalone_instance(self.root)

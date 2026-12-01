@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 from flask import Flask, session
 
@@ -33,7 +34,7 @@ class ResourceAuthorizationTests(unittest.TestCase):
         self.now = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
         self.state = {"account": True, "service": True, "plugin": True,
                       "resource": True, "permissions": True,
-                      "admin": True}
+                      "admin": True, "admin_permission": True, "family": True}
         self.audit_events = []
         resource_owners = {"db-a": "acct-a", "db-b": "acct-b"}
         operations = {
@@ -43,6 +44,15 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 gateway_targets=("sql-manager.database",)),
             "manage": ResourceOperationPolicy(
                 "sql-manager:manage", ("sql-manager:manage",), ("POST",)),
+            "create": ResourceOperationPolicy(
+                "sql-manager:manage", ("sql-manager:manage",), ("POST",),
+                assistant_action_versions={"sql-manager.database.create": "1.0.0"}),
+            "read": ResourceOperationPolicy(
+                "sql-manager:view", ("sql-manager:view",), ("GET",),
+                assistant_action_versions={"sql-manager.database.lookup": "1.0.0"}),
+            "admin": ResourceOperationPolicy(
+                "sql-manager:manage", ("sql-manager:manage",), ("POST",),
+                assistant_action_versions={"sql-manager.database.admin": "1.0.0"}),
             "delete": ResourceOperationPolicy(
                 "sql-manager:delete", ("sql-manager:delete",), ("POST",)),
             "sql-write": ResourceOperationPolicy(
@@ -76,7 +86,8 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 and kwargs["resource_type"] == "database"
             ),
             admin_authorize=lambda identity, context, policy, operation, resource: (
-                identity.role == "superadmin" and context.access_account_id in
+                self.state["admin_permission"] is True
+                and identity.role == "superadmin" and context.access_account_id in
                 {"acct-a", "acct-b"}),
             admin_authorization_is_live=lambda **values: (
                 self.state["admin"] is True
@@ -84,6 +95,14 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 and values["session_version"] == 7
                 and values["account_id"] in {"acct-a", "acct-b"}
                 and resource_owners.get(values["resource_id"]) == values["account_id"]),
+            assistant_action_admin_authorization_is_live=lambda **values: (
+                self.state["admin"] is True
+                and values["actor_id"] == "admin-1"
+                and values["session_version"] == 7
+                and values["account_id"] in {"acct-a", "acct-b"}
+                and (values["resource_id"] == values["account_id"]
+                     or resource_owners.get(values["resource_id"])
+                        == values["account_id"])),
             plugin_permission_is_declared=lambda plugin, permission: (
                 self.state["permissions"] and plugin == "sql-manager"
                 and permission in self.policy.operations[
@@ -94,6 +113,9 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 and any(op.permission == permission
                         for op in self.policy.operations.values())),
             audit=lambda event, fields: self.audit_events.append((event, dict(fields))),
+            oauth_family_is_active=lambda family, client: (
+                self.state["family"] is True
+                and family == "family-a" and client == "client-a"),
             clock=lambda: self.now)
         self.port = self.provider.for_plugin(
             "sql-manager",
@@ -105,6 +127,191 @@ class ResourceAuthorizationTests(unittest.TestCase):
         session.update({"role": "superadmin",
                         "standalone_gateway_binding": "synthetic-binding",
                         "standalone_session_version": 7})
+
+    @staticmethod
+    def _assistant_action(operation="create", *, action_id=None, oauth_scope="mcp:write"):
+        return SimpleNamespace(
+            id=action_id or f"sql-manager.database.{operation}",
+            version="1.0.0", operation=operation, capability="sql-manager:manage",
+            oauth_scope=oauth_scope, scope="resource", resource_type="database",
+            service="sql-manager.sql")
+
+    def _issue_assistant_grant(self, action=None, **changes):
+        arguments = {
+            "action": action or self._assistant_action(),
+            "account_id": "acct-a", "resource_id": "db-a",
+            "client_id": "client-a", "family_id": "family-a",
+            "account_ids": ("acct-a", "acct-b"),
+            "oauth_scopes": ("mcp:read", "mcp:write"),
+            "session_version": 7,
+        }
+        arguments.update(changes)
+        return self.provider.issue_assistant_action_grant(**arguments)
+
+    def test_oauth_bound_assistant_grant_is_exact_and_revalidated(self):
+        action = self._assistant_action()
+        principal = SimpleNamespace(
+            identity=Identity("admin-1", None, "superadmin", True),
+            oauth_family_id="family-a", client_id="client-a", session_version=7,
+            oauth_scopes=frozenset({"mcp:read", "mcp:write"}),
+            account_ids=("acct-a", "acct-b"),
+        )
+        context_a = ClientContext("acct-a", "acct-a", True)
+        admin_identity = Identity("admin-1", None, "superadmin", True)
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="GET"):
+            self._admin_session()
+            self.assertTrue(self.provider.preflight_assistant_action_grant(
+                identity=admin_identity, client_context=context_a,
+                action=action, account_id="acct-a", resource_id=None,
+                client_id="client-a", family_id="family-a",
+                account_ids=("acct-a", "acct-b"),
+                oauth_scopes=("mcp:read", "mcp:write"), session_version=7))
+        # A GET/preflight permits confirmation UX only; it creates no grant.
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context_a,
+            resource_id="db-a"))
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="POST"):
+            self._admin_session()
+            grant = self._issue_assistant_grant(action)
+            self.assertTrue(grant.authorization_ref)
+        self.assertTrue(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context_a,
+            resource_id="db-a"))
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=ClientContext("acct-b", "acct-b"),
+            resource_id="db-b"))
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=SimpleNamespace(**{**vars(principal), "account_ids": ("acct-b",)}),
+            action=action, client_context=context_a, resource_id="db-a"))
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context_a,
+            resource_id="db-b"))
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=SimpleNamespace(**{**vars(principal), "identity":
+                Identity("admin-1", None, "client", True)}),
+            action=action, client_context=context_a, resource_id="db-a"))
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=self._assistant_action("admin"),
+            client_context=context_a, resource_id="db-a"))
+        self.assertTrue(any(event == "resource_authorization.allowed"
+                            for event, _fields in self.audit_events))
+        self.assertTrue(any(event == "resource_authorization.denied"
+                            for event, _fields in self.audit_events))
+
+    def test_superadmin_resource_read_preflight_is_consent_and_owner_scoped_without_grant(self):
+        action = SimpleNamespace(
+            id="sql-manager.database.lookup", version="1.0.0", operation="read",
+            capability="sql-manager:view", oauth_scope="mcp:read", scope="resource",
+            resource_type="database", service="sql-manager.sql", effect="read")
+        args = {
+            "identity": Identity("admin-1", None, "superadmin", True),
+            "client_context": ClientContext("acct-a", "acct-a", True),
+            "action": action, "account_id": "acct-a", "resource_id": "db-a",
+            "client_id": "client-a", "family_id": "family-a",
+            "account_ids": ("acct-a",), "oauth_scopes": ("mcp:read",),
+            "session_version": 7,
+        }
+        with self.app.test_request_context("/oauth/mcp/v1/actions", method="GET"):
+            self._admin_session()
+            self.assertTrue(self.provider.preflight_assistant_action_grant(**args))
+            self.assertFalse(self.provider.preflight_assistant_action_grant(
+                **{**args, "resource_id": "db-b"}))
+            self.assertFalse(self.provider.preflight_assistant_action_grant(
+                **{**args, "account_id": "acct-b",
+                   "client_context": ClientContext("acct-b", "acct-b", True),
+                   "resource_id": "db-b"}))
+            self.state["family"] = False
+            self.assertFalse(self.provider.preflight_assistant_action_grant(**args))
+        db = sqlite3.connect(self.provider.path)
+        try:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM assistant_action_resource_authorizations"
+            ).fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_assistant_grant_expiry_family_revocation_and_audit_failure_fail_closed(self):
+        action = self._assistant_action()
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="POST"):
+            self._admin_session()
+            self._issue_assistant_grant(action)
+        principal = SimpleNamespace(
+            identity=Identity("admin-1", None, "superadmin", True),
+            oauth_family_id="family-a", client_id="client-a", session_version=7,
+            oauth_scopes=frozenset({"mcp:read", "mcp:write"}),
+            account_ids=("acct-a", "acct-b"),
+        )
+        context = ClientContext("acct-a", "acct-a", True)
+        self.now += timedelta(seconds=301)
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context,
+            resource_id="db-a"))
+        self.now -= timedelta(seconds=301)
+        self.state["family"] = False
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context,
+            resource_id="db-a"))
+        self.state["family"] = True
+        self.assertEqual(self.provider.revoke_assistant_action_family_internal(
+            "family-a", "client-a"), 1)
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context,
+            resource_id="db-a"))
+
+        self._audit = self.provider._audit
+        self.provider._audit = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("synthetic audit unavailable"))
+        self.assertFalse(self.provider.revalidate_assistant_action_grant(
+            principal=principal, action=action, client_context=context,
+            resource_id="db-a"))
+        self.provider._audit = self._audit
+
+    def test_admin_operation_requires_mcp_admin_in_addition_to_action_scope(self):
+        action = self._assistant_action("admin", oauth_scope="mcp:admin")
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="POST"):
+            self._admin_session()
+            with self.assertRaises(ResourceAuthorizationDenied):
+                self._issue_assistant_grant(action,
+                    oauth_scopes=("mcp:read", "mcp:write"))
+            grant = self._issue_assistant_grant(action,
+                oauth_scopes=("mcp:read", "mcp:admin"))
+            self.assertEqual(grant.operation, "admin")
+
+    def test_preflight_is_exact_to_consent_account_action_version_and_live_session(self):
+        action = self._assistant_action()
+        args = {
+            "identity": Identity("admin-1", None, "superadmin", True),
+            "client_context": ClientContext("acct-a", "acct-a", True),
+            "action": action, "account_id": "acct-a", "resource_id": "db-a",
+            "client_id": "client-a", "family_id": "family-a",
+            "account_ids": ("acct-a",), "oauth_scopes": ("mcp:read", "mcp:write"),
+            "session_version": 7,
+        }
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="GET"):
+            self._admin_session()
+            self.assertTrue(self.provider.preflight_assistant_action_grant(**args))
+            self.assertFalse(self.provider.preflight_assistant_action_grant(
+                **{**args, "account_id": "acct-b"}))
+            self.assertFalse(self.provider.preflight_assistant_action_grant(
+                **{**args, "action": self._assistant_action(
+                    action_id="sql-manager.database.create.other-version")}))
+            self.assertFalse(self.provider.preflight_assistant_action_grant(
+                **{**args, "session_version": 8}))
+            self.state["admin_permission"] = False
+            self.assertFalse(self.provider.preflight_assistant_action_grant(**args))
+            self.state["admin_permission"] = True
+        db = sqlite3.connect(self.provider.path)
+        try:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM assistant_action_resource_authorizations"
+            ).fetchone()[0], 0)
+        finally:
+            db.close()
 
     def test_explicit_grant_is_bound_to_operation_account_resource_and_session(self):
         with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):

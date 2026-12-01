@@ -7,7 +7,7 @@ revalidated against live Core state before every use.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -53,6 +53,9 @@ class ResourceOperationPolicy:
     gateway_methods: tuple[str, ...] = ()
     max_ttl_seconds: int = 300
     gateway_targets: tuple[str, ...] = ()
+    # Exact host allowlist for OAuth-bound assistant operations. A manifest
+    # declaration alone never populates this mapping.
+    assistant_action_versions: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if (not isinstance(self.permission, str)
@@ -72,8 +75,18 @@ class ResourceOperationPolicy:
                 or type(self.max_ttl_seconds) is not int
                 or not 1 <= self.max_ttl_seconds <= 3600
                 or not isinstance(self.gateway_targets, tuple)
-                or any(not _valid_id(target) for target in self.gateway_targets)):
+                or any(not _valid_id(target) for target in self.gateway_targets)
+                or not isinstance(self.assistant_action_versions, Mapping)
+                or len(self.assistant_action_versions) > 256
+                or any(not isinstance(action_id, str)
+                       or re.fullmatch(r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,79}",
+                                       action_id) is None
+                       or not isinstance(version, str)
+                       or re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", version) is None
+                       for action_id, version in self.assistant_action_versions.items())):
             raise ValueError("resource_authorization_policy_invalid")
+        object.__setattr__(self, "assistant_action_versions",
+                           MappingProxyType(dict(self.assistant_action_versions)))
 
 
 @dataclass(frozen=True)
@@ -90,6 +103,10 @@ class PluginResourceAuthorizationPolicy:
                 or any(not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", key)
                        or not isinstance(value, ResourceOperationPolicy)
                        for key, value in self.operations.items())):
+            raise ValueError("resource_authorization_policy_invalid")
+        if any(not action_id.startswith(self.plugin_id + ".")
+               for operation in self.operations.values()
+               for action_id in operation.assistant_action_versions):
             raise ValueError("resource_authorization_policy_invalid")
         object.__setattr__(self, "operations", MappingProxyType(dict(self.operations)))
 
@@ -157,7 +174,9 @@ class SQLiteResourceAuthorizationProvider:
                  service_is_active: Callable, plugin_is_active: Callable,
                  resource_is_active: Callable, admin_authorize: Callable,
                  admin_authorization_is_live: Callable,
+                 assistant_action_admin_authorization_is_live: Callable | None = None,
                  plugin_permission_is_declared: Callable, audit: Callable,
+                 oauth_family_is_active: Callable | None = None,
                  clock: Callable = _now):
         self.path = Path(database_path)
         # A legacy value is one policy. New compositions may provide a tuple of
@@ -185,8 +204,11 @@ class SQLiteResourceAuthorizationProvider:
         self._resource_is_active = resource_is_active
         self._admin_authorize = admin_authorize
         self._admin_authorization_is_live = admin_authorization_is_live
+        self._assistant_action_admin_authorization_is_live = (
+            assistant_action_admin_authorization_is_live)
         self._plugin_permission_is_declared = plugin_permission_is_declared
         self._audit = audit
+        self._oauth_family_is_active = oauth_family_is_active
         self.clock = clock
         if (not self.policies
                 or any(not callable(callback) for callback in (
@@ -232,6 +254,21 @@ class SQLiteResourceAuthorizationProvider:
                 );
                 CREATE INDEX IF NOT EXISTS resource_authorizations_binding
                     ON resource_authorizations(session_binding, revoked_at, expires_at);
+                CREATE TABLE IF NOT EXISTS assistant_action_resource_authorizations (
+                    ref_hash TEXT PRIMARY KEY, actor_id TEXT NOT NULL,
+                    session_version INTEGER NOT NULL, account_id TEXT NOT NULL,
+                    plugin_id TEXT NOT NULL, action_id TEXT NOT NULL,
+                    action_version TEXT NOT NULL, capability TEXT NOT NULL,
+                    service_key TEXT NOT NULL, service_id TEXT NOT NULL,
+                    resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+                    operation TEXT NOT NULL, client_hash TEXT NOT NULL,
+                    family_hash TEXT NOT NULL, oauth_scope TEXT NOT NULL,
+                    issued_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS assistant_action_resource_binding
+                    ON assistant_action_resource_authorizations(
+                        family_hash, client_hash, actor_id, revoked_at, expires_at);
                 CREATE TABLE IF NOT EXISTS resource_authorization_audit (
                     audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     occurred_at TEXT NOT NULL, actor_hash TEXT NOT NULL,
@@ -242,6 +279,9 @@ class SQLiteResourceAuthorizationProvider:
                 );
             """)
             db.execute("DELETE FROM resource_authorizations "
+                       "WHERE revoked_at IS NOT NULL OR expires_at<=?",
+                       (_iso(self.clock()),))
+            db.execute("DELETE FROM assistant_action_resource_authorizations "
                        "WHERE revoked_at IS NOT NULL OR expires_at<=?",
                        (_iso(self.clock()),))
         finally:
@@ -269,6 +309,407 @@ class SQLiteResourceAuthorizationProvider:
                                         getattr(policy, "service_key", None),
                                         getattr(policy, "resource_type", None)))
         return bool(configured and configured.validate_gateway_policy(policy))
+
+    def _assistant_action_policy(self, action):
+        plugin_id = action.id.split(".", 1)[0] if isinstance(
+            getattr(action, "id", None), str) else None
+        service_key = getattr(action, "service", None)
+        resource_type = (getattr(action, "resource_type", None)
+                         if getattr(action, "scope", None) == "resource" else "account")
+        policy = self.policies.get((plugin_id, service_key, resource_type))
+        operation = (policy.operations.get(getattr(action, "operation", None))
+                     if policy is not None else None)
+        allowed_version = (operation.assistant_action_versions.get(action.id)
+                           if operation is not None else None)
+        if (policy is None or operation is None
+                or allowed_version != getattr(action, "version", None)
+                or operation.permission != getattr(action, "capability", None)
+                or getattr(action, "oauth_scope", None) not in {
+                    "mcp:read", "mcp:write", "mcp:execute", "mcp:delete", "mcp:admin"}
+                or getattr(action, "scope", None) not in {"account", "resource"}
+                or not isinstance(service_key, str)):
+            return None, None
+        return policy, operation
+
+    @staticmethod
+    def _assistant_action_oauth_scopes(action, scopes):
+        if not isinstance(scopes, (tuple, list, set, frozenset)):
+            return False
+        required = {"mcp:read", action.oauth_scope}
+        if action.operation == "admin":
+            required.add("mcp:admin")
+        return required.issubset(set(scopes))
+
+    @staticmethod
+    def _assistant_action_bound_scope(action):
+        required = {"mcp:read", action.oauth_scope}
+        if action.operation == "admin":
+            required.add("mcp:admin")
+        return " ".join(sorted(required))
+
+    def preflight_assistant_action_grant(self, *, identity, client_context,
+                                        action, account_id, resource_id,
+                                        client_id, family_id, account_ids,
+                                        oauth_scopes, session_version):
+        """Check OAuth/account/action eligibility without issuing execution authority.
+
+        Identity and context are resolved by the Core OAuth adapter from the live
+        family and its server-held selected account; this path must work without
+        a browser cookie. The separate issue method still requires the live web
+        session and CSRF-protected POST.
+        """
+        policy, operation_policy = self._assistant_action_policy(action)
+        if policy is None:
+            return False
+        reason = "authorization_state_unavailable"
+        allowed = False
+        try:
+            if (not isinstance(identity, Identity)
+                    or identity.authenticated is not True or identity.role != "superadmin"
+                    or type(session_version) is not int
+                    or not isinstance(account_ids, (tuple, list))
+                    or account_id not in account_ids
+                    or not isinstance(client_context, ClientContext)
+                    or client_context.access_account_id != account_id
+                    or not isinstance(client_id, str) or not client_id
+                    or not isinstance(family_id, str) or not family_id
+                    or not self._assistant_action_oauth_scopes(action, oauth_scopes)
+                    or self._oauth_family_is_active is None
+                    or self._oauth_family_is_active(family_id, client_id) is not True):
+                raise ResourceAuthorizationDenied("superadmin_or_family_context_invalid")
+            context = client_context
+            if (self._account_is_active(account_id) is not True
+                    or self._assistant_action_admin_authorization_is_live is None
+                    or self._assistant_action_admin_authorization_is_live(
+                        actor_id=identity.subject_id, session_version=session_version,
+                        account_id=account_id, plugin_policy=policy,
+                        operation_policy=operation_policy,
+                        resource_id=resource_id or account_id) is not True):
+                raise ResourceAuthorizationDenied("account_context_invalid")
+            target_resource = resource_id or account_id
+            if self._admin_authorize(identity, context, policy, operation_policy,
+                                     target_resource) is not True:
+                raise ResourceAuthorizationDenied("admin_authorization_denied")
+            if self._plugin_is_active(policy.plugin_id) is not True:
+                raise ResourceAuthorizationDenied("plugin_unavailable")
+            if any(self._plugin_permission_is_declared(policy.plugin_id, permission) is not True
+                   for permission in operation_policy.required_permissions):
+                raise ResourceAuthorizationDenied("permission_not_declared")
+            services = [row for row in self._services_for_account(account_id)
+                        if row.get("plugin_id") == policy.plugin_id
+                        and row.get("service_key") == policy.service_key
+                        and row.get("status") == "active"
+                        and row.get("catalog_status") == "active"]
+            if len(services) != 1:
+                raise ResourceAuthorizationDenied("service_association_unavailable")
+            service_id = services[0].get("id")
+            if (not isinstance(service_id, str)
+                    or self._service_is_active(account_id, service_id,
+                                               policy.plugin_id) is not True):
+                raise ResourceAuthorizationDenied("service_unavailable")
+            if action.scope == "resource" and resource_id is not None and (
+                    not isinstance(resource_id, str) or not resource_id
+                    or self._resource_is_active(
+                        account_id=account_id, plugin_id=policy.plugin_id,
+                        service_id=service_id, resource_type=policy.resource_type,
+                        resource_id=resource_id) is not True):
+                raise ResourceAuthorizationDenied("resource_unavailable")
+            allowed = True
+            reason = "grant_preflight_allowed"
+        except ResourceAuthorizationDenied as exc:
+            reason = str(exc)
+        except Exception:
+            reason = "authorization_state_unavailable"
+        try:
+            self._audit_assistant_action_decision(
+                getattr(identity, "subject_id", None), account_id, policy, action,
+                resource_id or account_id,
+                "allowed" if allowed else "denied", reason)
+        except Exception:
+            return False
+        return allowed
+
+    def issue_assistant_action_grant(self, *, action, account_id, resource_id,
+                                     client_id, family_id, account_ids, oauth_scopes,
+                                     session_version, ttl_seconds=300):
+        """Issue an exact OAuth-family grant from a Core Superadmin POST.
+
+        CSRF is checked by the registering Core route before calling this
+        provider. This method independently binds the live web identity/session,
+        the active OAuth family and the host-approved action policy.
+        """
+        policy, operation_policy = self._assistant_action_policy(action)
+        if policy is None:
+            raise ResourceAuthorizationDenied("assistant_action_not_approved")
+        try:
+            identity = self._identity.current_identity()
+            binding = session.get("standalone_gateway_binding") if has_request_context() else None
+            live_version = session.get("standalone_session_version") if has_request_context() else None
+            if (not has_request_context() or request.method != "POST"
+                    or not isinstance(identity, Identity) or identity.authenticated is not True
+                    or identity.role != "superadmin"
+                    or type(session_version) is not int or session_version != live_version
+                    or type(live_version) is not int or not isinstance(binding, str)
+                    or not binding
+                    or not isinstance(client_id, str) or not client_id
+                    or not isinstance(family_id, str) or not family_id
+                    or not isinstance(account_ids, (tuple, list))
+                    or account_id not in account_ids
+                    or not self._assistant_action_oauth_scopes(action, oauth_scopes)
+                    or self._oauth_family_is_active is None
+                    or self._oauth_family_is_active(family_id, client_id) is not True
+                    or type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 300
+                    or ttl_seconds > operation_policy.max_ttl_seconds):
+                raise ResourceAuthorizationDenied("superadmin_session_required")
+            context = ClientContext(account_id, account_id, True)
+            if self.preflight_assistant_action_grant(
+                    identity=identity, client_context=context, action=action,
+                    account_id=account_id, resource_id=resource_id,
+                    client_id=client_id, family_id=family_id, account_ids=account_ids,
+                    oauth_scopes=oauth_scopes, session_version=session_version) is not True:
+                raise ResourceAuthorizationDenied("assistant_action_grant_denied")
+            if (self._account_is_active(account_id) is not True
+                    or self._assistant_action_admin_authorization_is_live is None
+                    or self._assistant_action_admin_authorization_is_live(
+                        actor_id=identity.subject_id, session_version=live_version,
+                        account_id=account_id, plugin_policy=policy,
+                        operation_policy=operation_policy,
+                        resource_id=resource_id or account_id) is not True):
+                raise ResourceAuthorizationDenied("account_context_invalid")
+            if self._admin_authorize(identity, context, policy, operation_policy,
+                                     resource_id or account_id) is not True:
+                raise ResourceAuthorizationDenied("admin_authorization_denied")
+            if self._plugin_is_active(policy.plugin_id) is not True:
+                raise ResourceAuthorizationDenied("plugin_unavailable")
+            if (operation_policy.permission not in operation_policy.required_permissions
+                    or any(self._plugin_permission_is_declared(policy.plugin_id, permission)
+                           is not True for permission in operation_policy.required_permissions)):
+                raise ResourceAuthorizationDenied("permission_not_declared")
+            services = [row for row in self._services_for_account(account_id)
+                        if row.get("plugin_id") == policy.plugin_id
+                        and row.get("service_key") == policy.service_key
+                        and row.get("status") == "active"
+                        and row.get("catalog_status") == "active"]
+            if len(services) != 1:
+                raise ResourceAuthorizationDenied("service_association_unavailable")
+            service_id = services[0].get("id")
+            if (not isinstance(service_id, str) or not service_id
+                    or self._service_is_active(account_id, service_id,
+                                               policy.plugin_id) is not True):
+                raise ResourceAuthorizationDenied("service_unavailable")
+            target_resource = resource_id or account_id
+            if (action.scope == "resource"
+                    and (not isinstance(resource_id, str) or not resource_id
+                         or self._resource_is_active(
+                             account_id=account_id, plugin_id=policy.plugin_id,
+                             service_id=service_id, resource_type=policy.resource_type,
+                             resource_id=resource_id) is not True)):
+                raise ResourceAuthorizationDenied("resource_unavailable")
+            reference = secrets.token_urlsafe(40)
+            now = self.clock()
+            expires = now + timedelta(seconds=min(ttl_seconds, 300))
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""INSERT INTO assistant_action_resource_authorizations
+                    (ref_hash,actor_id,session_version,account_id,plugin_id,action_id,
+                     action_version,capability,service_key,service_id,resource_type,
+                     resource_id,operation,client_hash,family_hash,oauth_scope,
+                     issued_at,expires_at,revoked_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                    (self._hash(reference), identity.subject_id, live_version, account_id,
+                     policy.plugin_id, action.id, action.version, action.capability,
+                     policy.service_key, service_id, policy.resource_type, target_resource,
+                     action.operation, self._hash(client_id), self._hash(family_id),
+                     self._assistant_action_bound_scope(action), _iso(now), _iso(expires)))
+                self._audit_db(db, identity.subject_id, account_id, policy.plugin_id,
+                    policy.service_key, policy.resource_type, target_resource,
+                    action.operation, action.capability, "allowed", "assistant_grant_issued")
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+            return ResourceAuthorizationGrant(reference, _iso(expires),
+                                               action.operation, action.capability)
+        except ResourceAuthorizationDenied as exc:
+            self._audit_denied(getattr(locals().get("identity"), "subject_id", None),
+                account_id if isinstance(account_id, str) else None, policy.plugin_id,
+                policy.service_key, policy.resource_type,
+                resource_id if isinstance(resource_id, str) else None,
+                action.operation, action.capability, str(exc))
+            raise
+        except Exception as exc:
+            self._audit_denied(None, account_id if isinstance(account_id, str) else None,
+                policy.plugin_id, policy.service_key, policy.resource_type,
+                resource_id if isinstance(resource_id, str) else None,
+                action.operation, action.capability, "authorization_unavailable")
+            raise ResourceAuthorizationDenied("authorization_unavailable") from exc
+
+    def revalidate_assistant_action_grant(self, *, principal, action, client_context,
+                                          resource_id=None):
+        """Revalidate the exact host grant for each OAuth catalog/call check."""
+        policy, operation_policy = self._assistant_action_policy(action)
+        if policy is None:
+            return False
+        identity = getattr(principal, "identity", None)
+        account_id = getattr(client_context, "access_account_id", None)
+        family_id = getattr(principal, "oauth_family_id", None)
+        client_id = getattr(principal, "client_id", None)
+        version = getattr(principal, "session_version", None)
+        scope_set = getattr(principal, "oauth_scopes", None)
+        consented_accounts = getattr(principal, "account_ids", None)
+        target_resource = resource_id or account_id
+        reason = "authorization_state_unavailable"
+        allowed = False
+        try:
+            if (not isinstance(identity, Identity) or identity.authenticated is not True
+                    or identity.role != "superadmin" or not isinstance(account_id, str)
+                    or not isinstance(consented_accounts, (tuple, list, set, frozenset))
+                    or account_id not in consented_accounts
+                    or not isinstance(family_id, str) or not isinstance(client_id, str)
+                    or type(version) is not int or not self._assistant_action_oauth_scopes(
+                        action, scope_set)
+                    or self._oauth_family_is_active is None
+                    or self._oauth_family_is_active(family_id, client_id) is not True):
+                raise ResourceAuthorizationDenied("oauth_family_inactive_or_scope_missing")
+            if self._account_is_active(account_id) is not True:
+                raise ResourceAuthorizationDenied("account_inactive")
+            context = client_context
+            if (not isinstance(context, ClientContext)
+                    or context.access_account_id != account_id
+                    or self._account_is_active(account_id) is not True):
+                raise ResourceAuthorizationDenied("account_context_invalid")
+            if self._plugin_is_active(policy.plugin_id) is not True:
+                raise ResourceAuthorizationDenied("plugin_inactive")
+            if any(self._plugin_permission_is_declared(
+                    policy.plugin_id, permission) is not True
+                   for permission in operation_policy.required_permissions):
+                raise ResourceAuthorizationDenied("permission_not_declared")
+            rows = [item for item in self._services_for_account(account_id)
+                    if item.get("plugin_id") == policy.plugin_id
+                    and item.get("service_key") == policy.service_key
+                    and item.get("status") == "active"
+                    and item.get("catalog_status") == "active"]
+            if len(rows) != 1:
+                raise ResourceAuthorizationDenied("service_association_changed")
+            service_id = rows[0].get("id")
+            if (not isinstance(service_id, str)
+                    or self._service_is_active(account_id, service_id,
+                                               policy.plugin_id) is not True):
+                raise ResourceAuthorizationDenied("service_inactive")
+            if action.scope == "resource" and (
+                    not isinstance(resource_id, str) or not resource_id
+                    or self._resource_is_active(
+                        account_id=account_id, plugin_id=policy.plugin_id,
+                        service_id=service_id, resource_type=policy.resource_type,
+                        resource_id=resource_id) is not True):
+                raise ResourceAuthorizationDenied("resource_inactive_or_unowned")
+            if (self._assistant_action_admin_authorization_is_live is None
+                    or self._assistant_action_admin_authorization_is_live(
+                    actor_id=identity.subject_id, session_version=version,
+                    account_id=account_id, plugin_policy=policy,
+                    operation_policy=operation_policy,
+                    resource_id=target_resource) is not True):
+                raise ResourceAuthorizationDenied("admin_authorization_revoked")
+            db = self._connect()
+            try:
+                row = db.execute("""SELECT * FROM assistant_action_resource_authorizations
+                    WHERE actor_id=? AND session_version=? AND account_id=?
+                      AND plugin_id=? AND action_id=? AND action_version=?
+                      AND capability=? AND service_key=? AND service_id=?
+                      AND resource_type=? AND resource_id=? AND operation=?
+                      AND client_hash=? AND family_hash=? AND oauth_scope=?
+                      AND revoked_at IS NULL AND expires_at>? LIMIT 1""",
+                    (identity.subject_id, version, account_id, policy.plugin_id,
+                     action.id, action.version, action.capability, policy.service_key,
+                     service_id, policy.resource_type, target_resource, action.operation,
+                     self._hash(client_id), self._hash(family_id),
+                     self._assistant_action_bound_scope(action),
+                     _iso(self.clock()))).fetchone()
+            finally:
+                db.close()
+            if row is None:
+                raise ResourceAuthorizationDenied("assistant_grant_missing_or_expired")
+            reason = "revalidated"
+            allowed = True
+        except ResourceAuthorizationDenied as exc:
+            reason = str(exc)
+        except Exception:
+            reason = "authorization_state_unavailable"
+        try:
+            self._audit_assistant_action_decision(
+                getattr(identity, "subject_id", None), account_id, policy,
+                action, target_resource, "allowed" if allowed else "denied", reason)
+        except Exception:
+            return False
+        return allowed
+
+    def revoke_assistant_action_family(self, *, actor_id, session_version,
+                                       client_id, family_id):
+        """Revoke every exact action grant for one live admin-selected family."""
+        if (not isinstance(actor_id, str) or type(session_version) is not int
+                or not isinstance(client_id, str) or not isinstance(family_id, str)):
+            raise ResourceAuthorizationDenied("authorization_revoke_denied")
+        identity = self._identity.current_identity() if has_request_context() else None
+        if (not isinstance(identity, Identity) or identity.authenticated is not True
+                or identity.role != "superadmin" or identity.subject_id != actor_id
+                or session.get("standalone_session_version") != session_version
+                or self._oauth_family_is_active is None
+                or self._oauth_family_is_active(family_id, client_id) is not True):
+            raise ResourceAuthorizationDenied("authorization_revoke_denied")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            now = _iso(self.clock())
+            rows = db.execute("""SELECT * FROM assistant_action_resource_authorizations
+                WHERE actor_id=? AND session_version=? AND client_hash=? AND family_hash=?
+                  AND revoked_at IS NULL""",
+                (actor_id, session_version, self._hash(client_id),
+                 self._hash(family_id))).fetchall()
+            db.execute("""UPDATE assistant_action_resource_authorizations SET revoked_at=?
+                WHERE actor_id=? AND session_version=? AND client_hash=? AND family_hash=?
+                  AND revoked_at IS NULL""",
+                (now, actor_id, session_version, self._hash(client_id),
+                 self._hash(family_id)))
+            for row in rows:
+                self._audit_db(db, actor_id, row["account_id"], row["plugin_id"],
+                    row["service_key"], row["resource_type"], row["resource_id"],
+                    row["operation"], row["capability"], "denied", "family_grants_revoked")
+            db.commit()
+            return len(rows)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def revoke_assistant_action_family_internal(self, family_id, client_id):
+        """Persist OAuth-family revocation after the Core OAuth store revokes it."""
+        if not isinstance(family_id, str) or not family_id or not isinstance(client_id, str) or not client_id:
+            return 0
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            now = _iso(self.clock())
+            rows = db.execute("""SELECT * FROM assistant_action_resource_authorizations
+                WHERE client_hash=? AND family_hash=? AND revoked_at IS NULL""",
+                (self._hash(client_id), self._hash(family_id))).fetchall()
+            db.execute("""UPDATE assistant_action_resource_authorizations SET revoked_at=?
+                WHERE client_hash=? AND family_hash=? AND revoked_at IS NULL""",
+                (now, self._hash(client_id), self._hash(family_id)))
+            for row in rows:
+                self._audit_db(db, row["actor_id"], row["account_id"], row["plugin_id"],
+                    row["service_key"], row["resource_type"], row["resource_id"],
+                    row["operation"], row["capability"], "denied", "family_revoked")
+            db.commit()
+            return len(rows)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def issue_gateway(self, *, context, policy, operation, session_binding,
                       session_version, request_method="POST"):
@@ -594,6 +1035,21 @@ class SQLiteResourceAuthorizationProvider:
                            reason if re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", reason)
                            else "authorization_denied")
             db.commit()
+        finally:
+            db.close()
+
+    def _audit_assistant_action_decision(self, actor, account, policy, action,
+                                         resource, result, reason):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._audit_db(db, actor, account, policy.plugin_id,
+                policy.service_key, policy.resource_type, resource,
+                action.operation, action.capability, result, reason)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 

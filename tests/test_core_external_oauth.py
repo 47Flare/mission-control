@@ -95,7 +95,8 @@ class _LocalAuthorization:
         account_id = (request.client.access_account_id
                       if request.client is not None else None)
         return AuthorizationDecision(self.allow_admin and subject_id == "admin-1"
-            and session_version == 7 and request.permission == "admin:accounts:view"
+            and session_version == 7 and request.permission in {
+                "admin:accounts:view", "admin:resources:authorize", "servers:view"}
             and (account_id is None or account_id in self.allowed_admin_accounts),
             "admin_only")
 
@@ -782,6 +783,195 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(revoked_execution.status_code, 401)
         self.assertEqual(len(calls), 1)
 
+    def test_superadmin_action_preflight_confirmation_and_family_bound_execution(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from core.contracts import ClientContext
+        from core.resource_authorization import (
+            PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
+            SQLiteResourceAuthorizationProvider)
+
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [{"id": "account-a", "name": "Account A"}]
+        with self.client.session_transaction() as browser_session:
+            browser_session["standalone_session_version"] = 7
+            browser_session["standalone_gateway_binding"] = "synthetic-admin-session"
+
+        action_id = "fixture.fixture.create"
+        read_action_id = "fixture.fixture.lookup"
+        metadata = {
+            "id": "fixture.create", "name": {"pt": "Criar", "en": "Create"},
+            "description": {"pt": "Teste", "en": "Test"},
+            "result": {"pt": "Resultado", "en": "Result"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "label": {"type": "string", "minLength": 1, "maxLength": 40}},
+                "required": ["label"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "created": {"type": "boolean"}}, "required": ["created"],
+                "additionalProperties": False},
+            "capability": "servers:view", "scope": "account", "resource_type": None,
+            "risk": "medium", "effect": "write", "operation": "create",
+            "oauth_scope": "mcp:write", "confirmation_required": True,
+            "service": "fixture.service",
+        }
+        read_metadata = {
+            "id": "fixture.lookup", "name": {"pt": "Consultar", "en": "Read"},
+            "description": {"pt": "Consulta", "en": "Read"},
+            "result": {"pt": "Encontrado", "en": "Found"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "include": {"type": "boolean"}},
+                "required": [], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "found": {"type": "boolean"}}, "required": ["found"],
+                "additionalProperties": False},
+            "capability": "servers:view", "scope": "account", "resource_type": None,
+            "risk": "low", "effect": "read", "operation": "read",
+            "oauth_scope": "mcp:read", "confirmation_required": False,
+            "service": "fixture.service",
+        }
+        source = SimpleNamespace(
+            manifest=SimpleNamespace(name="fixture", permissions=("servers:view",),
+                resource_types=(), services=("fixture.service",), resource_relations=()),
+            assistant_action_catalog_enabled=False,
+            approved_assistant_actions=("fixture.create",))
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.sources, manager.states = {"fixture": source}, {"fixture": "enabled"}
+        manager.permissions = {"servers:view"}
+        manager.assistant_actions = {action_id: metadata, read_action_id: read_metadata}
+        calls = []
+        manager.assistant_action_handlers = {
+            action_id: lambda **kwargs: calls.append(kwargs) or {"created": True},
+            read_action_id: lambda **_kwargs: {"found": True},
+        }
+        manager.services.authorization = self.local_authorization
+        self.store.resource_service_id_for_key = lambda account, _key, _plugin: (
+            "fixture-service-a" if account == "account-a" else None)
+        self.store.resource_service_is_active = lambda account, service, _plugin: (
+            account == "account-a" and service == "fixture-service-a")
+
+        policy = PluginResourceAuthorizationPolicy("fixture", "fixture.service", "account", {
+            "create": ResourceOperationPolicy("servers:view", ("servers:view",),
+                ("POST",), max_ttl_seconds=300,
+                assistant_action_versions={action_id: "1.0.0"}),
+            "read": ResourceOperationPolicy("servers:view", ("servers:view",),
+                ("GET",), max_ttl_seconds=300,
+                assistant_action_versions={read_action_id: "1.0.0"}),
+        })
+
+        class ProviderIdentity:
+            @staticmethod
+            def current_identity():
+                from flask import session
+                return (Identity("admin-1", None, "superadmin", True)
+                        if session.get("standalone_session_version") == 7 else None)
+
+        provider = SQLiteResourceAuthorizationProvider(
+            Path(self.root) / "resource-auth-test.sqlite3", policies={"fixture": policy},
+            identity=ProviderIdentity(),
+            account_context_resolver=lambda account: ClientContext(account, account, True),
+            account_is_active=self.store.account_is_active,
+            services_for_account=lambda account: ([{"id": "fixture-service-a",
+                "plugin_id": "fixture", "service_key": "fixture.service",
+                "status": "active", "catalog_status": "active"}]
+                if account == "account-a" else []),
+            service_is_active=lambda account, service, plugin: (
+                account == "account-a" and service == "fixture-service-a"
+                and plugin == "fixture"),
+            plugin_is_active=lambda plugin: manager.states.get(plugin) == "enabled",
+            resource_is_active=lambda **_values: False,
+            admin_authorize=lambda identity, context, _policy, _operation, _resource: (
+                self.local_authorization.authorize_admin_subject(
+                    identity.subject_id, 7, type("Request", (), {
+                        "permission": "admin:resources:authorize",
+                        "client": context})()).allowed),
+            admin_authorization_is_live=lambda **_values: False,
+            assistant_action_admin_authorization_is_live=lambda **values: (
+                values["actor_id"] == "admin-1" and values["session_version"] == 7
+                and values["account_id"] == "account-a"
+                and self.auth_store.get_active_admin("admin-1").get("session_version") == 7),
+            plugin_permission_is_declared=lambda plugin, permission: (
+                plugin == "fixture" and permission == "servers:view"),
+            audit=lambda event, fields: self.audit.emit(event, fields),
+            oauth_family_is_active=lambda family, client: (
+                self.adapter.oauth_store.family_is_active(family, client)))
+        self.adapter.resource_authorization = provider
+        self.adapter.oauth_store.assistant_action_family_revoker = (
+            provider.revoke_assistant_action_family_internal)
+        self.adapter.configure_action_runtime(self.root, b"s" * 32)
+
+        def action_grant_count():
+            db = provider._connect()
+            try:
+                return db.execute(
+                    "SELECT COUNT(*) FROM assistant_action_resource_authorizations "
+                    "WHERE revoked_at IS NULL"
+                ).fetchone()[0]
+            finally:
+                db.close()
+
+        verifier = "z" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a"],
+            scope="mcp:read mcp:write")
+        tokens = self._token(client_id, code, verifier)
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+        catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
+        self.assertEqual(catalog.status_code, 200, catalog.get_json())
+        self.assertEqual({row["id"] for row in catalog.json["actions"]},
+                         {action_id, read_action_id})
+        read_result = self.client.post("/oauth/mcp/v1/actions/" + read_action_id,
+            headers=headers, json={"parameters": {"include": True},
+                "idempotency_key": "superadmin_read_request_0001"})
+        self.assertEqual(read_result.status_code, 200, read_result.get_json())
+        self.assertEqual(read_result.json["status"], "completed")
+        self.assertEqual(read_result.json["result"], {"found": True})
+        self.assertEqual(action_grant_count(), 0)
+        requested = self.client.post("/oauth/mcp/v1/actions/" + action_id,
+            headers=headers, json={"parameters": {"label": "synthetic-superadmin"},
+                "idempotency_key": "superadmin_action_request_01"})
+        self.assertEqual(requested.status_code, 202, requested.get_json())
+        operation_id = requested.json["operation_id"]
+        self.assertEqual(calls, [])
+        self.assertEqual(action_grant_count(), 0)
+        page = self.client.get("/dashboard/assistant-actions/" + operation_id + "/confirm")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(action_grant_count(), 0)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        approved = self.client.post("/dashboard/assistant-actions/" + operation_id + "/confirm",
+                                    data={"csrf": csrf})
+        self.assertEqual(approved.status_code, 303)
+        self.assertEqual(calls, [])
+        executed = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(executed.status_code, 200, executed.get_json())
+        self.assertEqual(executed.json["status"], "completed")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(action_grant_count(), 1)
+        family = next(row for row in self.adapter.oauth_store.active_families_for_subject(
+            "admin-1", "superadmin", 7) if row["client_id"] == client_id)
+        self.adapter.oauth_store.revoke_family(family["family_id"])
+        self.assertFalse(provider.revalidate_assistant_action_grant(
+            principal=SimpleNamespace(identity=Identity("admin-1", None, "superadmin", True),
+                oauth_family_id=family["family_id"], client_id=client_id,
+            session_version=7, oauth_scopes=frozenset({"mcp:read", "mcp:write"}),
+            account_ids=("account-a",)),
+            action=type("Action", (), {"id": action_id, "version": "1.0.0",
+                "operation": "create", "capability": "servers:view",
+                "oauth_scope": "mcp:write", "scope": "account",
+                "resource_type": None, "service": "fixture.service"})(),
+            client_context=ClientContext("account-a", "account-a", True)))
+        self.assertEqual(action_grant_count(), 0)
+        revoked_call = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(revoked_call.status_code, 401)
+        revoked_read = self.client.post("/oauth/mcp/v1/actions/" + read_action_id,
+            headers=headers, json={"parameters": {"include": True},
+                "idempotency_key": "superadmin_read_after_revoke_01"})
+        self.assertEqual(revoked_read.status_code, 401)
+        self.assertEqual(len(calls), 1)
+
     def test_action_runtime_startup_quarantines_stale_execution_and_audits_count(self):
         self.adapter.configure_action_runtime(self.root, b"w" * 32)
         binding = ConfirmationBinding(
@@ -1419,4 +1609,3 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

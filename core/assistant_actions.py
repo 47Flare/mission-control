@@ -247,6 +247,7 @@ class AssistantActionBroker:
                  oauth_account_context: Callable[[ActionPrincipal, str], ClientContext | None] | None = None,
                  oauth_active_account: Callable[[ActionPrincipal], str | None] | None = None,
                  superadmin_action_authorizer: Callable[[AssistantAction, ActionPrincipal, ClientContext | None, str | None], bool] | None = None,
+                 superadmin_action_preflight: Callable[[AssistantAction, ActionPrincipal, ClientContext | None, str | None], bool] | None = None,
                  resource_revision: Callable[[AssistantAction, str, ClientContext | None], str | None] | None = None,
                  require_durable_ledger: bool = False,
                  clock: Callable[[], float] = time.time):
@@ -267,6 +268,7 @@ class AssistantActionBroker:
         self.oauth_account_context = oauth_account_context
         self.oauth_active_account = oauth_active_account
         self.superadmin_action_authorizer = superadmin_action_authorizer
+        self.superadmin_action_preflight = superadmin_action_preflight
         self.resource_revision = resource_revision
         self.require_durable_ledger = require_durable_ledger
         self.clock = clock
@@ -368,7 +370,8 @@ class AssistantActionBroker:
 
     def _authorize(self, action: AssistantAction, principal: ActionPrincipal,
                    resource_id: str | None, client: ClientContext | None = None,
-                   *, check_resource: bool = True) -> None:
+                   *, check_resource: bool = True,
+                   require_superadmin_grant: bool = True) -> None:
         if action.scope != "resource" and resource_id is not None:
             raise ActionDenied("action does not accept a target resource")
         if action.operation == "admin" and principal.identity.role != "superadmin":
@@ -403,12 +406,12 @@ class AssistantActionBroker:
         if (principal.identity.role == "superadmin"
                 and (action.scope in {"account", "resource"}
                      or action.operation == "admin")):
-            # Superadmin's broad plugin permission is not an account/resource
-            # delegation. Until the host supplies an exact policy decision,
-            # account-bound actions must remain unavailable.
-            if (self.superadmin_action_authorizer is None
-                    or self.superadmin_action_authorizer(
-                        action, principal, client, resource_id) is not True):
+            grant_required = (require_superadmin_grant
+                              and (action.effect != "read"
+                                   or action.operation == "admin"))
+            checker = (self.superadmin_action_authorizer if grant_required
+                       else self.superadmin_action_preflight)
+            if checker is None or checker(action, principal, client, resource_id) is not True:
                 raise ActionDenied("superadmin action delegation is unavailable")
 
     def _authorize_parameter_references(self, action: AssistantAction,
@@ -450,7 +453,8 @@ class AssistantActionBroker:
                     # active context, but never enumerates account/resource IDs.
                     # Resource ownership is revalidated at call time.
                     self._authorize(action, principal, None, client,
-                                    check_resource=False)
+                                    check_resource=False,
+                                    require_superadmin_grant=False)
             except Exception:
                 # Discovery is advisory; any unavailable policy/provider fails closed.
                 continue
@@ -530,7 +534,8 @@ class AssistantActionBroker:
         principal = self._principal()
         client = self._context_for_action(action, principal)
         self._authorize_parameter_references(action, parameters, client)
-        self._authorize(action, principal, resource_id, client)
+        self._authorize(action, principal, resource_id, client,
+                        require_superadmin_grant=False)
         if not action.confirmation_required:
             raise ActionUnavailable("this action does not use confirmation tickets")
         if (not isinstance(idempotency_key, str)
