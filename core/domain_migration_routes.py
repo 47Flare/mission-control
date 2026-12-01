@@ -26,6 +26,20 @@ _SAFE_ERRORS = frozenset({
     "domain_migration_parity_invalid", "domain_migration_parity_unavailable",
     "domain_migration_import_evidence_required",
     "domain_migration_registry_changed", "domain_migration_registry_unavailable",
+    "domain_migration_plan_invalid", "domain_migration_plan_integrity_failure",
+    "domain_migration_plan_requires_review", "domain_migration_plan_snapshot_mismatch",
+    "domain_migration_plan_target_mismatch", "domain_migration_plan_source_mismatch",
+    "domain_migration_plan_registry_mismatch", "domain_migration_plan_conflict",
+    "domain_migration_plan_not_approved", "domain_migration_import_evidence_invalid",
+    "domain_migration_import_evidence_unavailable",
+    "domain_migration_import_rollback_required",
+    "domain_migration_rollback_not_allowed",
+    "domain_migration_rollback_evidence_required",
+    "domain_migration_rollback_unavailable",
+    "domain_migration_cutover_evidence_required",
+    "domain_migration_import_readback_mismatch",
+    "domain_migration_import_requires_readback",
+    "domain_ownership_provider_unavailable",
 })
 
 

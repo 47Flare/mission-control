@@ -190,6 +190,65 @@ class DomainOwnershipStoreTests(unittest.TestCase):
             view.list_domains(context=ClientContext("acct-b", "acct-b"))
         self.assertEqual(mismatch.exception.code, "account_context_invalid")
 
+    def test_domain_directory_switches_to_host_provider_after_cutover(self):
+        self.associate("acct-a", "provider-only.example.test")
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1 "
+                       "WHERE singleton=1")
+            db.commit()
+        observed = []
+        class Provider:
+            def list_domains(self, context, *, limit):
+                observed.append((context, limit))
+                return ({"id": "dom-provider-a", "domain": "provider-a.example.test",
+                    "state": "active", "verification_method": "dns_txt", "verified_at": None,
+                    "services": (
+                        {"plugin_id": "domain-watcher", "resource_type": "domain",
+                         "resource_id": "res-a"},
+                        {"plugin_id": "maily", "resource_type": "maily.domain",
+                         "resource_id": "res-mail-a"})},)
+        context = ClientContext("acct-a", "acct-a")
+        identity = type("Identity", (), {"subject_id": "client-a", "account_id": "acct-a",
+            "role": "client", "authenticated": True})()
+        authorization = type("Authorization", (), {"authorize": lambda _self, _request:
+            type("Decision", (), {"allowed": True})()})()
+        directory = DomainOwnershipDirectory(self.store,
+            identity=type("IdentityService", (), {"current_identity": lambda _self: identity})(),
+            authorization=authorization, client_context=lambda: context,
+            account_context_resolver=lambda _account: context,
+            service_id_resolver=lambda *_args: "service-a",
+            service_is_active=lambda *_args: True,
+            plugin_is_active=lambda _plugin: True,
+            ownership_source_resolver=lambda _plugin: Provider())
+        rows = directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual([row["domain"] for row in rows], ["provider-a.example.test"])
+        self.assertEqual(rows[0]["services"], ({"plugin_id": "domain-watcher",
+            "resource_type": "domain", "resource_id": "res-a"},))
+        self.assertEqual(observed[0][0].account_id, "acct-a")
+        self.assertTrue(observed[0][0].authorization_checked)
+
+    def test_domain_directory_fails_closed_when_domainer_provider_is_unavailable(self):
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1 "
+                       "WHERE singleton=1")
+            db.commit()
+        identity = type("Identity", (), {"subject_id": "client-a", "account_id": "acct-a",
+            "role": "client", "authenticated": True})()
+        context = ClientContext("acct-a", "acct-a")
+        authorization = type("Authorization", (), {"authorize": lambda _self, _request:
+            type("Decision", (), {"allowed": True})()})()
+        directory = DomainOwnershipDirectory(self.store,
+            identity=type("IdentityService", (), {"current_identity": lambda _self: identity})(),
+            authorization=authorization, client_context=lambda: context,
+            account_context_resolver=lambda _account: context,
+            service_id_resolver=lambda *_args: "service-a",
+            service_is_active=lambda *_args: True,
+            plugin_is_active=lambda _plugin: True,
+            ownership_source_resolver=lambda _plugin: None)
+        with self.assertRaises(DomainOwnershipError) as unavailable:
+            directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual(unavailable.exception.code, "domain_ownership_provider_unavailable")
+
     def test_audit_event_is_core_owned_account_scoped_and_sanitized(self):
         calls = []
         sink = type("Sink", (), {"emit_plugin_event": lambda _self, **fields:

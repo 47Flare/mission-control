@@ -680,6 +680,19 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         manager = plugin_manager_ref.get("manager")
         return bool(manager is not None and manager.states.get(plugin_id) == "enabled")
 
+    def domain_ownership_source_resolver(plugin_id):
+        manager = plugin_manager_ref.get("manager")
+        if manager is None:
+            raise RuntimeError("domain ownership provider unavailable")
+        return manager.invoke_domain_plugin_hook(
+            plugin_id, "domain_ownership_provider")
+
+    def domain_migration_plugin_hook(plugin_id, hook, *args):
+        manager = plugin_manager_ref.get("manager")
+        if manager is None:
+            raise RuntimeError("domain migration provider unavailable")
+        return manager.invoke_domain_plugin_hook(plugin_id, hook, *args)
+
     domain_ownership_directory = DomainOwnershipDirectory(
         domain_ownership,
         identity=auth.services.identity,
@@ -689,6 +702,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         service_id_resolver=administration.resource_service_id_for_key,
         service_is_active=administration.resource_service_is_active,
         plugin_is_active=domain_ownership_plugin_active,
+        ownership_source_resolver=domain_ownership_source_resolver,
         audit=auth.services.audit)
     from .domain_migration import DomainOwnershipMigrationService
     domain_migration = DomainOwnershipMigrationService(
@@ -696,6 +710,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         identity=auth.services.identity, authorization=auth.services.authorization,
         plugin_is_active=domain_ownership_plugin_active,
         service_is_active=administration.resource_service_is_active,
+        plugin_host_hook=domain_migration_plugin_hook,
         audit=auth.services.audit)
     from .service_entitlements import AccountServiceEntitlements
     service_entitlements = AccountServiceEntitlements(

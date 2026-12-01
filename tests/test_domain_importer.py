@@ -82,9 +82,13 @@ class DomainImporterTests(unittest.TestCase):
         self.assertEqual(dict(evidence.history_counts), {
             "core_service_links": 1, "core_ownership_events": 1, "registry_audit": 1})
         from domain_watcher.writer_gate import DomainWriterConflict
+        class CoreGateError(RuntimeError):
+            code = "domain_migration_import_rollback_required"
         class Adapter:
             def acknowledge_writer_state(self, **_kwargs): return {"ok": True}
-        with self.assertRaisesRegex(DomainWriterConflict, "import_in_progress"):
+            def assert_writer_unfreeze_allowed(self, **_kwargs):
+                raise CoreGateError()
+        with self.assertRaisesRegex(DomainWriterConflict, "rollback_required"):
             self.gate.unfreeze(Adapter(), OP, confirmation="UNFREEZE_DOMAIN_WRITER")
         rolled = self.manager.rollback_import(self.proposal.plan_digest, operation_id=OP)
         self.assertEqual(rolled["state"], "rolled_back")

@@ -96,7 +96,9 @@ class AtlasDomainMigrationAdapter:
 
     def __init__(self, port, *, clock, page_size=PAGE_SIZE):
         required = ("report_writer_state", "report_parity", "snapshot_manifest",
-                    "read_snapshot_page", "stage_crosswalk", "staged_crosswalk")
+                    "read_snapshot_page", "stage_crosswalk", "staged_crosswalk",
+                    "approve_import_plan", "assert_import_plan_approved", "verify_import",
+                    "record_import_rollback", "assert_writer_unfreeze_allowed")
         if port is None or any(not callable(getattr(port, name, None)) for name in required):
             raise DomainMigrationPortUnavailable("domain_migration_port_unavailable")
         if type(page_size) is not int or not 1 <= page_size <= PAGE_SIZE:
@@ -109,6 +111,9 @@ class AtlasDomainMigrationAdapter:
         if state not in {"frozen", "unfrozen"}:
             raise ValueError("writer_state_invalid")
         return self.port.report_writer_state(operation_id=operation_id, state=state)
+
+    def assert_writer_unfreeze_allowed(self, *, operation_id):
+        return self.port.assert_writer_unfreeze_allowed(operation_id=operation_id)
 
     def stage_crosswalk_for_review(self, *, snapshot_id, proposals):
         """Explicit staging only. The normal dry-run never calls this method."""

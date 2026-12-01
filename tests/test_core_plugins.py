@@ -70,6 +70,49 @@ def manifest(name, version="1.0.0", **kwargs):
 
 
 class PluginManagerTests(unittest.TestCase):
+    def test_domain_hooks_require_live_plugin_and_independent_host_port_approval(self):
+        class DomainHooks(FakePlugin):
+            def migration_import_plan(self, digest):
+                return {"digest": digest}
+
+            def verify_import(self, version):
+                return {"plugin_version": version}
+
+            def domain_ownership_provider(self):
+                return "provider"
+
+        migration_app = make_app(services=services(), sources=[PluginSource(
+            manifest("domain-watcher"), DomainHooks,
+            port_keys=("core.domain_migration",))],
+            enabled_plugins=["domain-watcher"], trusted_plugins=["domain-watcher"])
+        migration_manager = migration_app.extensions["47flare.plugin_manager"]
+        self.assertEqual(migration_manager.invoke_domain_plugin_hook(
+            "domain-watcher", "migration_import_plan", "synthetic-digest"),
+            {"digest": "synthetic-digest"})
+        with self.assertRaises(PluginError):
+            migration_manager.invoke_domain_plugin_hook(
+                "domain-watcher", "domain_ownership_provider")
+        with self.assertRaises(PluginError):
+            migration_manager.invoke_domain_plugin_hook(
+                "sample", "migration_import_plan", "synthetic-digest")
+        self.assertEqual(migration_manager.invoke_domain_plugin_hook(
+            "domain-watcher", "verify_import", "1.0.0"),
+            {"plugin_version": "1.0.0"})
+        with self.assertRaises(PluginError):
+            migration_manager.invoke_domain_plugin_hook(
+                "domain-watcher", "verify_import", "9.9.9")
+
+        ownership_app = make_app(services=services(), sources=[PluginSource(
+            manifest("domain-watcher"), DomainHooks,
+            port_keys=("core.domain_ownership_provider",))],
+            enabled_plugins=["domain-watcher"], trusted_plugins=["domain-watcher"])
+        ownership_manager = ownership_app.extensions["47flare.plugin_manager"]
+        self.assertEqual(ownership_manager.invoke_domain_plugin_hook(
+            "domain-watcher", "domain_ownership_provider"), "provider")
+        with self.assertRaises(PluginError):
+            ownership_manager.invoke_domain_plugin_hook(
+                "domain-watcher", "verify_import")
+
     def test_manifest_declared_periodic_callback_is_registered_for_worker_only(self):
         handler = lambda: None
         class Periodic(FakePlugin):

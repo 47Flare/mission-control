@@ -186,6 +186,16 @@ class DomainImportManager:
                 self.repo.set_state(PLAN_PREFIX + proposal.plan_digest, stored)
         return proposal
 
+    def migration_import_plan(self, plan_digest):
+        """Return immutable plan facts only to the in-process host verifier."""
+        state = self._plan(plan_digest)
+        return {key: value for key, value in state.items() if key not in {
+            "state", "approved_by_hash", "approved_at", "import_result", "rolled_back_at"}}
+
+    def import_state(self, plan_digest):
+        """Return only lifecycle state to the host rollback coordinator."""
+        return self._safe_status(self._plan(plan_digest))
+
     def approve(self, plan_digest, *, operation_id, actor_id, crosswalk_proposal_ids=()):
         if not isinstance(actor_id, str) or not actor_id:
             raise DomainImportError("domain_migration_approver_required")
@@ -240,7 +250,9 @@ class DomainImportManager:
                     raise DomainImportError("domain_migration_import_manifest_missing")
                 state.update(state="import_persisted")
                 self.repo.set_state(PLAN_PREFIX + plan_digest, state)
-                self.repo.delete_state(IMPORT_ACTIVITY_KEY)
+                self.repo.set_state(IMPORT_ACTIVITY_KEY, {
+                    "operation_id": operation_id, "plan_digest": plan_digest,
+                    "state": "import_persisted"})
                 return self._safe_status(state)
             candidates = [_candidate_from_payload(item) for item in state["candidates"]]
             target_rows = state["target_rows"]
@@ -307,6 +319,9 @@ class DomainImportManager:
             self.repo.set_state(result_key, result)
             state.update(state="import_persisted", import_result=result)
             self.repo.set_state(PLAN_PREFIX + plan_digest, state)
+            self.repo.set_state(IMPORT_ACTIVITY_KEY, {
+                "operation_id": operation_id, "plan_digest": plan_digest,
+                "state": "import_persisted"})
         return self._safe_status(state)
 
     def recover_interrupted(self, plan_digest, *, operation_id):
@@ -396,6 +411,16 @@ class DomainImportManager:
             plugin_version = str(package_manifest["version"])
         except Exception as exc:
             raise DomainImportError("domain_migration_plugin_version_unavailable") from exc
+        with self.repo.transaction():
+            activity = self.repo.get_state(IMPORT_ACTIVITY_KEY) or {}
+            if (activity.get("operation_id") != operation_id
+                    or activity.get("plan_digest") != plan_digest
+                    or activity.get("state") not in {
+                        "import_persisted", "verified", "rollback_in_progress"}):
+                raise DomainImportError("domain_migration_import_activity_mismatch")
+            self.repo.set_state(IMPORT_ACTIVITY_KEY, {
+                "operation_id": operation_id, "plan_digest": plan_digest,
+                "state": "verified"})
         return DomainImportVerifierEvidence(schema_version=1, operation_id=operation_id,
             snapshot_id=snapshot_id, plan_digest=plan_digest,
             snapshot_sha256=state["snapshot_sha256"], event_watermark=state["event_watermark"],
@@ -418,6 +443,9 @@ class DomainImportManager:
             raise DomainImportError("domain_migration_rollback_adapter_unavailable")
         with self.repo.transaction():
             self._require_frozen(operation_id)
+            self.repo.set_state(IMPORT_ACTIVITY_KEY, {
+                "operation_id": operation_id, "plan_digest": plan_digest,
+                "state": "rollback_in_progress"})
             self.verify_import(operation_id, state["snapshot_id"], plan_digest)
             for candidate in state["candidates"]:
                 domain_id, name = candidate["target_domain_id"], candidate["canonical_domain"]

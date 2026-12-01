@@ -6,22 +6,11 @@ It is not a request DTO and is never populated from user JSON.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from core.contracts import HostAuthorizedPluginReadContext as HostAuthorizedDomainContext
 
 
 class DomainOwnershipReadError(RuntimeError):
     pass
-
-
-@dataclass(frozen=True)
-class HostAuthorizedDomainContext:
-    account_id: str | None
-    caller_plugin_id: str
-    role: str
-    authorization_checked: bool
-    service_active: bool
-    plugin_active: bool
 
 
 class DomainOwnershipReadFacade:

@@ -86,12 +86,21 @@ class DomainOwnershipWriteGate:
     def unfreeze(self, adapter, operation_id, *, confirmation):
         if confirmation != "UNFREEZE_DOMAIN_WRITER":
             raise DomainWriterConflict("domain_migration_confirmation_required")
+        try:
+            adapter.assert_writer_unfreeze_allowed(operation_id=operation_id)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            if isinstance(code, str) and code.startswith("domain_migration_"):
+                raise DomainWriterConflict(code) from None
+            raise DomainWriterConflict("domain_migration_unfreeze_not_authorized") from None
         with self.repository.transaction():
             current = self.repository.get_state(WRITER_STATE_KEY) or {}
             if current.get("state") not in _BLOCKING_STATES or current.get("operation_id") != operation_id:
                 raise DomainWriterConflict("domain_migration_freeze_mismatch")
             active_import = self.repository.get_state(IMPORT_ACTIVITY_KEY) or {}
-            if active_import.get("operation_id") == operation_id:
+            if (active_import.get("operation_id") == operation_id
+                    and active_import.get("state") in {
+                        "import_in_progress", "rollback_in_progress"}):
                 raise DomainWriterConflict("domain_migration_import_in_progress")
             if current.get("state") == "frozen":
                 self.repository.set_state(WRITER_STATE_KEY, {**current, "state": "unfreezing"})

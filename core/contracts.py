@@ -24,6 +24,17 @@ class ClientContext:
 
 
 @dataclass(frozen=True)
+class HostAuthorizedPluginReadContext:
+    """In-process context minted by Core after request authorization checks."""
+    account_id: str | None
+    caller_plugin_id: str
+    role: str
+    authorization_checked: bool
+    service_active: bool
+    plugin_active: bool
+
+
+@dataclass(frozen=True)
 class HostingContext:
     hosting_id: str
     owner_account_id: str

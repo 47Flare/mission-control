@@ -17,7 +17,8 @@ import sqlite3
 import stat
 from uuid import uuid4
 
-from .contracts import AuthorizationRequest, ClientContext
+from .contracts import (AuthorizationRequest, ClientContext,
+                        HostAuthorizedPluginReadContext)
 
 
 _DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
@@ -54,10 +55,14 @@ def emit_domain_core_audit(audit, identity, event, result, *, account_id=None,
         reason_code = metadata.get("reason_code")
         if reason_code in {
                 "domain_migration_import_evidence_required",
+                "domain_migration_plan_approved",
                 "domain_migration_parity_invalid",
                 "domain_migration_writers_not_frozen",
                 "domain_migration_snapshot_unavailable",
-                "domain_migration_registry_changed"}:
+                "domain_migration_registry_changed",
+                "domain_migration_plan_integrity_failure",
+                "domain_migration_plan_requires_review",
+                "domain_migration_import_evidence_invalid"}:
             safe_metadata["reason_code"] = reason_code
         service = metadata.get("service")
         if isinstance(service, str) and re.fullmatch(r"[a-z][a-z0-9:._-]{0,95}", service):
@@ -240,6 +245,9 @@ class DomainOwnershipStore:
                     plugin_parity_at TEXT,
                     plugin_import_verified INTEGER NOT NULL DEFAULT 0
                         CHECK(plugin_import_verified IN (0,1)),
+                    plugin_import_plan_digest TEXT,
+                    domainer_writer_active INTEGER NOT NULL DEFAULT 0
+                        CHECK(domainer_writer_active IN (0,1)),
                     legacy_read_retired INTEGER NOT NULL DEFAULT 0
                         CHECK(legacy_read_retired IN (0,1)),
                     updated_at TEXT NOT NULL
@@ -285,6 +293,22 @@ class DomainOwnershipStore:
                 );
                 CREATE INDEX IF NOT EXISTS core_domain_migration_crosswalk_lookup
                     ON core_domain_migration_crosswalk_staging(snapshot_id,state,created_at);
+                CREATE TABLE IF NOT EXISTS core_domain_migration_import_plans (
+                    plan_digest TEXT PRIMARY KEY,
+                    operation_id TEXT NOT NULL,
+                    snapshot_id TEXT NOT NULL REFERENCES core_domain_migration_snapshots(snapshot_id),
+                    snapshot_checksum TEXT NOT NULL,
+                    event_watermark INTEGER NOT NULL,
+                    registry_audit_watermark INTEGER NOT NULL,
+                    expected_target_digest TEXT NOT NULL,
+                    domain_count INTEGER NOT NULL CHECK(domain_count>=0),
+                    plan_json TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('approved','verified','rolled_back')),
+                    approved_by_hash TEXT NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    verified_at TEXT,
+                    evidence_json TEXT
+                );
             """)
             db.execute("""INSERT OR IGNORE INTO core_domain_migration_control
                 (singleton,core_frozen,operation_id,actor_hash,reason,frozen_at,
@@ -304,6 +328,13 @@ class DomainOwnershipStore:
                 db.execute("ALTER TABLE core_domain_migration_control ADD COLUMN "
                             "plugin_import_verified INTEGER NOT NULL DEFAULT 0 "
                             "CHECK(plugin_import_verified IN (0,1))")
+            if "plugin_import_plan_digest" not in control_columns:
+                db.execute("ALTER TABLE core_domain_migration_control ADD COLUMN "
+                            "plugin_import_plan_digest TEXT")
+            if "domainer_writer_active" not in control_columns:
+                db.execute("ALTER TABLE core_domain_migration_control ADD COLUMN "
+                            "domainer_writer_active INTEGER NOT NULL DEFAULT 0 "
+                            "CHECK(domainer_writer_active IN (0,1))")
             # A legacy checksum is not evidence of a completed import. Clear
             # any value written by the old contract before it can authorize
             # retirement of the read source.
@@ -361,7 +392,7 @@ class DomainOwnershipStore:
             row = db.execute("SELECT core_frozen,operation_id,reason,frozen_at,"
                 "plugin_writer_state,plugin_ack_at,plugin_parity_snapshot_id,"
                 "plugin_parity_checksum,plugin_parity_at,plugin_import_verified,"
-                "legacy_read_retired,updated_at "
+                "plugin_import_plan_digest,domainer_writer_active,legacy_read_retired,updated_at "
                 "FROM core_domain_migration_control WHERE singleton=1").fetchone()
             return dict(row) if row is not None else None
         except sqlite3.Error:
@@ -383,7 +414,8 @@ class DomainOwnershipStore:
                 operation_id=?,actor_hash=?,reason=?,frozen_at=?,plugin_writer_state='unfrozen',
                 plugin_ack_at=NULL,plugin_parity_snapshot_id=NULL,
                 plugin_parity_checksum=NULL,plugin_parity_at=NULL,
-                plugin_import_verified=0,updated_at=? WHERE singleton=1""",
+                plugin_import_verified=0,plugin_import_plan_digest=NULL,
+                updated_at=? WHERE singleton=1""",
                 (operation_id, actor_hash, reason, now, now))
             db.commit()
             return {"operation_id": operation_id, "core_frozen": True,
@@ -411,6 +443,166 @@ class DomainOwnershipStore:
             raise DomainOwnershipError("domain_migration_parity_invalid")
         raise DomainOwnershipError("domain_migration_import_evidence_required")
 
+    def approve_migration_import_plan(self, *, operation_id, snapshot_id, actor_id,
+                                      plan_digest, snapshot_checksum, event_watermark,
+                                      registry_audit_watermark, expected_target_digest,
+                                      domain_count, plan_json):
+        actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
+        if (not re.fullmatch(r"dmo_[a-f0-9]{32}", operation_id or "")
+                or not re.fullmatch(r"dms_[a-f0-9]{32}", snapshot_id or "")
+                or not re.fullmatch(r"[a-f0-9]{64}", plan_digest or "")
+                or not re.fullmatch(r"[a-f0-9]{64}", snapshot_checksum or "")
+                or not re.fullmatch(r"[a-f0-9]{64}", expected_target_digest or "")
+                or type(event_watermark) is not int or event_watermark < 0
+                or type(registry_audit_watermark) is not int or registry_audit_watermark < 0
+                or type(domain_count) is not int or domain_count < 0
+                or not isinstance(plan_json, str) or len(plan_json) > 2_000_000):
+            raise DomainOwnershipError("domain_migration_plan_invalid")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
+                "FROM core_domain_migration_control WHERE singleton=1").fetchone()
+            snapshot = db.execute("SELECT operation_id,complete,expires_at,checksum,event_watermark,"
+                "registry_audit_watermark FROM core_domain_migration_snapshots WHERE snapshot_id=?",
+                (snapshot_id,)).fetchone()
+            if (control is None or control["core_frozen"] != 1
+                    or control["operation_id"] != operation_id
+                    or control["plugin_writer_state"] != "frozen"):
+                raise DomainOwnershipError("domain_migration_writers_not_frozen")
+            if (snapshot is None or snapshot["complete"] != 1
+                    or snapshot["operation_id"] != operation_id
+                    or snapshot["expires_at"] <= now):
+                raise DomainOwnershipError("domain_migration_snapshot_unavailable")
+            if (snapshot["checksum"] != snapshot_checksum
+                    or snapshot["event_watermark"] != event_watermark
+                    or snapshot["registry_audit_watermark"] != registry_audit_watermark):
+                raise DomainOwnershipError("domain_migration_plan_snapshot_mismatch")
+            existing = db.execute("SELECT state,plan_json FROM core_domain_migration_import_plans "
+                "WHERE plan_digest=?", (plan_digest,)).fetchone()
+            if existing is not None:
+                if existing["plan_json"] != plan_json or existing["state"] not in {"approved", "verified"}:
+                    raise DomainOwnershipError("domain_migration_plan_conflict")
+                db.commit()
+                return {"plan_digest": plan_digest, "state": existing["state"]}
+            db.execute("""INSERT INTO core_domain_migration_import_plans
+                (plan_digest,operation_id,snapshot_id,snapshot_checksum,event_watermark,
+                 registry_audit_watermark,expected_target_digest,domain_count,plan_json,
+                 state,approved_by_hash,approved_at)
+                VALUES(?,?,?,?,?,?,?,?,?,'approved',?,?)""", (plan_digest, operation_id,
+                snapshot_id, snapshot_checksum, event_watermark, registry_audit_watermark,
+                expected_target_digest, domain_count, plan_json, actor_hash, now))
+            db.commit()
+            return {"plan_digest": plan_digest, "state": "approved", "approved_at": now}
+        except DomainOwnershipError:
+            db.rollback()
+            raise
+        except sqlite3.Error:
+            db.rollback()
+            raise DomainOwnershipError("domain_migration_plan_unavailable") from None
+        finally:
+            db.close()
+
+    def migration_import_plan(self, *, operation_id, snapshot_id, plan_digest):
+        if (not isinstance(plan_digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", plan_digest)):
+            raise DomainOwnershipError("domain_migration_plan_invalid")
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM core_domain_migration_import_plans "
+                "WHERE plan_digest=? AND operation_id=? AND snapshot_id=?",
+                (plan_digest, operation_id, snapshot_id)).fetchone()
+            if row is None:
+                raise DomainOwnershipError("domain_migration_plan_not_approved")
+            return dict(row)
+        except DomainOwnershipError:
+            raise
+        except sqlite3.Error:
+            raise DomainOwnershipError("domain_migration_plan_unavailable") from None
+        finally:
+            db.close()
+
+    def record_migration_import_verification(self, *, operation_id, snapshot_id,
+                                             plan_digest, evidence_json, actor_id):
+        actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state "
+                "FROM core_domain_migration_control WHERE singleton=1").fetchone()
+            plan = db.execute("SELECT state,expected_target_digest,domain_count "
+                "FROM core_domain_migration_import_plans "
+                "WHERE plan_digest=? AND operation_id=? AND snapshot_id=?",
+                (plan_digest, operation_id, snapshot_id)).fetchone()
+            if (control is None or control["core_frozen"] != 1
+                    or control["operation_id"] != operation_id
+                    or control["plugin_writer_state"] != "frozen"):
+                raise DomainOwnershipError("domain_migration_writers_not_frozen")
+            if plan is None or plan["state"] not in {"approved", "verified"}:
+                raise DomainOwnershipError("domain_migration_plan_not_approved")
+            if not isinstance(evidence_json, str) or len(evidence_json) > 64_000:
+                raise DomainOwnershipError("domain_migration_import_evidence_invalid")
+            evidence = json.loads(evidence_json)
+            if (not isinstance(evidence, dict) or evidence.get("verified") is not True
+                    or evidence.get("operation_id") != operation_id
+                    or evidence.get("snapshot_id") != snapshot_id
+                    or evidence.get("plan_digest") != plan_digest
+                    or evidence.get("target_digest") != plan["expected_target_digest"]
+                    or evidence.get("domain_count") != plan["domain_count"]
+                    or evidence.get("writer_state") != "frozen"):
+                raise DomainOwnershipError("domain_migration_import_evidence_invalid")
+            db.execute("UPDATE core_domain_migration_import_plans SET state='verified',"
+                "verified_at=?,evidence_json=? WHERE plan_digest=?", (now, evidence_json, plan_digest))
+            db.execute("UPDATE core_domain_migration_control SET plugin_parity_snapshot_id=?,"
+                "plugin_parity_checksum=?,plugin_parity_at=?,plugin_import_verified=1,"
+                "plugin_import_plan_digest=?,actor_hash=?,updated_at=? WHERE singleton=1",
+                (snapshot_id, evidence["target_digest"], now, plan_digest, actor_hash, now))
+            db.commit()
+            return {"plan_digest": plan_digest, "state": "verified", "verified_at": now}
+        except DomainOwnershipError:
+            db.rollback()
+            raise
+        except (sqlite3.Error, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            db.rollback()
+            raise DomainOwnershipError("domain_migration_import_evidence_unavailable") from None
+        finally:
+            db.close()
+
+    def record_migration_import_rollback(self, *, operation_id, snapshot_id,
+                                         plan_digest, actor_id):
+        actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            control = db.execute("SELECT core_frozen,operation_id,plugin_writer_state,"
+                "legacy_read_retired FROM core_domain_migration_control WHERE singleton=1").fetchone()
+            plan = db.execute("SELECT state FROM core_domain_migration_import_plans "
+                "WHERE plan_digest=? AND operation_id=? AND snapshot_id=?",
+                (plan_digest, operation_id, snapshot_id)).fetchone()
+            if (control is None or control["core_frozen"] != 1
+                    or control["operation_id"] != operation_id
+                    or control["plugin_writer_state"] != "frozen"
+                    or control["legacy_read_retired"] == 1):
+                raise DomainOwnershipError("domain_migration_rollback_not_allowed")
+            if plan is None or plan["state"] not in {"approved", "verified"}:
+                raise DomainOwnershipError("domain_migration_plan_not_approved")
+            db.execute("UPDATE core_domain_migration_import_plans SET state='rolled_back' "
+                "WHERE plan_digest=?", (plan_digest,))
+            db.execute("UPDATE core_domain_migration_control SET plugin_parity_snapshot_id=NULL,"
+                "plugin_parity_checksum=NULL,plugin_parity_at=NULL,plugin_import_verified=0,"
+                "plugin_import_plan_digest=NULL,actor_hash=?,updated_at=? WHERE singleton=1",
+                (actor_hash, now))
+            db.commit()
+            return {"plan_digest": plan_digest, "state": "rolled_back"}
+        except DomainOwnershipError:
+            db.rollback()
+            raise
+        except sqlite3.Error:
+            db.rollback()
+            raise DomainOwnershipError("domain_migration_rollback_unavailable") from None
+        finally:
+            db.close()
+
     def report_plugin_writer_state(self, *, operation_id, actor_id, state):
         actor_hash, now = self._actor_hash(actor_id), _stamp(self._clock())
         if (state not in {"frozen", "unfrozen"}
@@ -420,16 +612,38 @@ class DomainOwnershipStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT core_frozen,operation_id FROM core_domain_migration_control "
+            row = db.execute("SELECT core_frozen,operation_id,plugin_import_verified,"
+                "plugin_import_plan_digest,legacy_read_retired FROM core_domain_migration_control "
                              "WHERE singleton=1").fetchone()
             if row is None or row["core_frozen"] != 1 or row["operation_id"] != operation_id:
                 raise DomainOwnershipError("domain_migration_operation_mismatch")
+            if state == "unfrozen" and row["legacy_read_retired"] == 1:
+                plan = db.execute("SELECT state FROM core_domain_migration_import_plans "
+                    "WHERE plan_digest=? AND operation_id=?",
+                    (row["plugin_import_plan_digest"], operation_id)).fetchone()
+                if plan is None or plan["state"] != "verified" or row["plugin_import_verified"] != 1:
+                    raise DomainOwnershipError("domain_migration_cutover_evidence_required")
+            elif state == "unfrozen" and row["plugin_import_verified"] == 1:
+                plan = db.execute("SELECT state FROM core_domain_migration_import_plans "
+                    "WHERE plan_digest=? AND operation_id=?",
+                    (row["plugin_import_plan_digest"], operation_id)).fetchone()
+                if plan is None or plan["state"] != "rolled_back":
+                    raise DomainOwnershipError("domain_migration_import_rollback_required")
+            if state == "unfrozen" and row["legacy_read_retired"] == 1:
+                db.execute("UPDATE core_domain_migration_control SET plugin_writer_state='unfrozen',"
+                    "plugin_ack_at=?,domainer_writer_active=1,updated_at=? WHERE singleton=1",
+                    (now, now))
+                db.commit()
+                return {"operation_id": operation_id, "plugin_writer_state": "unfrozen",
+                        "domainer_writer_active": True, "acknowledged_at": now}
             db.execute("UPDATE core_domain_migration_control SET plugin_writer_state=?,"
                 "plugin_ack_at=?,plugin_parity_snapshot_id=CASE WHEN ?='unfrozen' THEN NULL "
                 "ELSE plugin_parity_snapshot_id END,plugin_parity_checksum=CASE WHEN ?='unfrozen' "
                 "THEN NULL ELSE plugin_parity_checksum END,plugin_parity_at=CASE WHEN ?='unfrozen' "
-                "THEN NULL ELSE plugin_parity_at END,updated_at=? WHERE singleton=1",
-                (state, now, state, state, state, now))
+                "THEN NULL ELSE plugin_parity_at END,plugin_import_verified=CASE WHEN ?='unfrozen' "
+                "THEN 0 ELSE plugin_import_verified END,plugin_import_plan_digest=CASE WHEN ?='unfrozen' "
+                "THEN NULL ELSE plugin_import_plan_digest END,updated_at=? WHERE singleton=1",
+                (state, now, state, state, state, state, state, now))
             db.commit()
             return {"operation_id": operation_id, "plugin_writer_state": state,
                     "acknowledged_at": now}
@@ -482,7 +696,7 @@ class DomainOwnershipStore:
             db.execute("BEGIN IMMEDIATE")
             control = db.execute("""SELECT core_frozen,operation_id,plugin_writer_state,
                     plugin_parity_snapshot_id,plugin_parity_checksum,plugin_import_verified,
-                    legacy_read_retired
+                    plugin_import_plan_digest,legacy_read_retired
                     FROM core_domain_migration_control WHERE singleton=1""").fetchone()
             snapshot = db.execute("SELECT operation_id,complete,expires_at,registry_audit_watermark FROM "
                 "core_domain_migration_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
@@ -499,6 +713,23 @@ class DomainOwnershipStore:
                     or control["plugin_import_verified"] != 1
                     or control["legacy_read_retired"]):
                 raise DomainOwnershipError("domain_migration_writers_not_frozen")
+            plan = db.execute("""SELECT state,operation_id,snapshot_id,expected_target_digest,
+                    evidence_json FROM core_domain_migration_import_plans
+                    WHERE plan_digest=?""", (control["plugin_import_plan_digest"],)).fetchone()
+            if (plan is None or plan["state"] != "verified"
+                    or plan["operation_id"] != operation_id
+                    or plan["snapshot_id"] != snapshot_id
+                    or not plan["evidence_json"]):
+                raise DomainOwnershipError("domain_migration_import_evidence_required")
+            try:
+                evidence = json.loads(plan["evidence_json"])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                evidence = None
+            if (not isinstance(evidence, dict) or evidence.get("verified") is not True
+                    or evidence.get("snapshot_id") != snapshot_id
+                    or evidence.get("target_digest") != plan["expected_target_digest"]
+                    or evidence.get("writer_state") != "frozen"):
+                raise DomainOwnershipError("domain_migration_import_evidence_required")
             if (snapshot is None or snapshot["complete"] != 1
                     or snapshot["operation_id"] != operation_id
                     or snapshot["expires_at"] <= now):
@@ -508,6 +739,7 @@ class DomainOwnershipStore:
             if registry_watermark != snapshot["registry_audit_watermark"]:
                 raise DomainOwnershipError("domain_migration_registry_changed")
             db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1,"
+                "domainer_writer_active=0,"
                 "actor_hash=?,updated_at=? WHERE singleton=1", (actor_hash, now))
             db.commit()
             return {"legacy_read_retired": True, "core_frozen": True,
@@ -534,6 +766,19 @@ class DomainOwnershipStore:
                 raise DomainOwnershipError("legacy_domain_source_retired")
         except DomainOwnershipError:
             raise
+        except sqlite3.Error:
+            raise DomainOwnershipError("domain_migration_control_unavailable") from None
+        finally:
+            db.close()
+
+    def legacy_read_source_retired(self):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT legacy_read_retired FROM core_domain_migration_control "
+                             "WHERE singleton=1").fetchone()
+            if row is None:
+                raise DomainOwnershipError("domain_migration_control_unavailable")
+            return row["legacy_read_retired"] == 1
         except sqlite3.Error:
             raise DomainOwnershipError("domain_migration_control_unavailable") from None
         finally:
@@ -1428,7 +1673,8 @@ class DomainOwnershipDirectory:
 
     def __init__(self, store, *, identity, authorization, client_context,
                  account_context_resolver, service_id_resolver,
-                 service_is_active, plugin_is_active, audit=None):
+                 service_is_active, plugin_is_active,
+                 ownership_source_resolver=None, audit=None):
         self._store = store
         self._identity = identity
         self._authorization = authorization
@@ -1437,6 +1683,7 @@ class DomainOwnershipDirectory:
         self._service_id_resolver = service_id_resolver
         self._service_is_active = service_is_active
         self._plugin_is_active = plugin_is_active
+        self._ownership_source_resolver = ownership_source_resolver
         self._audit = audit
 
     def for_plugin(self, plugin_id):
@@ -1492,6 +1739,9 @@ class _PluginDomainOwnershipView:
             raise DomainOwnershipError("permission_denied") from None
         if getattr(decision, "allowed", False) is not True:
             raise DomainOwnershipError("permission_denied")
+        if host._store.legacy_read_source_retired():
+            return self._list_from_domainer(identity, client, plugin_id,
+                service_key, limit)
         page = host._store.list_for_account(
             client.access_account_id,
             service=plugin_id if identity.role == "client" else "",
@@ -1510,6 +1760,52 @@ class _PluginDomainOwnershipView:
                                               "resource_type": link["resource_type"],
                                               "resource_id": link["resource_id"]}
                                              for link in links)})
+        if host._audit is not None:
+            emit_domain_core_audit(host._audit, identity,
+                "domain.ownership_directory_read", "success",
+                account_id=client.access_account_id,
+                metadata={"service": service_key, "count": len(output)})
+        return tuple(output)
+
+    def _list_from_domainer(self, identity, client, plugin_id, service_key, limit):
+        host = self._directory
+        resolver = host._ownership_source_resolver
+        if not callable(resolver):
+            raise DomainOwnershipError("domain_ownership_provider_unavailable")
+        try:
+            provider = resolver(plugin_id)
+            if provider is None or not callable(getattr(provider, "list_domains", None)):
+                raise ValueError("provider unavailable")
+            context = HostAuthorizedPluginReadContext(
+                account_id=client.access_account_id,
+                caller_plugin_id=plugin_id,
+                role=identity.role,
+                authorization_checked=True,
+                service_active=True,
+                plugin_active=True)
+            result = provider.list_domains(context, limit=limit)
+            if not isinstance(result, (tuple, list)) or len(result) > limit:
+                raise ValueError("invalid provider result")
+            output = []
+            for row in result:
+                if (not isinstance(row, dict)
+                        or not isinstance(row.get("id"), str)
+                        or not isinstance(row.get("domain"), str)
+                        or not isinstance(row.get("services"), (tuple, list))):
+                    raise ValueError("invalid provider result")
+                services = tuple(item for item in row["services"]
+                    if isinstance(item, dict) and item.get("plugin_id") == plugin_id)
+                if not services:
+                    continue
+                output.append({"id": row["id"], "domain": row["domain"],
+                    "state": row.get("state", "unknown"),
+                    "verification_method": row.get("verification_method"),
+                    "verified_at": row.get("verified_at"),
+                    "services": services})
+        except DomainOwnershipError:
+            raise
+        except Exception:
+            raise DomainOwnershipError("domain_ownership_provider_unavailable") from None
         if host._audit is not None:
             emit_domain_core_audit(host._audit, identity,
                 "domain.ownership_directory_read", "success",

@@ -86,6 +86,11 @@ class FakeMigrationPort:
 
     def stage_crosswalk(self, *, snapshot_id, proposals): return ()
     def staged_crosswalk(self, *, snapshot_id): return ()
+    def approve_import_plan(self, **_kwargs): return {"state": "approved"}
+    def assert_import_plan_approved(self, **_kwargs): return {"state": "approved"}
+    def verify_import(self, **_kwargs): return {"state": "verified"}
+    def record_import_rollback(self, **_kwargs): return {"state": "rolled_back"}
+    def assert_writer_unfreeze_allowed(self, **_kwargs): return {"allowed": True}
 
 
 def adapter(port, clock=None, page_size=100):

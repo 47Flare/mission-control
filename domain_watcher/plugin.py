@@ -1187,6 +1187,13 @@ class DomainWatcherPlugin:
             data = request.get_json(silent=True)
             if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
             try:
+                # The host independently loads and validates the immutable
+                # plan before recording the Superadmin approval. Plugin-local
+                # approval alone is never sufficient to import or cut over.
+                self._migration_adapter.port.approve_import_plan(
+                    operation_id=data.get("operation_id"),
+                    snapshot_id=data.get("snapshot_id"),
+                    plan_digest=data.get("plan_digest"))
                 result = self._import_manager.approve(data.get("plan_digest"),
                     operation_id=data.get("operation_id"), actor_id=item.subject_id)
             except DomainImportError as exc:
@@ -1208,17 +1215,25 @@ class DomainWatcherPlugin:
             data = request.get_json(silent=True)
             if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
             try:
+                self._migration_adapter.port.assert_import_plan_approved(
+                    operation_id=data.get("operation_id"),
+                    snapshot_id=data.get("snapshot_id"),
+                    plan_digest=data.get("plan_digest"))
                 result = self._import_manager.import_approved(data.get("plan_digest"),
                     operation_id=data.get("operation_id"))
+                verification = self._migration_adapter.port.verify_import(
+                    operation_id=data.get("operation_id"),
+                    snapshot_id=data.get("snapshot_id"),
+                    plan_digest=data.get("plan_digest"))
             except DomainImportError as exc:
                 audit.operation_failed("migration.import", "configuration")
                 return jsonify(error=str(exc)), 409
             except Exception:
-                audit.operation_failed("migration.import", "configuration")
-                return jsonify(error="domain_migration_import_unavailable"), 503
+                audit.operation_failed("migration.import", "host_verification")
+                return jsonify(error="domain_migration_import_verification_required"), 409
             audit.configuration_changed("migration.import", "domain_inventory",
                                         data.get("operation_id"))
-            return jsonify(result), 200
+            return jsonify({**result, "host_parity": verification}), 200
 
         @bp.post("/admin/migration/recover")
         def migration_recover():
@@ -1247,9 +1262,19 @@ class DomainWatcherPlugin:
             if not isinstance(data, Mapping): return jsonify(error="plan_digest_required"), 400
             if data.get("confirmation") != "ROLLBACK_DOMAIN_IMPORT":
                 return jsonify(error="domain_migration_confirmation_required"), 400
+            if self._migration_adapter is None:
+                return jsonify(error="domain_migration_port_unavailable"), 503
             try:
+                self._migration_adapter.port.assert_import_plan_approved(
+                    operation_id=data.get("operation_id"),
+                    snapshot_id=data.get("snapshot_id"),
+                    plan_digest=data.get("plan_digest"))
                 result = self._import_manager.rollback_import(data.get("plan_digest"),
                     operation_id=data.get("operation_id"))
+                self._migration_adapter.port.record_import_rollback(
+                    operation_id=data.get("operation_id"),
+                    snapshot_id=data.get("snapshot_id"),
+                    plan_digest=data.get("plan_digest"))
             except DomainImportError as exc:
                 return jsonify(error=str(exc)), 409
             except Exception:
@@ -1356,6 +1381,24 @@ class DomainWatcherPlugin:
         if self._import_manager is None:
             raise DomainImportError("domain_migration_import_adapter_unavailable")
         return self._import_manager.verify_import(operation_id, snapshot_id, plan_digest)
+
+    def migration_import_plan(self, plan_digest):
+        """Host-only readback for independent Core plan validation."""
+        if self._import_manager is None:
+            raise DomainImportError("domain_migration_import_adapter_unavailable")
+        return self._import_manager.migration_import_plan(plan_digest)
+
+    def migration_import_state(self, plan_digest):
+        """Host-only lifecycle state for the matching immutable import plan."""
+        if self._import_manager is None:
+            raise DomainImportError("domain_migration_import_adapter_unavailable")
+        return self._import_manager.import_state(plan_digest)
+
+    def migration_writer_state(self):
+        """Host-only read of the durable writer gate state."""
+        if self._writer_gate is None:
+            raise DomainImportError("domain_migration_import_adapter_unavailable")
+        return self._writer_gate.status()
 
     def domain_ownership_provider(self):
         """Host-facing Core compatibility provider; no HTTP route exposes it."""
