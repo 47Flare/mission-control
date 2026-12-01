@@ -98,7 +98,6 @@ def oauth_diagnostic_additions(host: str) -> str:
         @oauth_diagnostics path /oauth/authorize /oauth/token
         @not_oauth_diagnostics not path /oauth/authorize /oauth/token
         log_skip @not_oauth_diagnostics
-        log_append @oauth_diagnostics <oauth_path {{http.request.uri.path}}
         log_append @oauth_diagnostics oauth_flow_id {{http.response.header.X-47Flare-Correlation-ID}}
         log_append @oauth_diagnostics oauth_stage {{http.response.header.X-47Flare-OAuth-Response-Stage}}
         log_append @oauth_diagnostics oauth_redirect_target {{http.response.header.X-47Flare-OAuth-Redirect-Target}}

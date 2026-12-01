@@ -46,7 +46,6 @@ class CaddyRoutesTests(unittest.TestCase):
         self.assertIn("@not_oauth_diagnostics not path /oauth/authorize /oauth/token", updated)
         self.assertIn("log_skip @not_oauth_diagnostics", updated)
         self.assertIn("request>uri replace \"/oauth-endpoint\"", updated)
-        self.assertIn("log_append @oauth_diagnostics <oauth_path {http.request.uri.path}", updated)
         self.assertIn("request>headers delete", updated)
         self.assertIn("resp_headers delete", updated)
         self.assertIn("oauth_flow_id {http.response.header.X-47Flare-Correlation-ID}", updated)
