@@ -57,7 +57,8 @@ class SftpManager:
 
     def create_access(self, hosting: SftpHosting, label: str, public_key: str,
                       idempotency_key: str, *, principal_id="",
-                      max_active_accesses=None, diagnostic=None) -> SftpAccess:
+                      max_active_accesses=None, diagnostic=None,
+                      before_effect=None) -> SftpAccess:
         def report(stage, error):
             if callable(diagnostic) and not isinstance(error, ValueError):
                 try:
@@ -122,6 +123,7 @@ class SftpManager:
             raise
         if record.status == "active":
             if self.resources is not None and not record.registry_resource_id:
+                self._authorize_before_effect(before_effect, "registry_publish")
                 return self._publish_access(hosting, record, service_id)
             return record
         try:
@@ -130,17 +132,20 @@ class SftpManager:
         except Exception as exc:
             report("audit_create_requested", exc)
             raise
+        self._authorize_before_effect(before_effect, "agent_create")
         try:
             result = self.agent.create_access(
                 hosting.server_id, hosting.administrative_ref,
                 record.access_id, idempotency_key, normalized,
             )
         except Exception as exc:
+            self._mark_unknown(record.access_id, idempotency_key, "create")
             report("agent_create", exc)
             self._audit("sftp_create_outcome_unknown", hosting, record,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("Creation outcome is unknown; reconcile before retrying.") from exc
         if not self._applied(result, idempotency_key) or not result.username:
+            self._mark_unknown(record.access_id, idempotency_key, "create")
             report("agent_result", SftpOperationUncertain("agent_result_not_applied"))
             self._audit("sftp_create_outcome_unknown", hosting, record,
                         {"operation_id": idempotency_key})
@@ -148,13 +153,19 @@ class SftpManager:
         try:
             active = self.repository.finish_create(record.access_id, result)
         except Exception as exc:
+            self._mark_unknown(record.access_id, idempotency_key, "create")
             report("repository_complete", exc)
             raise
         try:
+            self._authorize_before_effect(before_effect, "registry_publish")
             active = self._publish_access(hosting, active, service_id)
         except Exception as exc:
+            self._mark_unknown(record.access_id, idempotency_key, "create")
             report("registry_publish", exc)
-            raise
+            if isinstance(exc, SftpOperationUncertain):
+                raise
+            raise SftpOperationUncertain(
+                "Agent creation applied; Registry publication needs reconciliation.") from exc
         try:
             self._audit("sftp_access_created", hosting, active,
                         {"fingerprint": fingerprint, "operation_id": idempotency_key})
@@ -186,10 +197,11 @@ class SftpManager:
         return matches[0] if matches else None
 
     def revoke_access(self, hosting: SftpHosting, access: SftpAccess,
-                      idempotency_key: str) -> SftpAccess:
+                      idempotency_key: str, *, before_effect=None) -> SftpAccess:
         self._require_access(hosting, access)
         self._require_operation_id(idempotency_key)
         if access.status == "revoked":
+            self._authorize_before_effect(before_effect, "registry_revoke_cleanup")
             self._unlink_access(access)
             self._invalidate_access(access)
             return access
@@ -199,14 +211,17 @@ class SftpManager:
             return pending
         self._audit("sftp_access_revoke_requested", hosting, pending,
                     {"operation_id": idempotency_key})
+        self._authorize_before_effect(before_effect, "agent_revoke")
         try:
             result = self.agent.revoke_access(hosting.server_id, access.access_id,
                                               idempotency_key)
         except Exception as exc:
+            self._mark_unknown(access.access_id, idempotency_key, "revoke")
             self._audit("sftp_revoke_outcome_unknown", hosting, access,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("Revocation outcome is unknown; reconcile before retrying.") from exc
         if not self._applied(result, idempotency_key):
+            self._mark_unknown(access.access_id, idempotency_key, "revoke")
             self._audit("sftp_revoke_outcome_unknown", hosting, pending,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm revocation; reconcile before retrying.")
@@ -214,39 +229,59 @@ class SftpManager:
         # The remote revocation is authoritative. Persist it before registry
         # cleanup so a transient Registry outage cannot leave a live-looking
         # access locally; retries can safely finish these idempotent cleanups.
-        self._unlink_access(access)
-        self._invalidate_access(access)
+        try:
+            self._authorize_before_effect(before_effect, "registry_revoke_cleanup")
+            self._unlink_access(access)
+            self._invalidate_access(access)
+        except Exception as exc:
+            self._mark_unknown(access.access_id, idempotency_key, "revoke")
+            if isinstance(exc, SftpOperationUncertain):
+                raise
+            raise SftpOperationUncertain(
+                "Agent revocation applied; Registry cleanup needs reconciliation.") from exc
         self._audit("sftp_access_revoked", hosting, revoked,
                     {"operation_id": idempotency_key})
         return revoked
 
     def replace_key(self, hosting: SftpHosting, access: SftpAccess,
-                    public_key: str, idempotency_key: str) -> SftpAccess:
+                    public_key: str, idempotency_key: str, *, before_effect=None) -> SftpAccess:
         self._require_access(hosting, access)
         self._require_operation_id(idempotency_key)
-        if access.status != "active":
+        if access.status not in {"active", "replacing", "unknown"}:
             raise SftpHostingUnavailable("Only an active access can have its key replaced.")
         self._verify_agent(hosting, "replace_key")
         normalized, fingerprint = validate_ed25519_public_key(public_key)
         pending = self.repository.begin_replace(access.access_id, normalized, fingerprint, idempotency_key)
         if pending.status == "active" and pending.fingerprint == fingerprint:
+            self._authorize_before_effect(before_effect, "registry_key_publish")
             return self._update_published_access(hosting, pending)
         self._audit("sftp_access_key_replace_requested", hosting, pending,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
+        self._authorize_before_effect(before_effect, "agent_replace")
         try:
             result = self.agent.replace_key(hosting.server_id, access.access_id,
                                             idempotency_key, normalized)
         except Exception as exc:
+            self._mark_unknown(access.access_id, idempotency_key, "replace")
             self._audit("sftp_key_replace_outcome_unknown", hosting, access,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("Replacement outcome is unknown; reconcile before retrying.") from exc
         if not self._applied(result, idempotency_key):
+            self._mark_unknown(access.access_id, idempotency_key, "replace")
             self._audit("sftp_key_replace_outcome_unknown", hosting, access,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm replacement; reconcile before retrying.")
         updated = self.repository.finish_replace(access.access_id, normalized,
                                                  fingerprint, result)
-        updated = self._update_published_access(hosting, updated)
+        try:
+            self._authorize_before_effect(before_effect, "registry_key_publish")
+            updated = self._update_published_access(hosting, updated)
+        except Exception as exc:
+            self._mark_unknown(access.access_id, idempotency_key, "replace")
+            if isinstance(exc, SftpOperationUncertain):
+                raise
+            raise SftpOperationUncertain(
+                "Agent key replacement applied; Registry update needs reconciliation.") from exc
         self._audit("sftp_access_key_replaced", hosting, updated,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
         return updated
@@ -507,3 +542,21 @@ class SftpManager:
                 and result.status == "applied"
                 and (result.username is None or bool(
                     re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", result.username))))
+
+    @staticmethod
+    def _authorize_before_effect(callback, stage):
+        if callback is not None and (not callable(callback)
+                or callback(stage) is not True):
+            raise SftpHostingUnavailable(
+                "Core authorization changed before the SFTP operation.",
+                code="permission_denied")
+
+    def _mark_unknown(self, access_id, operation_id, action):
+        marker = getattr(self.repository, "mark_operation_unknown", None)
+        if callable(marker):
+            try:
+                marker(access_id, operation_id, action)
+            except Exception:
+                # The durable intent remains pending; caller receives an
+                # uncertain result and must keep the same operation ID.
+                pass

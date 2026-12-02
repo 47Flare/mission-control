@@ -158,7 +158,7 @@ class SQLiteAccessRepository:
     def finish_create(self, access_id: str, result: AgentResult):
         with self._transaction() as connection:
             self._required_operation(connection, result.operation_id, access_id, "create")
-            cursor = connection.execute("UPDATE sftp_accesses SET username=?, status='active' WHERE access_id=? AND status='pending'",
+            cursor = connection.execute("UPDATE sftp_accesses SET username=?, status='active', pending_operation_id=NULL WHERE access_id=? AND status IN ('pending','unknown')",
                                         (result.username, access_id))
             if cursor.rowcount != 1:
                 current = self._required_access(connection, access_id)
@@ -185,7 +185,7 @@ class SQLiteAccessRepository:
     def finish_revoke(self, access_id: str, result: AgentResult):
         with self._transaction() as connection:
             self._required_operation(connection, result.operation_id, access_id, "revoke")
-            cursor = connection.execute("UPDATE sftp_accesses SET status='revoked', revoked_at=CURRENT_TIMESTAMP, pending_operation_id=NULL WHERE access_id=? AND status='revoking'",
+            cursor = connection.execute("UPDATE sftp_accesses SET status='revoked', revoked_at=CURRENT_TIMESTAMP, pending_operation_id=NULL WHERE access_id=? AND status IN ('revoking','unknown')",
                                         (access_id,))
             if cursor.rowcount != 1 and self._required_access(connection, access_id).status != "revoked":
                 raise RepositoryUnavailable("Revocation state does not match the agent result.")
@@ -212,7 +212,7 @@ class SQLiteAccessRepository:
                        result: AgentResult):
         with self._transaction() as connection:
             self._required_operation(connection, result.operation_id, access_id, "replace")
-            cursor = connection.execute("UPDATE sftp_accesses SET public_key=?, fingerprint=?, status='active', pending_public_key=NULL, pending_fingerprint=NULL, pending_operation_id=NULL WHERE access_id=? AND status='replacing'",
+            cursor = connection.execute("UPDATE sftp_accesses SET public_key=?, fingerprint=?, status='active', pending_public_key=NULL, pending_fingerprint=NULL, pending_operation_id=NULL WHERE access_id=? AND status IN ('replacing','unknown')",
                                         (public_key, fingerprint, access_id))
             if cursor.rowcount != 1:
                 current = self._required_access(connection, access_id)
@@ -239,6 +239,20 @@ class SQLiteAccessRepository:
         with self._transaction() as connection:
             connection.execute("UPDATE sftp_accesses SET registry_relation_id=? WHERE access_id=?",
                                (relation_id, access_id))
+            return self._required_access(connection, access_id)
+
+    def mark_operation_unknown(self, access_id: str, operation_id: str, action: str):
+        """Persist an uncertain remote outcome before returning to the caller."""
+        if action not in {"create", "revoke", "replace"}:
+            raise ValueError("SFTP operation kind is invalid.")
+        with self._transaction() as connection:
+            self._required_operation(connection, operation_id, access_id, action)
+            connection.execute("UPDATE sftp_operations SET status='unknown' WHERE operation_id=?",
+                               (operation_id,))
+            connection.execute("UPDATE sftp_accesses SET status='unknown', pending_operation_id=? "
+                               "WHERE access_id=? AND status IN "
+                               "('pending','active','revoking','replacing','revoked','unknown')",
+                               (operation_id, access_id))
             return self._required_access(connection, access_id)
 
     @contextmanager
