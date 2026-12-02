@@ -85,9 +85,13 @@ class TicketAssistantActions:
             actor, permission, account_id or actor.account_id))
 
     @staticmethod
-    def actor(principal):
+    def actor(principal, client=None):
         identity = getattr(principal, 'identity', None)
-        client = getattr(principal, 'client', None)
+        # Core's action broker supplies its host-minted active account context
+        # as a separate handler argument; it is not necessarily copied onto
+        # the OAuth principal object.
+        if client is None:
+            client = getattr(principal, 'client', None)
         if identity is None or getattr(identity, 'authenticated', False) is not True:
             raise PermissionError('authenticated_identity_required')
         subject_id = getattr(identity, 'subject_id', None)
@@ -129,7 +133,7 @@ class TicketAssistantActions:
 
     def list_tickets(self, *, parameters, principal, client=None, resource_id=None,
                      idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.list')
         status, priority, query = (parameters.get('status'), parameters.get('priority'),
                                    parameters.get('query'))
@@ -151,7 +155,7 @@ class TicketAssistantActions:
 
     def read_ticket(self, *, parameters, principal, client=None, resource_id=None,
                     idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.read')
         if not resource_id:
             raise ValueError('ticket_resource_required')
@@ -162,7 +166,7 @@ class TicketAssistantActions:
 
     def history(self, *, parameters, principal, client=None, resource_id=None,
                 idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.history')
         if not resource_id:
             raise ValueError('ticket_resource_required')
@@ -179,7 +183,7 @@ class TicketAssistantActions:
 
     def thread(self, *, parameters, principal, client=None, resource_id=None,
                idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.thread')
         if not resource_id:
             raise ValueError('ticket_resource_required')
@@ -198,7 +202,7 @@ class TicketAssistantActions:
 
     def create_ticket(self, *, parameters, principal, client=None, resource_id=None,
                       idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.create')
         subject = self.service._text(parameters.get('title'), MAX_SUBJECT)
         body = self.service._text(parameters.get('body'), MAX_BODY)
@@ -240,7 +244,7 @@ class TicketAssistantActions:
 
     def reply(self, *, parameters, principal, client=None, resource_id=None,
               idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.reply')
         if actor.is_superadmin:
             raise PermissionError('client_reply_only')
@@ -291,7 +295,7 @@ class TicketAssistantActions:
     def reply_to_customer(self, *, parameters, principal, client=None, resource_id=None,
                           idempotency_key=None):
         """Commit an admin reply, then idempotently enqueue it via the gateway."""
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.reply_to_customer')
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
@@ -354,7 +358,7 @@ class TicketAssistantActions:
 
     def update(self, *, parameters, principal, client=None, resource_id=None,
                idempotency_key=None):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.update')
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
@@ -424,7 +428,7 @@ class TicketAssistantActions:
         return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=False)
 
     def _set_assignee(self, parameters, principal, resource_id, idempotency_key, *, assign):
-        actor = self.actor(principal)
+        actor = self.actor(principal, client)
         action_id = 'ticket.assign_to_self' if assign else 'ticket.unassign'
         self._require_action_actor(actor, action_id)
         if not actor.is_superadmin or not resource_id:

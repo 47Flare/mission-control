@@ -72,6 +72,19 @@ class AssistantActionTests(unittest.TestCase):
                                principal=self.client_b, resource_id='reg-ticket-a',
                                idempotency_key='reply-key-000002')
 
+    def test_core_supplied_client_context_is_used_when_principal_has_none(self):
+        # Atlas' broker passes the host-minted ClientContext separately from
+        # the OAuth principal. The action must not require a plugin-local copy.
+        identity_only = SimpleNamespace(identity=self.client_a.identity)
+        result = self.actions.create_ticket(
+            parameters={'title': 'broker account context', 'body': 'synthetic'},
+            principal=identity_only,
+            client=SimpleNamespace(access_account_id='account-a'),
+            idempotency_key='broker-context-key-0001')
+        self.assertEqual(result['status'], 'open')
+        self.assertEqual(self.repo.list_tickets(owner_account_id='account-a')[0].subject,
+                         'broker account context')
+
     def test_internal_notes_are_never_returned_to_assistant_thread(self):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
                                      'synthetic', 'public')
