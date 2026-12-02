@@ -1,6 +1,6 @@
 {
   "name": "domain-watcher",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
@@ -20,9 +20,18 @@
       "permission": "domain-watcher:view",
       "service_key": "domain-watcher.domains",
       "severity": "critical",
-      "title": {"pt": "Incidente confirmado", "en": "Incident confirmed"},
-      "body_fields": ["domain_name", "monitor_id", "status_code"],
-      "channels": ["in_app"],
+      "title": {
+        "pt": "Incidente confirmado",
+        "en": "Incident confirmed"
+      },
+      "body_fields": [
+        "domain_name",
+        "monitor_id",
+        "status_code"
+      ],
+      "channels": [
+        "in_app"
+      ],
       "suppression_field": "notifications_suppressed",
       "resource_field": "resource_id"
     },
@@ -31,9 +40,18 @@
       "permission": "domain-watcher:view",
       "service_key": "domain-watcher.domains",
       "severity": "success",
-      "title": {"pt": "Monitorização recuperada", "en": "Monitoring recovered"},
-      "body_fields": ["domain_name", "monitor_id", "duration_seconds"],
-      "channels": ["in_app"],
+      "title": {
+        "pt": "Monitorização recuperada",
+        "en": "Monitoring recovered"
+      },
+      "body_fields": [
+        "domain_name",
+        "monitor_id",
+        "duration_seconds"
+      ],
+      "channels": [
+        "in_app"
+      ],
       "suppression_field": "notifications_suppressed",
       "resource_field": "resource_id"
     },
@@ -42,9 +60,17 @@
       "permission": "domain-watcher:view",
       "service_key": "domain-watcher.domains",
       "severity": "warning",
-      "title": {"pt": "Monitor sem observabilidade", "en": "Monitor observability lost"},
-      "body_fields": ["domain_name", "monitor_id"],
-      "channels": ["in_app"],
+      "title": {
+        "pt": "Monitor sem observabilidade",
+        "en": "Monitor observability lost"
+      },
+      "body_fields": [
+        "domain_name",
+        "monitor_id"
+      ],
+      "channels": [
+        "in_app"
+      ],
       "suppression_field": "notifications_suppressed",
       "resource_field": "resource_id"
     },
@@ -53,15 +79,27 @@
       "permission": "domain-watcher:view",
       "service_key": "domain-watcher.domains",
       "severity": "success",
-      "title": {"pt": "Observabilidade restaurada", "en": "Observability restored"},
-      "body_fields": ["domain_name", "monitor_id"],
-      "channels": ["in_app"],
+      "title": {
+        "pt": "Observabilidade restaurada",
+        "en": "Observability restored"
+      },
+      "body_fields": [
+        "domain_name",
+        "monitor_id"
+      ],
+      "channels": [
+        "in_app"
+      ],
       "suppression_field": "notifications_suppressed",
       "resource_field": "resource_id"
     }
   ],
   "periodic_tasks": [
-    {"id": "probe", "interval_seconds": 60, "timeout_seconds": 30}
+    {
+      "id": "probe",
+      "interval_seconds": 60,
+      "timeout_seconds": 30
+    }
   ],
   "configuration": [
     "domain-watcher.control_target_a",
@@ -73,32 +111,56 @@
     {
       "key": "domain-watcher.control_target_a",
       "type": "string",
-      "label": {"pt": "URL de controlo A", "en": "Control URL A"},
-      "description": {"pt": "URL HTTPS pública para health check; use três hostnames distintos. Endereços privados ou redirecionamentos para redes privadas são rejeitados.", "en": "Public HTTPS health-check URL; use three distinct hostnames. Private addresses and redirects into private networks are rejected."},
+      "label": {
+        "pt": "URL de controlo A",
+        "en": "Control URL A"
+      },
+      "description": {
+        "pt": "URL HTTPS pública para health check; use três hostnames distintos. Endereços privados ou redirecionamentos para redes privadas são rejeitados.",
+        "en": "Public HTTPS health-check URL; use three distinct hostnames. Private addresses and redirects into private networks are rejected."
+      },
       "required": false,
       "max_length": 512
     },
     {
       "key": "domain-watcher.control_target_b",
       "type": "string",
-      "label": {"pt": "URL de controlo B", "en": "Control URL B"},
-      "description": {"pt": "Segundo health check HTTPS público num hostname independente; SSRF é bloqueado.", "en": "Second public HTTPS health check on an independent hostname; SSRF is blocked."},
+      "label": {
+        "pt": "URL de controlo B",
+        "en": "Control URL B"
+      },
+      "description": {
+        "pt": "Segundo health check HTTPS público num hostname independente; SSRF é bloqueado.",
+        "en": "Second public HTTPS health check on an independent hostname; SSRF is blocked."
+      },
       "required": false,
       "max_length": 512
     },
     {
       "key": "domain-watcher.control_target_c",
       "type": "string",
-      "label": {"pt": "URL de controlo C", "en": "Control URL C"},
-      "description": {"pt": "Terceiro health check HTTPS público num hostname independente; SSRF é bloqueado.", "en": "Third public HTTPS health check on an independent hostname; SSRF is blocked."},
+      "label": {
+        "pt": "URL de controlo C",
+        "en": "Control URL C"
+      },
+      "description": {
+        "pt": "Terceiro health check HTTPS público num hostname independente; SSRF é bloqueado.",
+        "en": "Third public HTTPS health check on an independent hostname; SSRF is blocked."
+      },
       "required": false,
       "max_length": 512
     },
     {
       "key": "domain-watcher.control_timeout_seconds",
       "type": "integer",
-      "label": {"pt": "Timeout dos controlos (segundos)", "en": "Control timeout (seconds)"},
-      "description": {"pt": "Tempo máximo de cada pedido HTTPS de observabilidade.", "en": "Maximum duration for each HTTPS observability request."},
+      "label": {
+        "pt": "Timeout dos controlos (segundos)",
+        "en": "Control timeout (seconds)"
+      },
+      "description": {
+        "pt": "Tempo máximo de cada pedido HTTPS de observabilidade.",
+        "en": "Maximum duration for each HTTPS observability request."
+      },
       "required": false,
       "minimum": 1,
       "maximum": 5,
@@ -115,17 +177,81 @@
   "assistant_actions": [
     {
       "id": "domains.list",
-      "name": {"pt": "Listar domínios", "en": "List domains"},
-      "description": {"pt": "Lista apenas os domínios ativos da conta selecionada e autorizada.", "en": "Lists only active domains in the selected authorized account."},
-      "result": {"pt": "Domínios autorizados e respetivo estado de verificação.", "en": "Authorized domains and their verification state."},
+      "name": {
+        "pt": "Listar domínios",
+        "en": "List domains"
+      },
+      "description": {
+        "pt": "Lista apenas os domínios ativos da conta selecionada e autorizada.",
+        "en": "Lists only active domains in the selected authorized account."
+      },
+      "result": {
+        "pt": "Domínios autorizados e respetivo estado de verificação.",
+        "en": "Authorized domains and their verification state."
+      },
       "version": "1.0.0",
-      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": [], "additionalProperties": false},
-      "result_schema": {"type": "object", "properties": {"domains": {"type": "array", "items": {"type": "object", "properties": {"domain_ref": {"type": "string", "minLength": 1, "maxLength": 64}, "name": {"type": "string", "minLength": 1, "maxLength": 253}, "verified": {"type": "boolean"}, "status": {"type": "string", "enum": ["verified", "pending_verification"], "minLength": 1, "maxLength": 32}}, "required": ["domain_ref", "name", "verified", "status"], "additionalProperties": false}, "minItems": 0, "maxItems": 100, "uniqueItems": false}}, "required": ["domains"], "additionalProperties": false},
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "domain_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "verified",
+                    "pending_verification",
+                    "associated"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 32
+                }
+              },
+              "required": [
+                "domain_ref",
+                "name",
+                "status"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": false
+          }
+        },
+        "required": [
+          "domains"
+        ],
+        "additionalProperties": false
+      },
       "capability": "domain-watcher:view",
       "scope": "account",
       "resource_type": null,
       "service": "domain-watcher.domains",
-      "resource_context_types": ["domain"],
       "operation": "read",
       "oauth_scope": "mcp:read",
       "risk": "low",
@@ -134,12 +260,66 @@
     },
     {
       "id": "domain.get",
-      "name": {"pt": "Consultar domínio", "en": "Get domain"},
-      "description": {"pt": "Consulta um domínio por referência autorizada no contexto atual.", "en": "Gets a domain by an authorized reference in the current context."},
-      "result": {"pt": "Domínio e estado de verificação.", "en": "Domain and verification state."},
+      "name": {
+        "pt": "Consultar domínio",
+        "en": "Get domain"
+      },
+      "description": {
+        "pt": "Consulta um domínio por referência autorizada no contexto atual.",
+        "en": "Gets a domain by an authorized reference in the current context."
+      },
+      "result": {
+        "pt": "Domínio e estado de verificação.",
+        "en": "Domain and verification state."
+      },
       "version": "1.0.0",
-      "parameters": {"type": "object", "properties": {"domain_ref": {"type": "string", "format": "resource_ref", "resource_type": "domain", "minLength": 1, "maxLength": 64}}, "required": ["domain_ref"], "additionalProperties": false},
-      "result_schema": {"type": "object", "properties": {"domain_ref": {"type": "string", "minLength": 1, "maxLength": 64}, "name": {"type": "string", "minLength": 1, "maxLength": 253}, "verified": {"type": "boolean"}, "status": {"type": "string", "enum": ["verified", "pending_verification"], "minLength": 1, "maxLength": 32}}, "required": ["domain_ref", "name", "verified", "status"], "additionalProperties": false},
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "domain_ref": {
+            "type": "string",
+            "format": "resource_ref",
+            "resource_type": "domain",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "domain_ref"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "domain_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "pending_verification",
+              "associated"
+            ],
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "required": [
+          "domain_ref",
+          "name",
+          "status"
+        ],
+        "additionalProperties": false
+      },
       "capability": "domain-watcher:view",
       "scope": "resource",
       "resource_type": "domain",
@@ -151,18 +331,153 @@
       "confirmation_required": false
     },
     {
-      "id": "monitors.list",
-      "name": {"pt": "Estado de monitorização", "en": "Monitoring status"},
-      "description": {"pt": "Consulta a monitorização associada a um domínio autorizado.", "en": "Reads monitoring records associated with an authorized domain."},
-      "result": {"pt": "Estado e última observação de cada monitor.", "en": "State and latest observation for each monitor."},
+      "id": "domain.associate_account",
+      "name": {
+        "pt": "Associar domínio à conta",
+        "en": "Associate domain with account"
+      },
+      "description": {
+        "pt": "Associa este domínio existente à conta selecionada sem alterar o domínio nem as definições DNS.",
+        "en": "Associates this existing domain with the selected account without changing the domain or DNS settings."
+      },
+      "result": {
+        "pt": "Estado da associação ao recurso existente.",
+        "en": "Association status for the existing resource."
+      },
       "version": "1.0.0",
-      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": [], "additionalProperties": false},
-      "result_schema": {"type": "object", "properties": {"monitors": {"type": "array", "items": {"type": "object", "properties": {"domain_ref": {"type": "string", "minLength": 1, "maxLength": 64}, "enabled": {"type": "boolean"}, "interval_seconds": {"type": "integer", "minimum": 30, "maximum": 86400}, "last_state": {"type": "string", "enum": ["ONLINE", "OFFLINE", "UNKNOWN", "PAUSED", "unknown"], "minLength": 1, "maxLength": 16}, "last_checked_at": {"type": "string", "minLength": 0, "maxLength": 64}}, "required": ["domain_ref", "enabled", "interval_seconds", "last_state", "last_checked_at"], "additionalProperties": false}, "minItems": 0, "maxItems": 100, "uniqueItems": false}}, "required": ["monitors"], "additionalProperties": false},
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "domain_ref": {
+            "type": "string",
+            "format": "resource_ref",
+            "resource_type": "domain",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "domain_ref"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "associated",
+              "already_associated"
+            ],
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "domain-watcher:admin",
+      "scope": "resource",
+      "resource_type": "domain",
+      "service": "domain-watcher.domains",
+      "operation": "admin",
+      "oauth_scope": "mcp:admin",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true
+    },
+    {
+      "id": "monitors.list",
+      "name": {
+        "pt": "Estado de monitorização",
+        "en": "Monitoring status"
+      },
+      "description": {
+        "pt": "Consulta a monitorização associada a um domínio autorizado.",
+        "en": "Reads monitoring records associated with an authorized domain."
+      },
+      "result": {
+        "pt": "Estado e última observação de cada monitor.",
+        "en": "State and latest observation for each monitor."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "monitors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "domain_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval_seconds": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 86400
+                },
+                "last_state": {
+                  "type": "string",
+                  "enum": [
+                    "ONLINE",
+                    "OFFLINE",
+                    "UNKNOWN",
+                    "PAUSED",
+                    "unknown"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 16
+                },
+                "last_checked_at": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "domain_ref",
+                "enabled",
+                "interval_seconds",
+                "last_state",
+                "last_checked_at"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": false
+          }
+        },
+        "required": [
+          "monitors"
+        ],
+        "additionalProperties": false
+      },
       "capability": "domain-watcher:view",
       "scope": "account",
       "resource_type": null,
       "service": "domain-watcher.domains",
-      "resource_context_types": ["domain"],
       "operation": "read",
       "oauth_scope": "mcp:read",
       "risk": "low",
@@ -171,12 +486,73 @@
     },
     {
       "id": "monitor.create",
-      "name": {"pt": "Criar monitor", "en": "Create monitor"},
-      "description": {"pt": "Cria monitor HTTPS para o domínio validado; o destino deriva do próprio domínio.", "en": "Creates an HTTPS monitor for a verified domain; the target is derived from the domain itself."},
-      "result": {"pt": "Confirma a criação e intervalo do monitor.", "en": "Confirms monitor creation and interval."},
+      "name": {
+        "pt": "Criar monitor",
+        "en": "Create monitor"
+      },
+      "description": {
+        "pt": "Cria monitor HTTPS para o domínio validado; o destino deriva do próprio domínio.",
+        "en": "Creates an HTTPS monitor for a verified domain; the target is derived from the domain itself."
+      },
+      "result": {
+        "pt": "Confirma a criação e intervalo do monitor.",
+        "en": "Confirms monitor creation and interval."
+      },
       "version": "1.0.0",
-      "parameters": {"type": "object", "properties": {"domain_ref": {"type": "string", "format": "resource_ref", "resource_type": "domain", "minLength": 1, "maxLength": 64}, "interval_seconds": {"type": "integer", "minimum": 30, "maximum": 86400}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30}}, "required": ["domain_ref"], "additionalProperties": false},
-      "result_schema": {"type": "object", "properties": {"domain_ref": {"type": "string", "minLength": 1, "maxLength": 64}, "enabled": {"type": "boolean"}, "interval_seconds": {"type": "integer", "minimum": 30, "maximum": 86400}, "created": {"type": "boolean"}}, "required": ["domain_ref", "enabled", "interval_seconds", "created"], "additionalProperties": false},
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "domain_ref": {
+            "type": "string",
+            "format": "resource_ref",
+            "resource_type": "domain",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 86400
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          }
+        },
+        "required": [
+          "domain_ref"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "domain_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 86400
+          },
+          "created": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "domain_ref",
+          "enabled",
+          "interval_seconds",
+          "created"
+        ],
+        "additionalProperties": false
+      },
       "capability": "domain-watcher:manage",
       "scope": "resource",
       "resource_type": "domain",

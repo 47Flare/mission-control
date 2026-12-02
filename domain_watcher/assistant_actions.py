@@ -5,6 +5,7 @@ authority for action discovery, account context, permissions and confirmation.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 
@@ -14,40 +15,47 @@ class DomainActionUnavailable(RuntimeError):
 
 def build_assistant_action_handlers(*, repository, monitor_service, resources,
                                     services, emit_event):
-    """Build handlers over plugin-owned stores and the live Core action scope."""
+    """Build handlers over plugin-owned stores and Core-scoped Registry ports."""
 
-    def active_context(action_id):
-        action_context = getattr(services, "assistant_action_context", None)
-        client = getattr(action_context, "client", None)
-        if (action_context is None or action_context.plugin_id != "domain-watcher"
-                or action_context.action_id != action_id or client is None
-                or not isinstance(action_context.service_id, str)
-                or not action_context.service_id):
+    def active_context(client):
+        resolver = getattr(services, "client_context", None)
+        current = resolver() if callable(resolver) else None
+        if (client is None or current != client
+                or not isinstance(getattr(client, "access_account_id", None), str)
+                or not client.access_account_id):
             raise DomainActionUnavailable("authorized account context unavailable")
-        return action_context, client
+        return client
 
-    def authorized_domain(resource_ref, action_id):
-        action_context, client = active_context(action_id)
-        resource = resources.get(resource_ref, permission="domain-watcher:view")
+    def service_id(client, permission):
+        try:
+            value = resources.resolve_service_id(
+                "domain-watcher.domains", permission=permission, context=client)
+        except Exception:
+            value = None
+        if not isinstance(value, str) or not value:
+            raise DomainActionUnavailable("domain service unavailable")
+        return value
+
+    def authorized_domain(resource_ref, client, *, permission="domain-watcher:view"):
+        client = active_context(client)
+        expected_service = service_id(client, permission)
+        resource = resources.get(resource_ref, permission=permission, context=client)
         if (resource is None or resource.type != "domain"
                 or resource.account_id != client.access_account_id
-                or resource.service_id != action_context.service_id
+                or resource.service_id != expected_service
                 or resource.status != "active"):
             raise DomainActionUnavailable("domain unavailable")
-        # Registry external_ref is intentionally not exposed by the read view.
-        # Resolve the local domain only from rows belonging to the selected account.
+        # Resolve local details only within the selected account. A destination
+        # account edge can read Registry metadata without gaining access to the
+        # provider owner's local database row.
         matches = [domain for domain in repository.list_domains(client.access_account_id)
                    if domain.account_id == client.access_account_id
                    and not domain.archived
                    and (repository.get_state("resource-domain:" + domain.id) or {}).get(
                        "resource_id") == resource.id]
-        if len(matches) != 1:
-            raise DomainActionUnavailable("domain unavailable")
-        domain = matches[0]
-        if not action_context.authorize_permission(
-                "domain-watcher:view", action_context.service_id):
-            raise DomainActionUnavailable("domain authorization unavailable")
-        return action_context, client, resource, domain
+        if len(matches) > 1:
+            raise DomainActionUnavailable("domain reference is ambiguous")
+        return client, resource, matches[0] if matches else None
 
     def selected_domain_ref(parameters, resource_id):
         parameter_ref = parameters.get("domain_ref")
@@ -58,36 +66,33 @@ def build_assistant_action_handlers(*, repository, monitor_service, resources,
 
     def list_domains(parameters, principal, client, resource_id, idempotency_key):
         action_id = "domain-watcher.domains.list"
-        action_context, client = active_context(action_id)
-        if client.access_account_id != action_context.client.access_account_id:
-            raise DomainActionUnavailable("selected account changed")
-        if not action_context.authorize_permission(
-                "domain-watcher:view", action_context.service_id):
-            raise DomainActionUnavailable("domain authorization unavailable")
+        client = active_context(client)
+        current_service = service_id(client, "domain-watcher:view")
         limit = parameters.get("limit", 50)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("domain result limit is invalid")
         rows = []
-        # Core supplies a bounded, typed set of currently authorized refs for
-        # this selected account. Never discover globally in the plugin.
-        for resource_type, ref in action_context.resource_refs:
-            if resource_type != "domain":
-                continue
-            resource = resources.get(ref, permission="domain-watcher:view")
+        # Registry discovery is bounded and account/service scoped by Core.
+        refs = resources.discover("domain", permission="domain-watcher:view",
+                                  context=client, limit=limit,
+                                  service_id=current_service)
+        for resource in refs:
             if (resource is None or resource.type != "domain"
                     or resource.account_id != client.access_account_id
-                    or resource.service_id != action_context.service_id
+                    or resource.service_id != current_service
                     or resource.status != "active"):
                 continue
             domain = next((row for row in repository.list_domains(client.access_account_id)
                            if not row.archived and row.account_id == client.access_account_id
                            and (repository.get_state("resource-domain:" + row.id) or {}).get(
                                "resource_id") == resource.id), None)
-            if domain is None:
+            metadata = getattr(resource, "metadata", {}) or {}
+            name = domain.name if domain is not None else metadata.get("fqdn")
+            if not isinstance(name, str) or not name:
                 continue
-            rows.append({"domain_ref": resource.id, "name": domain.name,
-                         "verified": domain.verified,
-                         "status": "verified" if domain.verified else "pending_verification"})
+            rows.append({"domain_ref": resource.id, "name": name,
+                         "status": ("verified" if domain and domain.verified else
+                                    "pending_verification" if domain else "associated")})
             if len(rows) >= limit:
                 break
         return {"domains": rows}
@@ -95,30 +100,37 @@ def build_assistant_action_handlers(*, repository, monitor_service, resources,
     def get_domain(parameters, principal, client, resource_id, idempotency_key):
         action_id = "domain-watcher.domain.get"
         ref = selected_domain_ref(parameters, resource_id)
-        _action_context, _client, resource, domain = authorized_domain(ref, action_id)
-        return {"domain_ref": resource.id, "name": domain.name,
-                "verified": domain.verified,
-                "status": "verified" if domain.verified else "pending_verification"}
+        _client, resource, domain = authorized_domain(ref, client)
+        metadata = getattr(resource, "metadata", {}) or {}
+        name = domain.name if domain is not None else metadata.get("fqdn")
+        if not isinstance(name, str) or not name:
+            raise DomainActionUnavailable("domain metadata unavailable")
+        return {"domain_ref": resource.id, "name": name,
+                "status": ("verified" if domain and domain.verified else
+                           "pending_verification" if domain else "associated")}
 
     def list_monitors(parameters, principal, client, resource_id, idempotency_key):
         action_id = "domain-watcher.monitors.list"
-        action_context, client = active_context(action_id)
+        client = active_context(client)
         if resource_id is not None:
             raise DomainActionUnavailable("account-scoped monitor listing takes no selectors")
         limit = parameters.get("limit", 50)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("monitor result limit is invalid")
-        if not action_context.authorize_permission(
-                "domain-watcher:view", action_context.service_id):
-            raise DomainActionUnavailable("domain authorization unavailable")
+        service_id(client, "domain-watcher:view")
         list_for_domain = getattr(monitor_service.repo, "list_monitors_for_domain", None)
         if not callable(list_for_domain):
             raise DomainActionUnavailable("scoped monitor lookup unavailable")
         monitors = []
-        for resource_type, ref in action_context.resource_refs:
-            if resource_type != "domain":
+        refs = resources.discover("domain", permission="domain-watcher:view",
+                                  context=client, limit=limit,
+                                  service_id=service_id(client, "domain-watcher:view"))
+        for resource in refs:
+            _ctx, resource, domain = authorized_domain(resource.id, client)
+            if domain is None:
+                # Account-edge visibility is read-only. Registry metadata can
+                # label the domain, but monitor data remains provider-account scoped.
                 continue
-            _ctx, _client, resource, domain = authorized_domain(ref, action_id)
             for monitor in list_for_domain(domain.id):
                 history = monitor_service.repo.results(monitor.id, limit=1)
                 latest = history[-1] if history else None
@@ -137,12 +149,10 @@ def build_assistant_action_handlers(*, repository, monitor_service, resources,
         if monitor_service is None:
             raise DomainActionUnavailable("monitor service unavailable")
         action_id = "domain-watcher.monitor.create"
-        action_context, _client, resource, domain = authorized_domain(
-            selected_domain_ref(parameters, resource_id), action_id)
-        if not action_context.authorize_permission(
-                "domain-watcher:manage", action_context.service_id):
-            raise DomainActionUnavailable("monitor authorization unavailable")
-        if not domain.verified or domain.domain_kind != "customer_associated":
+        _client, resource, domain = authorized_domain(
+            selected_domain_ref(parameters, resource_id), client,
+            permission="domain-watcher:manage")
+        if domain is None or not domain.verified or domain.domain_kind != "customer_associated":
             raise DomainActionUnavailable("verified customer domain required")
         # The model cannot select a destination URL. The existing monitor service
         # validates this derived URL, while the probe engine applies DNS pinning
@@ -162,9 +172,27 @@ def build_assistant_action_handlers(*, repository, monitor_service, resources,
         return {"domain_ref": resource.id, "enabled": monitor.enabled,
                 "interval_seconds": monitor.interval_seconds, "created": True}
 
+    def associate_domain(parameters, principal, client, resource_id, idempotency_key,
+                         resource_account_edge_command=None):
+        action_id = "domain-watcher.domain.associate_account"
+        if (not isinstance(parameters, Mapping) or set(parameters) != {"domain_ref"}
+                or not isinstance(resource_id, str)
+                or parameters.get("domain_ref") != resource_id):
+            raise DomainActionUnavailable("authorized domain context unavailable")
+        authorized_domain(resource_id, client, permission="domain-watcher:admin")
+        apply = getattr(resource_account_edge_command, "apply", None)
+        if not callable(apply):
+            raise DomainActionUnavailable("resource association command unavailable")
+        result = apply()
+        if (not isinstance(result, Mapping) or set(result) != {"status"}
+                or result.get("status") not in {"associated", "already_associated"}):
+            raise DomainActionUnavailable("resource association result unavailable")
+        return {"status": result["status"]}
+
     handlers = {
         "domains.list": list_domains,
         "domain.get": get_domain,
+        "domain.associate_account": associate_domain,
     }
     if monitor_service is not None:
         handlers["monitors.list"] = list_monitors
