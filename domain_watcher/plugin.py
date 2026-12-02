@@ -28,6 +28,7 @@ from .core_adapters import CoreAccountDirectoryAdapter
 from .sqlite_store import SQLiteDomainWatcherStore
 from .dns_resolver import DNSResolutionError, SystemDNSResolver
 from .security import PinnedHTTPTransport
+from .assistant_actions import build_assistant_action_handlers
 
 
 class DomainWatcherCompatibilityError(RuntimeError): pass
@@ -259,6 +260,26 @@ class DomainWatcherPlugin:
             if ".maintenance." in event_type or ".notification." in event_type:
                 resource_type, resource_id = "configuration", None
             audit.configuration_changed(operation, resource_type, resource_id)
+
+        # Host-approved protocol-neutral actions. The Core manager filters these
+        # registrations through its exact action allowlist; declarations alone
+        # never grant visibility or authority.
+        for action_id, handler in build_assistant_action_handlers(
+                repository=repository, monitor_service=monitor_service,
+                resources=resources, services=context.services,
+                emit_event=emit_event).items():
+            register_action = getattr(context, "register_assistant_action", None)
+            if not callable(register_action):
+                break
+            try:
+                register_action(action_id, handler)
+            except ValueError as exc:
+                # Older Core manifests may not have parsed this optional
+                # extension yet. Keep normal plugin routes available while
+                # leaving the assistant catalog closed in that composition.
+                if str(exc) != "assistant action is not declared in the plugin manifest":
+                    raise
+                break
 
         def request_data():
             data = request.get_json(silent=True)

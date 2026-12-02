@@ -345,7 +345,7 @@ class DomainWatcherTests(unittest.TestCase):
         package = Path(__file__).parents[1] / "domain_watcher"
         manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
         project = (package / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertEqual(manifest["version"], "0.2.6")
+        self.assertEqual(manifest["version"], "0.2.7")
         self.assertIn(f'version = "{manifest["version"]}"', project)
         policies = {item["event"]: item for item in manifest["notification_events"]}
         self.assertEqual(set(policies), set(manifest["events"]))
@@ -659,7 +659,12 @@ class DomainWatcherTests(unittest.TestCase):
         from flask import Flask
 
         raw = json.loads((Path(__file__).parents[1] / "domain_watcher" / "manifest.json").read_text())
-        plugin_manifest = manifest_from_mapping(raw)
+        # This resource-registry integration fixture targets the legacy local
+        # Core snapshot. The current action manifest is validated separately
+        # against the MCP operations Core candidate.
+        legacy_raw = {key: value for key, value in raw.items()
+                      if key != "assistant_actions"}
+        plugin_manifest = manifest_from_mapping(legacy_raw)
         self.assertEqual(plugin_manifest.resource_types[0]["id"], "domain")
         self.assertEqual(plugin_manifest.resource_relations[0]["id"],
                          "domain-watcher.domain.hosted_on")

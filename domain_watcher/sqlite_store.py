@@ -314,6 +314,13 @@ class SQLiteDomainWatcherStore:
             return tuple(self._monitor(row) for row in
                          db.execute("SELECT * FROM monitors ORDER BY id"))
 
+    def list_monitors_for_domain(self, domain_id: str):
+        if not isinstance(domain_id, str) or not domain_id:
+            raise ValueError("domain id is required")
+        with self._connection() as db:
+            return tuple(self._monitor(row) for row in db.execute(
+                "SELECT * FROM monitors WHERE domain_id=? ORDER BY id", (domain_id,)))
+
     def save_monitor(self, monitor: Monitor) -> None:
         with self.transaction():
             with self._connection() as db:
