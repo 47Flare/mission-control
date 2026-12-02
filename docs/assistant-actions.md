@@ -29,9 +29,13 @@ and synthetic accounts/resources. The Core candidate PluginManager/broker
 vertical passes 1/1, including account-scoped `domains.list`/`monitors.list`
 using Core-discovered, bounded refs, account switch A/B, and denial of a
 cross-tenant resource reference. A mismatched duplicate resource reference in
-the MCP envelope is rejected. `monitor.create` has handler/schema tests only;
-its end-to-end Core session+CSRF confirmation path and host policy review remain
-pending. No external monitor probe was executed.
+the MCP envelope is rejected. The synthetic `monitor.create` vertical traverses
+the Core OAuth action endpoint with `mcp:write`, persistent pending operation,
+Core session+CSRF confirmation, handler dispatch, completion audit, and same-key
+replay with exactly one monitor row. It also checks expired confirmation,
+family revocation before execution, and a simulated lost response after the
+effect: Core returns 502/uncertain and a retry does not create another monitor.
+No external monitor probe was executed.
 
 No action is approved or enabled in the host catalog, no wheel/DEV deployment
 was produced, and no external probe was run.

@@ -6,7 +6,9 @@ services or customer data are used.
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +60,7 @@ class _Clock:
 class _ResourceRegistry:
     def __init__(self, account_service_active, authorization_request):
         self.rows = {}
+        self.last_error = None
         self.account_service_active = account_service_active
         self.authorization_request = authorization_request
 
@@ -78,28 +81,44 @@ class _ResourceRegistry:
                 parent.rows[resource_id] = row
                 return row
 
-            def get(self, resource_id, *, permission):
+            def get(self, resource_id, *, permission, context=None):
                 row = parent.rows.get(resource_id)
-                client = client_context()
+                client = context if context is not None else client_context()
                 current_identity = identity.current_identity()
-                if (row is None or client is None or current_identity is None
-                        or row.account_id != client.access_account_id
-                        or row.provider_id != plugin_id or row.type not in readable_types
-                        or parent.account_service_active(row.account_id, row.service_id,
-                                                         row.provider_id) is not True
-                        or not authorization.authorize(parent.authorization_request(
-                            identity=current_identity, permission=permission, client=client,
-                            resource_id=resource_id, resource_type=row.type)).allowed):
+                if row is None:
+                    parent.last_error = "missing"
                     return None
+                if client is None or current_identity is None:
+                    parent.last_error = "context"
+                    return None
+                if row.account_id != client.access_account_id:
+                    parent.last_error = "account"
+                    return None
+                if row.provider_id != plugin_id or row.type not in readable_types:
+                    parent.last_error = "provider-or-type"
+                    return None
+                if parent.account_service_active(row.account_id, row.service_id,
+                                                 row.provider_id) is not True:
+                    parent.last_error = "service"
+                    return None
+                decision = authorization.authorize(parent.authorization_request(
+                        identity=current_identity, permission=permission, client=client,
+                        resource_id=resource_id, resource_type=row.type))
+                if not decision.allowed:
+                    parent.last_error = "permission:" + str(decision.reason)
+                    return None
+                parent.last_error = None
                 return row
 
-            def discover(self, resource_type, *, permission):
-                client = client_context()
+            def discover(self, resource_type, *, permission, context=None,
+                         limit=100, service_id=None):
+                client = context if context is not None else client_context()
                 if client is None:
                     return ()
                 return tuple(row for row in parent.rows.values()
                     if row.type == resource_type and row.account_id == client.access_account_id
-                    and self.get(row.id, permission=permission) is not None)
+                    and (service_id is None or row.service_id == service_id)
+                    and self.get(row.id, permission=permission, context=client) is not None)[:limit]
 
             def resolve_service_id(self, service_key, *, permission=None):
                 client = client_context()
@@ -295,6 +314,188 @@ class DomainWatcherCoreActionCandidateTests(unittest.TestCase):
             idempotency_key="domain_list_account_b_001")
         self.assertEqual([row["name"] for row in domains_b["domains"]],
                          ["b.example.test"])
+
+    def test_monitor_create_requires_core_csrf_confirmation_and_replays_once(self):
+        core_path = Path(os.environ["ATLAS_ASSISTANT_ACTIONS_CORE"])
+        fixture_path = core_path / "tests" / "test_core_external_oauth.py"
+        spec = importlib.util.spec_from_file_location(
+            "domain_watcher_core_oauth_fixture", fixture_path)
+        fixture_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = fixture_module
+        spec.loader.exec_module(fixture_module)
+        oauth_fixture = fixture_module.CoreExternalOAuthTests(
+            "test_client_write_confirmation_and_execution_revalidate_live_oauth_context")
+        oauth_fixture.setUp()
+        self.addCleanup(oauth_fixture.tearDown)
+        self.addCleanup(lambda: sys.modules.pop(spec.name, None))
+
+        adapter = oauth_fixture.adapter
+        adapter.plugin_manager = self.manager
+        adapter.resource_registry = self.registry
+        adapter.authorization.plugin_manager = self.manager
+        self.assertIn("domain-watcher:view", self.manager.permissions,
+                      repr(self.manager.permissions))
+        oauth_fixture.store.client_contexts = lambda subject: (
+            [{"account_id": "acct-a", "name": "Account A"},
+             {"account_id": "acct-b", "name": "Account B"}]
+            if subject == "user-1" else [])
+        oauth_fixture.store.account_is_active = lambda account_id: (
+            account_id in {"acct-a", "acct-b"})
+        oauth_fixture.store.resource_service_id_for_key = lambda account_id, _key, _plugin: (
+            "domain-watcher-" + account_id if account_id in {"acct-a", "acct-b"} else None)
+        oauth_fixture.store.resource_service_is_active = lambda account_id, service_id, plugin_id: (
+            plugin_id == "domain-watcher" and
+            (account_id, service_id) in self.services_active)
+        oauth_fixture.store.has_permission = lambda subject, account_id, permission, _resource=None: (
+            subject == "user-1" and account_id == "acct-a"
+            and permission in {"domain-watcher:view", "domain-watcher:manage"})
+        adapter.configure_action_runtime(oauth_fixture.root, b"w" * 32)
+
+        verifier = "z" * 48
+        client_id, code = oauth_fixture._authorize(
+            "http://127.0.0.1/callback", oauth_fixture._challenge(verifier),
+            account_id="acct-a", scope="mcp:read mcp:write")
+        tokens = oauth_fixture._token(client_id, code, verifier)
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+        broker = adapter.action_runtime.broker
+        self.assertIn("domain-watcher.monitor.create", broker.actions)
+        from core.external_oauth import _OAUTH_PRINCIPAL
+        request_principal = adapter._live_principal(
+            adapter.oauth_store.token(tokens["access_token"]))
+        self.assertIsNotNone(request_principal)
+        principal_token = _OAUTH_PRINCIPAL.set(request_principal)
+        try:
+            principal = broker._principal()
+            client_context = broker._context_for_action(
+                broker.actions["domain-watcher.monitor.create"], principal)
+            resource = broker.resource_check(
+                broker.actions["domain-watcher.monitor.create"], "domain",
+                "ref-domain-a", client_context)
+            self.assertTrue(resource, "host resource check denied the synthetic account A ref: "
+                            + str(self.registry.last_error))
+            broker._authorize(broker.actions["domain-watcher.monitor.create"], principal,
+                              "ref-domain-a", client_context)
+        finally:
+            _OAUTH_PRINCIPAL.reset(principal_token)
+        payload = {"parameters": {"domain_ref": "ref-domain-a",
+                                   "interval_seconds": 300},
+                   "resource_id": "ref-domain-a",
+                   "idempotency_key": "domain_monitor_create_e2e_001"}
+        action_url = "/oauth/mcp/v1/actions/domain-watcher.monitor.create"
+
+        catalog = oauth_fixture.client.get(
+            "/oauth/mcp/v1/actions", headers=headers)
+        self.assertIn("domain-watcher.monitor.create",
+                      {row["id"] for row in catalog.json["actions"]}, catalog.get_json())
+
+        pending = oauth_fixture.client.post(action_url, headers=headers, json=payload)
+        self.assertEqual(pending.status_code, 202, pending.get_json())
+        operation_id = pending.json["operation_id"]
+        self.assertEqual(self.store.list_monitors(), ())
+
+        page = oauth_fixture.client.get(
+            "/dashboard/assistant-actions/" + operation_id + "/confirm")
+        self.assertEqual(page.status_code, 200)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        approved = oauth_fixture.client.post(
+            "/dashboard/assistant-actions/" + operation_id + "/confirm",
+            data={"csrf": csrf})
+        self.assertEqual(approved.status_code, 303)
+        self.assertEqual(self.store.list_monitors(), ())
+
+        completed = oauth_fixture.client.post(
+            "/oauth/mcp/v1/actions/execute-approved", headers=headers,
+            json={"operation_id": operation_id})
+        self.assertEqual(completed.status_code, 200, completed.get_json())
+        self.assertEqual(completed.json["status"], "completed")
+        monitors = self.store.list_monitors()
+        self.assertEqual(len(monitors), 1)
+        self.assertEqual(monitors[0].url, "https://a.example.test")
+
+        replay = oauth_fixture.client.post(action_url, headers=headers, json=payload)
+        self.assertEqual(replay.status_code, 200, replay.get_json())
+        self.assertEqual(replay.json["status"], "completed")
+        self.assertTrue(replay.json["replayed"])
+        self.assertEqual(len(self.store.list_monitors()), 1)
+        audit_text = repr((oauth_fixture.audit.events, self.audit.events))
+        self.assertNotIn(tokens["access_token"], audit_text)
+        events = [event for event, _fields in (*oauth_fixture.audit.events, *self.audit.events)]
+        self.assertTrue(any(event.startswith("assistant_action_") for event in events), events)
+
+        # Simulate the uncertain window after the plugin's durable effect but
+        # before Core can persist the successful receipt. A retry must not call
+        # MonitorService a second time.
+        action_id = "domain-watcher.monitor.create"
+        real_handler = broker.handlers[action_id]
+
+        def effect_then_disconnect(**kwargs):
+            real_handler(**kwargs)
+            raise RuntimeError("synthetic response lost after effect")
+
+        broker.handlers[action_id] = effect_then_disconnect
+        uncertain_payload = {"parameters": {"domain_ref": "ref-domain-a"},
+                             "resource_id": "ref-domain-a",
+                             "idempotency_key": "domain_monitor_uncertain_e2e_01"}
+        uncertain_pending = oauth_fixture.client.post(
+            action_url, headers=headers, json=uncertain_payload)
+        self.assertEqual(uncertain_pending.status_code, 202)
+        uncertain_operation = uncertain_pending.json["operation_id"]
+        uncertain_page = oauth_fixture.client.get(
+            "/dashboard/assistant-actions/" + uncertain_operation + "/confirm")
+        uncertain_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                                   uncertain_page.data).group(1).decode()
+        uncertain_approval = oauth_fixture.client.post(
+            "/dashboard/assistant-actions/" + uncertain_operation + "/confirm",
+            data={"csrf": uncertain_csrf})
+        self.assertEqual(uncertain_approval.status_code, 303)
+        uncertain_result = oauth_fixture.client.post(
+            "/oauth/mcp/v1/actions/execute-approved", headers=headers,
+            json={"operation_id": uncertain_operation})
+        self.assertEqual(uncertain_result.status_code, 502)
+        self.assertEqual(len(self.store.list_monitors()), 2)
+        uncertain_retry = oauth_fixture.client.post(
+            action_url, headers=headers, json=uncertain_payload)
+        self.assertNotEqual(uncertain_retry.json.get("status"), "awaiting_confirmation")
+        self.assertEqual(len(self.store.list_monitors()), 2)
+        broker.handlers[action_id] = real_handler
+
+        expired_payload = {"parameters": {"domain_ref": "ref-domain-a"},
+                           "resource_id": "ref-domain-a",
+                           "idempotency_key": "domain_monitor_expired_e2e_01"}
+        expired_pending = oauth_fixture.client.post(
+            action_url, headers=headers, json=expired_payload)
+        self.assertEqual(expired_pending.status_code, 202)
+        expired_operation = expired_pending.json["operation_id"]
+        adapter.action_store._clock = lambda: int(__import__("time").time()) + 600
+        expired_page = oauth_fixture.client.get(
+            "/dashboard/assistant-actions/" + expired_operation + "/confirm")
+        self.assertEqual(expired_page.status_code, 404)
+        adapter.action_store._clock = __import__("time").time
+
+        revoked_payload = {"parameters": {"domain_ref": "ref-domain-a"},
+                           "resource_id": "ref-domain-a",
+                           "idempotency_key": "domain_monitor_revoked_e2e_01"}
+        revoked_pending = oauth_fixture.client.post(
+            action_url, headers=headers, json=revoked_payload)
+        self.assertEqual(revoked_pending.status_code, 202)
+        revoked_operation = revoked_pending.json["operation_id"]
+        revoked_page = oauth_fixture.client.get(
+            "/dashboard/assistant-actions/" + revoked_operation + "/confirm")
+        self.assertEqual(revoked_page.status_code, 200)
+        revoked_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                                 revoked_page.data).group(1).decode()
+        revoked_approval = oauth_fixture.client.post(
+            "/dashboard/assistant-actions/" + revoked_operation + "/confirm",
+            data={"csrf": revoked_csrf})
+        self.assertEqual(revoked_approval.status_code, 303)
+        revoke_response = oauth_fixture.client.post("/oauth/revoke", data={
+            "token": tokens["access_token"], "client_id": client_id})
+        self.assertEqual(revoke_response.status_code, 200)
+        revoked_execution = oauth_fixture.client.post(
+            "/oauth/mcp/v1/actions/execute-approved", headers=headers,
+            json={"operation_id": revoked_operation})
+        self.assertEqual(revoked_execution.status_code, 401)
+        self.assertEqual(len(self.store.list_monitors()), 2)
 
 
 if __name__ == "__main__":
