@@ -219,6 +219,8 @@ class TicketAssistantActions:
                    'priority': priority, 'resource_id': None}
 
         def operation(db):
+            if not self._authorize_action(actor, 'ticker:create', account_id=actor.account_id):
+                raise PermissionError('authorization_revoked')
             number = db.execute('SELECT COALESCE(MAX(number),0)+1 FROM ticker_tickets').fetchone()[0]
             ticket_id, now = uuid.uuid4().hex, _now()
             db.execute('''INSERT INTO ticker_tickets
@@ -268,6 +270,10 @@ class TicketAssistantActions:
                              (ticket.id,)).fetchone()
             if row is None or row['owner_account_id'] != ticket.owner_account_id:
                 raise PermissionError('ticket_unavailable')
+            if not self._authorize_action(actor, permission, resource_id=resource_id,
+                                          resource_type='ticket',
+                                          account_id=ticket.owner_account_id):
+                raise PermissionError('authorization_revoked')
             if row['status'] == 'closed':
                 raise ValueError('ticket_closed')
             now = _now()
@@ -316,6 +322,10 @@ class TicketAssistantActions:
                              (ticket.id,)).fetchone()
             if row is None or row['owner_account_id'] != ticket.owner_account_id:
                 raise PermissionError('ticket_unavailable')
+            if not self._authorize_action(actor, 'ticker:admin', resource_id=resource_id,
+                                          resource_type='ticket',
+                                          account_id=ticket.owner_account_id):
+                raise PermissionError('authorization_revoked')
             if row['status'] == 'closed':
                 raise ValueError('ticket_closed')
             now = _now()
@@ -383,6 +393,10 @@ class TicketAssistantActions:
                              (ticket.id,)).fetchone()
             if row is None or row['owner_account_id'] != ticket.owner_account_id:
                 raise PermissionError('ticket_unavailable')
+            if not self._authorize_action(actor, 'ticker:manage', resource_id=resource_id,
+                                          resource_type='ticket',
+                                          account_id=ticket.owner_account_id):
+                raise PermissionError('authorization_revoked')
             new_status = status if status is not None else row['status']
             new_priority = priority if priority is not None else row['priority']
             now = _now()
@@ -421,13 +435,16 @@ class TicketAssistantActions:
 
     def assign_to_self(self, *, parameters, principal, client=None, resource_id=None,
                        idempotency_key=None):
-        return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=True)
+        return self._set_assignee(parameters, principal, client, resource_id,
+                                  idempotency_key, assign=True)
 
     def unassign(self, *, parameters, principal, client=None, resource_id=None,
                  idempotency_key=None):
-        return self._set_assignee(parameters, principal, resource_id, idempotency_key, assign=False)
+        return self._set_assignee(parameters, principal, client, resource_id,
+                                  idempotency_key, assign=False)
 
-    def _set_assignee(self, parameters, principal, resource_id, idempotency_key, *, assign):
+    def _set_assignee(self, parameters, principal, client, resource_id,
+                      idempotency_key, *, assign):
         actor = self.actor(principal, client)
         action_id = 'ticket.assign_to_self' if assign else 'ticket.unassign'
         self._require_action_actor(actor, action_id)
@@ -448,6 +465,10 @@ class TicketAssistantActions:
                              (ticket.id,)).fetchone()
             if row is None or row['owner_account_id'] != ticket.owner_account_id:
                 raise PermissionError('ticket_unavailable')
+            if not self._authorize_action(actor, 'ticker:manage', resource_id=resource_id,
+                                          resource_type='ticket',
+                                          account_id=ticket.owner_account_id):
+                raise PermissionError('authorization_revoked')
             previous = row['assignee_ref']
             now = _now()
             if previous != next_ref:

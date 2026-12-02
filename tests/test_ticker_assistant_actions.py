@@ -85,6 +85,77 @@ class AssistantActionTests(unittest.TestCase):
         self.assertEqual(self.repo.list_tickets(owner_account_id='account-a')[0].subject,
                          'broker account context')
 
+    def test_core_reply_rechecks_permission_inside_atomic_write(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
+        checks = []
+        context = SimpleNamespace(
+            identity=SimpleNamespace(subject_id='client-a', account_id='account-a',
+                                     role='client', authenticated=True),
+            client=SimpleNamespace(access_account_id='account-a'),
+            authorize=lambda request: (checks.append(request) or SimpleNamespace(
+                allowed=(len(checks) < 3 and request.permission == 'ticker:reply'
+                         and request.resource_id == 'reg-ticket-a'
+                         and request.resource_type == 'ticket'))))
+        actions = TicketAssistantActions(
+            self.service, action_context_provider=lambda: context,
+            request_factory=lambda **fields: SimpleNamespace(**fields),
+            require_action_context=True)
+        identity_only = SimpleNamespace(identity=context.identity)
+        with self.assertRaisesRegex(PermissionError, 'authorization_revoked'):
+            actions.reply(parameters={'body': 'must not be committed'},
+                          principal=identity_only, client=context.client,
+                          resource_id='reg-ticket-a',
+                          idempotency_key='revoked-during-write-001')
+        self.assertEqual(len(checks), 3)
+        self.assertEqual([item.body for item in self.repo.messages(
+            ticket.id, include_internal=False)], ['initial'])
+
+    def test_admin_update_and_assignment_accept_broker_client_context(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
+        context = SimpleNamespace(
+            identity=SimpleNamespace(subject_id='admin-1', account_id='account-a',
+                                     role='superadmin', authenticated=True),
+            client=SimpleNamespace(access_account_id='account-a'),
+            authorize=lambda _request: SimpleNamespace(allowed=True))
+        actions = TicketAssistantActions(
+            self.service, action_context_provider=lambda: context,
+            request_factory=lambda **fields: SimpleNamespace(**fields),
+            require_action_context=True)
+        # A synthetic canonical service is test-only. Production manifest still
+        # has no Ticker service key or Superadmin grant.
+        actions.manifest_services.add('synthetic-test-service')
+        for action_id in ('ticket.update', 'ticket.assign_to_self'):
+            actions.actions_by_id[action_id] = {'service': 'synthetic-test-service'}
+        identity_only = SimpleNamespace(identity=context.identity)
+        updated = actions.update(
+            parameters={'status': 'in_progress', 'priority': 'high'},
+            principal=identity_only, client=context.client, resource_id='reg-ticket-a',
+            idempotency_key='admin-update-key-0001')
+        self.assertEqual(updated['status'], 'in_progress')
+        self.assertEqual(updated['priority'], 'high')
+        event_count = len(self.repo.events(ticket.id, include_internal=True))
+        replayed_update = actions.update(
+            parameters={'status': 'in_progress', 'priority': 'high'},
+            principal=identity_only, client=context.client, resource_id='reg-ticket-a',
+            idempotency_key='admin-update-key-0001')
+        self.assertEqual(replayed_update, updated)
+        self.assertEqual(len(self.repo.events(ticket.id, include_internal=True)), event_count)
+        assigned = actions.assign_to_self(
+            parameters={'target': 'self'}, principal=identity_only, client=context.client,
+            resource_id='reg-ticket-a', idempotency_key='admin-assign-key-0001')
+        self.assertTrue(assigned['assigned'])
+        event_count = len(self.repo.events(ticket.id, include_internal=True))
+        replayed_assignment = actions.assign_to_self(
+            parameters={'target': 'self'}, principal=identity_only, client=context.client,
+            resource_id='reg-ticket-a', idempotency_key='admin-assign-key-0001')
+        self.assertEqual(replayed_assignment, assigned)
+        self.assertEqual(len(self.repo.events(ticket.id, include_internal=True)), event_count)
+        self.assertIsNotNone(self.repo.get_ticket(ticket.id).assignee_ref)
+
     def test_internal_notes_are_never_returned_to_assistant_thread(self):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
                                      'synthetic', 'public')
@@ -249,8 +320,8 @@ class AssistantActionTests(unittest.TestCase):
         self.assertGreaterEqual(len(checks), 6)
         self.assertEqual(len(self.repo.messages(ticket.id, include_internal=False)), 2)
 
-        # The final handler recheck sees revocation before enqueue and does not
-        # call the queue; the already committed reply remains visible in-app.
+        # A permission change before the atomic mutation must prevent both the
+        # reply commit and any attempt to enqueue external mail.
         class RevokeBeforeEnqueue:
             def __init__(self): self.calls = 0
             def authorize(self, request):
@@ -258,11 +329,12 @@ class AssistantActionTests(unittest.TestCase):
                 return SimpleNamespace(allowed=self.calls < 3)
         revoked = RevokeBeforeEnqueue()
         context.authorize = revoked.authorize
-        result = actions.reply_to_customer(
-            parameters={'body': 'reply after revoke'}, principal=self.admin,
-            resource_id='reg-ticket-a', idempotency_key='admin-reply-key-0002')
-        self.assertEqual(result['email_queue_status'], 'authorization_revoked')
+        with self.assertRaisesRegex(PermissionError, 'authorization_revoked'):
+            actions.reply_to_customer(
+                parameters={'body': 'reply after revoke'}, principal=self.admin,
+                resource_id='reg-ticket-a', idempotency_key='admin-reply-key-0002')
         self.assertEqual(len(queue.calls), 2)
+        self.assertEqual(len(self.repo.messages(ticket.id, include_internal=False)), 2)
 
     def test_superadmin_role_alone_does_not_bypass_core_authorization(self):
         with self.assertRaisesRegex(PermissionError, 'superadmin_service_grant_unavailable'):
