@@ -42,13 +42,14 @@ Use an additive plugin table `account_association_commands` and outbox row in th
 | `registry_resource_id` | Canonical existing Registry resource ID. |
 | `source_account_ref`, `destination_account_ref` | Core-bound references; private local persistence only. |
 | `expected_resource_revision` | Optimistic Registry revision from the authorized target proof. |
-| `expected_association_revision` | Optimistic version of the account-membership edge set. |
-| `target_service_association_ref`, `expected_service_revision` | Exact active destination service binding from Core. |
+| `expected_source_edge_revision`, `expected_target_edge_revision` | Optimistic versions of the source and destination account edges; target can be absent (revision 0) or revoked. |
+| `source_service_association_ref`, `expected_source_service_revision` | Exact active source service binding from Core. |
+| `target_service_association_ref`, `expected_target_service_revision` | Exact active destination service binding from Core. |
 | `state`, `core_receipt_ref`, timestamps | Durable lifecycle and reconciliation state. |
 
-The proposed versioned handoff event is `servers_manager.resource_account_association.v1`, with `event_id=command_id`, `operation=attach`, the canonical Registry resource ID, destination account/service references, expected resource/association/service revisions, and the authorization/confirmation binding. It contains no endpoint, credentials, host command, or arbitrary Registry metadata. The host owns delivery and Registry projection; the plugin must not call Registry APIs with a destination `account_id` or mutate Registry storage.
+The proposed versioned handoff event is `servers_manager.resource_account_edge.v1`, with `event_id=command_id`, `operation=attach`, canonical Registry resource ID, source and destination account/service-association references, expected resource/source-edge/target-edge/service revisions, and an opaque Core authorization-intent reference bound to this command. It contains no endpoint, credentials, host command, or arbitrary Registry metadata. The host owns delivery and Registry projection; the plugin must not call Registry APIs with a destination `account_id` or mutate Registry storage.
 
-The Core-side association projection must return a typed receipt containing `command_id`, `status`, canonical `resource_id`, new resource/association revisions, and a stable reason code. Receipt lookup by `command_id` is required for recovery. The precise Core port/event consumer is not present in the inspected candidate and requires Atlas to publish it before implementation can be connected.
+The Core-side association projection must return a typed receipt containing `command_id`, `status`, canonical `resource_id`, stable `edge_id`, new edge revision, and a stable reason code. Resource metadata revision remains unchanged by an account-edge change. Receipt lookup by `command_id` is required for recovery. The precise Core port/event consumer is not present in the inspected candidate and requires Atlas to publish it before implementation can be connected.
 
 ## State and recovery protocol
 
@@ -67,21 +68,40 @@ If Core accepted but the acknowledgement was lost, the Core receipt is authorita
 
 The local application validates resource ownership and parent/service compatibility before creating the intent. Current store invariants remain authoritative, including account-compatible host/hosting/service/site relationships and dependency guards. For an additive association, the destination must also be authorized for each required parent relationship. No host migration or operational action is part of this command.
 
-Current Registry v1 stores one `account_id` on each resource and uniquely keys registration by account/provider/type/epoch/external ref. Its current `register(account_id, ...)` therefore creates a different Registry resource ID for another account; it cannot express the requested stable `resource_id` with multiple account associations. Atlas must add a Core-owned association edge/projection model and account-scoped discovery semantics before this proposal can claim a stable cross-account Registry ID. The plugin will not work around this by copying or rewriting Registry IDs.
+## Registry account edge contract required
+
+Atlas has selected an explicit many-to-many edge, not transfer of the Registry resource's `account_id`. The Core-owned table/aggregate should be equivalent to `core_resource_account_edges`:
+
+| Field | Contract |
+|---|---|
+| `edge_id` | Opaque stable identity for the `(resource_id, account_ref)` association. |
+| `resource_id` | Existing canonical resource ID; unchanged when accounts are added/removed. |
+| `account_ref` | Core account reference receiving visibility. |
+| `service_association_ref` | Active exact service binding authorizing the provider's resource in that account. |
+| `status` | `active` or `revoked`; retain revoked edges for history. |
+| `revision` | Monotonic compare-and-swap revision for this edge. |
+| `provenance` | Allowlisted provider, command/receipt ID, and sanitized actor/source; no free-form payload. |
+| timestamps | Core-recorded creation/update times. |
+
+Uniqueness is `(resource_id, account_ref)`; a repeated attach is idempotent, and reactivation increments edge revision. The original source edge remains active. Removing an account is a separate authorized detach command and never implicitly transfers or deletes the resource.
+
+Resource Registry discovery and `get` must authorize the active edge for the selected account and active service association, in addition to provider/resource status and permissions. `related` must check that the source and every returned target have active edges for that same account. Provider epoch invalidation makes edges unavailable to discovery while retaining history. This permits one canonical `resource_id` with account-scoped visibility without changing the resource identity.
+
+The current Registry v1 implementation does not have this edge aggregate: `core_resources` still has a single `account_id`, and `register(account_id, ...)` is account-scoped. The host must add the edge model, host-only projection/receipt port, versioned event consumer, and account-scoped discovery semantics. The plugin will not emulate edges by copying resources or changing Registry IDs.
 
 ## Synthetic acceptance tests
 
 Use only a temporary InventoryStore and accounts A/B. The new end-to-end tests are gated on the Core target type and host handoff port above:
 
-- A authorized target attaches A-owned resource to B without removing A; local resource ID and operational host fields remain unchanged.
+- An authorized target attaches A-owned resource to B without removing A; both accounts resolve the same stable Registry `resource_id` through distinct active edge IDs; local resource ID and operational host fields remain unchanged.
 - A resource ref from another provider, wrong source account, inactive resource, or incompatible parent is rejected before intent creation.
 - Missing target object, wrong resource/account pair, wrong service association, and target proof from another action fail closed.
 - Same key/payload replay returns one command receipt and creates one association edge/outbox event; same key/different destination conflicts.
-- A stale resource, service, or association revision conflicts without changing local association or Registry state.
+- A stale resource, source/target edge, or service revision conflicts without changing local association or Registry state.
 - Core rejects after grant revocation/expiry: state becomes `revoked`; local active associations remain unchanged.
 - Core applies event but response is dropped: state is `uncertain`; receipt lookup/restart recovery completes local state once, with no second Registry effect.
 - Failure before local intent commit leaves no receipt/outbox; failure after Core acceptance but before local finalize recovers from the Core receipt.
 - Removing B is a separate authorization and command; it leaves A's association intact and is not triggered by retry/timeout.
-- A/B discovery after completion shows only the intended authorized association; no account or metadata cross-leak.
+- A/B discovery after completion shows the same canonical resource only through each account's active edge; no account or metadata cross-leak.
 
 Existing plugin tests cover scoped account updates, dependency validation, transaction rollback, outbox retry, and generic action receipt conflict/replay. They do not prove this Core multi-target handoff, acceptance receipt, or revocation protocol.
