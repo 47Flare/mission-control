@@ -133,6 +133,64 @@ class InventoryApplication:
         return [row for row in rows
                 if account_id in tuple(str(value) for value in row.get("accounts", ()))]
 
+    def _after_commit_logical(self, kind, ident):
+        audit_state = "synced"
+        try:
+            self.store.flush_audit(self.audit_sink, self.account_resolver)
+        except Exception as exc:
+            audit_state = "pending"
+            self._report_failure("audit", exc)
+        registry_state = "pending"
+        try:
+            if self.resources is None:
+                raise RuntimeError("registry_unavailable")
+            self.store.sync_logical(kind, ident, self.resources, self.account_resolver)
+            row = self.store._logical_get(kind, ident)
+            registry_state = (row or {}).get("registry_sync", "uncertain")
+        except Exception as exc:
+            row = self.store._logical_get(kind, ident)
+            registry_state = ((row or {}).get("registry_sync")
+                              if row is not None else None) or "uncertain"
+            self._report_failure("registry", exc)
+        if registry_state not in {"synced", "pending"}:
+            registry_state = "uncertain"
+        return {"audit": audit_state, "registry": registry_state}
+
+    def _update_logical(self, *, kind, ident, identity, form, account_ids,
+                        host_kind=None, host_id=None, hosting_id=None):
+        """Shared Dashboard workflow for logical fields and account edges.
+
+        Assistant Actions intentionally do not call this yet: a single selected
+        account context cannot authorize the complete before/after account set
+        of a shared Registry resource.
+        """
+        self.require_superadmin(identity)
+        current = self.store._logical_get(kind, ident)
+        if current is None:
+            raise KeyError(ident)
+        accounts = self.validate_accounts(account_ids)
+        if kind == "hosting":
+            self.store.update_hosting(ident, form, host_kind, host_id,
+                                      "\n".join(accounts))
+        elif kind == "site":
+            self.store.update_site(ident, form, hosting_id, "\n".join(accounts))
+        else:
+            raise InventoryValidationError("resource_type_invalid")
+        effects = self._after_commit_logical(kind, ident)
+        return {"resource": {"local_id": ident, "resource_type": kind},
+                "effects": effects, "operation_state": "completed"}
+
+    def update_hosting(self, *, identity, hosting_id, form, account_ids,
+                       host_kind, host_id):
+        return self._update_logical(kind="hosting", ident=hosting_id,
+            identity=identity, form=form, account_ids=account_ids,
+            host_kind=host_kind, host_id=host_id)
+
+    def update_site(self, *, identity, site_id, form, account_ids, hosting_id):
+        return self._update_logical(kind="site", ident=site_id,
+            identity=identity, form=form, account_ids=account_ids,
+            hosting_id=hosting_id)
+
     def _after_commit_server(self, server_id):
         audit_state = "synced"
         try:

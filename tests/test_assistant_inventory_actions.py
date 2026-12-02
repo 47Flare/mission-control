@@ -168,6 +168,25 @@ class AssistantInventoryActionTests(unittest.TestCase):
         self.assertIn("Synthetic Hosting A", child_names)
         self.assertNotIn("Synthetic Hosting B", child_names)
 
+    def test_explicit_server_hosting_and_site_lists_are_account_scoped(self):
+        self.store.create({**server_form("Synthetic B host")}, "acct_b")
+        servers_a = invoke(self.handlers, "server.list", "acct_a", {})
+        servers_b = invoke(self.handlers, "server.list", "acct_b", {})
+        self.assertEqual({row["name"] for row in servers_a["items"]}, {"Synthetic Shared Host"})
+        self.assertEqual({row["name"] for row in servers_b["items"]},
+                         {"Synthetic Shared Host", "Synthetic B host"})
+        limited_b = invoke(self.handlers, "server.list", "acct_b", {"limit": 1})
+        self.assertEqual(limited_b["count"], 1)
+        self.assertTrue(limited_b["truncated"])
+        for action, own_name, foreign_name in (
+                ("hosting.list", "Synthetic Hosting A", "Synthetic Hosting B"),
+                ("site.list", "Synthetic Site A", "Synthetic Site B")):
+            result_a = invoke(self.handlers, action, "acct_a", {})
+            result_b = invoke(self.handlers, action, "acct_b", {})
+            self.assertEqual({row["name"] for row in result_a["items"]}, {own_name})
+            self.assertEqual({row["name"] for row in result_b["items"]}, {foreign_name})
+            self.assertFalse(result_a["truncated"])
+
     def test_resource_from_other_account_is_indistinguishable_from_missing(self):
         with self.assertRaisesRegex(InventoryActionDenied, "resource_not_available"):
             invoke(self.handlers, "resource.get", "acct_a", {

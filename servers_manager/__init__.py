@@ -1210,14 +1210,13 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/hostings/<hosting_key>")
         def hosting_update(hosting_key):
-            _identity(context, context.services.audit)
+            identity = _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
-                validate_accounts("\n".join(selected))
                 host_kind, host_id = parse_host_ref(request.form.get("host_ref"))
-                self._store.update_hosting(hosting_key, request.form, host_kind, host_id, "\n".join(selected))
-                flush_audit()
-                self._store.sync_logical("hosting", hosting_key, self._resources, self._account_resolver)
+                self._application.update_hosting(identity=identity,
+                    hosting_id=hosting_key, form=request.form,
+                    account_ids="\n".join(selected), host_kind=host_kind, host_id=host_id)
                 return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
             except InventoryValidationError:
                 abort(400)
@@ -1317,13 +1316,12 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/sites/<site_id>")
         def site_update(site_id):
-            _identity(context, context.services.audit)
+            identity = _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
-                validate_accounts("\n".join(selected))
-                self._store.update_site(site_id, request.form, request.form.get("hosting_id", ""), "\n".join(selected))
-                flush_audit()
-                self._store.sync_logical("site", site_id, self._resources, self._account_resolver)
+                self._application.update_site(identity=identity, site_id=site_id,
+                    form=request.form, account_ids="\n".join(selected),
+                    hosting_id=request.form.get("hosting_id", ""))
                 return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
             except InventoryValidationError:
                 abort(400)

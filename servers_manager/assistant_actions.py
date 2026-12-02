@@ -51,6 +51,16 @@ _COUNT_RESULT = _object({
     "pending": {"type": "integer", "minimum": 0, "maximum": 1000000},
 }, ("resource_type", "count", "active", "archived", "pending"))
 
+_LIST_RESULT = _object({
+    "count": {"type": "integer", "minimum": 0, "maximum": 100},
+    "items": _array(_RESOURCE_RESULT),
+    "truncated": {"type": "boolean"},
+}, ("count", "items", "truncated"))
+
+_LIST_PARAMETERS = _object({
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+})
+
 _SEARCH_PARAMETERS = _object({
     "query": _string(160),
     "resource_type": _string(32, enum=("", *RESOURCE_TYPES)),
@@ -78,6 +88,45 @@ _INVENTORY_ACTIONS = (
         "confirmation_required": False, "operation": "read", "oauth_scope": "mcp:read",
         "service": "servers-manager.inventory",
         "result_schema": _object({"counts": _array(_COUNT_RESULT)}, ("counts",)),
+    },
+    {
+        "id": "server.list",
+        "name": {"pt": "Listar servidores", "en": "List servers"},
+        "description": {"pt": "Lista servidores associados à conta selecionada.",
+                        "en": "Lists servers associated with the selected account."},
+        "result": {"pt": "Até 100 servidores com metadados mínimos.",
+                   "en": "Up to 100 servers with minimal metadata."},
+        "version": "1.0.0", "parameters": _LIST_PARAMETERS,
+        "capability": "servers-manager:inventory.read",
+        "scope": "account", "resource_type": None, "risk": "low", "effect": "read",
+        "confirmation_required": False, "operation": "read", "oauth_scope": "mcp:read",
+        "service": "servers-manager.inventory", "result_schema": _LIST_RESULT,
+    },
+    {
+        "id": "hosting.list",
+        "name": {"pt": "Listar alojamentos", "en": "List hosting"},
+        "description": {"pt": "Lista alojamentos associados à conta selecionada.",
+                        "en": "Lists hosting resources associated with the selected account."},
+        "result": {"pt": "Até 100 alojamentos com metadados mínimos.",
+                   "en": "Up to 100 hosting resources with minimal metadata."},
+        "version": "1.0.0", "parameters": _LIST_PARAMETERS,
+        "capability": "servers-manager:inventory.read",
+        "scope": "account", "resource_type": None, "risk": "low", "effect": "read",
+        "confirmation_required": False, "operation": "read", "oauth_scope": "mcp:read",
+        "service": "servers-manager.inventory", "result_schema": _LIST_RESULT,
+    },
+    {
+        "id": "site.list",
+        "name": {"pt": "Listar sites", "en": "List sites"},
+        "description": {"pt": "Lista sites associados à conta selecionada.",
+                        "en": "Lists sites associated with the selected account."},
+        "result": {"pt": "Até 100 sites com metadados mínimos.",
+                   "en": "Up to 100 sites with minimal metadata."},
+        "version": "1.0.0", "parameters": _LIST_PARAMETERS,
+        "capability": "servers-manager:inventory.read",
+        "scope": "account", "resource_type": None, "risk": "low", "effect": "read",
+        "confirmation_required": False, "operation": "read", "oauth_scope": "mcp:read",
+        "service": "servers-manager.inventory", "result_schema": _LIST_RESULT,
     },
     {
         "id": "inventory.search",
@@ -333,6 +382,26 @@ def build_read_action_handlers(plugin):
             })
         return {"counts": counts}
 
+    def list_kind(kind, action_id, parameters, principal, client):
+        account_id, action_context = scoped_account(action_id, principal, client)
+        rows = (application.list_resources(kind, account_id=account_id)
+                if application is not None else
+                _rows(store, account_id, application, action_context)[kind])
+        matches = [_project(store, account_id, kind, row) for row in rows]
+        matches.sort(key=lambda item: (item["name"].casefold(), item["local_id"]))
+        limit = parameters.get("limit", 100)
+        items = matches[:limit]
+        return {"count": len(items), "items": items, "truncated": len(matches) > limit}
+
+    def servers(*, parameters, principal, client, resource_id, idempotency_key):
+        return list_kind("server", "server.list", parameters, principal, client)
+
+    def hostings(*, parameters, principal, client, resource_id, idempotency_key):
+        return list_kind("hosting", "hosting.list", parameters, principal, client)
+
+    def sites(*, parameters, principal, client, resource_id, idempotency_key):
+        return list_kind("site", "site.list", parameters, principal, client)
+
     def search(*, parameters, principal, client, resource_id, idempotency_key):
         account_id, action_context = scoped_account("inventory.search", principal, client)
         inventory = _rows(store, account_id, application, action_context)
@@ -381,6 +450,9 @@ def build_read_action_handlers(plugin):
 
     return {
         "inventory.summary": summary,
+        "server.list": servers,
+        "hosting.list": hostings,
+        "site.list": sites,
         "inventory.search": search,
         "resource.get": get_resource,
         "resource.relationships": relationships,

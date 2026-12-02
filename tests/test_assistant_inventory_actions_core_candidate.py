@@ -583,7 +583,8 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                         self.assertIn(action_tool_name(action_id), tool_names)
                         self.assertIn(action_tool_name(
                             "servers-manager.database_service.create"), tool_names)
-                        for read_action_id in ("inventory.summary", "inventory.search",
+                        for read_action_id in ("inventory.summary", "server.list",
+                                               "hosting.list", "site.list", "inventory.search",
                                                "resource.get", "resource.relationships"):
                             self.assertIn(action_tool_name(
                                 "servers-manager." + read_action_id), tool_names)
@@ -804,6 +805,66 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                                 "name": "Revoked candidate server"}},
                             "idempotency_key": key_revoked})
                         revoked_pending = json.loads(result.content[0].text)
+                        # Account-scoped list actions cover synthetic hosting
+                        # and sites for A/B. They are inserted only after all
+                        # write flows so their pending audit rows cannot affect
+                        # any later mutation/outbox assertions.
+                        server_b = self.store.create({
+                            "name": "Synthetic B host", "description": "",
+                            "server_type": "physical", "status": "active",
+                            "environment": "development", "hostname": "",
+                            "ip_address": "", "management_port": "",
+                            "management_protocol": "", "operating_system": "",
+                            "ssh_fingerprint": "", "ownership": "unspecified",
+                        }, "account-b")
+                        hosting_a = self.store.create_hosting({
+                            "name": "Synthetic hosting A", "hosting_type": "shared",
+                            "status": "active", "environment": "development"},
+                            "server", local_id, "account-a")
+                        hosting_b = self.store.create_hosting({
+                            "name": "Synthetic hosting B", "hosting_type": "shared",
+                            "status": "active", "environment": "development"},
+                            "server", server_b["id"], "account-b")
+                        self.store.create_site({"name": "Synthetic site A", "status": "active",
+                            "environment": "development"}, hosting_a["id"], "account-a")
+                        self.store.create_site({"name": "Synthetic site B", "status": "active",
+                            "environment": "development"}, hosting_b["id"], "account-b")
+                        for read_action_id, expected_a, expected_b in (
+                                ("servers-manager.hosting.list", "Synthetic hosting A", "Synthetic hosting B"),
+                                ("servers-manager.site.list", "Synthetic site A", "Synthetic site B")):
+                            for account_id, own_name, foreign_name in (
+                                    ("account-a", expected_a, expected_b),
+                                    ("account-b", expected_b, expected_a)):
+                                self.assertTrue(select_active_account(account_id))
+                                listing = await mcp_client.call_tool(
+                                    action_tool_name(read_action_id), {
+                                        "parameters": {}, "idempotency_key":
+                                            "servers_manager_" + read_action_id.rsplit(".", 1)[-1]
+                                            + "_" + account_id + "_0001"})
+                                self.assertFalse(listing.is_error,
+                                    listing.content[0].text if listing.content else "no list result")
+                                listing_data = json.loads(listing.content[0].text)
+                                self.assertEqual({row["name"] for row in
+                                    listing_data["result"]["items"]}, {own_name})
+                                self.assertNotIn(foreign_name, listing.content[0].text)
+                        self.assertTrue(select_active_account("account-a"))
+                        server_listing = await mcp_client.call_tool(
+                            action_tool_name("servers-manager.server.list"), {
+                                "parameters": {}, "idempotency_key":
+                                    "servers_manager_server_list_account_a_0001"})
+                        self.assertFalse(server_listing.is_error,
+                            server_listing.content[0].text if server_listing.content else "no server list")
+                        self.assertEqual({row["name"] for row in
+                            json.loads(server_listing.content[0].text)["result"]["items"]},
+                            {"Disposable MCP server"})
+                        self.assertTrue(select_active_account("account-b"))
+                        server_listing_b = await mcp_client.call_tool(
+                            action_tool_name("servers-manager.server.list"), {
+                                "parameters": {}, "idempotency_key":
+                                    "servers_manager_server_list_account_b_0001"})
+                        self.assertEqual({row["name"] for row in
+                            json.loads(server_listing_b.content[0].text)["result"]["items"]},
+                            {"Synthetic B host"})
                         return revoked_pending["operation_id"], local_id
 
         with patch.object(CoreTokenVerifier, "verify_token", new=verify_with_live_core):
