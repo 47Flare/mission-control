@@ -159,6 +159,7 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "plugins.json"
             path.write_bytes(candidate)
+            path.chmod(0o600)
             specs = _load_plugin_catalog(Path(directory))
         policies = _resource_authorization_policies_for_specs(specs)
         sql = policies["sql-manager"]
@@ -187,8 +188,9 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
                     operation["assistant_action_policy_revisions"][
                         "sql-manager.database.associate"] = value
                 with tempfile.TemporaryDirectory() as directory:
-                    Path(directory, "plugins.json").write_text(
-                        json.dumps(document), encoding="utf-8")
+                    config = Path(directory, "plugins.json")
+                    config.write_text(json.dumps(document), encoding="utf-8")
+                    config.chmod(0o600)
                     specs = _load_plugin_catalog(Path(directory))
                 with self.assertRaisesRegex(
                         StandaloneConfigurationError, "conflicts with a Core policy"):
@@ -249,6 +251,24 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
                 apply_config(config, backups, audit, deploy_lock, operations_lock, "0" * 64)
             self.assertEqual(config.read_bytes(), self.raw)
 
+            original_append = __import__(
+                "dev.assistant_action_policy_config", fromlist=["_append_audit"])._append_audit
+            calls = 0
+
+            def failing_second_audit(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("synthetic audit sink failure")
+                return original_append(*args, **kwargs)
+
+            with mock.patch("dev.assistant_action_policy_config._append_audit",
+                            side_effect=failing_second_audit):
+                with self.assertRaisesRegex(OSError, "synthetic audit sink failure"):
+                    apply_config(config, backups, audit, deploy_lock, operations_lock,
+                                 sha256(self.raw))
+            self.assertEqual(config.read_bytes(), self.raw)
+
     @unittest.skipIf(fcntl is None, "host locking implementation is Linux-only")
     def test_apply_manifest_failure_leaves_config_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -274,24 +294,6 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "synthetic manifest failure"):
                     apply_config(config, root / "backups", root / "audit.jsonl",
                                  deploy_lock, operations_lock, sha256(self.raw))
-            self.assertEqual(config.read_bytes(), self.raw)
-
-            original_append = __import__(
-                "dev.assistant_action_policy_config", fromlist=["_append_audit"])._append_audit
-            calls = 0
-
-            def failing_second_audit(*args, **kwargs):
-                nonlocal calls
-                calls += 1
-                if calls == 2:
-                    raise OSError("synthetic audit sink failure")
-                return original_append(*args, **kwargs)
-
-            with mock.patch("dev.assistant_action_policy_config._append_audit",
-                            side_effect=failing_second_audit):
-                with self.assertRaisesRegex(OSError, "synthetic audit sink failure"):
-                    apply_config(config, backups, audit, deploy_lock, operations_lock,
-                                 sha256(self.raw))
             self.assertEqual(config.read_bytes(), self.raw)
 
 
