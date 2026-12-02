@@ -91,6 +91,13 @@ class BackupManagerAssistantActionTests(unittest.TestCase):
 
     def test_manifest_declares_only_supported_client_actions_and_requires_confirmation_for_writes(self):
         data = json.loads((ROOT / "plugins" / "backup_manager" / "manifest.json").read_text())
+        actions = {item["id"]: item for item in data["assistant_actions"]}
+        self.assertEqual(actions["archives.create"]["service"], "backup-manager.archives")
+        # This worktree's bundled v1 parser predates the host-owned optional service
+        # binding. Parse the v1-compatible projection; the candidate Core loader must
+        # validate the complete manifest during the vertical integration test.
+        for action in data["assistant_actions"]:
+            action.pop("service", None)
         manifest = manifest_from_mapping(data)
         actions = {item["id"]: item for item in manifest.assistant_actions}
         self.assertEqual(set(actions), {
@@ -102,6 +109,60 @@ class BackupManagerAssistantActionTests(unittest.TestCase):
         self.assertNotIn("archives.create_all", actions)
         self.assertNotIn("archives.revoke", actions)
         self.assertEqual(actions["archives.create"]["resource_type"], "site")
+
+    def test_oauth_create_requires_host_action_context_and_service_binding(self):
+        self.principal.oauth_scopes = frozenset({"mcp:write"})
+        self.principal.account_ids = ("synthetic-account-a",)
+        self.principal.client = None
+        with self.assertRaises(PermissionError):
+            self._invoke("archives.create", resource_id="site-a")
+        self.plugin._create_single_archive.assert_not_called()
+
+    def test_oauth_create_revalidates_action_service_entitlement_in_handler(self):
+        self.principal.oauth_scopes = frozenset({"mcp:write"})
+        self.principal.account_ids = ("synthetic-account-a",)
+        self.principal.client = None
+        self.context.resources = SimpleNamespace(
+            resolve_service_id=Mock(return_value="svc-backup-account-a"))
+        authorize_permission = Mock(return_value=True)
+        self.context.services.assistant_action_context = SimpleNamespace(
+            plugin_id="backup-manager", action_id="backup-manager.archives.create",
+            service_key="backup-manager.archives",
+            authorize_permission=authorize_permission)
+
+        result = self._invoke("archives.create", resource_id="site-a")
+
+        self.assertEqual(result["state"], "created")
+        self.context.resources.resolve_service_id.assert_called_once_with(
+            "backup-manager.archives", permission="backup:view")
+        authorize_permission.assert_called_once_with("backup:view", "svc-backup-account-a")
+
+    def test_oauth_create_rejects_mismatched_host_service_binding(self):
+        self.principal.oauth_scopes = frozenset({"mcp:write"})
+        self.principal.account_ids = ("synthetic-account-a",)
+        self.principal.client = None
+        self.context.services.assistant_action_context = SimpleNamespace(
+            plugin_id="backup-manager", action_id="backup-manager.archives.create",
+            service_key="other.service", authorize_permission=Mock(return_value=True))
+        with self.assertRaises(PermissionError):
+            self._invoke("archives.create", resource_id="site-a")
+        self.plugin._create_single_archive.assert_not_called()
+
+    def test_oauth_create_rejects_revoked_service_entitlement(self):
+        self.principal.oauth_scopes = frozenset({"mcp:write"})
+        self.principal.account_ids = ("synthetic-account-a",)
+        self.principal.client = None
+        self.context.resources = SimpleNamespace(
+            resolve_service_id=Mock(return_value="svc-backup-account-a"))
+        authorize_permission = Mock(return_value=False)
+        self.context.services.assistant_action_context = SimpleNamespace(
+            plugin_id="backup-manager", action_id="backup-manager.archives.create",
+            service_key="backup-manager.archives",
+            authorize_permission=authorize_permission)
+        with self.assertRaises(PermissionError):
+            self._invoke("archives.create", resource_id="site-a")
+        authorize_permission.assert_called_once_with("backup:view", "svc-backup-account-a")
+        self.plugin._create_single_archive.assert_not_called()
 
     def test_registration_is_opt_in_and_read_actions_use_core_account_context(self):
         self.assertEqual(set(self.handlers), {

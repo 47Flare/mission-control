@@ -53,6 +53,7 @@
       "version": "1.0.0",
       "parameters": {"type": "object", "properties": {"archive_contents": {"type": "string", "minLength": 1, "maxLength": 64, "enum": ["site_files_and_associated_sql"]}}, "required": ["archive_contents"], "additionalProperties": false},
       "capability": "backup:view",
+      "service": "backup-manager.archives",
       "scope": "resource",
       "resource_type": "site",
       "risk": "medium",

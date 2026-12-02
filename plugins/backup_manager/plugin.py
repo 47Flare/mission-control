@@ -419,7 +419,8 @@ class BackupManagerPlugin:
             raise ValueError("backup_action_arguments_invalid")
 
     def _action_scope(self, context, principal, *, client=None, resource_id=None,
-                      resource_type=None):
+                      resource_type=None, required_service_key=None,
+                      required_action_id=None):
         candidate_client = client
         scope = _identity_scope(context)
         if scope is None:
@@ -427,18 +428,55 @@ class BackupManagerPlugin:
         identity, client = scope
         supplied_identity = getattr(principal, "identity", None)
         supplied_client = getattr(principal, "client", None)
-        if candidate_client is not None and supplied_client != candidate_client:
+        oauth_scopes = getattr(principal, "oauth_scopes", None)
+        if oauth_scopes is not None:
+            # OAuth identity is deliberately not bound to one account. Core
+            # supplies the currently selected account separately after checking
+            # it against the live family's consented account set.
+            principal_accounts = getattr(principal, "account_ids", ())
+            if (not isinstance(principal_accounts, (tuple, list))
+                    or client.access_account_id not in principal_accounts
+                    or supplied_client not in (None, candidate_client)
+                    or getattr(supplied_identity, "account_id", None)
+                        not in (None, *principal_accounts)):
+                raise PermissionError("backup_action_context_changed")
+        elif candidate_client is not None and supplied_client != candidate_client:
             raise PermissionError("backup_action_context_changed")
-        if (supplied_identity is None or supplied_client is None
+        if (supplied_identity is None
+                or (oauth_scopes is None and supplied_client is None)
                 or getattr(supplied_identity, "authenticated", False) is not True
                 or getattr(supplied_identity, "subject_id", None) != identity.subject_id
-                or getattr(supplied_identity, "account_id", None) != identity.account_id
+                or (oauth_scopes is None
+                    and getattr(supplied_identity, "account_id", None) != identity.account_id)
                 or getattr(supplied_identity, "role", None) != "client"
-                or getattr(supplied_client, "access_account_id", None) != client.access_account_id
-                or getattr(supplied_client, "owner_account_id", None) != client.owner_account_id
-                or getattr(supplied_client, "delegated", None) != client.delegated):
+                or (supplied_client is not None and (
+                    getattr(supplied_client, "access_account_id", None) != client.access_account_id
+                    or getattr(supplied_client, "owner_account_id", None) != client.owner_account_id
+                    or getattr(supplied_client, "delegated", None) != client.delegated))):
             raise PermissionError("backup_action_context_changed")
         self._authorize(context, identity, client, "backup:view", resource_id, resource_type)
+        action_context = getattr(context.services, "assistant_action_context", None)
+        if action_context is None:
+            if oauth_scopes is not None:
+                raise PermissionError("assistant_action_context_unavailable")
+        else:
+            if (getattr(action_context, "plugin_id", None) != "backup-manager"
+                    or (required_action_id is not None
+                        and getattr(action_context, "action_id", None) != required_action_id)
+                    or (required_service_key is not None
+                        and getattr(action_context, "service_key", None) != required_service_key)):
+                raise PermissionError("backup_action_service_context_mismatch")
+            if required_service_key is not None:
+                resources = getattr(context, "resources", None)
+                resolve_service_id = getattr(resources, "resolve_service_id", None)
+                authorize_permission = getattr(action_context, "authorize_permission", None)
+                if not callable(resolve_service_id) or not callable(authorize_permission):
+                    raise PermissionError("backup_action_service_authorization_unavailable")
+                service_id = resolve_service_id(required_service_key,
+                                                permission="backup:view")
+                if (not isinstance(service_id, str) or not service_id
+                        or authorize_permission("backup:view", service_id) is not True):
+                    raise PermissionError("backup_action_service_denied")
         if _identity_scope(context) != scope:
             raise PermissionError("backup_action_context_changed")
         return scope
@@ -507,7 +545,9 @@ class BackupManagerPlugin:
         try:
             scope = self._action_scope(context, principal, client=client,
                                        resource_id=resource_id,
-                                       resource_type="site")
+                                       resource_type="site",
+                                       required_service_key="backup-manager.archives",
+                                       required_action_id="backup-manager.archives.create")
             if not isinstance(resource_id, str) or not _ID.fullmatch(resource_id):
                 raise LookupError("site_not_found")
             acquired = self._slots.acquire(blocking=False)
