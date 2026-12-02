@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import base64
+import csv
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -46,31 +49,72 @@ def _repo(root: Path, branch: str, files: dict[str, bytes]) -> tuple[Path, str]:
     return repo, commit
 
 
+def _wheel(root: Path, role: str, payload: bytes | None = None,
+           *, extra_entry_point: bool = False,
+           extra_requires_dist: str | None = None) -> Path:
+    expected = PROMOTER.PREFLIGHT_ARTIFACTS[role]
+    dist = f"{expected['name'].replace('-', '_')}-{expected['version']}.dist-info"
+    source_name = expected["wheel_prefix"] + "/__init__.py"
+    body = payload if payload is not None else f"{role} payload\n".encode()
+    entry_lines = []
+    for group, values in expected["entry_points"].items():
+        if entry_lines:
+            entry_lines.append("")
+        entry_lines.append(f"[{group}]")
+        entry_lines.extend(f"{key} = {value}" for key, value in values.items())
+        if extra_entry_point:
+            entry_lines.append("unexpected = unexpected.module:main")
+    metadata_lines = ["Metadata-Version: 2.1", f"Name: {expected['name']}",
+                      f"Version: {expected['version']}",
+                      f"Requires-Python: {expected['requires_python']}"]
+    metadata_lines.extend(f"Provides-Extra: {extra}"
+                          for extra in sorted(expected["provides_extra"]))
+    metadata_lines.extend(f"Requires-Dist: {requirement}"
+                          for requirement in sorted(expected["requires_dist"]))
+    if extra_requires_dist:
+        metadata_lines.append(f"Requires-Dist: {extra_requires_dist}")
+    members = {
+        source_name: body,
+        f"{dist}/METADATA": ("\n".join(metadata_lines) + "\n\n").encode(),
+        f"{dist}/WHEEL": b"Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n",
+        f"{dist}/entry_points.txt": ("\n".join(entry_lines) + "\n").encode(),
+        f"{dist}/top_level.txt": ("\n".join(sorted(expected["top_level"])) + "\n").encode(),
+    }
+    rows = []
+    for name, value in members.items():
+        digest = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(value).digest()).decode().rstrip("=")
+        rows.append((name, digest, str(len(value))))
+    rows.append((f"{dist}/RECORD", "", ""))
+    record = io.StringIO(newline="")
+    csv.writer(record, lineterminator="\n").writerows(rows)
+    members[f"{dist}/RECORD"] = record.getvalue().encode()
+    wheel = root / f"{role}-fixture.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, value in members.items():
+            archive.writestr(name, value)
+    return wheel
+
+
 class CoreReleaseLocalPreflightTests(unittest.TestCase):
     def test_exact_overlay_and_wheel_refs_hashes_and_metadata_are_validated_locally(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             core_repo, core_commit = _repo(
                 root, "feature/core-candidate", {"core/action.py": b"candidate\n"})
-            source_files = {f"src/{role}_candidate/__init__.py": f"{role} payload\n".encode()
-                            for role in ("mcp", "servers", "sql", "domain")}
-            wheel_repo, wheel_commit = _repo(root, "feature/plugin-candidate", source_files)
             artifacts = []
             for role in ("mcp", "servers", "sql", "domain"):
-                wheel = root / f"47flare_{role}_candidate-1.2.3-py3-none-any.whl"
-                with zipfile.ZipFile(wheel, "w") as archive:
-                    archive.writestr(f"47flare_{role}_candidate-1.2.3.dist-info/METADATA",
-                                     f"Metadata-Version: 2.1\nName: 47flare-{role}-candidate\nVersion: 1.2.3\n\n")
-                    archive.writestr(f"{role}_candidate/__init__.py",
-                                     f"{role} payload\n")
+                expected = PROMOTER.PREFLIGHT_ARTIFACTS[role]
+                body = f"{role} payload\n".encode()
+                source_files = {expected["source_prefix"] + "/__init__.py": body}
+                source_files.update({name: b"approved non-package source file\n"
+                                     for name in expected.get("source_exclusions", set())})
+                repo, commit = _repo(root, f"feature/plugin-{role}", source_files)
+                wheel = _wheel(root, role)
                 digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
                 artifacts.append({
-                    "role": role, "name": f"47flare-{role}-candidate", "version": "1.2.3",
                     "path": str(wheel), "sha256": digest,
-                    "repository": str(wheel_repo), "branch": "feature/plugin-candidate",
-                    "commit": wheel_commit, "payload_mappings": [{
-                        "source_prefix": f"src/{role}_candidate",
-                        "wheel_prefix": f"{role}_candidate"}],
+                    "role": role, "repository": str(repo),
+                    "branch": f"feature/plugin-{role}", "commit": commit,
                 })
             manifest = root / "artifacts.json"
             manifest.write_text(json.dumps({"format": 1, "artifacts": artifacts}), encoding="utf-8")
@@ -83,7 +127,6 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
             self.assertFalse(result["remote_staging_performed"])
             self.assertEqual({row["role"] for row in result["artifacts"]},
                              {"mcp", "servers", "sql", "domain"})
-            self.assertTrue(all(row["commit"] == wheel_commit for row in result["artifacts"]))
             self.assertTrue(all(row["payload_verified"] for row in result["artifacts"]))
             with tarfile.open(output, "r:gz") as archive:
                 self.assertEqual(set(archive.getnames()), {"overlay.json", "app/core/action.py"})
@@ -92,14 +135,13 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             repo, commit = _repo(root, "feature/plugin", {"plugin.py": b"candidate\n"})
-            wheel = root / "candidate.whl"
+            wheel = _wheel(root, "mcp")
             wheel.write_bytes(b"not-a-wheel")
             manifest = root / "artifacts.json"
             manifest.write_text(json.dumps({"format": 1, "artifacts": [{
-                "role": "mcp", "name": "plugin", "version": "1.0.0", "path": str(wheel),
+                "role": "mcp", "path": str(wheel),
                 "sha256": "0" * 64, "repository": str(repo),
                 "branch": "feature/plugin", "commit": commit,
-                "payload_mappings": [{"source_prefix": "plugin.py", "wheel_prefix": ""}],
             }]}), encoding="utf-8")
             with self.assertRaises(PROMOTER.DeployError) as raised:
                 PROMOTER._validate_artifact_manifest(manifest)
@@ -108,17 +150,55 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
     def test_rejects_wheel_payload_not_matching_pinned_source(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
+            expected = PROMOTER.PREFLIGHT_ARTIFACTS["mcp"]
             repo, commit = _repo(root, "feature/payload", {
-                "src/demo/__init__.py": b"from-source\n"})
-            wheel = root / "demo-1.0.0-py3-none-any.whl"
-            with zipfile.ZipFile(wheel, "w") as archive:
-                archive.writestr("demo/__init__.py", "different-payload\n")
-                archive.writestr("demo-1.0.0.dist-info/RECORD", "")
+                expected["source_prefix"] + "/__init__.py": b"from-source\n"})
+            wheel = _wheel(root, "mcp", b"different-payload\n")
             with self.assertRaises(PROMOTER.DeployError) as raised:
-                PROMOTER._verify_wheel_payload(
-                    repo, commit, wheel,
-                    [{"source_prefix": "src/demo", "wheel_prefix": "demo"}])
+                PROMOTER._verify_wheel(repo, commit, wheel, "mcp")
             self.assertEqual(str(raised.exception), "artifact_payload_source_mismatch")
+
+    def test_rejects_omitted_python_manifest_static_and_template_files(self):
+        omitted = {
+            "action.py": b"def action(): return True\n",
+            "manifest.json": b"{}\n",
+            "static/app.js": b"export {};\n",
+            "templates/page.html": b"<main>fixture</main>\n",
+        }
+        for index, (suffix, body) in enumerate(omitted.items()):
+            with self.subTest(path=suffix), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                package = PROMOTER.PREFLIGHT_ARTIFACTS["mcp"]["source_prefix"]
+                repo, commit = _repo(root, f"feature/omitted-wheel-file-{index}", {
+                    package + "/__init__.py": b"mcp payload\n",
+                    package + "/" + suffix: body,
+                })
+                wheel = _wheel(root, "mcp")
+                with self.assertRaises(PROMOTER.DeployError) as raised:
+                    PROMOTER._verify_wheel(repo, commit, wheel, "mcp")
+                self.assertEqual(str(raised.exception), "artifact_payload_source_mismatch")
+
+    def test_rejects_unapproved_entry_point_even_with_valid_record(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            expected = PROMOTER.PREFLIGHT_ARTIFACTS["mcp"]
+            repo, commit = _repo(root, "feature/entrypoint", {
+                expected["source_prefix"] + "/__init__.py": b"mcp payload\n"})
+            wheel = _wheel(root, "mcp", extra_entry_point=True)
+            with self.assertRaises(PROMOTER.DeployError) as raised:
+                PROMOTER._verify_wheel(repo, commit, wheel, "mcp")
+            self.assertEqual(str(raised.exception), "artifact_entry_points_mismatch")
+
+    def test_rejects_unapproved_dependency_even_with_valid_record(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            expected = PROMOTER.PREFLIGHT_ARTIFACTS["mcp"]
+            repo, commit = _repo(root, "feature/extra-dependency", {
+                expected["source_prefix"] + "/__init__.py": b"mcp payload\n"})
+            wheel = _wheel(root, "mcp", extra_requires_dist="unexpected-library==9.9")
+            with self.assertRaises(PROMOTER.DeployError) as raised:
+                PROMOTER._verify_wheel(repo, commit, wheel, "mcp")
+            self.assertEqual(str(raised.exception), "artifact_dependency_metadata_mismatch")
 
     def test_core_preflight_rejects_non_core_overlay_paths(self):
         with self.assertRaises(PROMOTER.DeployError) as raised:

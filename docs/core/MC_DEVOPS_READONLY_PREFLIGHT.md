@@ -8,8 +8,10 @@ Faz duas fases:
    manifesto dos quatro artefactos. Empacota o overlay apenas numa pasta
    temporária local, valida o tar e descarta-o no `finally`; verifica SHA-256,
    CRC/metadata das wheels, a ref Git de origem e o payload completo das
-   directorias de pacote indicadas contra os blobs desse commit. Não executa
-   scripts de build do plugin.
+   directorias de pacote fixadas no código para cada função, contra os blobs
+   desse commit. Também fixa nome/versão da distribuição, `entry_points`,
+   top-level e tags da wheel, e verifica todos os hashes/tamanhos de `RECORD`.
+   Não executa scripts de build do plugin.
 2. No host DEV, invoca apenas o subcomando `preflight` do helper Core. Esse
    subcomando verifica release atual/candidata, serviços, health, composição,
    disponibilidade dos locks existentes e espaço estimado para o backup.
@@ -39,37 +41,49 @@ esses paths no resultado.
   "artifacts": [
     {
       "role": "servers",
-      "name": "47flare-servers-manager",
-      "version": "1.5.16",
       "path": "C:/artifacts/servers-manager.whl",
       "sha256": "<64 hex characters>",
       "repository": "C:/worktrees/servers-manager",
       "branch": "feature/servers-manager-assistant-actions",
-      "commit": "<40 hex characters>",
-      "payload_mappings": [
-        { "source_prefix": "src/servers_manager", "wheel_prefix": "servers_manager" }
-      ]
+      "commit": "<40 hex characters>"
     },
-    { "role": "mcp", "name": "<MCP wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>", "payload_mappings": [{ "source_prefix": "src/<package>", "wheel_prefix": "<package>" }] },
-    { "role": "sql", "name": "<SQL wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>", "payload_mappings": [{ "source_prefix": "src/<package>", "wheel_prefix": "<package>" }] },
-    { "role": "domain", "name": "<Domain wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>", "payload_mappings": [{ "source_prefix": "src/<package>", "wheel_prefix": "<package>" }] }
+    { "role": "mcp", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>" },
+    { "role": "sql", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>" },
+    { "role": "domain", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>" }
   ]
 }
 ```
 
 As quatro `role` têm de estar presentes exatamente uma vez: `mcp`, `servers`,
-`sql` e `domain`. Cada `payload_mappings` tem de cobrir os ficheiros regulares
-rastreados sob cada `source_prefix`; a união comparada tem de ser igual ao
-payload da wheel fora de `.dist-info`. Os prefixes são parte do manifesto a
-rever. Uma divergência falha fechado.
+`sql` e `domain`. O manifesto não escolhe nomes, versões, entry points ou
+prefixes. O código fixa estes valores por função: MCP usa
+`plugins/mission_control_mcp/src/mission_control_mcp` → `mission_control_mcp`;
+Servers usa `servers_manager` → `servers_manager`; SQL usa
+`flare_sql_manager` → `flare_sql_manager`; Domain usa `domain_watcher` →
+`domain_watcher`. A única exclusão de fonte é `servers_manager/README.md` para
+Servers e `domain_watcher/pyproject.toml` para Domain. Cada exclusão tem de
+existir exatamente no commit; nenhum padrão de exclusão é aceite. Todos os
+outros ficheiros regulares rastreados sob cada prefixo — incluindo Python,
+manifestos, assets estáticos e templates — têm de corresponder byte-a-byte ao
+payload da wheel. Omitir ou acrescentar qualquer ficheiro falha fechado.
+
+A verificação da wheel exige exatamente o `.dist-info` esperado, com
+`METADATA`, `WHEEL`, `entry_points.txt`, `top_level.txt` e `RECORD`. Valida
+nome/versão, `py3-none-any`, top-level, os entry points fixos por função e
+cada digest/tamanho em `RECORD`. Também fixa `Requires-Python`, `Provides-Extra`
+e o conjunto exato de `Requires-Dist` por função; metadata com dependências ou
+extras adicionais é rejeitada. Assim a metadata executável e as dependências
+declaradas ficam cobertas. Não aceita ficheiros adicionais em `.dist-info`.
 
 Cada artefacto é validado por hash e metadata da wheel e a ref indicada tem de
 existir localmente, estar limpa e ser ancestral da tracking ref remota. O
-preflight associa estaticamente cada ficheiro de payload aos blobs da ref
-indicada, sem executar build backends. Isto prova igualdade do conteúdo
-empacotado para os prefixes aprovados, mas não reproduz o processo de build;
+preflight associa estaticamente cada ficheiro de payload ao object ID do blob
+na ref indicada, sem executar build backends. Isto prova igualdade do conteúdo
+empacotado e da metadata executável, mas não reproduz o processo de build;
 conserva-se a igualdade de payload do build isolado como evidência
-independente antes da promoção.
+independente antes da promoção. O preflight verifica a metadata de dependências
+declaradas, mas não resolve nem instala dependências; a aprovação de instalação
+continua a exigir build isolado equivalente e validação do lock/runtime alvo.
 
 Exemplo de invocação:
 

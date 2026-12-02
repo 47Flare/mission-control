@@ -10,7 +10,10 @@ release if Core/Gateway/worker health checks fail.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import configparser
+import csv
 import email
 import hashlib
 import io
@@ -52,6 +55,60 @@ SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{2,62}\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
 SAFE_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+PREFLIGHT_ARTIFACTS = {
+    "mcp": {
+        "name": "47flare-mission-control-mcp", "version": "0.2.0",
+        "requires_python": ">=3.11", "provides_extra": set(),
+        "requires_dist": {"mcp==2.3.0"},
+        "source_prefix": "plugins/mission_control_mcp/src/mission_control_mcp",
+        "wheel_prefix": "mission_control_mcp", "top_level": {"mission_control_mcp"},
+        "entry_points": {"console_scripts": {
+            "mission-control-mcp": "mission_control_mcp.server:main",
+            "mission-control-mcp-check": "mission_control_mcp.server:check_main",
+            "mission-control-mcp-healthcheck": "mission_control_mcp.healthcheck:main",
+        }},
+    },
+    "servers": {
+        "name": "47flare-servers-manager-plugin", "version": "1.5.16",
+        "requires_python": ">=3.11", "provides_extra": set(),
+        "requires_dist": {"Flask<4,>=2.2"},
+        "source_prefix": "servers_manager", "wheel_prefix": "servers_manager",
+        "source_exclusions": {"servers_manager/README.md"},
+        "top_level": {"servers_manager"},
+        "entry_points": {"47flare.core.plugins": {
+            "servers-manager": "servers_manager:create_plugin",
+        }},
+    },
+    "sql": {
+        "name": "47flare-sql-manager-plugin", "version": "0.7.27",
+        "requires_python": ">=3.11", "provides_extra": {"mariadb", "ssh"},
+        "requires_dist": {
+            "Flask<4,>=2.2", 'PyMySQL==1.2.3; extra == "mariadb"',
+            'PyMySQL==1.2.3; extra == "ssh"', 'paramiko==5.1.0; extra == "ssh"',
+        },
+        "source_prefix": "flare_sql_manager", "wheel_prefix": "flare_sql_manager",
+        "top_level": {"flare_sql_manager"},
+        "entry_points": {"47flare.core.plugins": {
+            "sql-manager": "flare_sql_manager:create_plugin",
+        }},
+    },
+    "domain": {
+        "name": "47flare-domain-watcher", "version": "0.2.8",
+        "requires_python": ">=3.11", "provides_extra": set(),
+        "requires_dist": {"Flask<4,>=2.2"},
+        "source_prefix": "domain_watcher", "wheel_prefix": "domain_watcher",
+        "source_exclusions": {"domain_watcher/pyproject.toml"},
+        "top_level": {"domain_watcher"},
+        "entry_points": {
+            "47flare.core.plugins": {
+                "domain-watcher": "domain_watcher.plugin:create_plugin",
+            },
+            "console_scripts": {
+                "domain-watcher-worker": "domain_watcher.worker:main",
+            },
+        },
+    },
+}
 
 
 class DeployError(RuntimeError):
@@ -193,24 +250,19 @@ def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
     if not isinstance(artifacts, list) or not 1 <= len(artifacts) <= 16:
         _fail("artifact_manifest_invalid")
     result = []
-    seen = set()
     roles = set()
     for item in artifacts:
-        fields = {"role", "name", "version", "path", "sha256", "repository", "branch",
-                  "commit", "payload_mappings"}
+        fields = {"role", "path", "sha256", "repository", "branch", "commit"}
         if not isinstance(item, dict) or set(item) != fields:
             _fail("artifact_manifest_invalid")
         role = item["role"]
-        name, version = item["name"], item["version"]
         if (not isinstance(role, str) or role not in {"mcp", "servers", "sql", "domain"}
                 or role in roles
                 or not isinstance(item["path"], str) or not Path(item["path"]).is_absolute()
                 or not isinstance(item["repository"], str)
                 or not Path(item["repository"]).is_absolute()
                 or not isinstance(item["branch"], str)
-                or not isinstance(item["commit"], str)
-                or not isinstance(item["payload_mappings"], list)
-                or not 1 <= len(item["payload_mappings"]) <= 16):
+                or not isinstance(item["commit"], str)):
             _fail("artifact_manifest_invalid")
         roles.add(role)
         artifact_path = Path(item["path"])
@@ -220,33 +272,15 @@ def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
             _fail("artifact_manifest_invalid")
         if (resolved_artifact != artifact_path or artifact_path.is_symlink()
                 or not artifact_path.is_file() or artifact_path.stat().st_size > 512 * 1024 * 1024
-                or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
-                or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version)
                 or not isinstance(item["sha256"], str) or not SAFE_SHA256.fullmatch(item["sha256"])
-                or name.casefold() in seen):
+                ):
             _fail("artifact_manifest_invalid")
-        seen.add(name.casefold())
+        expected = PREFLIGHT_ARTIFACTS[role]
         _validate_source_ref(Path(item["repository"]), item["branch"], item["commit"])
         if _file_sha256(artifact_path) != item["sha256"]:
             _fail("artifact_hash_mismatch")
-        try:
-            with zipfile.ZipFile(artifact_path) as archive:
-                if archive.testzip() is not None:
-                    _fail("artifact_archive_invalid")
-                metadata_names = [n for n in archive.namelist()
-                                  if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
-                if len(metadata_names) != 1:
-                    _fail("artifact_metadata_invalid")
-                metadata = email.message_from_bytes(archive.read(metadata_names[0]))
-                normalized = lambda value: re.sub(r"[-_.]+", "-", value).casefold()
-                if (normalized(metadata.get("Name", "")) != normalized(name)
-                        or metadata.get("Version") != version):
-                    _fail("artifact_metadata_mismatch")
-                _verify_wheel_payload(Path(item["repository"]), item["commit"],
-                                      artifact_path, item["payload_mappings"])
-        except (OSError, zipfile.BadZipFile, KeyError, ValueError):
-            _fail("artifact_archive_invalid")
-        result.append({"role": role, "name": name, "version": version,
+        _verify_wheel(Path(item["repository"]), item["commit"], artifact_path, role)
+        result.append({"role": role, "name": expected["name"], "version": expected["version"],
                        "sha256": item["sha256"], "commit": item["commit"],
                        "payload_verified": True})
     if roles != {"mcp", "servers", "sql", "domain"}:
@@ -254,58 +288,130 @@ def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
     return sorted(result, key=lambda row: row["role"])
 
 
-def _verify_wheel_payload(repository: Path, commit: str, wheel_path: Path,
-                          mappings: list[dict[str, str]]) -> None:
-    """Prove each packaged file is the exact tracked file from the pinned source commit."""
-    expected: dict[str, bytes] = {}
-    for mapping in mappings:
-        if not isinstance(mapping, dict) or set(mapping) != {"source_prefix", "wheel_prefix"}:
-            _fail("artifact_payload_mapping_invalid")
-        source_prefix = _safe_relative(mapping["source_prefix"])
-        wheel_prefix = mapping["wheel_prefix"]
-        if (not isinstance(wheel_prefix, str) or "\\" in wheel_prefix
-                or (wheel_prefix and _safe_relative(wheel_prefix) != wheel_prefix)):
-            _fail("artifact_payload_mapping_invalid")
-        try:
-            entries = _git(repository, "ls-tree", "-r", "-z", commit, "--", source_prefix)
-        except DeployError:
-            _fail("artifact_payload_source_missing")
-        prefix = source_prefix.rstrip("/") + "/"
-        found = 0
-        for raw in entries.split(b"\0"):
-            if not raw:
-                continue
-            try:
-                metadata, raw_name = raw.split(b"\t", 1)
-                mode, kind, _ = metadata.decode("ascii").split()
-                source_name = raw_name.decode("utf-8", "strict")
-            except (ValueError, UnicodeError):
-                _fail("artifact_payload_source_invalid")
-            if not source_name.startswith(prefix) or mode != "100644" or kind != "blob":
-                _fail("artifact_payload_source_invalid")
-            suffix = source_name[len(prefix):]
-            wheel_name = "/".join(part for part in (wheel_prefix, suffix) if part)
-            if not wheel_name or wheel_name in expected:
-                _fail("artifact_payload_mapping_invalid")
-            expected[wheel_name] = _git(repository, "show", f"{commit}:{source_name}")
-            found += 1
-        if found == 0:
-            _fail("artifact_payload_source_missing")
+def _verify_wheel(repository: Path, commit: str, wheel_path: Path, role: str) -> None:
+    """Verify role-pinned wheel metadata, entry points, RECORD, and source payload."""
+    expected = PREFLIGHT_ARTIFACTS[role]
     try:
-        with zipfile.ZipFile(wheel_path) as archive:
-            names = archive.namelist()
-            if len(names) != len(set(names)):
-                _fail("artifact_payload_invalid")
-            dist_info_roots = {name.split("/", 1)[0] for name in names
-                               if ".dist-info/" in name and name.count("/") >= 1}
-            if len(dist_info_roots) != 1 or not next(iter(dist_info_roots)).endswith(".dist-info"):
-                _fail("artifact_payload_invalid")
-            dist_info_root = next(iter(dist_info_roots)) + "/"
-            actual = {name: archive.read(name) for name in names
-                      if not name.startswith(dist_info_root)}
-    except (OSError, zipfile.BadZipFile, KeyError):
+        archive = zipfile.ZipFile(wheel_path)
+    except (OSError, zipfile.BadZipFile):
+        _fail("artifact_archive_invalid")
+    with archive:
+        if archive.testzip() is not None:
+            _fail("artifact_archive_invalid")
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            _fail("artifact_archive_invalid")
+        normalized_name = re.sub(r"[-_.]+", "_", expected["name"]).casefold()
+        dist_info_root = f"{normalized_name}-{expected['version']}.dist-info"
+        dist_info_prefix = dist_info_root + "/"
+        dist_info_files = {name[len(dist_info_prefix):] for name in names
+                           if name.startswith(dist_info_prefix)}
+        if dist_info_files != {"METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD"}:
+            _fail("artifact_dist_info_invalid")
+        dist_info_roots = {name.split("/", 1)[0] for name in names
+                           if ".dist-info/" in name and name.count("/") >= 1}
+        if dist_info_roots != {dist_info_root}:
+            _fail("artifact_dist_info_invalid")
+        metadata = email.message_from_bytes(archive.read(dist_info_prefix + "METADATA"))
+        normalized = lambda value: re.sub(r"[-_.]+", "-", value).casefold()
+        if (metadata.get_all("Name", []) != [expected["name"]]
+                or metadata.get_all("Version", []) != [expected["version"]]):
+            _fail("artifact_metadata_mismatch")
+        if (metadata.get_all("Requires-Python", []) != [expected["requires_python"]]
+                or set(metadata.get_all("Provides-Extra", [])) != expected["provides_extra"]
+                or len(metadata.get_all("Provides-Extra", [])) != len(expected["provides_extra"])
+                or set(metadata.get_all("Requires-Dist", [])) != expected["requires_dist"]
+                or len(metadata.get_all("Requires-Dist", [])) != len(expected["requires_dist"])):
+            _fail("artifact_dependency_metadata_mismatch")
+        wheel_meta = email.message_from_bytes(archive.read(dist_info_prefix + "WHEEL"))
+        if (wheel_meta.get("Root-Is-Purelib", "").casefold() != "true"
+                or tuple(wheel_meta.get_all("Tag", [])) != ("py3-none-any",)):
+            _fail("artifact_wheel_tags_mismatch")
+        top_level = {line.strip() for line in archive.read(
+            dist_info_prefix + "top_level.txt").decode("utf-8").splitlines() if line.strip()}
+        if top_level != expected["top_level"]:
+            _fail("artifact_top_level_mismatch")
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.optionxform = str
+        try:
+            parser.read_string(archive.read(dist_info_prefix + "entry_points.txt").decode("utf-8"))
+        except (UnicodeError, configparser.Error):
+            _fail("artifact_entry_points_invalid")
+        actual_entry_points = {section: dict(parser.items(section)) for section in parser.sections()}
+        if actual_entry_points != expected["entry_points"]:
+            _fail("artifact_entry_points_mismatch")
+        _verify_record(archive, names, dist_info_prefix + "RECORD")
+        _verify_wheel_payload(archive, names, repository, commit, expected)
+
+
+def _verify_record(archive: zipfile.ZipFile, names: list[str], record_name: str) -> None:
+    try:
+        rows = list(csv.reader(io.StringIO(archive.read(record_name).decode("utf-8"))))
+    except (KeyError, UnicodeError, csv.Error):
+        _fail("artifact_record_invalid")
+    if any(len(row) != 3 for row in rows):
+        _fail("artifact_record_invalid")
+    records = {row[0]: (row[1], row[2]) for row in rows}
+    if len(records) != len(rows) or set(records) != set(names):
+        _fail("artifact_record_invalid")
+    for name in names:
+        digest, size = records[name]
+        if name == record_name:
+            if digest or size:
+                _fail("artifact_record_invalid")
+            continue
+        body = archive.read(name)
+        expected_digest = "sha256=" + base64.urlsafe_b64encode(
+            hashlib.sha256(body).digest()).decode("ascii").rstrip("=")
+        if digest != expected_digest or size != str(len(body)):
+            _fail("artifact_record_invalid")
+
+
+def _verify_wheel_payload(archive: zipfile.ZipFile, names: list[str],
+                          repository: Path, commit: str, expected: dict) -> None:
+    """Prove wheel payload exactly matches the package tree pinned for this role."""
+    source_prefix = expected["source_prefix"]
+    wheel_prefix = expected["wheel_prefix"]
+    payload: dict[str, bytes] = {}
+    source_exclusions = expected.get("source_exclusions", set())
+    excluded_seen = set()
+    try:
+        entries = _git(repository, "ls-tree", "-r", "-z", commit, "--", source_prefix)
+    except DeployError:
+        _fail("artifact_payload_source_missing")
+    source_dir_prefix = source_prefix.rstrip("/") + "/"
+    found = 0
+    for raw in entries.split(b"\0"):
+        if not raw:
+            continue
+        try:
+            metadata, raw_name = raw.split(b"\t", 1)
+            mode, kind, object_id = metadata.decode("ascii").split()
+            source_name = raw_name.decode("utf-8", "strict")
+        except (ValueError, UnicodeError):
+            _fail("artifact_payload_source_invalid")
+        if not source_name.startswith(source_dir_prefix) or mode != "100644" or kind != "blob":
+            _fail("artifact_payload_source_invalid")
+        if source_name in source_exclusions:
+            excluded_seen.add(source_name)
+            continue
+        suffix = source_name[len(source_dir_prefix):]
+        wheel_name = f"{wheel_prefix}/{suffix}"
+        if wheel_name in payload:
+            _fail("artifact_payload_source_invalid")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", object_id):
+            _fail("artifact_payload_source_invalid")
+        payload[wheel_name] = _git(repository, "cat-file", "blob", object_id)
+        found += 1
+    if found == 0 or excluded_seen != source_exclusions:
+        _fail("artifact_payload_source_missing")
+    try:
+        dist_info_root = next(name.split("/", 1)[0] for name in names if ".dist-info/" in name)
+        actual = {name: archive.read(name) for name in names
+                  if not name.startswith(dist_info_root + "/")}
+    except (StopIteration, KeyError, zipfile.BadZipFile):
         _fail("artifact_payload_invalid")
-    if actual != expected:
+    if actual != payload:
         _fail("artifact_payload_source_mismatch")
 
 
