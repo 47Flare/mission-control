@@ -1,7 +1,9 @@
 """Plugin-owned SQLite inventory with a durable Resource Registry outbox."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from collections.abc import Mapping
 import hashlib
 import hmac
 import ipaddress
@@ -24,6 +26,28 @@ class RegistrySyncError(RuntimeError):
 
 class ActionIdempotencyConflict(RuntimeError):
     """An action key was reused with a different operation payload."""
+
+
+class AccountEdgeCommandError(RuntimeError):
+    """A durable account-edge command cannot be accepted or completed."""
+
+
+@dataclass(frozen=True)
+class AccountEdgeCommandReceipt:
+    """Plugin-local command state; intentionally omits the host command ID."""
+
+    status: str
+    replayed: bool = False
+    reason_code: str | None = None
+    resource_id: str | None = None
+    edge_id: str | None = None
+    edge_revision: int | None = None
+
+
+def _validate_command_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):
+        raise ValueError("account_edge_command_id_invalid")
+    return value
 
 
 class _ActionTransactionConnection:
@@ -272,6 +296,135 @@ class InventoryStore:
         finally:
             db.close()
 
+    def execute_account_edge_command(self, *, command_id, binding_digest, action, targets):
+        """Durably accept a Core-authorized edge intent without applying it.
+
+        The Core Registry receipt/edge is a different SQLite store. Until a
+        host coordinator provides receipt reconciliation and its authorization
+        linearization gate, this method only records a pending intent/outbox.
+        It never mutates Servers Manager inventory or calls the Core Registry.
+        """
+        command_id = _validate_command_id(command_id)
+        if (not isinstance(binding_digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", binding_digest)):
+            raise ValueError("account_edge_binding_digest_invalid")
+        if action != "servers-manager.inventory.associate":
+            raise ValueError("account_edge_action_invalid")
+        if not isinstance(targets, Mapping):
+            raise ValueError("account_edge_targets_invalid")
+        try:
+            canonical_targets = json.dumps(
+                targets, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("account_edge_targets_invalid") from exc
+        if len(canonical_targets.encode("utf-8")) > 16384:
+            raise ValueError("account_edge_targets_too_large")
+        payload = {"action": action, "targets": json.loads(canonical_targets)}
+        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                  separators=(",", ":"), allow_nan=False)
+        payload_hash = hashlib.sha256(payload_json.encode("utf-8", "strict")).hexdigest()
+        now = _now()
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=10000")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute(
+                "SELECT binding_digest,payload_hash,status,reason_code,resource_id,edge_id,edge_revision "
+                "FROM resource_account_edge_commands WHERE command_id=?", (command_id,),
+            ).fetchone()
+            if prior is not None:
+                if (not hmac.compare_digest(prior["binding_digest"], binding_digest)
+                        or not hmac.compare_digest(prior["payload_hash"], payload_hash)):
+                    db.commit()
+                    return AccountEdgeCommandReceipt(
+                        status="conflict", replayed=False,
+                        reason_code="account_edge_command_conflict")
+                db.commit()
+                return AccountEdgeCommandReceipt(
+                    status=prior["status"], replayed=True,
+                    reason_code=prior["reason_code"], resource_id=prior["resource_id"],
+                    edge_id=prior["edge_id"], edge_revision=prior["edge_revision"])
+
+            db.execute(
+                "INSERT INTO resource_account_edge_commands "
+                "(command_id,binding_digest,payload_hash,status,reason_code,created_at,updated_at) "
+                "VALUES(?,?,?,'pending','core_receipt_reconciliation_required',?,?)",
+                (command_id, binding_digest, payload_hash, now, now),
+            )
+            db.execute(
+                "INSERT INTO resource_account_edge_outbox "
+                "(command_id,payload_json,status,created_at,updated_at) "
+                "VALUES(?,?,'pending',?,?)", (command_id, payload_json, now, now),
+            )
+            db.commit()
+            return AccountEdgeCommandReceipt(
+                status="pending", replayed=False,
+                reason_code="core_receipt_reconciliation_required")
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def get_account_edge_command_receipt(self, command_id):
+        """Internal lookup by host command ID; the returned receipt omits it."""
+        command_id = _validate_command_id(command_id)
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            row = db.execute(
+                "SELECT status,reason_code,resource_id,edge_id,edge_revision "
+                "FROM resource_account_edge_commands WHERE command_id=?", (command_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return AccountEdgeCommandReceipt(
+                status=row["status"], replayed=True, reason_code=row["reason_code"],
+                resource_id=row["resource_id"], edge_id=row["edge_id"],
+                edge_revision=row["edge_revision"])
+        finally:
+            db.close()
+
+    def mark_account_edge_command_uncertain(self, *, command_id, binding_digest):
+        """Record an externally attempted command as uncertain; never retries it."""
+        command_id = _validate_command_id(command_id)
+        if (not isinstance(binding_digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", binding_digest)):
+            raise ValueError("account_edge_binding_digest_invalid")
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT binding_digest,status FROM resource_account_edge_commands WHERE command_id=?",
+                (command_id,),
+            ).fetchone()
+            if row is None or not hmac.compare_digest(row["binding_digest"], binding_digest):
+                raise AccountEdgeCommandError("account_edge_command_not_found")
+            if row["status"] == "completed":
+                raise AccountEdgeCommandError("account_edge_command_already_completed")
+            db.execute(
+                "UPDATE resource_account_edge_commands SET status='uncertain',"
+                "reason_code='core_receipt_reconciliation_required',updated_at=? WHERE command_id=?",
+                (_now(), command_id),
+            )
+            db.execute(
+                "UPDATE resource_account_edge_outbox SET status='uncertain',updated_at=? WHERE command_id=?",
+                (_now(), command_id),
+            )
+            db.commit()
+            return AccountEdgeCommandReceipt(
+                status="uncertain", replayed=True,
+                reason_code="core_receipt_reconciliation_required")
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     @staticmethod
     def _registry_ref_table(kind):
         return {
@@ -373,6 +526,21 @@ class InventoryStore:
                   receipt_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
                   result_json TEXT NOT NULL CHECK(length(result_json)<=32768),
                   created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS resource_account_edge_commands (
+                  command_id TEXT PRIMARY KEY,
+                  binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),
+                  payload_hash TEXT NOT NULL CHECK(length(payload_hash)=64),
+                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                  reason_code TEXT NOT NULL,
+                  resource_id TEXT, edge_id TEXT, edge_revision INTEGER,
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS resource_account_edge_outbox (
+                  command_id TEXT PRIMARY KEY REFERENCES resource_account_edge_commands(command_id),
+                  payload_json TEXT NOT NULL CHECK(length(payload_json)<=16384),
+                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS inventory_schema (version INTEGER NOT NULL);
                 INSERT INTO inventory_schema(version)

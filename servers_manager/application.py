@@ -7,8 +7,9 @@ host-owned and are supplied at composition time.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
 
-from .store import InventoryValidationError
+from .store import AccountEdgeCommandReceipt, InventoryValidationError
 
 
 _LIST_METHODS = {
@@ -124,6 +125,83 @@ class InventoryApplication:
             raise InventoryValidationError("single_account_context_required")
         return {kind: self.list_resources(kind, account_id=accounts[0])
                 for kind in _LIST_METHODS}
+
+    @staticmethod
+    def _immutable_target(target, expected_slot):
+        params = getattr(type(target), "__dataclass_params__", None)
+        if not is_dataclass(target) or params is None or params.frozen is not True:
+            raise InventoryValidationError("authorized_targets_invalid")
+        names = {item.name for item in fields(target)}
+        required = {"slot", "kind", "resource_type", "resource_id", "account_id",
+                    "service_id", "resource_revision", "service_revision",
+                    "edge_id", "edge_revision"}
+        if names != required or getattr(target, "slot", None) != expected_slot:
+            raise InventoryValidationError("authorized_targets_invalid")
+        value = {}
+        for name in required:
+            item = getattr(target, name, None)
+            if name in {"resource_revision", "edge_revision"}:
+                if item is not None and type(item) is not int:
+                    raise InventoryValidationError("authorized_targets_invalid")
+            elif name == "edge_id":
+                if item is not None and (not isinstance(item, str) or not item or len(item) > 256):
+                    raise InventoryValidationError("authorized_targets_invalid")
+            elif not isinstance(item, str) or not item or len(item) > 256:
+                raise InventoryValidationError("authorized_targets_invalid")
+            value[name] = item
+        if (value["resource_revision"] is not None and value["resource_revision"] < 1
+                or value["edge_revision"] is None or value["edge_revision"] < 0):
+            raise InventoryValidationError("authorized_targets_invalid")
+        if (expected_slot == "source"
+                and (value["resource_revision"] is None or value["resource_revision"] < 1
+                     or value["edge_id"] is None or value["edge_revision"] < 1)):
+            raise InventoryValidationError("authorized_targets_invalid")
+        return {name: value[name] for name in sorted(required)}
+
+    @classmethod
+    def _account_edge_targets_payload(cls, authorized_targets):
+        params = getattr(type(authorized_targets), "__dataclass_params__", None)
+        if (not is_dataclass(authorized_targets) or params is None or params.frozen is not True
+                or {item.name for item in fields(authorized_targets)} != {"source", "destination"}):
+            raise InventoryValidationError("authorized_targets_invalid")
+        source = cls._immutable_target(authorized_targets.source, "source")
+        destination = cls._immutable_target(authorized_targets.destination, "destination")
+        if (source["kind"] != "resource" or destination["kind"] != "account"
+                or destination["resource_type"] != "account"
+                or destination["resource_id"] != destination["account_id"]
+                or destination["resource_revision"] is not None
+                or source["account_id"] == destination["account_id"]):
+            raise InventoryValidationError("authorized_targets_invalid")
+        return {
+            "relation_type": "servers-manager.account-association.v1",
+            "source": source,
+            "destination": destination,
+        }
+
+    def execute_account_edge_command(self, *, command_id, binding_digest,
+                                     targets, action):
+        """Persist a Core-minted edge intent; never mutate local inventory.
+
+        The handler is intentionally not registered in the current plugin
+        manifest. The host must provide immutable, already-authorized targets.
+        This facade records a pending outbox command only; a separate Core
+        receipt coordinator is required before any completion or dispatch.
+        """
+        if action != "servers-manager.inventory.associate":
+            raise InventoryValidationError("account_edge_action_invalid")
+        payload = self._account_edge_targets_payload(targets)
+        receipt = self.store.execute_account_edge_command(
+            command_id=command_id, binding_digest=binding_digest,
+            action=action, targets=payload)
+        if not isinstance(receipt, AccountEdgeCommandReceipt):
+            raise InventoryValidationError("account_edge_receipt_unavailable")
+        if receipt.status not in {"pending", "uncertain", "completed", "conflict"}:
+            raise InventoryValidationError("account_edge_receipt_invalid")
+        return receipt
+
+    def get_command_receipt(self, command_id):
+        """Host-internal lookup; command IDs never enter action schemas/results."""
+        return self.store.get_account_edge_command_receipt(command_id)
 
     @staticmethod
     def filter_account(rows, account_id):

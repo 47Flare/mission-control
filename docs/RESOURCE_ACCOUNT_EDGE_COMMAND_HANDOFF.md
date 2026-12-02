@@ -1,0 +1,64 @@
+# Servers Manager — Account Edge Command Handoff (local candidate)
+
+## Compatibility and status
+
+This candidate builds on Plugin Contract v1.0, Core API 1.1.0, and the
+experimental typed `assistant_actions` surface in the current Servers Manager
+candidate branch. Resource Account Edges v1 is still a local Core candidate
+(`feature/resource-account-edges-v1`, code snapshot `0a5cae31`), not a published
+or active host contract. This change does not declare or register an action,
+change the manifest, activate a handler, publish a wheel, or connect to DEV.
+
+## Internal façade
+
+`InventoryApplication.execute_account_edge_command(*, command_id,
+binding_digest, targets, action)` accepts only a Core-minted command ID, the
+Core-provided 64-character binding digest, the fixed action
+`servers-manager.inventory.associate`, and a frozen typed target object. The
+target shape currently matches the Core candidate's immutable source and
+destination target DTOs. The source must identify a resource plus its current
+resource/service/owner-edge revisions; the destination must identify an
+account target and its service/edge revisions. Mutable objects, alternate
+shapes, invalid slots and inconsistent account targets fail closed. The
+relation is fixed to `servers-manager.account-association.v1` from that Core
+candidate.
+
+The host remains responsible for authorization and for minting the target DTO.
+The facade does not treat the DTO's IDs as authority by themselves, and it
+does not accept actor, account, target IDs, or `idempotency_key` from action
+parameters. The Core binds the original idempotency key to `command_id` and its
+canonical digest. The plugin additionally hashes the normalized action and
+target payload so a reused command ID with altered targets conflicts even if
+the supplied binding digest is accidentally unchanged.
+
+The local SQLite transaction writes the command receipt and immutable outbox
+intent together under `BEGIN IMMEDIATE`. The internal lookup is
+`get_command_receipt(command_id)`; the returned receipt omits the command ID.
+Identical replays return the stored state, and digest/payload disagreement
+returns `conflict` without replacing the original intent. A command can be
+marked `uncertain`; replay then continues to return `uncertain` and never
+dispatches it automatically.
+
+## Fail-closed boundary
+
+This Servers Manager composition has no supported Core edge receipt adapter or
+authorization-claim coordinator. For that reason the façade creates only a
+local `pending` intent/outbox and reports
+`core_receipt_reconciliation_required`. It does not call
+`apply_resource_account_edge_handoff`, query the Core receipt, or mark the
+command completed. There is no automatic outbox worker or retry path. A future
+host coordinator must reconcile by the same `command_id`, verify the Core
+receipt and digest binding, and implement the approved authorization
+linearization/revocation gate before any completion or dispatch is added.
+
+The local intent is not a Registry edge and does not change owner inventory,
+account associations in Servers Manager, DNS, databases, hosts, or any external
+provider. The separate Core Registry transaction remains non-atomic with this
+plugin store; this candidate makes no cross-store atomicity claim.
+
+## Validation
+
+`tests/test_resource_account_edge_commands.py` uses only a temporary SQLite
+database and immutable synthetic DTOs. It covers pending persistence, exact
+replay, digest/target conflicts, crash/reopen recovery, uncertain no-retry,
+atomic rollback if outbox insertion fails, and fail-closed target validation.
