@@ -258,6 +258,27 @@ class SQLAssistantActionTests(unittest.TestCase):
                 principal=self.principal, client=self.client,
                 resource_id="opaque-a-db1", idempotency_key="denied_action_ctx_0001")
 
+    def test_current_core_broker_context_is_account_and_scope_bound(self):
+        self.context.services.assistant_action_context = None
+        self.principal.oauth_scopes = frozenset({"mcp:read"})
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            result = self.service.execute("database.list",
+                {"database_ref": "opaque-a-db1"}, principal=self.principal,
+                client=self.client, resource_id="opaque-a-db1",
+                idempotency_key="core_broker_read_000001")
+        self.assertEqual(result["database_name"], "a_db1")
+
+        self.client.access_account_id = "acct-b"
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            with self.assertRaisesRegex(PermissionError,
+                                        "active_account_context_mismatch|database_resource_not_authorized"):
+                self.service.execute("database.list",
+                    {"database_ref": "opaque-a-db1"}, principal=self.principal,
+                    client=self.client, resource_id="opaque-a-db1",
+                    idempotency_key="core_broker_read_000002")
+
     def test_database_inventory_item_is_registry_and_resource_scoped(self):
         with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
                    return_value=self.registry):
@@ -508,10 +529,10 @@ class SQLAssistantActionTests(unittest.TestCase):
         manifest_path = Path(__file__).parents[1] / "flare_sql_manager" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         actions = manifest["assistant_actions"]
-        self.assertEqual(len(actions), 10)
+        self.assertEqual(len(actions), 11)
         self.assertTrue(all(action["service"] == "sql-manager.sql" for action in actions))
         writes = [action for action in actions if action["effect"] == "write"]
-        self.assertEqual(len(writes), 5)
+        self.assertEqual(len(writes), 6)
         self.assertTrue(all(action["confirmation_required"] for action in writes))
         self.assertFalse(any("confirmation_class" in action for action in actions))
         def schema_keys(value):
@@ -537,13 +558,43 @@ class SQLAssistantActionTests(unittest.TestCase):
                 handlers[action_id] = handler
         register_actions(Context())
         self.assertEqual(set(handlers), {
-            "database.inventory", "database.list", "database.detail", "database.create", "user.list", "database.privileges.list",
+            "database.inventory", "database.associate", "database.list", "database.detail", "database.create", "user.list", "database.privileges.list",
             "database.privileges.set", "database.privileges.revoke", "database.delete",
             "user.delete",
         })
         with self.assertRaisesRegex(ValueError, "idempotency_key_required"):
             handlers["database.list"](parameters={}, principal=self.principal,
                 client=self.client, resource_id=None, idempotency_key="")
+
+    def test_database_association_uses_core_owned_no_argument_capability(self):
+        handlers = {}
+        class Context:
+            def register_assistant_action(self, action_id, handler):
+                handlers[action_id] = handler
+        register_actions(Context())
+        calls = []
+        class Capability:
+            def apply(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                return {"status": "associated"}
+        result = handlers["database.associate"](
+            parameters={"database_ref": "opaque-db-a"}, principal=self.principal, client=self.client,
+            resource_id="opaque-db-a", idempotency_key="association_request_0001",
+            resource_account_edge_command=Capability())
+        self.assertEqual(result, {"status": "associated"})
+        self.assertEqual(calls, [((), {})])
+
+    def test_database_association_fails_closed_without_core_capability(self):
+        handlers = {}
+        class Context:
+            def register_assistant_action(self, action_id, handler):
+                handlers[action_id] = handler
+        register_actions(Context())
+        with self.assertRaisesRegex(PermissionError, "resource_account_edge_capability_unavailable"):
+            handlers["database.associate"](
+                parameters={"database_ref": "opaque-db-a"}, principal=self.principal, client=self.client,
+                resource_id="opaque-db-a", idempotency_key="association_request_0001",
+                resource_account_edge_command=None)
 
 
 if __name__ == "__main__":

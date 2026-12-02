@@ -27,11 +27,13 @@ class DatabaseRegistry:
             raise PermissionError("superadmin_resource_registry_write_not_supported")
 
     @classmethod
-    def from_context(cls, context, *, permission, admin_context=None):
+    def from_context(cls, context, *, permission, admin_context=None,
+                     client_context=None):
         try:
             view = getattr(context.services, "resources", None)
             resolver = getattr(context.services, "client_context", None)
-            client = resolver() if admin_context is None and callable(resolver) else None
+            client = (client_context if client_context is not None else
+                      resolver() if admin_context is None and callable(resolver) else None)
             if admin_context is not None:
                 client = admin_context
             account_id = getattr(client, "access_account_id", None)

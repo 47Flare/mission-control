@@ -20,6 +20,7 @@ from .service import SqlManagerService
 
 _ACTIONS = (
     ("database.inventory", "sql-manager:view"),
+    ("database.associate", "sql-manager:manage"),
     ("database.list", "sql-manager:view"),
     ("database.detail", "sql-manager:view"),
     ("database.create", "sql-manager:manage"),
@@ -42,6 +43,8 @@ class SqlManagerActionService:
         return {action_id: self._handler(action_id) for action_id, _ in _ACTIONS}
 
     def _handler(self, action_id):
+        if action_id == "database.associate":
+            return self._associate_handler()
         def invoke(*, parameters, principal, client, resource_id, idempotency_key):
             if (not isinstance(idempotency_key, str)
                     or re.fullmatch(r"[A-Za-z0-9_-]{16,128}", idempotency_key) is None):
@@ -49,6 +52,30 @@ class SqlManagerActionService:
             return self.execute(action_id, parameters, principal=principal,
                                 client=client, resource_id=resource_id,
                                 idempotency_key=idempotency_key)
+        return invoke
+
+    @staticmethod
+    def _associate_handler():
+        """Apply only the Core-minted, one-shot account-edge capability.
+
+        The handler deliberately accepts no destination/account identifiers and
+        never calls the SQL provider or mutates database contents. Core injects
+        the capability only after binding both targets and the confirmed action.
+        """
+        def invoke(*, parameters, principal, client, resource_id, idempotency_key,
+                   resource_account_edge_command=None):
+            if (not isinstance(parameters, Mapping)
+                    or set(parameters) != {"database_ref"}
+                    or parameters.get("database_ref") != resource_id
+                    or not isinstance(resource_id, str)
+                    or not callable(getattr(resource_account_edge_command, "apply", None))):
+                raise PermissionError("resource_account_edge_capability_unavailable")
+            receipt = resource_account_edge_command.apply()
+            if (not isinstance(receipt, Mapping)
+                    or set(receipt) != {"status"}
+                    or receipt.get("status") not in {"associated", "already_associated"}):
+                raise RuntimeError("resource_account_edge_receipt_invalid")
+            return {"status": receipt["status"]}
         return invoke
 
     def execute(self, action_id, parameters, *, principal, client, resource_id,
@@ -193,8 +220,33 @@ class SqlManagerActionService:
         services = getattr(self._context, "services", None)
         action_context = getattr(services, "assistant_action_context", None)
         identity = getattr(principal, "identity", None)
-        if (action_context is None
-                or getattr(action_context, "plugin_id", None) != "sql-manager"
+        if action_context is None:
+            # Core's current PluginManager/OAuth contract authorizes the exact
+            # action before dispatch and supplies the selected ClientContext.
+            # Resource Registry then independently revalidates service/resource
+            # ownership. Keep compatibility with hosts that additionally expose
+            # the richer AssistantActionContext, but do not require that
+            # unpublished extension to make the official broker path usable.
+            role = getattr(identity, "role", None)
+            scopes = getattr(principal, "oauth_scopes", None)
+            expected_scope = ("mcp:admin" if action_id == "database.associate"
+                else "mcp:delete" if permission == "sql-manager:delete"
+                else "mcp:write" if permission in {
+                    "sql-manager:manage", "sql-manager:sql-write"}
+                else "mcp:read")
+            if (getattr(identity, "authenticated", False) is not True
+                    or role not in {"client", "superadmin"}
+                    or client is None
+                    or getattr(client, "access_account_id", None) != account_id
+                    or not isinstance(scopes, (set, frozenset, tuple, list))
+                    or expected_scope not in scopes
+                    or (role == "client"
+                        and getattr(identity, "account_id", None) not in (None, account_id))
+                    or (role == "superadmin"
+                        and getattr(client, "delegated", False) is not True)):
+                raise PermissionError("assistant_action_context_unavailable")
+            return
+        if (getattr(action_context, "plugin_id", None) != "sql-manager"
                 or getattr(action_context, "action_id", None) != f"sql-manager.{action_id}"
                 or getattr(action_context, "service_key", None) != "sql-manager.sql"
                 or getattr(action_context, "capability", None) != permission
@@ -248,7 +300,8 @@ class SqlManagerActionService:
         is_admin = getattr(getattr(principal, "identity", None), "role", None) == "superadmin"
         registry = DatabaseRegistry.from_context(
             self._context, permission=permission,
-            admin_context=client if is_admin else None)
+            admin_context=client if is_admin else None,
+            client_context=client)
         if registry is None or registry._account_id != account_id:
             raise PermissionError("sql_service_or_registry_not_authorized")
         return registry

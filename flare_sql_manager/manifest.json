@@ -33,6 +33,18 @@
       "service": "sql-manager.sql", "confirmation_required": false
     },
     {
+      "id": "database.associate",
+      "name": {"pt": "Associar base a uma conta", "en": "Associate database with an account"},
+      "description": {"pt": "Cria uma associação aditiva à conta selecionada pelo fluxo administrativo do Core. Não altera a propriedade original nem o conteúdo SQL.", "en": "Adds an association to the account selected by Core's administrative flow. It does not change original ownership or SQL contents."},
+      "result": {"pt": "Confirma a associação aditiva da base existente.", "en": "Confirms the additive association of the existing database."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"database_ref": {"type": "string", "format": "resource_ref", "resource_type": "database", "minLength": 1, "maxLength": 256}}, "required": ["database_ref"], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["associated", "already_associated"], "minLength": 1, "maxLength": 32}}, "required": ["status"], "additionalProperties": false},
+      "capability": "sql-manager:manage", "scope": "resource", "resource_type": "database",
+      "risk": "critical", "effect": "write", "operation": "admin", "oauth_scope": "mcp:admin",
+      "service": "sql-manager.sql", "confirmation_required": true
+    },
+    {
       "id": "database.list",
       "name": {"pt": "Listar bases SQL autorizadas", "en": "List authorized SQL databases"},
       "description": {"pt": "Devolve um registo de base por cada recurso que o Core descobriu e autorizou para esta conta.", "en": "Returns one database record for each resource discovered and authorized by Core for this account."},
