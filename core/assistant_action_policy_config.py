@@ -102,6 +102,21 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def host_config_owner_ids() -> tuple[int, int]:
+    """Resolve the designated Core service account used by plugins.json."""
+    if pwd is None:
+        raise PolicyConfigError("plugins_config_owner_unavailable")
+    try:
+        account = pwd.getpwnam("flarecore")
+        uid, gid = account.pw_uid, account.pw_gid
+    except (KeyError, OSError, AttributeError):
+        raise PolicyConfigError("plugins_config_owner_unavailable") from None
+    if (type(uid) is not int or type(gid) is not int
+            or uid <= 0 or gid <= 0 or account.pw_name != "flarecore"):
+        raise PolicyConfigError("plugins_config_owner_invalid")
+    return uid, gid
+
+
 def _target_binding(policy: dict) -> dict:
     return {
         "command_plugin_id": policy["plugin"],
@@ -256,12 +271,14 @@ def _open_private_file(path: Path, flags: int) -> int:
     return fd
 
 
-def _read_config(path: Path, *, expected_owner_uid: int | None = None):
+def _read_config(path: Path, *, expected_owner_uid: int | None = None,
+                 expected_owner_gid: int | None = None):
     fd = _open_private_file(path, os.O_RDONLY)
     try:
         info = os.fstat(fd)
         if (stat.S_IMODE(info.st_mode) != 0o600
-                or (expected_owner_uid is not None and info.st_uid != expected_owner_uid)):
+                or (expected_owner_uid is not None and info.st_uid != expected_owner_uid)
+                or (expected_owner_gid is not None and info.st_gid != expected_owner_gid)):
             raise PolicyConfigError("plugins_config_permissions_invalid")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(8 * 1024 * 1024 + 1)
@@ -372,7 +389,9 @@ def _append_audit(path: Path, record: dict, *, uid: int, gid: int) -> None:
         os.close(fd)
 
 
-def _backup_manifest(backup_root: Path, backup_name: str, *, uid: int | None = None):
+def _backup_manifest(backup_root: Path, backup_name: str, *, uid: int | None = None,
+                     gid: int | None = None, directory_uid: int | None = None,
+                     directory_gid: int | None = None):
     if not re.fullmatch(r"assistant-action-policies-\d{8}T\d{6}Z-[0-9a-f]{12}",
                         backup_name):
         raise PolicyConfigError("backup_name_invalid")
@@ -380,14 +399,21 @@ def _backup_manifest(backup_root: Path, backup_name: str, *, uid: int | None = N
     if directory.is_symlink() or not directory.is_dir():
         raise PolicyConfigError("backup_unavailable")
     info = directory.stat()
-    if info.st_mode & 0o077 or (uid is not None and info.st_uid != uid):
+    expected_directory_uid = uid if directory_uid is None else directory_uid
+    expected_directory_gid = gid if directory_gid is None else directory_gid
+    if (info.st_mode & 0o077
+            or (expected_directory_uid is not None
+                and info.st_uid != expected_directory_uid)
+            or (expected_directory_gid is not None
+                and info.st_gid != expected_directory_gid)):
         raise PolicyConfigError("backup_permissions_invalid")
     manifest_path = directory / "manifest.json"
     fd = _open_private_file(manifest_path, os.O_RDONLY)
     try:
         manifest_info = os.fstat(fd)
         if (stat.S_IMODE(manifest_info.st_mode) != 0o600
-                or (uid is not None and manifest_info.st_uid != uid)):
+                or (uid is not None and manifest_info.st_uid != uid)
+                or (gid is not None and manifest_info.st_gid != gid)):
             raise PolicyConfigError("backup_manifest_permissions_invalid")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(64 * 1024 + 1)
@@ -412,7 +438,8 @@ def _backup_manifest(backup_root: Path, backup_name: str, *, uid: int | None = N
     try:
         backup_info = os.fstat(fd)
         if (stat.S_IMODE(backup_info.st_mode) != 0o600
-                or (uid is not None and backup_info.st_uid != uid)):
+                or (uid is not None and backup_info.st_uid != uid)
+                or (gid is not None and backup_info.st_gid != gid)):
             raise PolicyConfigError("backup_file_permissions_invalid")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             backup = stream.read(8 * 1024 * 1024 + 1)
@@ -427,6 +454,7 @@ def _backup_manifest(backup_root: Path, backup_name: str, *, uid: int | None = N
 def apply_config(config_path: Path, backup_root: Path, audit_path: Path,
                  deploy_lock: Path, operations_lock: Path,
                  expected_sha256: str, *, expected_owner_uid: int | None = None,
+                 expected_owner_gid: int | None = None,
                  expected_candidate_sha256: str | None = None,
                  locks_held: bool = False) -> dict:
     """Persist the fixed policy candidate with CAS, verified backup and audit."""
@@ -435,7 +463,8 @@ def apply_config(config_path: Path, backup_root: Path, audit_path: Path,
         raise PolicyConfigError("expected_sha256_invalid")
     with _writer_locks(deploy_lock, operations_lock, locks_held=locks_held):
             before, info = _read_config(
-                config_path, expected_owner_uid=expected_owner_uid)
+                config_path, expected_owner_uid=expected_owner_uid,
+                expected_owner_gid=expected_owner_gid)
             current_hash = sha256(before)
             if not secrets.compare_digest(current_hash, expected_sha256):
                 raise PolicyConfigError("plugins_config_hash_changed")
@@ -498,6 +527,9 @@ def rollback_config(config_path: Path, backup_root: Path, audit_path: Path,
                     deploy_lock: Path, operations_lock: Path, backup_name: str,
                     expected_current_sha256: str, expected_backup_sha256: str,
                     *, expected_owner_uid: int | None = None,
+                    expected_owner_gid: int | None = None,
+                    expected_backup_directory_uid: int | None = None,
+                    expected_backup_directory_gid: int | None = None,
                     locks_held: bool = False) -> dict:
     """Restore a verified policy backup with CAS and durable audit."""
     for value in (expected_current_sha256, expected_backup_sha256):
@@ -506,12 +538,16 @@ def rollback_config(config_path: Path, backup_root: Path, audit_path: Path,
             raise PolicyConfigError("expected_sha256_invalid")
     with _writer_locks(deploy_lock, operations_lock, locks_held=locks_held):
             current, info = _read_config(
-                config_path, expected_owner_uid=expected_owner_uid)
+                config_path, expected_owner_uid=expected_owner_uid,
+                expected_owner_gid=expected_owner_gid)
             current_hash = sha256(current)
             if not secrets.compare_digest(current_hash, expected_current_sha256):
                 raise PolicyConfigError("plugins_config_hash_changed")
             manifest, backup = _backup_manifest(
-                backup_root, backup_name, uid=expected_owner_uid)
+                backup_root, backup_name, uid=expected_owner_uid,
+                gid=expected_owner_gid,
+                directory_uid=expected_backup_directory_uid,
+                directory_gid=expected_backup_directory_gid)
             backup_hash = sha256(backup)
             if not secrets.compare_digest(backup_hash, expected_backup_sha256):
                 raise PolicyConfigError("backup_hash_changed")
