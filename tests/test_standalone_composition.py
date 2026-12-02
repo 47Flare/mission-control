@@ -24,7 +24,9 @@ from core.standalone import (StandaloneConfigurationError,
                              _sql_gateway_policy_is_ready,
                              create_standalone_app,
                              initialize_standalone_instance)
-from core.plugin_sources import PluginDistributionSpec
+from core.plugin_sources import (PluginDistributionSpec, _additional_spec_source,
+                                 _approved_assistant_action_ids)
+from core.plugin_distributions import PluginDistributionError
 from core.resource_authorization import (PluginResourceAuthorizationPolicy,
                                          ResourceOperationPolicy)
 
@@ -209,6 +211,9 @@ class StandaloneCompositionTests(unittest.TestCase):
             "initialize_on_startup": True,
             "resource_read_types": ["financial-ledger"],
             "platform_contexts": {"synthetic-ledger.books": "acc_internal_synthetic"},
+            "assistant_action_catalog_enabled": True,
+            "assistant_action_approvals": {
+                "synthetic-ledger.ledger.read": "1.2.3"},
             "resource_authorization_policies": [{
                 "service_key": "synthetic-ledger.books",
                 "resource_type": "financial-ledger",
@@ -243,6 +248,9 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(len(specs), 1)
         spec = specs[0]
         self.assertEqual(spec.resource_read_types, ("financial-ledger",))
+        self.assertTrue(spec.assistant_action_catalog_enabled)
+        self.assertEqual(dict(spec.assistant_action_approvals),
+                         {"synthetic-ledger.ledger.read": "1.2.3"})
         self.assertEqual(dict(spec.platform_contexts),
                          {"synthetic-ledger.books": "acc_internal_synthetic"})
         policy = spec.resource_authorization_policies[0]
@@ -273,6 +281,104 @@ class StandaloneCompositionTests(unittest.TestCase):
         (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
+
+    def test_assistant_action_catalog_config_is_strict_and_version_bound(self):
+        initialize_standalone_instance(self.root)
+        entry = {
+            "name": "synthetic-ledger",
+            "distribution_name": "47flare-synthetic-ledger",
+            "entry_point_name": "synthetic-ledger",
+            "entry_point_value": "synthetic_ledger:create_plugin",
+            "module_name": "synthetic_ledger",
+            "manifest_path": "synthetic_ledger/manifest.json",
+            "port_keys": [], "initialize_on_startup": True,
+        }
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        default_spec = _load_plugin_catalog(self.root)[0]
+        self.assertFalse(default_spec.assistant_action_catalog_enabled)
+        self.assertEqual(dict(default_spec.assistant_action_approvals), {})
+
+        entry["assistant_action_catalog_enabled"] = True
+        entry["assistant_action_approvals"] = {
+            "synthetic-ledger.ledger.read": "1.2.3"}
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        spec = _load_plugin_catalog(self.root)[0]
+        manifest = types.SimpleNamespace(assistant_actions=(
+            {"id": "ledger.read", "version": "1.2.3"},
+            {"id": "ledger.write", "version": "1.0.0"},
+        ))
+        self.assertEqual(_approved_assistant_action_ids(spec, manifest), ("ledger.read",))
+        self.assertEqual(_approved_assistant_action_ids(default_spec, manifest), ())
+
+        entry["assistant_action_catalog_enabled"] = False
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        disabled_spec = _load_plugin_catalog(self.root)[0]
+        self.assertEqual(
+            _approved_assistant_action_ids(disabled_spec, manifest), ())
+
+        entry["assistant_action_approvals"] = {
+            "synthetic-ledger.ledger.read": "1.2.4"}
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        stale_spec = _load_plugin_catalog(self.root)[0]
+        self.assertEqual(_approved_assistant_action_ids(stale_spec, manifest), ())
+
+        for approval in (
+            {"synthetic-ledger.*": "1.2.3"},
+            {"other-plugin.ledger.read": "1.2.3"},
+            {"synthetic-ledger.ledger.read": "*"},
+        ):
+            entry["assistant_action_approvals"] = approval
+            (self.root / "plugins.json").write_text(json.dumps({
+                "format": 1, "plugins": [entry]}), encoding="utf-8")
+            with self.assertRaises(StandaloneConfigurationError):
+                _load_plugin_catalog(self.root)
+
+        entry["assistant_action_catalog_enabled"] = "true"
+        entry["assistant_action_approvals"] = {}
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
+
+    def test_optional_distribution_propagates_only_exact_version_action_approval(self):
+        spec = PluginDistributionSpec(
+            name="synthetic-ledger", distribution_name="47flare-synthetic-ledger",
+            entry_point_name="synthetic-ledger",
+            entry_point_value="synthetic_ledger:create_plugin",
+            module_name="synthetic_ledger", manifest_path="synthetic_ledger/manifest.json",
+            assistant_action_catalog_enabled=True,
+            assistant_action_approvals={
+                "synthetic-ledger.ledger.read": "1.2.3",
+                "synthetic-ledger.ledger.write": "1.0.0"})
+        manifest = types.SimpleNamespace(
+            assistant_actions=({"id": "ledger.read", "version": "1.2.3"},
+                               {"id": "ledger.write", "version": "1.0.1"}),
+            resource_types=(), services=(), permissions=())
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=object()), \
+             patch("core.plugin_sources.read_verified_manifest", return_value={}), \
+             patch("core.plugin_sources._manifest_for_source", return_value=manifest):
+            source = _additional_spec_source(spec)
+        self.assertEqual(source.approved_assistant_actions, ("ledger.read",))
+        # The allowlist is exact; optional distributions never inherit the
+        # dynamic mode that would expose every declared manifest action.
+        self.assertFalse(source.assistant_action_catalog_enabled)
+
+        unknown = PluginDistributionSpec(
+            name="synthetic-ledger", distribution_name="47flare-synthetic-ledger",
+            entry_point_name="synthetic-ledger",
+            entry_point_value="synthetic_ledger:create_plugin",
+            module_name="synthetic_ledger", manifest_path="synthetic_ledger/manifest.json",
+            assistant_action_catalog_enabled=True,
+            assistant_action_approvals={"synthetic-ledger.unknown": "1.0.0"})
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=object()), \
+             patch("core.plugin_sources.read_verified_manifest", return_value={}), \
+             patch("core.plugin_sources._manifest_for_source", return_value=manifest):
+            with self.assertRaises(PluginDistributionError):
+                _additional_spec_source(unknown)
 
     def test_platform_context_catalog_requires_approved_port_and_valid_binding(self):
         initialize_standalone_instance(self.root)

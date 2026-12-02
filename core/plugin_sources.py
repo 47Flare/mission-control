@@ -79,6 +79,10 @@ class PluginDistributionSpec:
     # Explicit, private host binding from a declared service to a dedicated
     # platform account. Never sourced from the manifest or request parameters.
     platform_contexts: Mapping[str, str] | None = None
+    # The catalog is a host kill switch. When enabled, only the exact full
+    # action IDs and versions in this host map can enter the plugin source.
+    assistant_action_catalog_enabled: bool = False
+    assistant_action_approvals: Mapping[str, str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -145,6 +149,18 @@ class PluginDistributionSpec:
         if contexts and "core.platform_context" not in self.port_keys:
             raise ValueError("plugin platform context lacks host capability approval")
         object.__setattr__(self, "platform_contexts", MappingProxyType(dict(contexts)))
+        approvals = {} if self.assistant_action_approvals is None else self.assistant_action_approvals
+        if (type(self.assistant_action_catalog_enabled) is not bool
+                or not isinstance(approvals, Mapping) or len(approvals) > 64
+                or any(not isinstance(action_id, str)
+                       or not re.fullmatch(
+                           r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,127}", action_id)
+                       or not action_id.startswith(self.name + ".")
+                       or not isinstance(version, str)
+                       or not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                       for action_id, version in approvals.items())):
+            raise ValueError("plugin distribution spec has invalid assistant action approvals")
+        object.__setattr__(self, "assistant_action_approvals", MappingProxyType(dict(approvals)))
         if type(self.initialize_on_startup) is not bool:
             raise ValueError("plugin distribution spec lifecycle flag must be boolean")
 
@@ -161,6 +177,7 @@ def _additional_spec_source(spec):
     manifest = _manifest_for_source(data, spec.name, spec.entry_point_value)
     if manifest is None:
         raise PluginDistributionError("approved plugin manifest does not match its host specification")
+    approved_actions = _approved_assistant_action_ids(spec, manifest)
     declared_resource_types = {item["id"] for item in manifest.resource_types}
     if not set(spec.platform_contexts).issubset(set(manifest.services)):
         raise PluginDistributionError(
@@ -188,7 +205,33 @@ def _additional_spec_source(spec):
         resource_read_types=spec.resource_read_types,
         resource_read_relations=spec.resource_read_relations,
         platform_contexts=spec.platform_contexts,
+        # Do not enable the dynamic all-declared-actions mode for optional
+        # distributions. The host map above is reduced to exact, version-matched
+        # IDs and remains an explicit per-action allowlist.
+        approved_assistant_actions=approved_actions,
     )
+
+
+def _approved_assistant_action_ids(spec, manifest) -> tuple[str, ...]:
+    """Reduce host approvals to exact manifest ID/version matches.
+
+    A stale version approval stays hidden. An unknown ID is a malformed host
+    spec and fails composition rather than widening access.
+    """
+    declared_actions = {
+        f"{spec.name}.{item['id']}": item["version"]
+        for item in manifest.assistant_actions
+    }
+    if not set(spec.assistant_action_approvals).issubset(declared_actions):
+        raise PluginDistributionError(
+            "host assistant action approval exceeds the approved plugin manifest")
+    if not spec.assistant_action_catalog_enabled:
+        return ()
+    return tuple(sorted(
+        action_id[len(spec.name) + 1:]
+        for action_id, version in spec.assistant_action_approvals.items()
+        if declared_actions[action_id] == version
+    ))
 
 
 def _source_loader(module_name, factory_name, expected_file, source_root):

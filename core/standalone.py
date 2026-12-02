@@ -293,7 +293,8 @@ def _load_plugin_catalog(root: Path):
         required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
                     "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
         optional = {"resource_read_types", "resource_read_relations",
-                    "resource_authorization_policies", "platform_contexts"}
+                    "resource_authorization_policies", "platform_contexts",
+                    "assistant_action_catalog_enabled", "assistant_action_approvals"}
         if (not isinstance(item, dict) or not required.issubset(item)
                 or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
@@ -309,6 +310,20 @@ def _load_plugin_catalog(root: Path):
         raw_platform_contexts = item.get("platform_contexts", {})
         if not isinstance(raw_platform_contexts, dict) or len(raw_platform_contexts) > 16:
             raise StandaloneConfigurationError("standalone plugin platform contexts are invalid")
+        assistant_catalog_enabled = item.get("assistant_action_catalog_enabled", False)
+        assistant_action_approvals = item.get("assistant_action_approvals", {})
+        if (type(assistant_catalog_enabled) is not bool
+                or not isinstance(assistant_action_approvals, dict)
+                or len(assistant_action_approvals) > 64
+                or any(not isinstance(action_id, str)
+                       or not re.fullmatch(
+                           r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,127}", action_id)
+                       or not action_id.startswith(item["name"] + ".")
+                       or not isinstance(version, str)
+                       or not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                       for action_id, version in assistant_action_approvals.items())):
+            raise StandaloneConfigurationError(
+                "standalone plugin assistant action approvals are invalid")
         try:
             from .resource_authorization import (
                 AssistantActionTargetPolicy, PluginResourceAuthorizationPolicy,
@@ -395,7 +410,9 @@ def _load_plugin_catalog(root: Path):
                 resource_read_types=tuple(read_types),
                 resource_read_relations=tuple(read_relations),
                 resource_authorization_policies=tuple(policies),
-                platform_contexts=raw_platform_contexts))
+                platform_contexts=raw_platform_contexts,
+                assistant_action_catalog_enabled=assistant_catalog_enabled,
+                assistant_action_approvals=assistant_action_approvals))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
