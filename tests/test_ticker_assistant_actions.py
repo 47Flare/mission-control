@@ -186,6 +186,35 @@ class AssistantActionTests(unittest.TestCase):
                                resource_id='reg-ticket-a',
                                idempotency_key='concurrent-key-0001')
 
+    def test_unknown_handler_result_replay_does_not_duplicate_committed_reply(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'synthetic', 'initial')
+        self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
+
+        class CommitThenLoseResult:
+            def __init__(self, base):
+                self.base = base
+                self.lose_once = True
+            def __getattr__(self, name):
+                return getattr(self.base, name)
+            def run_assistant_once(self, *args, **kwargs):
+                result = self.base.run_assistant_once(*args, **kwargs)
+                if self.lose_once:
+                    self.lose_once = False
+                    raise TimeoutError('synthetic_result_unknown_after_commit')
+                return result
+
+        self.service.repository = CommitThenLoseResult(self.repo)
+        kwargs = dict(parameters={'body': 'one committed reply'}, principal=self.client_a,
+                      resource_id='reg-ticket-a', idempotency_key='unknown-result-key-0001')
+        with self.assertRaisesRegex(TimeoutError, 'synthetic_result_unknown_after_commit'):
+            self.actions.reply(**kwargs)
+        replay = self.actions.reply(**kwargs)
+        self.assertEqual(replay['delivery'], 'dashboard_thread_only')
+        self.assertEqual([item.body for item in self.repo.messages(
+            ticket.id, include_internal=False)], ['initial', 'one committed reply'])
+        self.assertEqual(len(self.repo.list_outbox()), 0)
+
     def test_existing_outbox_dispatch_retries_once_and_rechecks_ticket_authorization(self):
         from ticker_gateway.models import SubmissionResult
         self.authorization.authorize_email_recipient = lambda *_args: True
