@@ -29,11 +29,11 @@ BACKUPS = ROOT / "private-backups" / "plugin-executor-updates"
 DESTINATION = Path("/usr/local/sbin/47flare-plugin-deploy.py")
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 AUDIT_LOG = BACKUPS / "operations.jsonl"
-UPDATER_VERSION = "1.1.0"
-APPROVED_SOURCE_BRANCH = "feature/accounting-manager-010-preflight-approval"
-EXPECTED_CURRENT_SHA256 = "24c57daed3c51b33aedb4eec30370a684de2038eb873bebb93c619571cabfb51"
+UPDATER_VERSION = "1.2.0"
+APPROVED_SOURCE_BRANCH = "integration/patricia-plugin-assistant-action-allowance-r2"
+EXPECTED_CURRENT_SHA256 = "7c365b41008b8b57213f692cffb33fdb860c78e3655aaafb8b5b39ed945a1da6"
 # Pinned after the candidate source and lifecycle changes have been reviewed.
-APPROVED_EXECUTOR_SHA256 = "7c365b41008b8b57213f692cffb33fdb860c78e3655aaafb8b5b39ed945a1da6"
+APPROVED_EXECUTOR_SHA256 = "3110e3b2d053fbfd3ab998b88827654e735359180be1baa504a0ceee3f9f02bd"
 EXECUTOR_STAGE_PATTERN = re.compile(r"plugin-executor-candidate-[0-9a-f]{32}\.py\Z")
 UPDATER_STAGE_PATTERN = re.compile(r"plugin-executor-update-[0-9a-f]{32}\.py\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
@@ -294,7 +294,7 @@ def rollback(*, backup_id: str, expected_current: str,
             except OSError:
                 pass
             raise
-    return {"status": "rolled_back", "version": "legacy-5f9b9bf",
+    return {"status": "rolled_back", "version": "legacy-7c365b4",
             "sha256": restored_sha, "backup_id": backup_id,
             "source_branch": source_branch, "source_commit": source_commit}
 

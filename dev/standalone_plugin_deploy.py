@@ -32,7 +32,7 @@ ROOT = Path("/opt/47flare-core-standalone")
 INSTANCE = ROOT / "instance"
 VENV = ROOT / "venv"
 STAGING = ROOT / "staging"
-EXECUTOR_REVISION = "mc-devops-executor-update-02"
+EXECUTOR_REVISION = "patricia-association-wheel-allowance-r2"
 SERVICES = (
     "47flare-core-standalone.service",
     "47flare-core-plugin-worker.service",
@@ -83,6 +83,40 @@ ACCOUNTING_MANAGER_010_APPROVALS = {
         "delivery_guard": "accounting.notice.eligibility",
         "admin_recipients": "none",
         "resource_type": "financial-ledger",
+    },
+}
+PATRICIA_ASSOCIATION_WHEELS = {
+    "servers-manager": {
+        "previous_version": "1.5.15", "version": "1.5.16",
+        "sha256": "6f20297a3b5e2ebb2e0e4f8be7c5606055f4b8f91ab80b937442cccd671a75ab",
+        "action_ids": {"hosting.associate_account", "site.associate_account",
+                       "database.associate_account"},
+        "permission_additions": {"servers-manager:inventory.associate"},
+        "association": ("servers-manager:inventory.associate",
+                        "servers-manager.inventory", "resource", "write",
+                        "critical", "mcp:admin"),
+    },
+    "sql-manager": {
+        "previous_version": "0.7.24", "version": "0.7.27",
+        "sha256": "04b2d03e573b9828358d3a2cd7849c19b03e87c9d428cbf5af6a0f35cabf539b",
+        "action_ids": {"database.associate", "database.create", "database.delete",
+                       "database.detail", "database.inventory", "database.list",
+                       "database.privileges.list", "database.privileges.revoke",
+                       "database.privileges.set", "user.delete", "user.list"},
+        "permission_additions": set(),
+        "association": ("sql-manager:manage", "sql-manager.sql", "resource",
+                        "write", "critical", "mcp:admin"),
+        "association_id": "database.associate",
+    },
+    "domain-watcher": {
+        "previous_version": "0.2.6", "version": "0.2.8",
+        "sha256": "6ad1e1b21aa3f7454f92974c9b213b704ba7768b41a6ad17b74d0387e75d56d7",
+        "action_ids": {"domains.list", "domain.get", "domain.associate_account",
+                       "monitors.list", "monitor.create"},
+        "permission_additions": set(),
+        "association": ("domain-watcher:admin", "domain-watcher.domains",
+                        "resource", "write", "critical", "mcp:admin"),
+        "association_id": "domain.associate_account",
     },
 }
 
@@ -274,6 +308,84 @@ def _notification_approvals_valid(spec: dict, manifest: dict) -> bool:
             and (not required or "core.events" in set(spec.get("port_keys", ()))))
 
 
+def _approved_patricia_association_contract_update(
+        plugin: str, version: str, sha256: str, previous: dict,
+        candidate: dict) -> bool:
+    """Allow only the exact, separately-reviewed Patricia association wheels.
+
+    This approves installation of pinned bytes, not action activation. Core's
+    host-owned catalogue and target policies remain the separate activation gate.
+    """
+    approved = PATRICIA_ASSOCIATION_WHEELS.get(plugin)
+    if (approved is None or version != approved["version"]
+            or sha256 != approved["sha256"]
+            or previous.get("name") != plugin
+            or previous.get("version") != approved["previous_version"]
+            or candidate.get("name") != plugin
+            or candidate.get("version") != version
+            or previous.get("assistant_actions", []) not in ([], None)):
+        return False
+    prior_permissions = previous.get("permissions", ())
+    next_permissions = candidate.get("permissions", ())
+    if not isinstance(prior_permissions, list) or not isinstance(next_permissions, list):
+        return False
+    prior_set, next_set = set(prior_permissions), set(next_permissions)
+    if (len(prior_set) != len(prior_permissions)
+            or len(next_set) != len(next_permissions)
+            or next_set - prior_set != approved["permission_additions"]
+            or prior_set - next_set):
+        return False
+    actions = candidate.get("assistant_actions")
+    if not isinstance(actions, list) or any(not isinstance(item, dict) for item in actions):
+        return False
+    expected_ids = approved["action_ids"]
+    if ({item.get("id") for item in actions} != expected_ids
+            or len(actions) != len(expected_ids)):
+        return False
+    action_id = approved.get("association_id")
+    if action_id is None:
+        association = [item for item in actions if item.get("effect") == "write"]
+        if len(association) != 3:
+            return False
+        expected = approved["association"]
+        resource_types = {
+            "hosting.associate_account": "hosting",
+            "site.associate_account": "site",
+            "database.associate_account": "database",
+        }
+        for item in association:
+            resource_type = resource_types.get(item.get("id"))
+            if (item.get("capability"), item.get("service"), item.get("scope"),
+                    item.get("effect"), item.get("risk"), item.get("oauth_scope")) != expected:
+                return False
+            if (resource_type is None or item.get("resource_type") != resource_type
+                    or item.get("version") != "1.0.0"
+                    or item.get("capability") not in next_set
+                    or item.get("service") not in candidate.get("services", ())
+                    or item.get("confirmation_required") is not True
+                    or item.get("operation") != "admin"):
+                return False
+    else:
+        association = [item for item in actions if item.get("id") == action_id]
+        if len(association) != 1:
+            return False
+        item = association[0]
+        resource_type = "database" if plugin == "sql-manager" else "domain"
+        if (item.get("capability"), item.get("service"), item.get("scope"),
+                item.get("effect"), item.get("risk"), item.get("oauth_scope")) != approved["association"]:
+            return False
+        if (item.get("resource_type") != resource_type
+                or item.get("version") != "1.0.0"
+                or item.get("capability") not in next_set
+                or item.get("service") not in candidate.get("services", ())
+                or item.get("confirmation_required") is not True
+                or item.get("operation") != "admin"):
+            return False
+    allowed_fields = {"version", "assistant_actions", "permissions"}
+    return all(previous.get(key) == candidate.get(key)
+               for key in (set(previous) | set(candidate)) - allowed_fields)
+
+
 def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
     if (wheel.parent != STAGING or wheel.is_symlink() or not wheel.is_file()
             or wheel.stat().st_size > MAX_WHEEL or digest(wheel) != sha256):
@@ -329,7 +441,8 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
     if not _notification_approvals_valid(spec, manifest):
         fail("notification_policy_requires_host_approval")
     contract_fields = ("permissions", "services", "resource_registry", "dependencies",
-                       "configuration", "configuration_schema", "entrypoint", "api_min", "api_max")
+                       "configuration", "configuration_schema", "entrypoint", "api_min", "api_max",
+                       "assistant_actions")
     contract_changed = any(
         previous_manifest.get(field) != manifest.get(field)
         for field in contract_fields)
@@ -349,6 +462,8 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
         or _approved_backup_manager_133_contract_update(
             plugin, version, sha256, spec, previous_manifest, manifest)
         or approved_accounting_016 or approved_accounting_010
+        or _approved_patricia_association_contract_update(
+            plugin, version, sha256, previous_manifest, manifest)
     )
     if contract_changed and not approved_contract_update:
         fail("wheel_contract_change_requires_host_approval")
