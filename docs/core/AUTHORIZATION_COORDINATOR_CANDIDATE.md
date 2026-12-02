@@ -43,7 +43,8 @@ accepted only when the resolver reports the same completed result. Core then
 audits and reconciles the durable ledger. If receipt lookup, validation, audit,
 or state persistence fails, the operation stays uncertain and a later request
 may only query the same receipt again. This API has synthetic tests; the
-Servers Manager command façade has not yet been integrated with it.
+Servers Manager, SQL Manager, and Domain Watcher candidates exercise it in
+synthetic PluginManager/MCP verticals. Host-owned action policies remain off.
 
 For Resource Registry account-edge associations, the receipt is Core-owned and
 the plugin-local resolver is not authoritative. The host composes an
@@ -54,6 +55,14 @@ handler returns. The Core resolver reads the durable Registry receipt and
 validates action ID/version/policy revision plus binding digest; it never
 dispatches a handler. A receipt committed before a lost acknowledgement is
 reconciled as completed without applying a second edge.
+
+Each non-owner account edge records the exact host-approved `action_id` as its
+provenance (`servers-manager.*.associate_account`, `sql-manager.database.associate`,
+or `domain-watcher.domain.associate_account`). The resource's canonical provider
+continues to come from the `core_resources` row. Legacy candidate rows using a
+generic edge provenance are migrated only when their durable command receipt
+proves the exact action and the action matches the canonical provider, resource
+type, and relation; ambiguous rows stop startup for reconciliation.
 
 The host target tuple is separate from the command action tuple. The private
 composition mapping binds command plugin/service/capability/OAuth scope and

@@ -25,6 +25,26 @@ from .contracts import AuthorizationRequest, ClientContext
 
 _EDGE_ID = re.compile(r"^[a-z][a-z0-9._-]{0,95}$")
 
+# Provenance is the exact host-approved command action that created an edge.
+# Resource ownership/provider remains derived from ``core_resources``.
+_RESOURCE_ACCOUNT_EDGE_ACTIONS = {
+    "servers-manager.hosting.associate_account": (
+        "servers-manager", "hosting", "servers-manager.inventory",
+        "servers-manager.inventory-account-association.v1", "1.0.0"),
+    "servers-manager.site.associate_account": (
+        "servers-manager", "site", "servers-manager.inventory",
+        "servers-manager.inventory-account-association.v1", "1.0.0"),
+    "servers-manager.database.associate_account": (
+        "servers-manager", "database", "servers-manager.inventory",
+        "servers-manager.inventory-account-association.v1", "1.0.0"),
+    "sql-manager.database.associate": (
+        "sql-manager", "database", "sql-manager.sql",
+        "sql-manager.database-account-association.v1", "1.0.0"),
+    "domain-watcher.domain.associate_account": (
+        "domain-watcher", "domain", "domain-watcher.domains",
+        "domain-watcher.domain-account-association.v1", "1.0.0"),
+}
+
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -331,10 +351,10 @@ class SQLiteResourceRegistry:
                 CREATE INDEX IF NOT EXISTS core_resource_relations_lookup
                     ON core_resource_relations(account_id,source_id,relation_type,status);
                 CREATE TABLE IF NOT EXISTS resource_account_edge_schema (
-                    version INTEGER NOT NULL CHECK(version=1)
+                    version INTEGER NOT NULL CHECK(version IN (1,2))
                 );
                 INSERT INTO resource_account_edge_schema(version)
-                    SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM resource_account_edge_schema);
+                    SELECT 2 WHERE NOT EXISTS (SELECT 1 FROM resource_account_edge_schema);
                 CREATE TABLE IF NOT EXISTS core_resource_account_edges (
                     id TEXT PRIMARY KEY,
                     resource_id TEXT NOT NULL REFERENCES core_resources(id),
@@ -345,7 +365,11 @@ class SQLiteResourceRegistry:
                     status TEXT NOT NULL CHECK(status IN ('active','revoked','unavailable')),
                     revision INTEGER NOT NULL CHECK(revision > 0),
                     provenance TEXT NOT NULL CHECK(provenance IN
-                        ('resource_owner','servers_manager.resource_account_edge.v1')),
+                        ('resource_owner','servers-manager.hosting.associate_account',
+                         'servers-manager.site.associate_account',
+                         'servers-manager.database.associate_account',
+                         'sql-manager.database.associate',
+                         'domain-watcher.domain.associate_account')),
                     command_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -404,8 +428,9 @@ class SQLiteResourceRegistry:
                 raise ResourceRegistryError("resource_registry_schema_unsupported")
             edge_version = db.execute(
                 "SELECT version FROM resource_account_edge_schema LIMIT 1").fetchone()
-            if edge_version is None or edge_version[0] != 1:
+            if edge_version is None or edge_version[0] not in {1, 2}:
                 raise ResourceRegistryError("resource_account_edge_schema_unsupported")
+            db.execute("BEGIN IMMEDIATE")
             edge_command_columns = {row[1] for row in db.execute(
                 "PRAGMA table_info(core_resource_account_edge_commands)")}
             required_receipt_columns = {
@@ -425,6 +450,91 @@ class SQLiteResourceRegistry:
                 for column in sorted(required_receipt_columns - edge_command_columns):
                     db.execute("ALTER TABLE core_resource_account_edge_commands ADD COLUMN "
                                f"{column} {migrations[column]}")
+            if edge_version[0] == 1:
+                # The unpublished v1 candidate stored a generic provenance string.
+                # Reconstruct the exact action only from its durable command receipt;
+                # ambiguous rows abort migration instead of being misattributed.
+                old_edges = db.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                    "AND name='core_resource_account_edges'").fetchone()
+                if old_edges and "servers_manager.resource_account_edge.v1" in (old_edges[0] or ""):
+                    legacy_rows = db.execute("""SELECT e.*,e.provider_id AS edge_provider,
+                            c.action_id,
+                            c.action_version,c.policy_revision,c.binding_digest,
+                            c.payload_digest,c.status AS receipt_status,
+                            c.resource_id AS receipt_resource_id,c.edge_id AS receipt_edge_id,
+                            c.edge_revision AS receipt_edge_revision,
+                            c.reason_code AS receipt_reason_code,
+                            r.provider_id AS canonical_provider,r.resource_type AS canonical_type
+                        FROM core_resource_account_edges e
+                        LEFT JOIN core_resource_account_edge_commands c
+                          ON c.command_id=e.command_id
+                        LEFT JOIN core_resources r ON r.id=e.resource_id
+                        WHERE e.provenance='servers_manager.resource_account_edge.v1'""").fetchall()
+                    invalid = any(
+                        (expected := _RESOURCE_ACCOUNT_EDGE_ACTIONS.get(row["action_id"])) is None
+                        or row["canonical_provider"] != expected[0]
+                        or row["edge_provider"] != row["canonical_provider"]
+                        or row["canonical_type"] != expected[1]
+                        or row["relation_type"] != expected[3]
+                        or row["receipt_status"] != "completed"
+                        or row["receipt_resource_id"] != row["resource_id"]
+                        or row["receipt_edge_id"] != row["id"]
+                        or row["receipt_edge_revision"] != row["revision"]
+                        or row["action_version"] != expected[4]
+                        or not _EDGE_ID.fullmatch(row["policy_revision"] or "")
+                        or not re.fullmatch(r"[a-f0-9]{64}", row["binding_digest"] or "")
+                        or not re.fullmatch(r"[a-f0-9]{64}", row["payload_digest"] or "")
+                        or row["receipt_reason_code"] not in {"attached", "already_associated"}
+                        for row in legacy_rows)
+                    if invalid:
+                        db.rollback()
+                        raise ResourceRegistryError(
+                            "legacy_resource_account_edges_require_reconciliation")
+                    db.execute("DROP INDEX IF EXISTS core_resource_account_edges_lookup")
+                    db.execute("DROP INDEX IF EXISTS core_resource_account_edges_resource")
+                    db.execute("ALTER TABLE core_resource_account_edges RENAME TO "
+                               "core_resource_account_edges_v1")
+                    db.execute("""CREATE TABLE core_resource_account_edges (
+                        id TEXT PRIMARY KEY,
+                        resource_id TEXT NOT NULL REFERENCES core_resources(id),
+                        account_id TEXT NOT NULL,
+                        provider_id TEXT NOT NULL,
+                        service_id TEXT NOT NULL,
+                        relation_type TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN ('active','revoked','unavailable')),
+                        revision INTEGER NOT NULL CHECK(revision > 0),
+                        provenance TEXT NOT NULL CHECK(provenance IN
+                            ('resource_owner','servers-manager.hosting.associate_account',
+                             'servers-manager.site.associate_account',
+                             'servers-manager.database.associate_account',
+                             'sql-manager.database.associate',
+                             'domain-watcher.domain.associate_account')),
+                        command_id TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(resource_id,account_id))""")
+                    db.execute("""INSERT INTO core_resource_account_edges
+                        (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                         revision,provenance,command_id,created_at,updated_at)
+                        SELECT e.id,e.resource_id,e.account_id,e.provider_id,e.service_id,
+                               e.relation_type,e.status,e.revision,
+                               CASE WHEN e.provenance='resource_owner' THEN 'resource_owner'
+                                    ELSE c.action_id END,
+                               e.command_id,e.created_at,e.updated_at
+                        FROM core_resource_account_edges_v1 e
+                        LEFT JOIN core_resource_account_edge_commands c
+                          ON c.command_id=e.command_id""")
+                    db.execute("DROP TABLE core_resource_account_edges_v1")
+                    db.execute("CREATE INDEX core_resource_account_edges_lookup "
+                        "ON core_resource_account_edges(account_id,status,resource_id)")
+                    db.execute("CREATE INDEX core_resource_account_edges_resource "
+                        "ON core_resource_account_edges(resource_id,status)")
+                    db.execute("ALTER TABLE resource_account_edge_schema RENAME TO "
+                               "resource_account_edge_schema_v1")
+                    db.execute("CREATE TABLE resource_account_edge_schema "
+                               "(version INTEGER NOT NULL CHECK(version=2))")
+                    db.execute("INSERT INTO resource_account_edge_schema VALUES(2)")
+                    db.execute("DROP TABLE resource_account_edge_schema_v1")
             now = _now()
             db.execute("""INSERT OR IGNORE INTO core_resource_account_edges
                 (id,resource_id,account_id,provider_id,service_id,relation_type,status,
@@ -436,6 +546,10 @@ class SQLiteResourceRegistry:
                 FROM core_resources""")
             db.execute("INSERT OR IGNORE INTO resource_registry_providers VALUES('core',1,1,?)",
                        (_now(),))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
         if os.name != "nt":
@@ -642,6 +756,15 @@ class SQLiteResourceRegistry:
             and re.fullmatch(r"[a-f0-9]{64}", handoff.binding_digest or "")
             and valid_id(handoff.command_plugin_id)
             and handoff.action_id.startswith(handoff.command_plugin_id + ".")
+            and handoff.action_id in _RESOURCE_ACCOUNT_EDGE_ACTIONS
+            and _RESOURCE_ACCOUNT_EDGE_ACTIONS[handoff.action_id][0]
+                == handoff.command_plugin_id
+            and _RESOURCE_ACCOUNT_EDGE_ACTIONS[handoff.action_id][1]
+                == source.resource_type
+            and _RESOURCE_ACCOUNT_EDGE_ACTIONS[handoff.action_id][3]
+                == handoff.relation_type
+            and _RESOURCE_ACCOUNT_EDGE_ACTIONS[handoff.action_id][4]
+                == handoff.action_version
             and re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", handoff.action_version or "")
             and valid_id(handoff.policy_revision)
             and re.fullmatch(r"[a-f0-9]{64}", handoff.confirmation_resource_revision or "")
@@ -735,9 +858,11 @@ class SQLiteResourceRegistry:
             resource = db.execute("SELECT * FROM core_resources WHERE id=?",
                                   (source.resource_id,)).fetchone()
             provider_id = resource["provider_id"] if resource is not None else None
+            expected_action = _RESOURCE_ACCOUNT_EDGE_ACTIONS.get(handoff.action_id)
             provider = (db.execute("SELECT active,epoch FROM resource_registry_providers WHERE plugin_id=?",
                                    (provider_id,)).fetchone() if provider_id else None)
             if (resource is None or provider is None or not provider["active"]
+                    or expected_action is None or provider_id != expected_action[0]
                     or resource["status"] != "active"
                     or resource["resource_type"] != source.resource_type
                     or resource["account_id"] != source.account_id
@@ -779,9 +904,10 @@ class SQLiteResourceRegistry:
                 db.execute("""INSERT INTO core_resource_account_edges
                     (id,resource_id,account_id,provider_id,service_id,relation_type,status,
                      revision,provenance,command_id,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,'active',1,'servers_manager.resource_account_edge.v1',?,?,?)""",
+                    VALUES(?,?,?,?,?,?,'active',1,?,?,?,?)""",
                     (edge_id, source.resource_id, destination.account_id, provider_id,
-                     destination.service_id, handoff.relation_type, handoff.command_id, now, now))
+                     destination.service_id, handoff.relation_type, handoff.action_id,
+                     handoff.command_id, now, now))
             else:
                 if (target_edge["id"] != destination.edge_id
                         or target_edge["revision"] != destination.edge_revision
@@ -791,9 +917,9 @@ class SQLiteResourceRegistry:
                 edge_id, edge_revision = target_edge["id"], target_edge["revision"] + 1
                 result, reason = "attached", "attached"
                 db.execute("UPDATE core_resource_account_edges SET service_id=?,status='active',"
-                    "revision=?,provenance='servers_manager.resource_account_edge.v1',"
-                    "command_id=?,updated_at=? WHERE id=?",
-                    (destination.service_id, edge_revision, handoff.command_id, now, edge_id))
+                    "revision=?,provenance=?,command_id=?,updated_at=? WHERE id=?",
+                    (destination.service_id, edge_revision, handoff.action_id,
+                     handoff.command_id, now, edge_id))
             db.execute("""INSERT INTO core_resource_account_edge_commands
                 (command_id,payload_digest,binding_digest,action_id,action_version,policy_revision,
                  status,resource_id,edge_id,edge_revision,reason_code,created_at,updated_at)
@@ -884,6 +1010,15 @@ class SQLiteResourceRegistry:
                    != getattr(target_policy, "capability", None)
                 or getattr(action, "oauth_scope", None)
                    != getattr(target_policy, "oauth_scope", None)
+                or getattr(action, "id", None) not in _RESOURCE_ACCOUNT_EDGE_ACTIONS
+                or _RESOURCE_ACCOUNT_EDGE_ACTIONS[getattr(action, "id")][0]
+                   != getattr(target_policy, "target_provider_id", None)
+                or _RESOURCE_ACCOUNT_EDGE_ACTIONS[getattr(action, "id")][2]
+                   != getattr(target_policy, "target_service_key", None)
+                or _RESOURCE_ACCOUNT_EDGE_ACTIONS[getattr(action, "id")][3]
+                   != getattr(target_policy, "relation_type", None)
+                or _RESOURCE_ACCOUNT_EDGE_ACTIONS[getattr(action, "id")][4]
+                   != getattr(action, "version", None)
                 or authorized_targets.for_slot("source").resource_type
                    != getattr(target_policy, "target_resource_type", None)
                 or not callable(self._account_is_active)
@@ -910,7 +1045,9 @@ class SQLiteResourceRegistry:
                   AND r.status='active'""",
                 (source_binding.resource_id, source_binding.resource_type,
                  source_binding.account_id)).fetchone()
-            if (source is None or source["revision"] != source_revision
+            if (source is None or source["provider_id"]
+                    != _RESOURCE_ACCOUNT_EDGE_ACTIONS[action.id][0]
+                    or source["revision"] != source_revision
                     or source["service_id"] != source_binding.service_id
                     or source["edge_status"] != "active"
                     or source["edge_service_id"] != source_binding.service_id):
