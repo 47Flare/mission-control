@@ -881,10 +881,13 @@ def policy_plan(expected_current: str) -> dict:
     if os.geteuid() != 0 or not SAFE_NAME.fullmatch(expected_current):
         _fail("policy_plan_arguments_invalid")
     writer = _policy_writer()
+    expected_owner_uid, expected_owner_gid = writer.host_config_owner_ids()
     with _file_lock(DEPLOY_LOCK, create=False):
         with _file_lock(OPERATIONS_LOCK, create=False):
             baseline = _policy_change_precondition(expected_current)
-            raw, _ = writer._read_config(INSTANCE / "plugins.json", expected_owner_uid=0)
+            raw, _ = writer._read_config(
+                INSTANCE / "plugins.json", expected_owner_uid=expected_owner_uid,
+                expected_owner_gid=expected_owner_gid)
             candidate, actions = writer.prepare_candidate(raw)
             current_rows = _configured_action_policy_rows(raw)
             if not _policy_runtime_snapshot_matches(_sha256(raw), current_rows,
@@ -907,11 +910,13 @@ def policy_apply(expected_current: str, expected_config_sha256: str,
             or not SAFE_SHA256.fullmatch(expected_candidate_sha256)):
         _fail("policy_apply_arguments_invalid")
     writer = _policy_writer()
+    expected_owner_uid, expected_owner_gid = writer.host_config_owner_ids()
     with _file_lock(DEPLOY_LOCK, create=False):
         with _file_lock(OPERATIONS_LOCK, create=False):
             baseline = _policy_change_precondition(expected_current)
             current_raw, _ = writer._read_config(
-                INSTANCE / "plugins.json", expected_owner_uid=0)
+                INSTANCE / "plugins.json", expected_owner_uid=expected_owner_uid,
+                expected_owner_gid=expected_owner_gid)
             candidate_raw, _ = writer.prepare_candidate(current_raw)
             if (_sha256(candidate_raw) != expected_candidate_sha256
                     or _sha256(current_raw) != expected_config_sha256):
@@ -922,7 +927,8 @@ def policy_apply(expected_current: str, expected_config_sha256: str,
                 result = writer.apply_config(
                     INSTANCE / "plugins.json", PRIVATE_BACKUPS, ROOT / "private-logs" /
                     "assistant-action-policy-config.jsonl", DEPLOY_LOCK, OPERATIONS_LOCK,
-                    expected_config_sha256, expected_owner_uid=0,
+                    expected_config_sha256, expected_owner_uid=expected_owner_uid,
+                    expected_owner_gid=expected_owner_gid,
                     expected_candidate_sha256=expected_candidate_sha256,
                     locks_held=True)
             except Exception:
@@ -939,7 +945,8 @@ def policy_apply(expected_current: str, expected_config_sha256: str,
                             INSTANCE / "plugins.json", PRIVATE_BACKUPS, ROOT / "private-logs" /
                             "assistant-action-policy-config.jsonl", DEPLOY_LOCK, OPERATIONS_LOCK,
                             result["backup_id"], result["config_sha256"],
-                            result["backup_sha256"], expected_owner_uid=0, locks_held=True)
+                            result["backup_sha256"], expected_owner_uid=expected_owner_uid,
+                            expected_owner_gid=expected_owner_gid, locks_held=True)
                     except Exception:
                         _recover_services(time.time())
                         _fail("assistant_action_policy_recovery_failed")
@@ -968,13 +975,16 @@ def policy_rollback(expected_current: str, backup_id: str,
             or not SAFE_SHA256.fullmatch(expected_backup_sha256)):
         _fail("policy_rollback_arguments_invalid")
     writer = _policy_writer()
+    expected_owner_uid, expected_owner_gid = writer.host_config_owner_ids()
     with _file_lock(DEPLOY_LOCK, create=False):
         with _file_lock(OPERATIONS_LOCK, create=False):
             baseline = _policy_rollback_precondition(expected_current)
             current_raw, _ = writer._read_config(
-                INSTANCE / "plugins.json", expected_owner_uid=0)
+                INSTANCE / "plugins.json", expected_owner_uid=expected_owner_uid,
+                expected_owner_gid=expected_owner_gid)
             manifest, backup_raw = writer._backup_manifest(
-                PRIVATE_BACKUPS, backup_id, uid=0)
+                PRIVATE_BACKUPS, backup_id, uid=expected_owner_uid,
+                gid=expected_owner_gid, directory_uid=0, directory_gid=0)
             if (_sha256(current_raw) != expected_config_sha256
                     or _sha256(backup_raw) != expected_backup_sha256):
                 _fail("assistant_action_policy_rollback_precondition_failed")
@@ -984,7 +994,10 @@ def policy_rollback(expected_current: str, backup_id: str,
                     INSTANCE / "plugins.json", PRIVATE_BACKUPS, ROOT / "private-logs" /
                     "assistant-action-policy-config.jsonl", DEPLOY_LOCK, OPERATIONS_LOCK,
                     backup_id, expected_config_sha256, expected_backup_sha256,
-                    expected_owner_uid=0, locks_held=True)
+                    expected_owner_uid=expected_owner_uid,
+                    expected_owner_gid=expected_owner_gid,
+                    expected_backup_directory_uid=0,
+                    expected_backup_directory_gid=0, locks_held=True)
             except Exception:
                 _audit("assistant_action_policy_rollback", "failed", expected_current)
                 _fail("assistant_action_policy_rollback_failed")

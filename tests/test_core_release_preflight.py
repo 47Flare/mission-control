@@ -234,8 +234,13 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
                 self.current_raw = current_raw
                 self.candidate_raw = candidate_raw
 
-            def _read_config(self, path, *, expected_owner_uid=None):
-                return self.current_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+            def host_config_owner_ids(self):
+                return (995, 994)
+
+            def _read_config(self, path, *, expected_owner_uid=None, expected_owner_gid=None):
+                return self.current_raw, SimpleNamespace(
+                    st_uid=expected_owner_uid, st_gid=expected_owner_gid,
+                    st_mode=0o100600)
 
             def prepare_candidate(self, raw):
                 return self.candidate_raw, (
@@ -243,6 +248,8 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
 
             def apply_config(self, *args, **kwargs):
                 self.locks_held = kwargs["locks_held"]
+                self.owner_ids = (kwargs["expected_owner_uid"],
+                                  kwargs["expected_owner_gid"])
                 self.expected = kwargs["expected_candidate_sha256"]
                 self.expected_current = args[5]
                 self.order.append("apply")
@@ -301,6 +308,7 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
                     hashlib.sha256(candidate_raw).hexdigest())
         self.assertEqual(result["status"], "applied")
         self.assertTrue(fake_writer.locks_held)
+        self.assertEqual(fake_writer.owner_ids, (995, 994))
         self.assertEqual(fake_writer.expected, hashlib.sha256(candidate_raw).hexdigest())
         self.assertEqual(fake_writer.order, ["apply", "recompose"])
         self.assertNotIn("command_id", result)
@@ -312,8 +320,13 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
                 self.current_raw = current_raw
                 self.candidate_raw = candidate_raw
 
-            def _read_config(self, path, *, expected_owner_uid=None):
-                return self.current_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+            def host_config_owner_ids(self):
+                return (995, 994)
+
+            def _read_config(self, path, *, expected_owner_uid=None, expected_owner_gid=None):
+                return self.current_raw, SimpleNamespace(
+                    st_uid=expected_owner_uid, st_gid=expected_owner_gid,
+                    st_mode=0o100600)
 
             def prepare_candidate(self, raw):
                 return self.candidate_raw, tuple(sorted(POLICY_ACTION_IDS))
@@ -382,14 +395,22 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
         backup_sha = hashlib.sha256(backup_raw).hexdigest()
 
         class FakeWriter:
-            def _read_config(self, path, *, expected_owner_uid=None):
-                return backup_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+            def host_config_owner_ids(self):
+                return (995, 994)
 
-            def _backup_manifest(self, root, backup_id, *, uid=None):
+            def _read_config(self, path, *, expected_owner_uid=None, expected_owner_gid=None):
+                return backup_raw, SimpleNamespace(
+                    st_uid=expected_owner_uid, st_gid=expected_owner_gid,
+                    st_mode=0o100600)
+
+            def _backup_manifest(self, root, backup_id, *, uid=None, gid=None,
+                                 directory_uid=None, directory_gid=None):
                 return ({"backup_file": "plugins.json"}, backup_raw)
 
             def rollback_config(self, *args, **kwargs):
                 self.called = True
+                self.owner_ids = (kwargs["expected_owner_uid"],
+                                  kwargs["expected_owner_gid"])
                 return {"status": "already_rolled_back", "config_sha256": backup_sha}
 
         writer = FakeWriter()
@@ -408,6 +429,7 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
                 "active-release", "assistant-action-policies-20261202T102914Z-0123456789ab",
                 backup_sha, backup_sha)
         self.assertTrue(writer.called)
+        self.assertEqual(writer.owner_ids, (995, 994))
         self.assertEqual(result["status"], "already_rolled_back")
         self.assertEqual(len(recompositions), 1)
         self.assertEqual(recompositions[0][1]["expected_config_sha256"], backup_sha)
@@ -421,10 +443,16 @@ class CoreReleaseHostPreflightTests(unittest.TestCase):
         current_sha = hashlib.sha256(current_raw).hexdigest()
 
         class FakeWriter:
-            def _read_config(self, path, *, expected_owner_uid=None):
-                return current_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+            def host_config_owner_ids(self):
+                return (995, 994)
 
-            def _backup_manifest(self, root, backup_id, *, uid=None):
+            def _read_config(self, path, *, expected_owner_uid=None, expected_owner_gid=None):
+                return current_raw, SimpleNamespace(
+                    st_uid=expected_owner_uid, st_gid=expected_owner_gid,
+                    st_mode=0o100600)
+
+            def _backup_manifest(self, root, backup_id, *, uid=None, gid=None,
+                                 directory_uid=None, directory_gid=None):
                 return ({"backup_file": "plugins.json"}, backup_raw)
 
             def rollback_config(self, *args, **kwargs):
