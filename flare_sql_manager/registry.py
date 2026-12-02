@@ -126,10 +126,12 @@ class DatabaseRegistry:
             raise RuntimeError("administrative_context_required")
         return self.discover_registered(permission=permission)
 
-    def discover_registered(self, *, permission):
+    def discover_registered(self, *, permission, limit=100):
         """Read existing account/service-bound references without SQL calls or writes."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("resource_registry_limit_out_of_range")
         rows = self._read("discover", RESOURCE_TYPE, permission=permission,
-                          service_id=self._service_id, limit=100)
+                          service_id=self._service_id, limit=limit)
         visible = []
         for resource in rows:
             if (resource.account_id != self._account_id

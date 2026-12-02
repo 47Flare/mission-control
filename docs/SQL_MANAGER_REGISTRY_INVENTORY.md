@@ -1,6 +1,6 @@
 # Inventário read-only do Resource Registry
 
-**Candidato:** SQL Manager 0.7.26  
+**Candidato:** SQL Manager 0.7.27
 **API:** Resource Registry v1, incluindo `own_services`, `resolve_service_id` e `discover(..., service_id=...)` da revisão Core candidata usada nos testes.
 
 ## Percurso
@@ -12,6 +12,8 @@ Para clientes, o contexto vem de `context.services.client_context()`. Para Super
 O Core restringe a descoberta à conta do contexto, tipo e serviço indicados, recursos ativos e provider ativo; revalida a permissão para cada recurso. A resposta inclui o ID opaco, nome SQL e servidor declarado nos metadados. O endpoint não obtém endpoints nem credenciais.
 
 Este endpoint não chama o provider SQL, `list_databases`, `reconcile`, nem operações de registo, atualização ou invalidação. A listagem operacional existente continua a reconciliar o estado MariaDB; use este endpoint apenas para verificar referências já registadas. O Core pode emitir o evento de auditoria próprio da leitura e sincronizar a sua projeção de servidores, sem alterar associações SQL nem grants.
+
+Para o percurso MCP, a ação account-scoped `sql-manager.database.inventory` usa a mesma leitura de referências existente e devolve uma coleção com os IDs canónicos opacos. O broker Core seleciona o contexto/conta OAuth e revalida o grant `sql-manager:view`; não existe parâmetro `account_id` na ação.
 
 O SQL Manager não declara relações Resource Registry. A associação da base ao serviço está representada pelo `service_id` canónico no recurso; não se presume uma relação com recursos de outros plugins.
 

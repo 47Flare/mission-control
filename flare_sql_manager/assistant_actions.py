@@ -19,6 +19,7 @@ from .service import SqlManagerService
 
 
 _ACTIONS = (
+    ("database.inventory", "sql-manager:view"),
     ("database.list", "sql-manager:view"),
     ("database.detail", "sql-manager:view"),
     ("database.create", "sql-manager:manage"),
@@ -62,6 +63,17 @@ class SqlManagerActionService:
         # the Registry to resolve the service and resource. Entitlement reads
         # have their own separately authorized permission below.
         registry = self._registry(permission, principal, client, account_id)
+
+        if action_id == "database.inventory":
+            # MCP account-scoped inventory is served exclusively from existing
+            # canonical Registry references. It must not reconcile with SQL or
+            # enumerate provider databases as a side effect of discovery.
+            limit = parameters.get("limit", 100)
+            if type(limit) is not int or not 1 <= limit <= 100:
+                raise ValueError("resource_registry_limit_out_of_range")
+            rows = registry.discover_registered(permission=permission, limit=limit)
+            return {"databases": [self._inventory_result(row) for row in rows],
+                    "truncated": len(rows) >= limit}
 
         if action_id == "user.list":
             return self._list_users(account_id, principal, permission, parameters)
@@ -355,6 +367,20 @@ class SqlManagerActionService:
                 or type(receipt["replayed"]) is not bool):
             raise RuntimeError("sql_action_receipt_invalid")
         return receipt["result"]
+
+    @staticmethod
+    def _inventory_result(record):
+        result = {
+            "database_ref": record.get("id"),
+            "database_name": record.get("name"),
+            "server_id": record.get("server_id"),
+            "state": record.get("status"),
+            "revision": int(record.get("revision", 0)),
+            "usage_measurable": record.get("usage_measurable") is True,
+        }
+        if type(record.get("bytes_used")) is int and record["bytes_used"] >= 0:
+            result["bytes_used"] = record["bytes_used"]
+        return result
 
     @staticmethod
     def _database_result(record):

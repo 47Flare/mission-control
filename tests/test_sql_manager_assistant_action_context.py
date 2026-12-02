@@ -113,11 +113,14 @@ class DisposableSQLAdapter(ReadAdapter):
 class SQLPort:
     def __init__(self, adapter):
         self.adapter = adapter
+        self.calls = []
 
     def server_ids_for_account(self, account_id):
+        self.calls.append(("server_ids_for_account", account_id))
         return ("synthetic-sql-a",) if account_id == ACCOUNT_A else ("synthetic-sql-b",)
 
     def for_server(self, account_id, server_id):
+        self.calls.append(("for_server", account_id, server_id))
         if account_id != ACCOUNT_A or server_id != "synthetic-sql-a":
             raise PermissionError("synthetic SQL account/server mismatch")
         return self.adapter
@@ -137,17 +140,21 @@ class RegistryView:
         client = context or self.client_context()
         if service_key != "sql-manager.sql" or client is None:
             return None
+        service_id = {
+            ACCOUNT_A: "synthetic-sql-service-a",
+            ACCOUNT_B: "synthetic-sql-service-b",
+        }.get(client.access_account_id)
         decision = self.authorization.authorize(AuthorizationRequest(
             identity=self.identity.current_identity(), permission=permission,
-            client=client, resource_id="synthetic-sql-service-a",
+            client=client, resource_id=service_id,
             resource_type="service"))
-        return "synthetic-sql-service-a" if decision.allowed else None
+        return service_id if decision.allowed else None
 
     def get(self, resource_id, *, permission, context=None):
         client = context or self.client_context()
         rows = {
-            DB_A: (ACCOUNT_A, "synthetic_db_a", "synthetic-sql-a"),
-            DB_B: (ACCOUNT_B, "synthetic_db_b", "synthetic-sql-b"),
+            DB_A: (ACCOUNT_A, "synthetic_db_a", "synthetic-sql-a", "synthetic-sql-service-a"),
+            DB_B: (ACCOUNT_B, "synthetic_db_b", "synthetic-sql-b", "synthetic-sql-service-b"),
         }
         row = rows.get(resource_id)
         if row is None:
@@ -162,7 +169,7 @@ class RegistryView:
             return None
         return SimpleNamespace(
             id=resource_id, type="database", account_id=row[0],
-            service_id="synthetic-sql-service-a", status="active", revision=2,
+            service_id=row[3], status="active", revision=2,
             metadata={"database_name": row[1], "server_id": row[2],
                       "bytes_used": 4096, "usage_measurable": True})
 
@@ -170,7 +177,7 @@ class RegistryView:
         self._next_id = getattr(self, "_next_id", 0) + 1
         resource_id = f"synthetic-created-resource-{self._next_id}"
         self.rows[resource_id] = (account_id, metadata["database_name"],
-                                  metadata["server_id"])
+                                  metadata["server_id"], service_id)
         return SimpleNamespace(id=resource_id, account_id=account_id,
             service_id=service_id, type=resource_type, status="active", revision=1,
             metadata=dict(metadata))
@@ -185,7 +192,7 @@ class RegistryView:
                  service_id=None):
         account_id = getattr(context, "access_account_id", ACCOUNT_A)
         results = []
-        for resource_id in tuple(self.rows):
+        for resource_id in (DB_A, DB_B, *tuple(self.rows)):
             item = self.get(resource_id, permission=permission, context=context)
             if item is not None and item.account_id == account_id and item.type == resource_type:
                 if service_id is None or item.service_id == service_id:
@@ -211,13 +218,20 @@ class RegistryProvider:
 
 class CorePolicy:
     def authorize(self, request: AuthorizationRequest):
-        if request.client is None or request.client.access_account_id != ACCOUNT_A:
+        if (request.client is None
+                or request.client.access_account_id not in {ACCOUNT_A, ACCOUNT_B}):
             return AuthorizationDecision(False, "account_mismatch")
         if request.permission != "sql-manager:view":
             return AuthorizationDecision(False, "permission_denied")
-        if request.resource_type == "database" and request.resource_id != DB_A:
+        if (request.resource_type == "account"
+                and request.resource_id != request.client.access_account_id):
+            return AuthorizationDecision(False, "account_mismatch")
+        expected_database = DB_A if request.client.access_account_id == ACCOUNT_A else DB_B
+        if request.resource_type == "database" and request.resource_id != expected_database:
             return AuthorizationDecision(False, "resource_mismatch")
-        if request.resource_type == "service" and request.resource_id != "synthetic-sql-service-a":
+        expected_service = ("synthetic-sql-service-a" if request.client.access_account_id == ACCOUNT_A
+                            else "synthetic-sql-service-b")
+        if request.resource_type == "service" and request.resource_id != expected_service:
             return AuthorizationDecision(False, "service_mismatch")
         return AuthorizationDecision(True)
 
@@ -231,9 +245,10 @@ class SQLManagerActionContextVerticalTests(unittest.TestCase):
         self.manifest = manifest_from_mapping(raw)
         source = PluginSource(
             self.manifest, create_plugin, port_keys=("sql-manager.sql",),
-            approved_assistant_actions=("database.detail",),
+            approved_assistant_actions=("database.detail", "database.inventory"),
             assistant_action_confirmation_policies={
-                "database.detail": AssistantActionPolicy("none", "a" * 64)},
+                "database.detail": AssistantActionPolicy("none", "a" * 64),
+                "database.inventory": AssistantActionPolicy("none", "b" * 64)},
             resource_read_types=("database",))
         services = CoreServices(
             identity=NoBrowserIdentity(), authorization=DenyBrowserAuthorization(),
@@ -255,10 +270,12 @@ class SQLManagerActionContextVerticalTests(unittest.TestCase):
             client_context=lambda: None, authorization=self.policy, audit=self.audit,
             availability_check=lambda _action, _client: True,
             service_id_resolver=lambda _action, context: (
-                "synthetic-sql-service-a" if context.access_account_id == ACCOUNT_A else None),
+                {ACCOUNT_A: "synthetic-sql-service-a",
+                 ACCOUNT_B: "synthetic-sql-service-b"}.get(context.access_account_id)),
             resource_check=lambda _action, kind, ref, context: (
-                kind == "database" and ref == DB_A
-                and context.access_account_id == ACCOUNT_A),
+                kind == "database"
+                and ref == (DB_A if context.access_account_id == ACCOUNT_A else DB_B)
+                and context.access_account_id in {ACCOUNT_A, ACCOUNT_B}),
             oauth_context=lambda: {"client_id": "synthetic-client",
                 "scopes": ["mcp:read"], "session_version": 1,
                 "account_ids": [self.selected], "family_id": "synthetic-family"},
@@ -290,8 +307,119 @@ class SQLManagerActionContextVerticalTests(unittest.TestCase):
         self.assertEqual(self.adapter.queries, ["synthetic_db_a"])
 
 
+    def test_account_inventory_action_uses_registry_only_and_isolates_a_b(self):
+        result_a = self.broker.invoke(
+            "sql-manager.database.inventory", {},
+            idempotency_key="sql_inventory_account_a_01")
+        self.assertEqual([row["database_ref"] for row in result_a["databases"]], [DB_A])
+        self.assertEqual([row["database_name"] for row in result_a["databases"]],
+                         ["synthetic_db_a"])
+        self.assertEqual(self.adapter.queries, [])
+
+        self.selected = ACCOUNT_B
+        result_b = self.broker.invoke(
+            "sql-manager.database.inventory", {},
+            idempotency_key="sql_inventory_account_b_01")
+        self.assertEqual([row["database_ref"] for row in result_b["databases"]], [DB_B])
+        self.assertEqual([row["database_name"] for row in result_b["databases"]],
+                         ["synthetic_db_b"])
+        self.assertEqual(self.adapter.queries, [])
+
+
 class SQLAssistantActionOAuthHTTPTests(unittest.TestCase):
     """Use the candidate Core OAuth and session/CSRF routes with only fixtures."""
+
+    def test_mcp_registry_inventory_is_account_scoped_without_sql_provider(self):
+        import importlib.util
+
+        core_root = Path(__import__("core").__file__).resolve().parents[1]
+        core_test_file = core_root / "tests" / "test_core_external_oauth.py"
+        if not core_test_file.is_file():
+            self.skipTest("Core OAuth integration fixture is unavailable")
+        spec = importlib.util.spec_from_file_location(
+            "sql_manager_core_inventory_fixture", core_test_file)
+        core_tests = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(core_tests)
+        harness = core_tests.CoreExternalOAuthTests(
+            "test_client_write_confirmation_and_execution_revalidate_live_oauth_context")
+        harness.setUp()
+        try:
+            adapter = ReadAdapter()
+            provider = RegistryProvider()
+            services = CoreServices(
+                identity=NoBrowserIdentity(), authorization=DenyBrowserAuthorization(),
+                audit=harness.audit, resource_registry=provider,
+                client_context=lambda: None,
+                plugin_ports={"sql-manager.sql": SQLPort(adapter)})
+            manifest = manifest_from_mapping(json.loads(
+                (Path(__file__).parents[1] / "flare_sql_manager" /
+                 "manifest.json").read_text(encoding="utf-8-sig")))
+            source = PluginSource(
+                manifest, create_plugin, port_keys=("sql-manager.sql",),
+                approved_assistant_actions=("database.inventory",),
+                assistant_action_confirmation_policies={
+                    "database.inventory": AssistantActionPolicy("none", "4" * 64)},
+                resource_read_types=("database",))
+            core_app = create_core_app(
+                secret_key="sql-manager-inventory-oauth-tests-key-32-bytes",
+                services=services, sources=(source,),
+                trusted_plugins={"sql-manager"}, enabled_plugins={"sql-manager"})
+            plugin_manager = core_app.extensions["47flare.plugin_manager"]
+            oauth_manager = harness.adapter.plugin_manager
+            for name in ("sources", "states", "permissions", "assistant_actions",
+                         "assistant_action_handlers"):
+                setattr(oauth_manager, name, getattr(plugin_manager, name))
+            oauth_manager.assistant_action_context_scope = (
+                plugin_manager.assistant_action_context_scope)
+            harness.adapter.plugin_manager = oauth_manager
+            harness.adapter.authorization.plugin_manager = oauth_manager
+            harness.adapter.resource_registry = provider
+
+            service_ids = {ACCOUNT_A: "synthetic-sql-service-a",
+                           ACCOUNT_B: "synthetic-sql-service-b"}
+            harness.store.client_contexts = lambda subject: (
+                [{"account_id": ACCOUNT_A, "name": "Synthetic SQL Account A"},
+                 {"account_id": ACCOUNT_B, "name": "Synthetic SQL Account B"}]
+                if subject == "user-1" else [])
+            harness.store.account_is_active = lambda account_id: account_id in service_ids
+            harness.store.has_permission = lambda subject, account_id, permission, _resource=None: (
+                subject == "user-1" and permission == "sql-manager:view"
+                and account_id in service_ids)
+            harness.store.resource_service_id_for_key = lambda account_id, key, plugin: (
+                service_ids.get(account_id) if key == "sql-manager.sql"
+                and plugin == "sql-manager" else None)
+            harness.store.resource_service_is_active = lambda account_id, service_id, plugin: (
+                service_ids.get(account_id) == service_id and plugin == "sql-manager")
+            harness.adapter.configure_action_runtime(harness.root, b"i" * 32)
+
+            action_path = "/oauth/mcp/v1/actions/sql-manager.database.inventory"
+            for account_id, resource_id, database_name, suffix in (
+                (ACCOUNT_A, DB_A, "synthetic_db_a", "a"),
+                (ACCOUNT_B, DB_B, "synthetic_db_b", "b"),
+            ):
+                verifier = ("sql-manager-inventory-" + suffix).ljust(48, suffix)
+                client_id, code = harness._authorize(
+                    "http://127.0.0.1/callback", harness._challenge(verifier),
+                    account_ids=[account_id], scope="mcp:read")
+                tokens = harness._token(client_id, code, verifier)
+                headers = {"Authorization": "Bearer " + tokens["access_token"]}
+                catalog = harness.client.get("/oauth/mcp/v1/actions", headers=headers)
+                self.assertEqual(catalog.status_code, 200, catalog.get_json())
+                self.assertIn("sql-manager.database.inventory",
+                              {row["id"] for row in catalog.json["actions"]})
+                response = harness.client.post(action_path, headers=headers,
+                    json={"parameters": {"limit": 100},
+                          "idempotency_key": "sql_inventory_mcp_account_" + suffix + "_01"})
+                self.assertEqual(response.status_code, 200, response.get_json())
+                self.assertEqual(response.json["status"], "completed")
+                rows = response.json["result"]["databases"]
+                self.assertEqual([row["database_ref"] for row in rows], [resource_id])
+                self.assertEqual([row["database_name"] for row in rows], [database_name])
+                self.assertEqual(adapter.queries, [])
+                self.assertEqual(services.plugin_ports["sql-manager.sql"].calls, [])
+        finally:
+            harness.tearDown()
 
     def test_create_confirmation_replay_isolation_revocation_and_uncertain_delete(self):
         import importlib.util

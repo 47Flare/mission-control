@@ -1,6 +1,6 @@
 {
   "name": "sql-manager",
-  "version": "0.7.26",
+  "version": "0.7.27",
   "entrypoint": "flare_sql_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -20,6 +20,18 @@
   "email_integrations": [],
   "ai_actions": [],
   "assistant_actions": [
+    {
+      "id": "database.inventory",
+      "name": {"pt": "Listar bases SQL da conta", "en": "List SQL databases in account"},
+      "description": {"pt": "Lista referências de bases já registadas no Resource Registry para a conta ativa, sem consultar ou reconciliar o servidor SQL.", "en": "Lists database references already registered in the Resource Registry for the active account, without querying or reconciling the SQL server."},
+      "result": {"pt": "Devolve referências canónicas e metadados não secretos das bases autorizadas da conta ativa.", "en": "Returns canonical references and non-secret metadata for authorized databases in the active account."},
+      "version": "1.0.0",
+      "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": [], "additionalProperties": false},
+      "result_schema": {"type": "object", "properties": {"databases": {"type": "array", "items": {"type": "object", "properties": {"database_ref": {"type": "string", "minLength": 1, "maxLength": 256}, "database_name": {"type": "string", "minLength": 1, "maxLength": 48}, "server_id": {"type": "string", "minLength": 1, "maxLength": 128}, "state": {"type": "string", "enum": ["active"], "minLength": 1, "maxLength": 16}, "revision": {"type": "integer", "minimum": 1}, "usage_measurable": {"type": "boolean"}, "bytes_used": {"type": "integer", "minimum": 0}}, "required": ["database_ref", "database_name", "server_id", "state", "revision", "usage_measurable"], "additionalProperties": false}, "minItems": 0, "maxItems": 100, "uniqueItems": false}, "truncated": {"type": "boolean"}}, "required": ["databases", "truncated"], "additionalProperties": false},
+      "capability": "sql-manager:view", "scope": "account", "resource_type": null,
+      "risk": "low", "effect": "read", "operation": "read", "oauth_scope": "mcp:read",
+      "service": "sql-manager.sql", "confirmation_required": false
+    },
     {
       "id": "database.list",
       "name": {"pt": "Listar bases SQL autorizadas", "en": "List authorized SQL databases"},

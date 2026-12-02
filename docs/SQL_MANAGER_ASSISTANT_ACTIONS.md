@@ -1,4 +1,4 @@
-# SQL Manager — Assistant Actions candidate 0.7.25
+# SQL Manager — Assistant Actions candidate 0.7.27
 
 ## Estado e contratos
 
@@ -12,6 +12,7 @@ Todas declaram `service=sql-manager.sql`. As ações de base usam referência `d
 
 | ID | Âmbito | Capability | Operação | Efeito / confirmação |
 |---|---|---|---|---|
+| `database.inventory` | conta ativa | `sql-manager:view` | `read` | inventário de referências registadas, sem chamada SQL |
 | `database.list` | recurso `database` | `sql-manager:view` | `read` | leitura, sem confirmação |
 | `database.detail` | recurso `database` | `sql-manager:view` | `read` | metadados, sem confirmação |
 | `database.create` | conta/serviço ativo | `sql-manager:manage` | `create` | escrita, confirmação obrigatória, limite Core obrigatório |
@@ -26,6 +27,7 @@ Para o catálogo MCP, a aprovação Core exige os scopes e grants configurados p
 
 | ID candidato | Scope OAuth | Recurso recebido | Risco/confirm. Core | Regra operacional do handler |
 |---|---|---|---|---|
+| `sql-manager.database.inventory` | `mcp:read` | conta ativa | `low` / não | Só `context.resources.discover(..., service_id=...)`; sem SQL, reconciliação ou mutação. |
 | `sql-manager.database.list` | `mcp:read` | `database` | `low` / não | Uma linha para o único recurso autorizado por invocação; Core enumera/autoriza recursos. |
 | `sql-manager.database.detail` | `mcp:read` | `database` | `low` / não | Só metadados básicos da referência canónica. |
 | `sql-manager.user.list` | `mcp:read` | nenhum (conta) | `low` / não | Só cliente; Superadmin recusado; nomes limitados ao provider da conta. |
@@ -76,6 +78,10 @@ O Core mantém ledger/idempotência de invocações e auditoria. O plugin emite 
 
 ## Validação local
 
-`tests/test_sql_manager_assistant_actions.py` usa exclusivamente um provider sintético em memória. Verifica isolamento A/B, referências canónicas, Registry/servidor, leituras, quotas OAuth-aware, confirmação, replay com a mesma chave, conflito de payload, concorrência (um único efeito), rollback sintético, quarentena de efeito parcial/incerto sem retry, falha fechada quando falta protocolo de recibo, registo dos nove handlers e schemas sem segredos. A transação sintética é uma fixture de teste; não representa garantia do provider MariaDB.
+`tests/test_sql_manager_assistant_actions.py` usa exclusivamente um provider sintético em memória. Verifica isolamento A/B, referências canónicas, Registry/servidor, leituras, quotas OAuth-aware, confirmação, replay com a mesma chave, conflito de payload, concorrência (um único efeito), rollback sintético, quarentena de efeito parcial/incerto sem retry, falha fechada quando falta protocolo de recibo, registo dos dez handlers e schemas sem segredos. A transação sintética é uma fixture de teste; não representa garantia do provider MariaDB.
 
-O parser oficial `manifest_from_mapping`, o `PluginManager`, o `AssistantActionBroker` e `AssistantActionPolicy` foram exercitados contra a worktree Core candidata. O teste vertical de leitura comprova autorização da base sintética A e recusa da base B, incluindo após trocar o contexto selecionado, antes de qualquer chamada SQL. Um teste HTTP adicional usa as rotas OAuth Actions e a página Core de confirmação dessa worktree: exige `mcp:write`/`mcp:delete`, verifica POST CSRF, confirmação antes do efeito, replay de criação sem segundo efeito, recusa na conta B, revalidação após revogar a permissão e quarentena de um delete sintético cujo efeito ocorreu antes da falha de ligação. As mutações usam apenas provider e Registry em memória e não comprovam garantias do MariaDB. O teste depende do fixture `test_core_external_oauth.py` da worktree candidata. Não houve ligação a MariaDB, Gateway, CTs ou Core DEV. Esta documentação não declara aprovação do host, integração MCP em runtime DEV, garantia transacional com MariaDB real, publicação ou funcionamento real do phpMyAdmin.
+O parser oficial `manifest_from_mapping`, o `PluginManager`, o `AssistantActionBroker` e `AssistantActionPolicy` foram exercitados contra a worktree Core candidata. O teste vertical do inventário conta-scoped comprova que A recebe apenas as referências de A e B apenas as de B, sem chamar o provider SQL, e que o broker nega a ação sem grant da conta. O teste vertical resource-scoped comprova autorização da base sintética A e recusa da base B antes de qualquer chamada SQL. Um teste HTTP adicional usa as rotas OAuth Actions e a página Core de confirmação dessa worktree: exige `mcp:write`/`mcp:delete`, verifica POST CSRF, confirmação antes do efeito, replay de criação sem segundo efeito, recusa na conta B, revalidação após revogar a permissão e quarentena de um delete sintético cujo efeito ocorreu antes da falha de ligação. As mutações usam apenas provider e Registry em memória e não comprovam garantias do MariaDB. O teste depende do fixture `test_core_external_oauth.py` da worktree candidata. Não houve ligação a MariaDB, Gateway, CTs ou Core DEV. Esta documentação não declara aprovação do host, integração MCP em runtime DEV, garantia transacional com MariaDB real, publicação ou funcionamento real do phpMyAdmin.
+
+A ação `database.inventory` devolve exclusivamente recursos `database` já descobertos para a conta/contexto OAuth ativo e o serviço SQL Manager resolvido pelo Core. O plugin não enumera tipos de site: o SQL Manager não declara nem fornece esse tipo de recurso.
+
+Não existe ação de associação de recursos/serviços entre contas. Essa mutação permanece indisponível até existir uma API Core aprovada que autorize e vincule todos os alvos canónicos (conta, serviço e recurso) na mesma decisão, com revalidação e auditoria. As ações atuais não aceitam IDs de conta como argumentos e não fazem transferências de propriedade.

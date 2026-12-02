@@ -169,6 +169,12 @@ class Registry:
     def discover(self, *, permission):
         return []
 
+    def discover_registered(self, *, permission, limit=100):
+        return [{"id": self.record.id, "name": "a_db1", "server_id": "srv-a",
+                 "status": "active", "revision": 3, "bytes_used": 128,
+                 "usage_measurable": True, "account_id": self._account_id,
+                 "service_id": self._service_id}][:limit]
+
     def invalidate(self, record):
         self.invalidated.append(record.id)
 
@@ -261,6 +267,19 @@ class SQLAssistantActionTests(unittest.TestCase):
         self.assertNotIn("account_id", result)
         self.assertEqual(self.port.requests, [("servers", "acct-a"),
                                               ("for_server", "acct-a", "srv-a")])
+
+    def test_account_inventory_uses_only_registered_refs_and_never_sql_provider(self):
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            result = self.invoke("database.inventory", {})
+        self.assertEqual(result, {"databases": [{
+            "database_ref": "opaque-a-db1", "database_name": "a_db1",
+            "server_id": "srv-a", "state": "active", "revision": 3,
+            "usage_measurable": True, "bytes_used": 128,
+        }], "truncated": False})
+        self.assertEqual(self.port.requests, [])
+        self.assertNotIn("account_id", result["databases"][0])
+        self.assertNotIn("service_id", result["databases"][0])
 
     def test_resource_reference_must_match_broker_resource_id(self):
         with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
@@ -489,7 +508,7 @@ class SQLAssistantActionTests(unittest.TestCase):
         manifest_path = Path(__file__).parents[1] / "flare_sql_manager" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         actions = manifest["assistant_actions"]
-        self.assertEqual(len(actions), 9)
+        self.assertEqual(len(actions), 10)
         self.assertTrue(all(action["service"] == "sql-manager.sql" for action in actions))
         writes = [action for action in actions if action["effect"] == "write"]
         self.assertEqual(len(writes), 5)
@@ -518,7 +537,7 @@ class SQLAssistantActionTests(unittest.TestCase):
                 handlers[action_id] = handler
         register_actions(Context())
         self.assertEqual(set(handlers), {
-            "database.list", "database.detail", "database.create", "user.list", "database.privileges.list",
+            "database.inventory", "database.list", "database.detail", "database.create", "user.list", "database.privileges.list",
             "database.privileges.set", "database.privileges.revoke", "database.delete",
             "user.delete",
         })
