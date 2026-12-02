@@ -231,6 +231,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;b
 <a href="{{ url_for('servers_manager.database_service_index') }}">{{ 'Serviços de bases de dados' if lang=='pt' else 'Database services' }}</a> ·
 <a href="{{ url_for('servers_manager.database_index') }}">{{ 'Bases de dados' if lang=='pt' else 'Databases' }}</a></p>
 <h1>{{ title }}</h1><p class="muted">{{ 'Inventário declarativo; não confirma disponibilidade nem executa operações SQL.' if lang=='pt' else 'Declarative inventory; it does not verify availability or execute SQL operations.' }}</p>
+{% if error %}<p class="card" role="status">{{ 'A publicação no Registry ficou pendente e será repetida.' if lang=='pt' else 'Registry publication is pending and will be retried.' }}</p>{% endif %}
 {% if mode=='list' %}<a class="button" href="{{ new_url }}">{{ add_label }}</a><form class="card grid" method="get"><input name="q" aria-label="Search" placeholder="{{ 'Pesquisar' if lang=='pt' else 'Search' }}" value="{{ filters.q }}"><select name="status"><option value="">{{ 'Todos os estados' if lang=='pt' else 'All statuses' }}</option>{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if filters.status==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="environment"><option value="">{{ 'Todos os ambientes' if lang=='pt' else 'All environments' }}</option>{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if filters.environment==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="account_id"><option value="">{{ 'Todas as contas' if lang=='pt' else 'All accounts' }}</option>{% for a in accounts %}<option value="{{ a.id }}" {% if filters.account_id==a.id %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select><select name="type" aria-label="{{ 'Tipo' if lang=='pt' else 'Type' }}"><option value="">{{ 'Todos os tipos' if lang=='pt' else 'All types' }}</option>{% for type_value in filter_types %}<option value="{{ type_value }}" {% if filters.type==type_value %}selected{% endif %}>{{ type_value }}</option>{% endfor %}</select><input name="host" aria-label="Host" placeholder="{{ 'Anfitriao' if lang=='pt' else 'Host' }}" value="{{ filters.host }}"><button>{{ 'Filtrar' if lang=='pt' else 'Filter' }}</button></form>
 {% if rows %}<div class="card"><table><thead><tr>{% for header in headers %}<th>{{ header }}</th>{% endfor %}</tr></thead><tbody>
 {% for row in rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a></td>{% for value in row["values"] %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}
@@ -530,6 +531,11 @@ class ServersManagerPlugin:
             selected = request.args.get("account_id", "")
             if selected and selected not in known:
                 abort(400)
+            if selected:
+                try:
+                    rows = self._application.filter_account(rows, selected)
+                except InventoryValidationError:
+                    abort(400)
             type_values = sorted({str(row[key]) for row in rows for key in
                 ("server_type", "kind", "hosting_type", "application_type", "directory_type", "engine", "database_engine")
                 if row.get(key) not in (None, "")}, key=str.casefold)
@@ -637,6 +643,7 @@ class ServersManagerPlugin:
             )
             values.setdefault("message", None)
             values.setdefault("children", [])
+            values.setdefault("error", False)
             values.setdefault("filter_types", [])
             values.setdefault("filters", {"q":"", "status":"", "environment":"", "account_id":"", "host":"", "type":""})
             values.setdefault("accounts", account_options())
@@ -1482,6 +1489,7 @@ class ServersManagerPlugin:
                 services=[row for row in self._store.list_database_services() if row["status"] == "active"],
                 sites=[row for row in self._store.list_sites() if row["status"] == "active"])
             values.setdefault("children", [])
+            values.setdefault("error", False)
             values.setdefault("filter_types", [])
             values.setdefault("filters", {"q":"", "status":"", "environment":"", "account_id":"", "host":"", "type":""})
             if mode == "list":
@@ -1527,17 +1535,21 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/database-services")
         def database_service_create():
-            _identity(context, context.services.audit)
+            identity = _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
-                validate_accounts("\n".join(selected))
                 host_ref = request.form.get("host_ref", "")
                 host_kind, host_id = parse_host_ref(host_ref) if host_ref else (None, None)
-                item = self._store.create_database_service(request.form, host_kind, host_id, "\n".join(selected))
-                flush_audit()
                 retry_registry()
-                self._store.sync_database_resource("database_service", item["id"], self._resources, self._account_resolver)
-                return redirect(url_for("servers_manager.database_service_detail", service_key=item["id"]), code=303)
+                result = self._application.create_database_service(
+                    identity=identity, account_ids="\n".join(selected),
+                    form=request.form, host_kind=host_kind, host_id=host_id)
+                target = url_for("servers_manager.database_service_detail",
+                                 service_key=result["resource"]["local_id"])
+                if (result["effects"]["audit"] != "synced"
+                        or result["effects"]["registry"] != "synced"):
+                    target += "?error=sync"
+                return redirect(target, code=303)
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
@@ -1569,7 +1581,8 @@ class ServersManagerPlugin:
                 edit_url=url_for("servers_manager.database_service_edit", service_key=service_key),
                 archive_url=url_for("servers_manager.database_service_archive", service_key=service_key),
                 registry_status_panel=registry_status_panel("database_service", service_key,
-                    item["accounts"], "pt" if pt else "en", label=item["name"]))
+                    item["accounts"], "pt" if pt else "en", label=item["name"]),
+                error=request.args.get("error") == "sync")
 
         @bp.get("/servers-manager/database-services/<service_key>/edit")
         def database_service_edit(service_key):

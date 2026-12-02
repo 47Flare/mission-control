@@ -107,6 +107,22 @@ class InventoryApplication:
                     if account_id in tuple(str(value) for value in row.get("accounts", ()))]
         return rows
 
+    def inventory_for_account(self, account_id, *, action_context=None):
+        """Return the complete inventory projection only for a revalidated scope."""
+        accounts = self.validate_accounts(account_id, action_context=action_context)
+        if len(accounts) != 1:
+            raise InventoryValidationError("single_account_context_required")
+        return {kind: self.list_resources(kind, account_id=accounts[0])
+                for kind in _LIST_METHODS}
+
+    @staticmethod
+    def filter_account(rows, account_id):
+        """Apply the same explicit account association filter to web lists."""
+        if not isinstance(account_id, str) or not account_id:
+            raise InventoryValidationError("account_context_required")
+        return [row for row in rows
+                if account_id in tuple(str(value) for value in row.get("accounts", ()))]
+
     def _after_commit_server(self, server_id):
         audit_state = "synced"
         try:
@@ -181,3 +197,69 @@ class InventoryApplication:
             "local_outbox_state": row.get("registry_sync", "unknown"),
             **({"registry_resource_id": registry_id} if registry_id else {}),
         }
+
+    def create_database_service(self, *, identity, account_ids, form, host_kind=None,
+                                host_id=None, principal=None, client=None,
+                                idempotency_key=None, action_context=None):
+        """Create inventory metadata for a DB service, never a real SQL service."""
+        self.require_superadmin(identity)
+        accounts = self.validate_accounts(account_ids, action_context=action_context)
+
+        def create_local():
+            row = self.store.create_database_service(
+                form, host_kind, host_id, "\n".join(accounts))
+            return {"local_id": row["id"]}
+
+        replayed = False
+        if idempotency_key is not None:
+            actor_id = getattr(identity, "subject_id", None)
+            if (not isinstance(actor_id, str) or len(accounts) != 1
+                    or principal is None or client is None or action_context is None):
+                raise InventoryValidationError("idempotent_action_context_invalid")
+            result, replayed = self.store.execute_idempotent_action(
+                actor_id=actor_id, account_id=accounts[0],
+                action_id="database_service.create", idempotency_key=idempotency_key,
+                parameters={"fields": dict(form), "host_kind": host_kind,
+                            "host_id": host_id}, operation=create_local)
+            local_id = result["local_id"]
+        else:
+            result = create_local()
+            local_id = result["local_id"]
+
+        audit_state = "synced"
+        try:
+            self.store.flush_audit(self.audit_sink, self.account_resolver)
+        except Exception as exc:
+            audit_state = "pending"
+            self._report_failure("audit", exc)
+        registry_state = "pending"
+        try:
+            if self.resources is None:
+                raise RuntimeError("registry_unavailable")
+            self.store.sync_database_resource(
+                "database_service", local_id, self.resources, self.account_resolver)
+            current = self.store.get_database_service(local_id)
+            registry_state = (current or {}).get("registry_sync", "uncertain")
+        except Exception as exc:
+            current = self.store.get_database_service(local_id)
+            registry_state = ((current or {}).get("registry_sync")
+                              if current is not None else None) or "uncertain"
+            self._report_failure("registry", exc)
+        if registry_state not in {"synced", "pending"}:
+            registry_state = "uncertain"
+
+        current = self.store.get_database_service(local_id)
+        if current is None or not accounts:
+            raise InventoryValidationError("resource_not_available")
+        registry_id = self.store.registry_ref_for_local(
+            "database_service", local_id, accounts[0])
+        resource = {
+            "local_id": local_id, "resource_type": "database_service",
+            "name": current["name"], "status": current["status"],
+            "environment": current["environment"], "category": current["engine"],
+            "local_outbox_state": current.get("registry_sync", "unknown"),
+            **({"registry_resource_id": registry_id} if registry_id else {}),
+        }
+        return {"resource": resource,
+                "effects": {"audit": audit_state, "registry": registry_state},
+                "replayed": replayed, "operation_state": "completed"}

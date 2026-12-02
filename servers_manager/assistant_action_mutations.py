@@ -184,7 +184,8 @@ def mutation_action_declarations():
             create_required.append("hosting_ref")
         if kind == "database":
             create_required.append("database_service_ref")
-        create_result = (_APPLICATION_CREATE_RESULT if kind == "server" else _MUTATION_RESULT)
+        create_result = (_APPLICATION_CREATE_RESULT
+                         if kind in {"server", "database_service"} else _MUTATION_RESULT)
         actions.append(_action(f"{kind}.create", f"Criar {kind} no inventário.",
             _object(create_props, create_required), create_result,
             capability=capability, risk="medium"))
@@ -291,6 +292,22 @@ def _handler(store, kind, verb, application=None):
                 return application.create_server(identity=identity,
                     account_ids=account_id, form=dict(parameters["fields"]),
                     principal=principal, client=client,
+                    idempotency_key=idempotency_key, action_context=action_context)
+            except InventoryValidationError as exc:
+                raise InventoryActionDenied(str(exc)) from None
+
+        if application is not None and kind == "database_service" and verb == "create":
+            try:
+                action_context = application.action_context(
+                    action_id=f"servers-manager.{action_id}",
+                    principal=principal, client=client,
+                    capability="servers-manager:inventory.write")
+                host_kind, host_id = _host_from_params(
+                    store, parameters, account_id, optional=True)
+                return application.create_database_service(
+                    identity=identity, account_ids=account_id,
+                    form=dict(parameters["fields"]), host_kind=host_kind,
+                    host_id=host_id, principal=principal, client=client,
                     idempotency_key=idempotency_key, action_context=action_context)
             except InventoryValidationError as exc:
                 raise InventoryActionDenied(str(exc)) from None
@@ -427,9 +444,11 @@ def build_mutation_action_handlers(plugin):
     result = {}
     application = getattr(plugin, "_application", None)
     if application is not None:
-        # Until each operation has route parity, publish only the create flow
-        # whose route and action both call the shared application service.
+        # Until each operation has route parity, expose only the create flows
+        # whose route and action both call a shared application service.
         result["server.create"] = _handler(plugin._store, "server", "create", application)
+        result["database_service.create"] = _handler(
+            plugin._store, "database_service", "create", application)
         return result
     for kind in _FIELDS:
         for verb in ("create", "update", "archive", "associate"):
