@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ from servers_manager.assistant_actions import (
 )
 from servers_manager import create_plugin
 from servers_manager.store import InventoryStore
+from servers_manager.application import InventoryApplication
 
 
 def server_form(name):
@@ -57,6 +59,28 @@ class AssistantInventoryActionTests(unittest.TestCase):
             "status": "active", "environment": "development",
         }, "server", self.shared_server["id"], self.hosting_a["id"], "acct_a",
             [self.site_a["id"]], [self.site_a["id"]])
+        self.vm_a = self.store.create_instance({
+            "name": "Synthetic VM A", "status": "active", "environment": "development",
+        }, "virtual_machine", "server", self.shared_server["id"], "acct_a")
+        self.container_b = self.store.create_instance({
+            "name": "Synthetic Container B", "status": "active", "environment": "development",
+        }, "container", "server", self.shared_server["id"], "acct_b")
+        self.database_service_a = self.store.create_database_service({
+            "name": "Synthetic SQL A", "engine": "mariadb", "status": "active",
+            "environment": "development", "ownership": "client",
+        }, "server", self.shared_server["id"], "acct_a")
+        self.database_service_b = self.store.create_database_service({
+            "name": "Synthetic SQL B", "engine": "mariadb", "status": "active",
+            "environment": "development", "ownership": "client",
+        }, "server", self.shared_server["id"], "acct_b")
+        self.database_a = self.store.create_database({
+            "name": "Synthetic DB A", "database_name": "synthetic_a",
+            "status": "active", "environment": "development",
+        }, self.database_service_a["id"], "acct_a", [self.site_a["id"]])
+        self.database_b = self.store.create_database({
+            "name": "Synthetic DB B", "database_name": "synthetic_b",
+            "status": "active", "environment": "development",
+        }, self.database_service_b["id"], "acct_b", [self.site_b["id"]])
 
     def test_candidate_read_declarations_are_not_enabled_in_manifest(self):
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
@@ -132,6 +156,31 @@ class AssistantInventoryActionTests(unittest.TestCase):
             invoke(self.handlers, "resource.get", "acct_a", {
                 "resource_type": "site", "local_id": self.site_b["id"],
             })
+
+    def test_account_inventory_uses_account_scoped_store_queries_only(self):
+        client = SimpleNamespace(access_account_id="acct_a")
+        action_context = SimpleNamespace(client=client)
+        app = InventoryApplication(
+            store=self.store, resources=None, account_directory=None,
+            account_resolver=lambda account_id: client if account_id == "acct_a" else None,
+            audit_sink=None, action_context_provider=lambda: action_context)
+        global_methods = (
+            "list_servers", "list_instances", "list_hostings", "list_sites",
+            "list_directories", "list_database_services", "list_databases",
+        )
+        with patch.multiple(self.store, **{
+                name: (lambda *args, **kwargs: self.fail(f"global enumeration: {name}"))
+                for name in global_methods}):
+            inventory = app.inventory_for_account("acct_a", action_context=action_context)
+        self.assertEqual([row["id"] for row in inventory["server"]], [self.shared_server["id"]])
+        self.assertEqual([row["id"] for row in inventory["hosting"]], [self.hosting_a["id"]])
+        self.assertEqual([row["id"] for row in inventory["site"]], [self.site_a["id"]])
+        self.assertEqual([row["id"] for row in inventory["directory"]], [self.directory_a["id"]])
+        self.assertEqual([row["id"] for row in inventory["virtual_machine"]], [self.vm_a["id"]])
+        self.assertEqual(inventory["container"], [])
+        self.assertEqual([row["id"] for row in inventory["database_service"]], [self.database_service_a["id"]])
+        self.assertEqual([row["id"] for row in inventory["database"]], [self.database_a["id"]])
+        self.assertEqual(inventory["server"][0]["accounts"], ["acct_a"])
 
     def test_projection_omits_private_path_network_and_ssh_metadata(self):
         result = invoke(self.handlers, "resource.get", "acct_a", {

@@ -170,11 +170,12 @@ def _rows(store, account_id, application=None, action_context=None):
                                                  action_context=action_context)
     result = {}
     for kind, method_name in _LIST_METHODS.items():
-        values = getattr(store, method_name)()
+        scoped_method = f"{method_name}_for_account"
         if kind in {"virtual_machine", "container"}:
-            values = [row for row in values if row.get("kind") == kind]
-        result[kind] = [row for row in values
-                        if account_id in tuple(str(item) for item in row.get("accounts", ()))]
+            values = getattr(store, scoped_method)(account_id, kind=kind)
+        else:
+            values = getattr(store, scoped_method)(account_id)
+        result[kind] = values
     return result
 
 

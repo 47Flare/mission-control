@@ -12,6 +12,12 @@ from .store import InventoryValidationError
 
 
 _LIST_METHODS = {
+    "server": "list_servers_for_account", "virtual_machine": "list_instances_for_account",
+    "container": "list_instances_for_account", "hosting": "list_hostings_for_account",
+    "site": "list_sites_for_account", "directory": "list_directories_for_account",
+    "database_service": "list_database_services_for_account", "database": "list_databases_for_account",
+}
+_ADMIN_LIST_METHODS = {
     "server": "list_servers", "virtual_machine": "list_instances",
     "container": "list_instances", "hosting": "list_hostings", "site": "list_sites",
     "directory": "list_directories", "database_service": "list_database_services",
@@ -96,16 +102,20 @@ class InventoryApplication:
         return accounts
 
     def list_resources(self, kind, *, account_id=None):
-        method = _LIST_METHODS.get(kind)
-        if method is None:
+        scoped_method = _LIST_METHODS.get(kind)
+        if scoped_method is None:
             raise InventoryValidationError("resource_type_invalid")
-        rows = getattr(self.store, method)()
+        if account_id is None:
+            # Existing Dashboard callers are already behind the Superadmin
+            # route guard and retain their administrative inventory view.
+            rows = getattr(self.store, _ADMIN_LIST_METHODS[kind])()
+            return ([row for row in rows if row.get("kind") == kind]
+                    if kind in {"virtual_machine", "container"} else rows)
+        if not isinstance(account_id, str) or not account_id:
+            raise InventoryValidationError("account_context_required")
         if kind in {"virtual_machine", "container"}:
-            rows = [row for row in rows if row.get("kind") == kind]
-        if account_id is not None:
-            rows = [row for row in rows
-                    if account_id in tuple(str(value) for value in row.get("accounts", ()))]
-        return rows
+            return getattr(self.store, scoped_method)(account_id, kind=kind)
+        return getattr(self.store, scoped_method)(account_id)
 
     def inventory_for_account(self, account_id, *, action_context=None):
         """Return the complete inventory projection only for a revalidated scope."""

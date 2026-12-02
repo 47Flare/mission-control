@@ -790,6 +790,25 @@ class InventoryStore:
         finally:
             db.close()
 
+    def list_servers_for_account(self, account_id):
+        """List only servers joined to one account; never scan the global inventory."""
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT s.* FROM servers s JOIN server_accounts a ON a.server_id=s.id "
+                "WHERE a.account_id=? ORDER BY s.name COLLATE NOCASE", (account_id,)).fetchall()
+            result = []
+            for raw in rows:
+                row = self._row(raw)
+                row["accounts"] = [account_id]
+                row["registry_sync"] = "pending" if db.execute(
+                    "SELECT 1 FROM registry_outbox WHERE server_id=? AND account_id=? LIMIT 1",
+                    (row["id"], account_id)).fetchone() else "synced"
+                result.append(row)
+            return result
+        finally:
+            db.close()
+
     def list_server_port_presets(self):
         db = self._connect()
         try:
@@ -1312,6 +1331,32 @@ class InventoryStore:
         finally:
             db.close()
 
+    def list_instances_for_account(self, account_id, *, kind=None):
+        """List account-associated instances, optionally one declared kind."""
+        if kind not in {None, "virtual_machine", "container"}:
+            raise InventoryValidationError("resource_type_invalid")
+        sql = ("SELECT i.* FROM instances i JOIN instance_accounts a ON a.instance_id=i.id "
+               "WHERE a.account_id=?")
+        args = [account_id]
+        if kind is not None:
+            sql += " AND i.kind=?"
+            args.append(kind)
+        sql += " ORDER BY i.name COLLATE NOCASE"
+        db = self._connect()
+        try:
+            rows = db.execute(sql, args).fetchall()
+            result = []
+            for raw in rows:
+                row = dict(raw)
+                row["accounts"] = [account_id]
+                row["registry_sync"] = "pending" if db.execute(
+                    "SELECT 1 FROM instance_registry_outbox WHERE instance_id=? AND account_id=? LIMIT 1",
+                    (row["id"], account_id)).fetchone() else "synced"
+                result.append(row)
+            return result
+        finally:
+            db.close()
+
     def list_hosts(self, kind):
         db = self._connect()
         try:
@@ -1620,6 +1665,47 @@ class InventoryStore:
         for row in rows:
             row["hosting_name"] = hostings.get(row["hosting_id"], "—")
         return rows
+
+    def list_hostings_for_account(self, account_id):
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT h.* FROM hostings h JOIN hosting_accounts a ON a.hosting_id=h.id "
+                "WHERE a.account_id=? ORDER BY h.name COLLATE NOCASE", (account_id,)).fetchall()
+            result = []
+            for raw in rows:
+                item = dict(raw)
+                item["accounts"] = [account_id]
+                item["registry_sync"] = "pending" if db.execute(
+                    "SELECT 1 FROM hosting_registry_outbox WHERE hosting_id=? AND account_id=? LIMIT 1",
+                    (item["id"], account_id)).fetchone() else "synced"
+                host = (self.get(item["host_id"]) if item["host_kind"] == "server"
+                        else self.get_instance(item["host_id"]))
+                item["host_name"] = host["name"] if host else "—"
+                result.append(item)
+            return result
+        finally:
+            db.close()
+
+    def list_sites_for_account(self, account_id):
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT s.*,h.name AS hosting_name FROM sites s "
+                "JOIN site_accounts a ON a.site_id=s.id "
+                "JOIN hostings h ON h.id=s.hosting_id "
+                "WHERE a.account_id=? ORDER BY s.name COLLATE NOCASE", (account_id,)).fetchall()
+            result = []
+            for raw in rows:
+                item = dict(raw)
+                item["accounts"] = [account_id]
+                item["registry_sync"] = "pending" if db.execute(
+                    "SELECT 1 FROM site_registry_outbox WHERE site_id=? AND account_id=? LIMIT 1",
+                    (item["id"], account_id)).fetchone() else "synced"
+                result.append(item)
+            return result
+        finally:
+            db.close()
 
     def hosting_detail(self, ident):
         item = self._logical_get("hosting", ident)
@@ -2192,6 +2278,53 @@ class InventoryStore:
             db.close()
         return [self.directory_detail(ident) for ident in ids]
 
+    def list_directories_for_account(self, account_id):
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT d.*,h.name AS hosting_name,s.id AS account_site_id,s.name AS account_site_name,"
+                "s.application_type,s.status AS site_status,sd.is_document_root "
+                "FROM directories d JOIN directory_accounts a ON a.directory_id=d.id "
+                "LEFT JOIN hostings h ON h.id=d.hosting_id "
+                "LEFT JOIN site_directories sd ON sd.directory_id=d.id "
+                "LEFT JOIN sites s ON s.id=sd.site_id "
+                "LEFT JOIN site_accounts sa ON sa.site_id=s.id AND sa.account_id=? "
+                "WHERE a.account_id=? AND (s.id IS NULL OR sa.site_id IS NOT NULL) "
+                "ORDER BY d.name COLLATE NOCASE,s.name COLLATE NOCASE", (account_id, account_id)).fetchall()
+            grouped = {}
+            for raw in rows:
+                item = grouped.get(raw["id"])
+                if item is None:
+                    item = dict(raw)
+                    item.pop("account_site_id", None)
+                    item.pop("account_site_name", None)
+                    item.pop("application_type", None)
+                    item.pop("site_status", None)
+                    item.pop("is_document_root", None)
+                    item["accounts"] = [account_id]
+                    item["sites"] = []
+                    item["site_ids"] = []
+                    item["root_site_ids"] = []
+                    item["registry_sync"] = "pending" if db.execute(
+                        "SELECT 1 FROM directory_registry_outbox WHERE directory_id=? AND account_id=? LIMIT 1",
+                        (item["id"], account_id)).fetchone() else "synced"
+                    host = (self.get(item["host_id"]) if item["host_kind"] == "server"
+                            else self.get_instance(item["host_id"]))
+                    item["host_name"] = host["name"] if host else "—"
+                    grouped[item["id"]] = item
+                site_id = raw["account_site_id"]
+                if site_id:
+                    site = {"id": site_id, "name": raw["account_site_name"],
+                            "application_type": raw["application_type"], "status": raw["site_status"],
+                            "is_document_root": raw["is_document_root"]}
+                    item["sites"].append(site)
+                    item["site_ids"].append(site_id)
+                    if site["is_document_root"]:
+                        item["root_site_ids"].append(site_id)
+            return list(grouped.values())
+        finally:
+            db.close()
+
     def _directory_pending(self, ident=None, desired_status=None):
         sql = ("SELECT o.*,d.name,d.status AS resource_status,d.environment,d.directory_type,"
                "d.host_kind,d.host_id,d.hosting_id,d.path_style FROM directory_registry_outbox o "
@@ -2698,6 +2831,33 @@ class InventoryStore:
             result.append(item)
         return result
 
+    def list_database_services_for_account(self, account_id):
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT s.* FROM database_services s "
+                "JOIN database_service_accounts a ON a.database_service_id=s.id "
+                "WHERE a.account_id=? ORDER BY s.name COLLATE NOCASE", (account_id,)).fetchall()
+            result = []
+            for raw in rows:
+                item = dict(raw)
+                item["accounts"] = [account_id]
+                item["database_ids"] = [row[0] for row in db.execute(
+                    "SELECT d.id FROM databases d JOIN database_accounts a ON a.database_id=d.id "
+                    "WHERE d.database_service_id=? AND a.account_id=? ORDER BY d.name COLLATE NOCASE",
+                    (item["id"], account_id))]
+                item["registry_sync"] = "pending" if db.execute(
+                    "SELECT 1 FROM database_registry_outbox WHERE resource_kind='database_service' "
+                    "AND object_id=? AND account_id=? LIMIT 1", (item["id"], account_id)).fetchone() else "synced"
+                host = (self.get(item["host_id"]) if item["host_kind"] == "server" else
+                        self.get_instance(item["host_id"]) if item["host_kind"] else None)
+                item["host_name"] = host["name"] if host else "—"
+                item["database_count"] = len(item["database_ids"])
+                result.append(item)
+            return result
+        finally:
+            db.close()
+
     def create_database(self, form, database_service_id, account_ids, site_ids=()):
         values, accounts = self._normalize_database(_mapping(form)), self._accounts(account_ids)
         site_ids = self._database_ids(site_ids, "site")
@@ -2847,6 +3007,39 @@ class InventoryStore:
             item["sites"] = [sites.get(site_id, "—") for site_id in item["site_ids"]]
             result.append(item)
         return result
+
+    def list_databases_for_account(self, account_id):
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT d.*,s.name AS database_service_name,si.id AS account_site_id,si.name AS account_site_name "
+                "FROM databases d JOIN database_accounts a ON a.database_id=d.id "
+                "JOIN database_services s ON s.id=d.database_service_id "
+                "LEFT JOIN site_databases sd ON sd.database_id=d.id "
+                "LEFT JOIN sites si ON si.id=sd.site_id "
+                "LEFT JOIN site_accounts sa ON sa.site_id=si.id AND sa.account_id=? "
+                "WHERE a.account_id=? AND (si.id IS NULL OR sa.site_id IS NOT NULL) "
+                "ORDER BY d.name COLLATE NOCASE,si.name COLLATE NOCASE", (account_id, account_id)).fetchall()
+            grouped = {}
+            for raw in rows:
+                item = grouped.get(raw["id"])
+                if item is None:
+                    item = dict(raw)
+                    item.pop("account_site_id", None)
+                    item.pop("account_site_name", None)
+                    item["accounts"] = [account_id]
+                    item["site_ids"] = []
+                    item["sites"] = []
+                    item["registry_sync"] = "pending" if db.execute(
+                        "SELECT 1 FROM database_registry_outbox WHERE resource_kind='database' "
+                        "AND object_id=? AND account_id=? LIMIT 1", (item["id"], account_id)).fetchone() else "synced"
+                    grouped[item["id"]] = item
+                if raw["account_site_id"]:
+                    item["site_ids"].append(raw["account_site_id"])
+                    item["sites"].append(raw["account_site_name"])
+            return list(grouped.values())
+        finally:
+            db.close()
 
     def _database_pending(self, kind=None, ident=None, desired_status=None):
         if kind == "database_service":
