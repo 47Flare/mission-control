@@ -426,6 +426,45 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertNotIn("password", audit_text)
         self.assertNotIn("synthetic-only", audit_text)
 
+    def test_registry_only_inventory_is_account_and_service_scoped_without_sql_calls(self):
+        app = self.create_app()
+        self.identity.account = "account-a"
+        self.authorization.allowed = {"sql-manager:view"}
+        self.services.resources.register(
+            "account-a", "svc-a", "database", "server-a:registry-only-a",
+            {"database_name": "acctadb_registry_only_a", "server_id": "server-a",
+             "usage_measurable": False})
+        self.services.resources.register(
+            "account-b", "svc-b", "database", "server-b:registry-only-b",
+            {"database_name": "acctbdb_registry_only_b", "server_id": "server-b",
+             "usage_measurable": False})
+        before_a = self.provider.adapters["account-a"].list_database_calls
+        before_b = self.provider.adapters["account-b"].list_database_calls
+
+        client = app.test_client()
+        account_a = client.get("/sql-manager/api/registry/databases")
+        self.assertEqual(account_a.status_code, 200, account_a.get_json())
+        self.assertEqual(account_a.json["account_id"], "account-a")
+        self.assertEqual(account_a.json["service_id"], "svc-a")
+        self.assertEqual([row["name"] for row in account_a.json["databases"]],
+                         ["acctadb_registry_only_a"])
+
+        self.identity.account = "account-b"
+        account_b = client.get("/sql-manager/api/registry/databases")
+        self.assertEqual(account_b.status_code, 200, account_b.get_json())
+        self.assertEqual(account_b.json["account_id"], "account-b")
+        self.assertEqual(account_b.json["service_id"], "svc-b")
+        self.assertEqual([row["name"] for row in account_b.json["databases"]],
+                         ["acctbdb_registry_only_b"])
+        self.assertEqual(self.provider.adapters["account-a"].list_database_calls, before_a)
+        self.assertEqual(self.provider.adapters["account-b"].list_database_calls, before_b)
+
+        self.authorization.allowed.clear()
+        denied = client.get("/sql-manager/api/registry/databases")
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(self.provider.adapters["account-a"].list_database_calls, before_a)
+        self.assertEqual(self.provider.adapters["account-b"].list_database_calls, before_b)
+
     def test_dashboard_user_management_privileges_and_admin_authorization(self):
         app = self.create_app()
         client, token = self.client_with_csrf(app)
@@ -1005,7 +1044,8 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             def resolve_service_id(self, _service_key, *, permission, context=None):
                 return "svc-a"
 
-            def discover(self, _resource_type, *, permission, context=None):
+            def discover(self, _resource_type, *, permission, context=None,
+                         service_id=None, limit=100):
                 return rows
 
         services = type("Services", (), {})()

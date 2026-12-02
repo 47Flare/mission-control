@@ -5,7 +5,8 @@ RESOURCE_TYPE = "database"
 
 
 class DatabaseRegistry:
-    def __init__(self, view, account_id, service_id, *, admin_context=None):
+    def __init__(self, view, account_id, service_id, *, admin_context=None,
+                 client_context=None):
         if (view is None or not isinstance(account_id, str) or not account_id
                 or not isinstance(service_id, str) or not service_id):
             raise RuntimeError("resource_registry_unavailable")
@@ -13,10 +14,12 @@ class DatabaseRegistry:
         self._account_id = account_id
         self._service_id = service_id
         self._admin_context = admin_context
+        self._client_context = client_context
 
     def _read(self, method, *args, **kwargs):
-        if self._admin_context is not None:
-            kwargs["context"] = self._admin_context
+        authorized_context = self._admin_context or self._client_context
+        if authorized_context is not None:
+            kwargs["context"] = authorized_context
         return getattr(self._view, method)(*args, **kwargs)
 
     def _write_context(self):
@@ -45,7 +48,8 @@ class DatabaseRegistry:
             if admin_context is not None and getattr(
                     admin_context, "access_account_id", None) != account_id:
                 return None
-            return cls(view, account_id, service_id, admin_context=admin_context)
+            return cls(view, account_id, service_id, admin_context=admin_context,
+                       client_context=client)
         except Exception:
             return None
 
@@ -120,17 +124,25 @@ class DatabaseRegistry:
         """Administrative-safe list of Registry records without SQL reconciliation."""
         if self._admin_context is None:
             raise RuntimeError("administrative_context_required")
-        rows = self._read("discover", RESOURCE_TYPE, permission=permission)
+        return self.discover_registered(permission=permission)
+
+    def discover_registered(self, *, permission):
+        """Read existing account/service-bound references without SQL calls or writes."""
+        rows = self._read("discover", RESOURCE_TYPE, permission=permission,
+                          service_id=self._service_id, limit=100)
         visible = []
         for resource in rows:
             if (resource.account_id != self._account_id
                     or resource.service_id != self._service_id
                     or resource.type != RESOURCE_TYPE):
                 continue
+            if resource.status != "active":
+                continue
             metadata = resource.metadata
             visible.append({
                 "id": resource.id,
                 "account_id": resource.account_id,
+                "service_id": resource.service_id,
                 "name": metadata.get("database_name"),
                 "server_id": metadata.get("server_id"),
                 "status": resource.status,
@@ -138,7 +150,8 @@ class DatabaseRegistry:
                 "bytes_used": metadata.get("bytes_used"),
                 "usage_measurable": metadata.get("usage_measurable", False),
             })
-        return sorted(visible, key=lambda item: (item["server_id"], item["name"]))
+        return sorted(visible, key=lambda item: (
+            item.get("server_id") or "", item.get("name") or ""))
 
     def invalidate(self, resource, *, administrative_authorized=False):
         if self._admin_context is not None and administrative_authorized is not True:

@@ -592,6 +592,30 @@ class SqlManagerPlugin:
             return jsonify({"account_id": admin_context.access_account_id,
                             "databases": records})
 
+        @bp.get("/sql-manager/api/registry/databases")
+        def registry_database_list():
+            """List registered references only; never interrogate MariaDB."""
+            current = identity()
+            is_admin = getattr(current, "role", None) == "superadmin"
+            admin_context = selected_admin_context() if is_admin else None
+            if is_admin and admin_context is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if not is_admin and not _can(context, "sql-manager:view"):
+                return jsonify({"error": "permission_denied"}), 403
+            registry = DatabaseRegistry.from_context(
+                context, permission="sql-manager:view", admin_context=admin_context)
+            if registry is None:
+                return jsonify({"error": "resource_registry_unavailable"}), 503
+            try:
+                records = registry.discover_registered(permission="sql-manager:view")
+            except Exception:
+                _audit(context, "sql_manager.registry_inventory", "failed")
+                return jsonify({"error": "resource_registry_unavailable"}), 503
+            _audit(context, "sql_manager.registry_inventory", "succeeded")
+            return jsonify({"account_id": registry._account_id,
+                            "service_id": registry._service_id,
+                            "databases": records})
+
         @bp.get("/sql-manager/api/databases")
         def database_list():
             if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
@@ -1011,6 +1035,7 @@ class SqlManagerPlugin:
                        "OPTIONS": "sql-manager:view"},
             "index": {"GET": "sql-manager:view"},
             "database_list": {"GET": "sql-manager:view"},
+            "registry_database_list": {"GET": "sql-manager:view"},
             "superadmin_database_list": {"GET": "sql-manager:view"},
             "admin_database": {"POST": "sql-manager:view"},
             "dashboard": {"GET": "sql-manager:view"},
