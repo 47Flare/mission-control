@@ -30,10 +30,10 @@ DESTINATION = Path("/usr/local/sbin/47flare-plugin-deploy.py")
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 AUDIT_LOG = BACKUPS / "operations.jsonl"
 UPDATER_VERSION = "1.0.0"
-APPROVED_SOURCE_BRANCH = "feature/mc-devops-executor-update-02"
+APPROVED_SOURCE_BRANCH = "integration/patricia-plugin-assistant-action-allowance"
 EXPECTED_CURRENT_SHA256 = "4fd44e2c76aedf7e15989a07b4fd054676ec29c6787d4951ced2ceda7fef49dc"
 # Pinned after the candidate source and lifecycle changes have been reviewed.
-APPROVED_EXECUTOR_SHA256 = "0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b"
+APPROVED_EXECUTOR_SHA256 = "dc84afbe2b07073118a9d4df6961b210deb23c32bcd593f8e3d0852b664e3d45"
 EXECUTOR_STAGE_PATTERN = re.compile(r"plugin-executor-candidate-[0-9a-f]{32}\.py\Z")
 UPDATER_STAGE_PATTERN = re.compile(r"plugin-executor-update-[0-9a-f]{32}\.py\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")

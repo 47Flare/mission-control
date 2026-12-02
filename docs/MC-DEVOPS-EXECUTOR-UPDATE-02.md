@@ -8,7 +8,13 @@ O updater corre no CT 47000 como root através de `codex-ct`, exige o lock exist
 
 O ciclo do promotor Core é atualizado pelo `core-release.ps1 update-helper`; cria backup privado versionado com manifesto e chama o `install-helper` oficial sob o mesmo lock de deploy. Reversão usa `core-release.ps1 rollback-helper` com o `backup_id` e SHA anterior devolvidos na operação. Isto atualiza o helper operacional sem publicar uma árvore Core antiga.
 
-Após a atualização do executor, executar apenas o preflight do Backup Manager 1.3.3:
+## Wheels candidatas de associação
+
+Esta branch atualiza o executor para reconhecer somente os artefactos exatos abaixo, com predecessores e deltas de manifesto aprovados: Servers Manager 1.5.16 (`6f20297a…`), SQL Manager 0.7.27 (`04b2d03e…`) e Domain Watcher 0.2.8 (`6ad1e1b2…`). O campo `assistant_actions` é contratual; mudanças fora dos campos e IDs de ação esperados falham fechadas. A permissão nova do Servers Manager limita-se a `servers-manager:inventory.associate`.
+
+Esta exceção autoriza a instalação dessas wheels, não ativa catálogo nem política de ações. `assistant_action_catalog_enabled` e as allowlists/tipos de target continuam desligados até aprovação host-owned e alteração separada de `plugins.json`. A validação do executor confirma apenas a versão, hash e delta da wheel.
+
+Após a atualização do executor, executar preflight apenas para as três wheels candidatas acima e, depois de cada instalação aprovada, confirmar o estado antes de avançar.
 
 `plugin-dev.ps1 preflight` usa os mesmos argumentos de proveniência e wheel de `deploy`, mas termina no `--check-only` do executor. O artefacto não é instalado.
 

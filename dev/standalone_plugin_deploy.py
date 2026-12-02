@@ -31,7 +31,7 @@ ROOT = Path("/opt/47flare-core-standalone")
 INSTANCE = ROOT / "instance"
 VENV = ROOT / "venv"
 STAGING = ROOT / "staging"
-EXECUTOR_REVISION = "mc-devops-executor-update-02"
+EXECUTOR_REVISION = "patricia-association-wheel-allowance"
 SERVICES = (
     "47flare-core-standalone.service",
     "47flare-core-plugin-worker.service",

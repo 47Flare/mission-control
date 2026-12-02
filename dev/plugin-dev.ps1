@@ -89,7 +89,7 @@ if ($Action -in @('install-helper', 'rollback-helper')) {
     $candidateScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
     $updaterScript = Join-Path $PSScriptRoot 'plugin_executor_update.py'
     $candidateSha = (Get-FileHash -LiteralPath $candidateScript -Algorithm SHA256).Hash.ToLowerInvariant()
-    $expectedCandidate = '0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b'
+    $expectedCandidate = 'dc84afbe2b07073118a9d4df6961b210deb23c32bcd593f8e3d0852b664e3d45'
     if ($Action -eq 'install-helper') {
         if ($remoteHash -ne $expectedOld) { throw 'plugin_dev_host_executor_predecessor_mismatch' }
         if ($candidateSha -ne $expectedCandidate) { throw 'plugin_dev_executor_candidate_hash_mismatch' }
