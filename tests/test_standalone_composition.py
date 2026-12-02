@@ -15,6 +15,7 @@ from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
+                             _load_assistant_action_store_key,
                              _customer_storage_port_is_approved,
                              _load_plugin_catalog,
                              _resource_authorization_policies_for_specs,
@@ -23,14 +24,18 @@ from core.standalone import (StandaloneConfigurationError,
                              _sql_gateway_policy_is_ready,
                              create_standalone_app,
                              initialize_standalone_instance)
-from core.plugin_sources import PluginDistributionSpec
+from core.plugin_sources import (PluginDistributionSpec, _additional_spec_source,
+                                 _approved_assistant_action_ids)
+from core.plugin_distributions import PluginDistributionError
 from core.resource_authorization import (PluginResourceAuthorizationPolicy,
                                          ResourceOperationPolicy)
 
 
 class _LocalAuthStore:
-    def __init__(self, database_path, *, rate_limit_key=None):
+    def __init__(self, database_path, *, rate_limit_key=None,
+                 authorization_coordinator=None):
         self.path = Path(database_path)
+        self.authorization_coordinator = authorization_coordinator
 
     def initialize_schema(self):
         db = sqlite3.connect(self.path)
@@ -108,9 +113,12 @@ def _fake_local_auth_module():
     module = types.ModuleType("core.local_auth")
     module.LocalAuthStore = _LocalAuthStore
 
-    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None, administration_store=None):
+    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None,
+                                     administration_store=None,
+                                     authorization_coordinator=None):
         csrf = csrf or SessionCSRF()
-        store = _LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
+        store = _LocalAuthStore(database_path, rate_limit_key=rate_limit_key,
+                                authorization_coordinator=authorization_coordinator)
         identity = _TestIdentity()
         services = CoreServices(
             identity=identity,
@@ -174,6 +182,47 @@ class StandaloneCompositionTests(unittest.TestCase):
             json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
+    def test_multi_target_admin_authorization_uses_exact_account_and_resource_scopes(self):
+        from types import SimpleNamespace
+        from core.contracts import AuthorizationDecision
+        from core.standalone import _standalone_assistant_action_admin_authorization_live
+
+        calls = []
+        class Authorization:
+            @staticmethod
+            def authorize_admin_subject(actor_id, version, request):
+                calls.append((request.permission, request.resource_id,
+                              request.resource_type, request.client.access_account_id))
+                allowed = (request.permission, request.resource_type) in {
+                    ("admin:accounts:view", "account"),
+                    ("admin:resources:authorize", "account"),
+                }
+                return AuthorizationDecision(allowed, "synthetic")
+
+        auth = SimpleNamespace(
+            store=SimpleNamespace(get_active_admin=lambda actor: {
+                "role": "superadmin", "session_version": 9}),
+            services=SimpleNamespace(authorization=Authorization()))
+        administration = SimpleNamespace(account_is_active=lambda account: True)
+        policy = SimpleNamespace(resource_type="database")
+        operation = SimpleNamespace()
+        self.assertTrue(_standalone_assistant_action_admin_authorization_live(
+            auth=auth, administration=administration, actor_id="admin-1",
+            session_version=9, account_id="account-b", plugin_policy=policy,
+            operation_policy=operation, resource_id="account-b",
+            target_kind="account", target_resource_type="account"))
+        self.assertEqual(calls, [
+            ("admin:accounts:view", "account-b", "account", "account-b"),
+            ("admin:resources:authorize", "account-b", "account", "account-b")])
+
+        calls.clear()
+        self.assertFalse(_standalone_assistant_action_admin_authorization_live(
+            auth=auth, administration=administration, actor_id="admin-1",
+            session_version=9, account_id="account-b", plugin_policy=policy,
+            operation_policy=operation, resource_id="database-b",
+            target_kind="resource", target_resource_type="database"))
+        self.assertEqual(calls, [
+            ("admin:resources:authorize", "database-b", "database", "account-b")])
 
     def test_plugin_catalog_loads_explicit_host_resource_authorization_policies(self):
         initialize_standalone_instance(self.root)
@@ -188,6 +237,9 @@ class StandaloneCompositionTests(unittest.TestCase):
             "initialize_on_startup": True,
             "resource_read_types": ["financial-ledger"],
             "platform_contexts": {"synthetic-ledger.books": "acc_internal_synthetic"},
+            "assistant_action_catalog_enabled": True,
+            "assistant_action_approvals": {
+                "synthetic-ledger.ledger.read": "1.2.3"},
             "resource_authorization_policies": [{
                 "service_key": "synthetic-ledger.books",
                 "resource_type": "financial-ledger",
@@ -196,6 +248,23 @@ class StandaloneCompositionTests(unittest.TestCase):
                     "required_permissions": ["ledger:read"],
                     "methods": ["GET"],
                     "max_ttl_seconds": 60,
+                    "assistant_action_versions": {
+                        "synthetic-ledger.ledger.read": "1.2.3"},
+                    "assistant_action_target_slots": {
+                        "synthetic-ledger.ledger.read": ["source", "destination"]},
+                    "assistant_action_policy_revisions": {
+                        "synthetic-ledger.ledger.read": "ledger-binding-v1"},
+                    "assistant_action_target_bindings": {
+                        "synthetic-ledger.ledger.read": {
+                            "command_plugin_id": "synthetic-ledger",
+                            "command_service_key": "synthetic-ledger.books",
+                            "capability": "ledger:read", "oauth_scope": "mcp:read",
+                            "target_provider_id": "synthetic-ledger",
+                            "target_resource_type": "financial-ledger",
+                            "target_service_key": "synthetic-ledger.books",
+                            "relation_type": "ledger.account-association.v1",
+                            "confirmation_class": "privileged",
+                            "slots": ["source", "destination"]}},
                 }},
             }],
         }]}
@@ -205,15 +274,137 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(len(specs), 1)
         spec = specs[0]
         self.assertEqual(spec.resource_read_types, ("financial-ledger",))
+        self.assertTrue(spec.assistant_action_catalog_enabled)
+        self.assertEqual(dict(spec.assistant_action_approvals),
+                         {"synthetic-ledger.ledger.read": "1.2.3"})
         self.assertEqual(dict(spec.platform_contexts),
                          {"synthetic-ledger.books": "acc_internal_synthetic"})
         policy = spec.resource_authorization_policies[0]
         self.assertEqual((policy.plugin_id, policy.service_key, policy.resource_type),
                          ("synthetic-ledger", "synthetic-ledger.books", "financial-ledger"))
         self.assertEqual(policy.operations["ledger.read"].permission, "ledger:read")
+        self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_versions),
+                         {"synthetic-ledger.ledger.read": "1.2.3"})
+        self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_target_slots),
+                         {"synthetic-ledger.ledger.read": ("source", "destination")})
+        self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_policy_revisions),
+                         {"synthetic-ledger.ledger.read": "ledger-binding-v1"})
+        target_policy = policy.operations[
+            "ledger.read"].assistant_action_target_bindings["synthetic-ledger.ledger.read"]
+        self.assertEqual((target_policy.command_plugin_id,
+                          target_policy.target_provider_id,
+                          target_policy.target_resource_type,
+                          target_policy.target_service_key),
+                         ("synthetic-ledger", "synthetic-ledger", "financial-ledger",
+                          "synthetic-ledger.books"))
         configured = _resource_authorization_policies_for_specs(specs)
         self.assertEqual(configured["synthetic-ledger"], spec.resource_authorization_policies)
         self.assertIn("sql-manager", configured)
+
+        catalog["plugins"][0]["resource_authorization_policies"][0]["operations"][
+            "ledger.read"]["assistant_action_versions"] = {
+                "other-plugin.ledger.read": "1.2.3"}
+        (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
+
+    def test_assistant_action_catalog_config_is_strict_and_version_bound(self):
+        initialize_standalone_instance(self.root)
+        entry = {
+            "name": "synthetic-ledger",
+            "distribution_name": "47flare-synthetic-ledger",
+            "entry_point_name": "synthetic-ledger",
+            "entry_point_value": "synthetic_ledger:create_plugin",
+            "module_name": "synthetic_ledger",
+            "manifest_path": "synthetic_ledger/manifest.json",
+            "port_keys": [], "initialize_on_startup": True,
+        }
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        default_spec = _load_plugin_catalog(self.root)[0]
+        self.assertFalse(default_spec.assistant_action_catalog_enabled)
+        self.assertEqual(dict(default_spec.assistant_action_approvals), {})
+
+        entry["assistant_action_catalog_enabled"] = True
+        entry["assistant_action_approvals"] = {
+            "synthetic-ledger.ledger.read": "1.2.3"}
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        spec = _load_plugin_catalog(self.root)[0]
+        manifest = types.SimpleNamespace(assistant_actions=(
+            {"id": "ledger.read", "version": "1.2.3"},
+            {"id": "ledger.write", "version": "1.0.0"},
+        ))
+        self.assertEqual(_approved_assistant_action_ids(spec, manifest), ("ledger.read",))
+        self.assertEqual(_approved_assistant_action_ids(default_spec, manifest), ())
+
+        entry["assistant_action_catalog_enabled"] = False
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        disabled_spec = _load_plugin_catalog(self.root)[0]
+        self.assertEqual(
+            _approved_assistant_action_ids(disabled_spec, manifest), ())
+
+        entry["assistant_action_approvals"] = {
+            "synthetic-ledger.ledger.read": "1.2.4"}
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        stale_spec = _load_plugin_catalog(self.root)[0]
+        self.assertEqual(_approved_assistant_action_ids(stale_spec, manifest), ())
+
+        for approval in (
+            {"synthetic-ledger.*": "1.2.3"},
+            {"other-plugin.ledger.read": "1.2.3"},
+            {"synthetic-ledger.ledger.read": "*"},
+        ):
+            entry["assistant_action_approvals"] = approval
+            (self.root / "plugins.json").write_text(json.dumps({
+                "format": 1, "plugins": [entry]}), encoding="utf-8")
+            with self.assertRaises(StandaloneConfigurationError):
+                _load_plugin_catalog(self.root)
+
+        entry["assistant_action_catalog_enabled"] = "true"
+        entry["assistant_action_approvals"] = {}
+        (self.root / "plugins.json").write_text(json.dumps({
+            "format": 1, "plugins": [entry]}), encoding="utf-8")
+        with self.assertRaises(StandaloneConfigurationError):
+            _load_plugin_catalog(self.root)
+
+    def test_optional_distribution_propagates_only_exact_version_action_approval(self):
+        spec = PluginDistributionSpec(
+            name="synthetic-ledger", distribution_name="47flare-synthetic-ledger",
+            entry_point_name="synthetic-ledger",
+            entry_point_value="synthetic_ledger:create_plugin",
+            module_name="synthetic_ledger", manifest_path="synthetic_ledger/manifest.json",
+            assistant_action_catalog_enabled=True,
+            assistant_action_approvals={
+                "synthetic-ledger.ledger.read": "1.2.3",
+                "synthetic-ledger.ledger.write": "1.0.0"})
+        manifest = types.SimpleNamespace(
+            assistant_actions=({"id": "ledger.read", "version": "1.2.3"},
+                               {"id": "ledger.write", "version": "1.0.1"}),
+            resource_types=(), services=(), permissions=())
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=object()), \
+             patch("core.plugin_sources.read_verified_manifest", return_value={}), \
+             patch("core.plugin_sources._manifest_for_source", return_value=manifest):
+            source = _additional_spec_source(spec)
+        self.assertEqual(source.approved_assistant_actions, ("ledger.read",))
+        # The allowlist is exact; optional distributions never inherit the
+        # dynamic mode that would expose every declared manifest action.
+        self.assertFalse(source.assistant_action_catalog_enabled)
+
+        unknown = PluginDistributionSpec(
+            name="synthetic-ledger", distribution_name="47flare-synthetic-ledger",
+            entry_point_name="synthetic-ledger",
+            entry_point_value="synthetic_ledger:create_plugin",
+            module_name="synthetic_ledger", manifest_path="synthetic_ledger/manifest.json",
+            assistant_action_catalog_enabled=True,
+            assistant_action_approvals={"synthetic-ledger.unknown": "1.0.0"})
+        with patch("core.plugin_sources.resolve_installed_plugin", return_value=object()), \
+             patch("core.plugin_sources.read_verified_manifest", return_value={}), \
+             patch("core.plugin_sources._manifest_for_source", return_value=manifest):
+            with self.assertRaises(PluginDistributionError):
+                _additional_spec_source(unknown)
 
     def test_platform_context_catalog_requires_approved_port_and_valid_binding(self):
         initialize_standalone_instance(self.root)
@@ -424,8 +615,19 @@ class StandaloneCompositionTests(unittest.TestCase):
              "plugin_state_database": "plugin-state.sqlite", "session_key": "session.key"},
         )
         self.assertEqual(len((root / "session.key").read_text().strip()), 64)
+        self.assertEqual(len((root / "assistant-actions.key").read_text().strip()), 64)
+        self.assertEqual(len(_load_assistant_action_store_key(root)), 32)
         self.assertTrue((root / "standalone.sqlite3").is_file())
         self.assertTrue((root / "plugin-state.sqlite").is_file())
+
+    def test_missing_action_ledger_key_does_not_regenerate_for_existing_state(self):
+        root = initialize_standalone_instance(self.root)
+        key_path = root / "assistant-actions.key"
+        key_path.unlink()
+        (root / "assistant-action-state.sqlite3").write_bytes(b"synthetic existing state")
+        with self.assertRaisesRegex(StandaloneConfigurationError, "key is missing"):
+            initialize_standalone_instance(root)
+        self.assertFalse(key_path.exists())
 
     def test_unmanaged_nonempty_root_is_rejected(self):
         self.root.mkdir()
@@ -450,6 +652,8 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertIn("core.plugin_storage", manager.services.plugin_ports)
         self.assertIn("core.account_context", manager.services.plugin_ports)
         self.assertIn("core.dns_resolver", manager.services.plugin_ports)
+        self.assertIn("core.domain_migration", manager.services.plugin_ports)
+        self.assertIn("47flare.domain_migration", app.extensions)
         self.assertEqual(type(manager.services.plugin_ports["core.dns_resolver"]).__name__,
                          "DNSResolver")
         store = manager.services.plugin_ports["core.plugin_storage"].for_plugin(
@@ -468,12 +672,15 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertIn(("/dashboard/logout", "POST"), rules)
         self.assertIn(("/dashboard/admin/plugins", "GET"), rules)
         self.assertIn(("/dashboard/admin/plugins.js", "GET"), rules)
+        self.assertIn(("/dashboard/admin/core/domain-migration/status", "GET"), rules)
+        self.assertIn(("/dashboard/admin/core/domain-migration/freeze", "POST"), rules)
         self.assertFalse(any(method == "POST" and path.endswith("/state") for path, method in rules))
         self.assertFalse(any("plugin-lifecycle" in path for path, _method in rules))
         self.assertNotIn(("/dashboard/admin/plugin-lifecycle/status", "GET"), rules)
 
     def test_unapproved_log_viewer_does_not_compose_remote_host_port(self):
-        with patch("core.log_viewer_host.compose_log_viewer_host_port") as compose:
+        from core import log_viewer_host
+        with patch.object(log_viewer_host, "compose_log_viewer_host_port") as compose:
             app = self._initialized_app()
         compose.assert_not_called()
         manager = app.extensions["47flare.plugin_manager"]
