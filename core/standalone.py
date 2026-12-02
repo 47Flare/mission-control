@@ -19,6 +19,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 
 from .contracts import (AuthorizationRequest, ClientContext, Identity,
                         DashboardPreferencesSnapshot, DashboardReadData)
@@ -427,17 +428,87 @@ def _load_plugin_catalog(root: Path):
 
 def _resource_authorization_policies_for_specs(plugin_specs):
     """Combine fixed Core policies with policies explicitly supplied by host specs."""
-    from .resource_authorization import standalone_sql_manager_authorization_policy
+    from .resource_authorization import (
+        merge_sql_manager_assistant_action_extension,
+        standalone_sql_manager_authorization_policy,
+    )
     policies = {"sql-manager": standalone_sql_manager_authorization_policy()}
     for spec in plugin_specs:
         configured = getattr(spec, "resource_authorization_policies", ())
         if not configured:
             continue
         if spec.name in policies:
-            raise StandaloneConfigurationError(
-                "standalone resource authorization policy conflicts with a Core policy")
+            if spec.name != "sql-manager":
+                raise StandaloneConfigurationError(
+                    "standalone resource authorization policy conflicts with a Core policy")
+            try:
+                policies[spec.name] = merge_sql_manager_assistant_action_extension(
+                    policies[spec.name], configured)
+            except ValueError as exc:
+                raise StandaloneConfigurationError(
+                    "standalone resource authorization policy conflicts with a Core policy"
+                ) from exc
+            continue
         policies[spec.name] = configured
     return policies
+
+
+def _write_assistant_action_policy_runtime_snapshot(root: Path, role: str,
+                                                    provider) -> None:
+    """Record only loaded action ids, versions and revisions for the host promoter."""
+    if role not in {"core", "worker"} or not isinstance(root, Path):
+        raise StandaloneConfigurationError("assistant_action_policy_snapshot_invalid")
+    actions = []
+    for policy in provider.policies.values():
+        for operation in policy.operations.values():
+            versions = getattr(operation, "assistant_action_versions", {})
+            revisions = getattr(operation, "assistant_action_policy_revisions", {})
+            bindings = getattr(operation, "assistant_action_target_bindings", {})
+            for action_id, version in versions.items():
+                revision = revisions.get(action_id)
+                if (not isinstance(action_id, str) or not isinstance(version, str)
+                        or not isinstance(revision, str) or not revision
+                        or action_id not in bindings):
+                    raise StandaloneConfigurationError(
+                        "assistant_action_policy_snapshot_invalid")
+                actions.append({"action_id": action_id, "version": version,
+                                "revision": revision})
+    actions.sort(key=lambda item: item["action_id"])
+    config_path = root / "plugins.json"
+    # Lightweight standalone compositions may intentionally omit the host
+    # plugin catalog. They must not publish a status snapshot that could be
+    # mistaken for evidence of the DEV host's loaded policy.
+    if not config_path.is_file() or config_path.is_symlink():
+        return
+    _check_private_path(config_path)
+    config_hash = hashlib.sha256(config_path.read_bytes()).hexdigest()
+    snapshot = {"format": 1, "role": role, "generated_at": time.time(),
+                "pid": os.getpid(),
+                "config_sha256": config_hash, "actions": actions}
+    target = root / f"assistant-action-policy-status-{role}.json"
+    if target.is_symlink():
+        raise StandaloneConfigurationError("assistant_action_policy_snapshot_path_invalid")
+    temporary = root / f".{target.name}.{os.getpid()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(temporary, flags, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(json.dumps(snapshot, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8") + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        if os.name != "nt":
+            directory_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def initialize_standalone_instance(instance_root: str | Path) -> Path:
@@ -651,6 +722,7 @@ class _StandalonePreferences:
 def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_plugin_state=True,
                                     synchronize_resource_registry_lifecycle=None,
                                     worker_mode=False,
+                                    policy_snapshot_role=None,
                                     application_gateway_broker_lease_revoker=None):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
@@ -1261,12 +1333,16 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         return {"core_identity_role": identity.role if identity else None,
                 "core_user_preferences": preferences}
 
+    if policy_snapshot_role is not None:
+        _write_assistant_action_policy_runtime_snapshot(
+            root, policy_snapshot_role, resource_authorization)
     return app
 
 
 def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
                           synchronize_resource_registry_lifecycle=None,
-                          worker_mode=False, application_gateway_broker_lease_revoker=None):
+                          worker_mode=False, policy_snapshot_role=None,
+                          application_gateway_broker_lease_revoker=None):
     """Compose against stable plugin state without blocking worker callbacks.
 
     Compositions are serialized separately because plugin initialization may
@@ -1289,6 +1365,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
                     if synchronize_resource_registry_lifecycle is None
                     else synchronize_resource_registry_lifecycle),
                 worker_mode=worker_mode,
+                policy_snapshot_role=policy_snapshot_role,
                 application_gateway_broker_lease_revoker=
                     application_gateway_broker_lease_revoker)
 
@@ -1296,7 +1373,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
 def _serve(instance_root: str | Path, port: int) -> int:
     if type(port) is not int or not 1024 <= port <= 65535:
         raise SystemExit("port must be an integer between 1024 and 65535")
-    app = create_standalone_app(instance_root)
+    app = create_standalone_app(instance_root, policy_snapshot_role="core")
     app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False,
             threaded=True)
     return 0
@@ -1338,7 +1415,7 @@ def _serve_sql_manager_signon_broker(instance_root: str | Path) -> int:
     from .application_gateway_signon_host import build_signon_broker
     core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False,
                                      synchronize_resource_registry_lifecycle=False,
-                                     worker_mode=True)
+                                     worker_mode=True, policy_snapshot_role=None)
     manager = None
     try:
         _broker_app, server, manager = build_signon_broker(instance_root, core_app)
