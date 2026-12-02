@@ -1,7 +1,6 @@
 """Plugin-owned SQLite inventory with a durable Resource Registry outbox."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from collections.abc import Mapping
 import hashlib
@@ -30,18 +29,6 @@ class ActionIdempotencyConflict(RuntimeError):
 
 class AccountEdgeCommandError(RuntimeError):
     """A durable account-edge command cannot be accepted or completed."""
-
-
-@dataclass(frozen=True)
-class AccountEdgeCommandReceipt:
-    """Plugin-local command state; intentionally omits the host command ID."""
-
-    status: str
-    replayed: bool = False
-    reason_code: str | None = None
-    resource_id: str | None = None
-    edge_id: str | None = None
-    edge_revision: int | None = None
 
 
 def _validate_command_id(value):
@@ -332,21 +319,17 @@ class InventoryStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute(
-                "SELECT binding_digest,payload_hash,status,reason_code,resource_id,edge_id,edge_revision "
+                    "SELECT binding_digest,payload_hash,status,result_json "
                 "FROM resource_account_edge_commands WHERE command_id=?", (command_id,),
             ).fetchone()
             if prior is not None:
                 if (not hmac.compare_digest(prior["binding_digest"], binding_digest)
                         or not hmac.compare_digest(prior["payload_hash"], payload_hash)):
                     db.commit()
-                    return AccountEdgeCommandReceipt(
-                        status="conflict", replayed=False,
-                        reason_code="account_edge_command_conflict")
+                    return {"status": "conflict", "binding_digest": binding_digest}
                 db.commit()
-                return AccountEdgeCommandReceipt(
-                    status=prior["status"], replayed=True,
-                    reason_code=prior["reason_code"], resource_id=prior["resource_id"],
-                    edge_id=prior["edge_id"], edge_revision=prior["edge_revision"])
+                return self._command_receipt_envelope(
+                    prior["status"], binding_digest, prior["result_json"])
 
             db.execute(
                 "INSERT INTO resource_account_edge_commands "
@@ -360,31 +343,49 @@ class InventoryStore:
                 "VALUES(?,?,'pending',?,?)", (command_id, payload_json, now, now),
             )
             db.commit()
-            return AccountEdgeCommandReceipt(
-                status="pending", replayed=False,
-                reason_code="core_receipt_reconciliation_required")
+            return {"status": "pending", "binding_digest": binding_digest}
         except Exception:
             db.rollback()
             raise
         finally:
             db.close()
 
-    def get_account_edge_command_receipt(self, command_id):
-        """Internal lookup by host command ID; the returned receipt omits it."""
+    @staticmethod
+    def _command_receipt_envelope(status, binding_digest, result_json=None):
+        if status not in {"pending", "uncertain", "conflict", "failed", "completed"}:
+            raise AccountEdgeCommandError("account_edge_receipt_state_invalid")
+        envelope = {"status": status, "binding_digest": binding_digest}
+        if status == "completed":
+            if not isinstance(result_json, str):
+                raise AccountEdgeCommandError("account_edge_receipt_result_unavailable")
+            try:
+                result = json.loads(result_json)
+            except (TypeError, ValueError):
+                raise AccountEdgeCommandError("account_edge_receipt_result_invalid") from None
+            if not isinstance(result, dict):
+                raise AccountEdgeCommandError("account_edge_receipt_result_invalid")
+            envelope["result"] = result
+        return envelope
+
+    def get_account_edge_command_receipt(self, command_id, binding_digest):
+        """Host resolver lookup; command ID is never present in its response."""
         command_id = _validate_command_id(command_id)
+        if (not isinstance(binding_digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", binding_digest)):
+            raise ValueError("account_edge_binding_digest_invalid")
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             row = db.execute(
-                "SELECT status,reason_code,resource_id,edge_id,edge_revision "
+                "SELECT binding_digest,status,result_json "
                 "FROM resource_account_edge_commands WHERE command_id=?", (command_id,),
             ).fetchone()
             if row is None:
                 return None
-            return AccountEdgeCommandReceipt(
-                status=row["status"], replayed=True, reason_code=row["reason_code"],
-                resource_id=row["resource_id"], edge_id=row["edge_id"],
-                edge_revision=row["edge_revision"])
+            if not hmac.compare_digest(row["binding_digest"], binding_digest):
+                return {"status": "conflict", "binding_digest": binding_digest}
+            return self._command_receipt_envelope(
+                row["status"], binding_digest, row["result_json"])
         finally:
             db.close()
 
@@ -416,9 +417,7 @@ class InventoryStore:
                 (_now(), command_id),
             )
             db.commit()
-            return AccountEdgeCommandReceipt(
-                status="uncertain", replayed=True,
-                reason_code="core_receipt_reconciliation_required")
+            return {"status": "uncertain", "binding_digest": binding_digest}
         except Exception:
             db.rollback()
             raise
@@ -531,15 +530,15 @@ class InventoryStore:
                   command_id TEXT PRIMARY KEY,
                   binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),
                   payload_hash TEXT NOT NULL CHECK(length(payload_hash)=64),
-                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','failed','completed')),
                   reason_code TEXT NOT NULL,
-                  resource_id TEXT, edge_id TEXT, edge_revision INTEGER,
+                  result_json TEXT CHECK(result_json IS NULL OR length(result_json)<=32768),
                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS resource_account_edge_outbox (
                   command_id TEXT PRIMARY KEY REFERENCES resource_account_edge_commands(command_id),
                   payload_json TEXT NOT NULL CHECK(length(payload_json)<=16384),
-                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','failed','completed')),
                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS inventory_schema (version INTEGER NOT NULL);
@@ -741,6 +740,10 @@ class InventoryStore:
             outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(registry_outbox)")}
             if "generation" not in outbox_columns:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
+            edge_command_columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(resource_account_edge_commands)")}
+            if "result_json" not in edge_command_columns:
+                db.execute("ALTER TABLE resource_account_edge_commands ADD COLUMN result_json TEXT")
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
             if schema_version > 6:
                 raise RuntimeError("servers_manager_schema_newer_than_plugin")

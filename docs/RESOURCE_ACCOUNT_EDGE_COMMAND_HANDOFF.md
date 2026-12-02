@@ -33,11 +33,14 @@ the supplied binding digest is accidentally unchanged.
 
 The local SQLite transaction writes the command receipt and immutable outbox
 intent together under `BEGIN IMMEDIATE`. The internal lookup is
-`get_command_receipt(command_id)`; the returned receipt omits the command ID.
-Identical replays return the stored state, and digest/payload disagreement
-returns `conflict` without replacing the original intent. A command can be
-marked `uncertain`; replay then continues to return `uncertain` and never
-dispatches it automatically.
+`get_command_receipt(command_id, binding_digest)`; the returned envelope omits
+the command ID and uses the Core resolver shape. A missing command returns
+`None`. Matching commands return exactly `{status, binding_digest}`; a digest or
+payload disagreement returns `{status: conflict, binding_digest: <Core-provided>}`
+without revealing the stored digest. If status is `completed`, the envelope may
+also contain only `result`. Identical replays return the same envelope. A
+command can be marked `uncertain`; replay then continues to return `uncertain`
+and never dispatches it automatically.
 
 ## Fail-closed boundary
 

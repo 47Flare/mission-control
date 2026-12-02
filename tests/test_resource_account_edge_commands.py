@@ -80,10 +80,8 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         before = self.store.list_databases()
         receipt = self.execute()
         commands, outbox = self._rows()
-        self.assertEqual(receipt.status, "pending")
-        self.assertEqual(receipt.reason_code, "core_receipt_reconciliation_required")
-        self.assertFalse(receipt.replayed)
-        self.assertNotIn(self.command_id, repr(receipt))
+        self.assertEqual(receipt, {"status": "pending", "binding_digest": self.digest})
+        self.assertNotIn(self.command_id, json.dumps(receipt))
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
         self.assertEqual(commands[0][0], self.command_id)
@@ -95,22 +93,27 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         self.assertEqual(payload["targets"]["source"]["account_id"], "acct_a")
         self.assertEqual(payload["targets"]["destination"]["account_id"], "acct_b")
         self.assertEqual(self.store.list_databases(), before)
-        self.assertEqual(self.app.get_command_receipt(self.command_id).status, "pending")
+        self.assertEqual(self.app.get_command_receipt(self.command_id, self.digest), receipt)
+        self.assertIsNone(self.app.get_command_receipt("cmd_absent_000000000001", self.digest))
+        self.assertEqual(
+            self.app.get_command_receipt(self.command_id, "b" * 64),
+            {"status": "conflict", "binding_digest": "b" * 64})
 
     def test_same_command_and_binding_replays_pending_receipt(self):
         self.execute()
         replay = self.execute()
         commands, outbox = self._rows()
-        self.assertEqual(replay.status, "pending")
-        self.assertTrue(replay.replayed)
+        self.assertEqual(replay, {"status": "pending", "binding_digest": self.digest})
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
 
     def test_concurrent_same_command_commits_one_receipt_and_outbox(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             receipts = list(pool.map(lambda _index: self.execute(), range(2)))
-        self.assertEqual({receipt.status for receipt in receipts}, {"pending"})
-        self.assertEqual(sum(not receipt.replayed for receipt in receipts), 1)
+        self.assertEqual(receipts, [
+            {"status": "pending", "binding_digest": self.digest},
+            {"status": "pending", "binding_digest": self.digest},
+        ])
         commands, outbox = self._rows()
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
@@ -123,9 +126,9 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
                                "svc_hosting_c", None, "service-rev-1", None, 0),
         )
         receipt = self.execute(targets=changed_target)
-        self.assertEqual(receipt.status, "conflict")
-        self.assertEqual(receipt.reason_code, "account_edge_command_conflict")
-        self.assertEqual(self.execute(digest="b" * 64).status, "conflict")
+        self.assertEqual(receipt, {"status": "conflict", "binding_digest": self.digest})
+        self.assertEqual(self.execute(digest="b" * 64),
+                         {"status": "conflict", "binding_digest": "b" * 64})
         commands, outbox = self._rows()
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
@@ -135,12 +138,12 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         self.execute()
         uncertain = self.store.mark_account_edge_command_uncertain(
             command_id=self.command_id, binding_digest=self.digest)
-        self.assertEqual(uncertain.status, "uncertain")
+        self.assertEqual(uncertain, {"status": "uncertain", "binding_digest": self.digest})
         self.store = InventoryStore(self.path)
         self.app.store = self.store
-        self.assertEqual(self.app.get_command_receipt(self.command_id).status, "uncertain")
+        self.assertEqual(self.app.get_command_receipt(self.command_id, self.digest), uncertain)
         replay = self.execute()
-        self.assertEqual(replay.status, "uncertain")
+        self.assertEqual(replay, uncertain)
         commands, outbox = self._rows()
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
@@ -149,10 +152,44 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
 
     def test_crash_after_local_commit_reopens_same_receipt(self):
         original = self.execute()
-        recovered = InventoryStore(self.path).get_account_edge_command_receipt(self.command_id)
-        self.assertEqual(original.status, "pending")
-        self.assertEqual(recovered.status, "pending")
-        self.assertTrue(recovered.replayed)
+        recovered = InventoryStore(self.path).get_account_edge_command_receipt(
+            self.command_id, self.digest)
+        self.assertEqual(original, {"status": "pending", "binding_digest": self.digest})
+        self.assertEqual(recovered, original)
+
+    def test_previous_local_candidate_schema_migrates_pending_receipt_safely(self):
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("DROP TABLE resource_account_edge_outbox")
+            db.execute("DROP TABLE resource_account_edge_commands")
+            db.executescript("""
+                CREATE TABLE resource_account_edge_commands (
+                  command_id TEXT PRIMARY KEY, binding_digest TEXT NOT NULL,
+                  payload_hash TEXT NOT NULL,
+                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                  reason_code TEXT NOT NULL, resource_id TEXT, edge_id TEXT,
+                  edge_revision INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE resource_account_edge_outbox (
+                  command_id TEXT PRIMARY KEY REFERENCES resource_account_edge_commands(command_id),
+                  payload_json TEXT NOT NULL CHECK(length(payload_json)<=16384),
+                  status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+            """)
+            now = "2026-12-02T00:00:00+00:00"
+            db.execute("INSERT INTO resource_account_edge_commands "
+                       "(command_id,binding_digest,payload_hash,status,reason_code,created_at,updated_at) "
+                       "VALUES(?,?,?,'pending','core_receipt_reconciliation_required',?,?)",
+                       (self.command_id, self.digest, "c" * 64, now, now))
+            db.execute("INSERT INTO resource_account_edge_outbox "
+                       "VALUES(?, '{}', 'pending', ?, ?)", (self.command_id, now, now))
+            db.commit()
+        finally:
+            db.close()
+        migrated = InventoryStore(self.path)
+        self.assertEqual(migrated.get_account_edge_command_receipt(
+            self.command_id, self.digest), {"status": "pending", "binding_digest": self.digest})
 
     def test_outbox_failure_rolls_back_receipt(self):
         db = sqlite3.connect(self.path)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 
-from .store import AccountEdgeCommandReceipt, InventoryValidationError
+from .store import InventoryValidationError
 
 
 _LIST_METHODS = {
@@ -193,15 +193,19 @@ class InventoryApplication:
         receipt = self.store.execute_account_edge_command(
             command_id=command_id, binding_digest=binding_digest,
             action=action, targets=payload)
-        if not isinstance(receipt, AccountEdgeCommandReceipt):
+        if not isinstance(receipt, Mapping):
             raise InventoryValidationError("account_edge_receipt_unavailable")
-        if receipt.status not in {"pending", "uncertain", "completed", "conflict"}:
+        status = receipt.get("status")
+        expected_keys = {"status", "binding_digest", "result"} if status == "completed" else {
+            "status", "binding_digest"}
+        if (status not in {"pending", "uncertain", "conflict", "failed", "completed"}
+                or set(receipt) != expected_keys or receipt.get("binding_digest") != binding_digest):
             raise InventoryValidationError("account_edge_receipt_invalid")
-        return receipt
+        return dict(receipt)
 
-    def get_command_receipt(self, command_id):
-        """Host-internal lookup; command IDs never enter action schemas/results."""
-        return self.store.get_account_edge_command_receipt(command_id)
+    def get_command_receipt(self, command_id, binding_digest):
+        """Host resolver lookup; command IDs never enter schemas or responses."""
+        return self.store.get_account_edge_command_receipt(command_id, binding_digest)
 
     @staticmethod
     def filter_account(rows, account_id):
