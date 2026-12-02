@@ -1,0 +1,39 @@
+name: Assistant action policy helper (Linux)
+
+on:
+  pull_request:
+    paths:
+      - 'core/resource_authorization.py'
+      - 'core/standalone.py'
+      - 'dev/assistant_action_policy_config.py'
+      - 'tests/test_assistant_action_policy_config.py'
+      - '.github/workflows/assistant-action-policy-linux.yml'
+  push:
+    branches:
+      - 'feature/patricia-policy-writer'
+    paths:
+      - 'core/resource_authorization.py'
+      - 'core/standalone.py'
+      - 'dev/assistant_action_policy_config.py'
+      - 'tests/test_assistant_action_policy_config.py'
+      - '.github/workflows/assistant-action-policy-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  policy-helper-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Exercise policy transform, locks, CAS, backup, apply and rollback
+        env:
+          PYTHONPATH: .
+        run: python -m unittest tests.test_assistant_action_policy_config -v
