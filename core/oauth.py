@@ -201,11 +201,14 @@ class CoreOAuthFlow:
             raise
         except Exception as exc:
             self._discard_state(state)
+            error_type, provider_code = _provider_diagnostic(exc)
             self._audit("auth.oauth_failed", {
                 "stage": "start", "reason": "provider_error",
-                "error_type": type(exc).__name__,
+                "error_type": error_type,
+                "provider_code": provider_code or "unspecified",
             })
-            raise OAuthFlowError("provider_error") from None
+            raise OAuthFlowError("provider_error", diagnostic_type=error_type,
+                                 diagnostic_provider_code=provider_code) from None
         self._audit("auth.oauth_started", {"result": "pending"})
         return url
 
