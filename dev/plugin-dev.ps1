@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'verify', 'publish', 'preflight', 'deploy', 'install-helper', 'rollback-helper')]
+[ValidateSet('status', 'verify', 'publish', 'preflight', 'deploy', 'install-helper', 'rollback-helper', 'policy-plan', 'policy-apply', 'policy-rollback')]
     [string]$Action,
     [string]$Wheel,
     [string]$Sha256,
@@ -12,6 +12,10 @@ param(
     [string]$SourceCommit,
     [string]$ProjectSubdirectory = '.',
     [string]$BackupId,
+    [string]$ExpectedCurrent,
+    [string]$ExpectedConfigSha256,
+    [string]$ExpectedCandidateSha256,
+    [string]$ExpectedBackupSha256,
     [string]$Python = 'C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe',
     [string]$Repository = (Get-Location).Path
 )
@@ -57,6 +61,120 @@ if ($Action -eq 'verify') {
     $actual = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
     if ($actual -ine $Sha256) { throw 'plugin_dev_wheel_hash_mismatch' }
     Write-Output ('SHA256_OK ' + $actual.ToLowerInvariant())
+    exit 0
+}
+
+if ($Action -in @('policy-plan', 'policy-apply', 'policy-rollback')) {
+    if ($ExpectedCurrent -notmatch '^[a-z0-9][a-z0-9-]{2,62}$') {
+        throw 'plugin_dev_policy_release_invalid'
+    }
+    if ($Action -eq 'policy-apply' -and
+        ($ExpectedConfigSha256 -notmatch '^[0-9a-f]{64}$' -or
+         $ExpectedCandidateSha256 -notmatch '^[0-9a-f]{64}$')) {
+        throw 'plugin_dev_policy_hash_invalid'
+    }
+    if ($Action -eq 'policy-rollback' -and
+        ($BackupId -notmatch '^assistant-action-policies-\d{8}T\d{6}Z-[0-9a-f]{12}$' -or
+         $ExpectedConfigSha256 -notmatch '^[0-9a-f]{64}$' -or
+         $ExpectedBackupSha256 -notmatch '^[0-9a-f]{64}$')) {
+        throw 'plugin_dev_policy_rollback_arguments_invalid'
+    }
+    $promoterPath = Join-Path $PSScriptRoot 'core_release_promote.py'
+    $promoterRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    $promoterBranch = (& git -C $promoterRepo branch --show-current).Trim()
+    if ($LASTEXITCODE -ne 0 -or
+        $promoterBranch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$' -or
+        $promoterBranch -in @('main', 'develop')) {
+        throw 'plugin_dev_promoter_branch_invalid'
+    }
+    $promoterDirty = & git -C $promoterRepo status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $promoterDirty) { throw 'plugin_dev_promoter_source_dirty' }
+    $promoterCommit = (& git -C $promoterRepo rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $promoterCommit -notmatch '^[0-9a-f]{40}$') {
+        throw 'plugin_dev_promoter_commit_invalid'
+    }
+    $promoterRemote = (& git -C $promoterRepo ls-remote origin ("refs/heads/" + $promoterBranch)) -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $promoterRemote -ne $promoterCommit) {
+        throw 'plugin_dev_promoter_commit_not_published'
+    }
+    $promoterBlob = (& git -C $promoterRepo rev-parse ($promoterCommit + ':dev/core_release_promote.py')).Trim()
+    $promoterWorktreeBlob = (& git -C $promoterRepo hash-object $promoterPath).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $promoterBlob -or $promoterBlob -ne $promoterWorktreeBlob) {
+        throw 'plugin_dev_promoter_source_not_in_commit'
+    }
+    $expectedPromoterSha = (Get-FileHash -LiteralPath $promoterPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hostPromoter = '/usr/local/sbin/47flare-core-release-promote.py'
+    $installedPromoterSha = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $hostPromoter") -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $installedPromoterSha -ne $expectedPromoterSha) {
+        throw 'plugin_dev_promoter_hash_mismatch'
+    }
+    $remoteBase = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python ' + $hostPromoter
+    if ($Action -eq 'policy-plan') {
+        $remote = $remoteBase + ' policy-plan --expected-current ' + $ExpectedCurrent
+    } elseif ($Action -eq 'policy-apply') {
+        $remote = $remoteBase + ' policy-apply --expected-current ' + $ExpectedCurrent +
+            ' --expected-config-sha256 ' + $ExpectedConfigSha256 +
+            ' --expected-candidate-sha256 ' + $ExpectedCandidateSha256
+    } else {
+        $remote = $remoteBase + ' policy-rollback --expected-current ' + $ExpectedCurrent +
+            ' --backup-id ' + $BackupId + ' --expected-config-sha256 ' + $ExpectedConfigSha256 +
+            ' --expected-backup-sha256 ' + $ExpectedBackupSha256
+    }
+    $policyJson = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $remote
+    if ($LASTEXITCODE -ne 0) { throw ('plugin_dev_' + $Action.Replace('-', '_') + '_failed') }
+    try { $policyResult = ConvertFrom-Json -InputObject ($policyJson -join "`n") }
+    catch { throw 'plugin_dev_policy_result_invalid' }
+    if ($Action -eq 'policy-plan') {
+        if ($policyResult.status -ne 'policy_plan_ready' -or
+            $policyResult.current_release -ne $ExpectedCurrent -or
+            $policyResult.writes_performed -or $policyResult.services_changed -or
+            $policyResult.current_config_sha256 -notmatch '^[0-9a-f]{64}$' -or
+            $policyResult.candidate_config_sha256 -notmatch '^[0-9a-f]{64}$' -or
+            (@($policyResult.actions | Sort-Object) -join '|') -ne
+                'domain-watcher.domain.associate_account|servers-manager.hosting.associate_account|servers-manager.site.associate_account|sql-manager.database.associate' -or
+            $policyResult.plugin_versions.'servers-manager' -ne '1.5.16' -or
+            $policyResult.plugin_versions.'sql-manager' -ne '0.7.27' -or
+            $policyResult.plugin_versions.'domain-watcher' -ne '0.2.8') {
+            throw 'plugin_dev_policy_plan_result_invalid'
+        }
+    } elseif ($Action -eq 'policy-apply') {
+        if ($policyResult.status -notin @('applied', 'already_applied') -or
+            $policyResult.config_sha256 -ne $ExpectedCandidateSha256 -or
+            -not $policyResult.core_health -or -not $policyResult.gateway_health -or
+            -not $policyResult.composition_unchanged -or
+            -not $policyResult.durable_audit_recorded) {
+            throw 'plugin_dev_policy_apply_result_invalid'
+        }
+    } else {
+        if ($policyResult.status -notin @('rolled_back', 'already_rolled_back') -or
+            $policyResult.config_sha256 -ne $ExpectedBackupSha256 -or
+            -not $policyResult.core_health -or -not $policyResult.gateway_health -or
+            -not $policyResult.composition_unchanged -or
+            -not $policyResult.durable_audit_recorded) {
+            throw 'plugin_dev_policy_rollback_result_invalid'
+        }
+    }
+    if ($Action -ne 'policy-plan') {
+        $statusScript = Join-Path $PSScriptRoot 'plugin-dev.ps1'
+        $statusLines = @(& $statusScript status)
+        if ($LASTEXITCODE -ne 0) {
+            if ($Action -eq 'policy-apply' -and $policyResult.backup_id -and
+                $policyResult.backup_sha256 -match '^[0-9a-f]{64}$') {
+                $rollbackRemote = $remoteBase + ' policy-rollback --expected-current ' +
+                    $ExpectedCurrent + ' --backup-id ' + $policyResult.backup_id +
+                    ' --expected-config-sha256 ' + $ExpectedCandidateSha256 +
+                    ' --expected-backup-sha256 ' + $policyResult.backup_sha256
+                & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $rollbackRemote | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_policy_postcheck_and_rollback_failed' }
+            }
+            throw 'plugin_dev_policy_postcheck_failed'
+        }
+        $activeLine = $statusLines | Where-Object { $_ -match '/opt/47flare-core-standalone/releases/' } | Select-Object -First 1
+        if (-not $activeLine -or ($activeLine -split '/')[-1] -ne $ExpectedCurrent) {
+            throw 'plugin_dev_policy_release_changed'
+        }
+    }
+    Write-Output (ConvertTo-Json -InputObject $policyResult -Compress -Depth 6)
     exit 0
 }
 

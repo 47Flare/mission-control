@@ -21,6 +21,13 @@ SPEC = importlib.util.spec_from_file_location("core_release_preflight_test", MOD
 PROMOTER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROMOTER)
 
+POLICY_ACTION_IDS = (
+    "servers-manager.hosting.associate_account",
+    "servers-manager.site.associate_account",
+    "sql-manager.database.associate",
+    "domain-watcher.domain.associate_account",
+)
+
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.check_output(("git", "-C", str(repo), *args), text=True).strip()
@@ -209,6 +216,310 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
 
 
 class CoreReleaseHostPreflightTests(unittest.TestCase):
+    @staticmethod
+    def _policy_config(rows):
+        plugins = []
+        for item in rows:
+            plugin, action_id = item["action_id"].split(".", 1)[0], item["action_id"]
+            plugins.append({"name": plugin, "resource_authorization_policies": [{
+                "operations": {"admin": {
+                    "assistant_action_versions": {action_id: item["version"]},
+                    "assistant_action_policy_revisions": {action_id: item["revision"]},
+                    "assistant_action_target_bindings": {action_id: {}}}}}]})
+        return json.dumps({"format": 1, "plugins": plugins}, sort_keys=True).encode()
+
+    def test_policy_apply_uses_fixed_recomposition_and_returns_only_safe_fields(self):
+        class FakeWriter:
+            def __init__(self, current_raw, candidate_raw):
+                self.current_raw = current_raw
+                self.candidate_raw = candidate_raw
+
+            def _read_config(self, path, *, expected_owner_uid=None):
+                return self.current_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+
+            def prepare_candidate(self, raw):
+                return self.candidate_raw, (
+                    *POLICY_ACTION_IDS,)
+
+            def apply_config(self, *args, **kwargs):
+                self.locks_held = kwargs["locks_held"]
+                self.expected = kwargs["expected_candidate_sha256"]
+                self.expected_current = args[5]
+                self.order.append("apply")
+                return {"status": "applied", "config_sha256": self.expected,
+                        "backup_sha256": self.expected_current, "backup_id": "backup-safe",
+                        "actions": sorted(POLICY_ACTION_IDS)}
+
+            def rollback_config(self, *args, **kwargs):
+                self.order.append("rollback")
+                return {"status": "rolled_back"}
+
+        rows = [
+            {"action_id": "servers-manager.hosting.associate_account", "version": "1.0.0", "revision": "r1"},
+            {"action_id": "servers-manager.site.associate_account", "version": "1.0.0", "revision": "r2"},
+            {"action_id": "sql-manager.database.associate", "version": "1.0.0", "revision": "r3"},
+            {"action_id": "domain-watcher.domain.associate_account", "version": "1.0.0", "revision": "r4"},
+        ]
+        current_raw = self._policy_config([])
+        candidate_raw = self._policy_config(rows)
+        fake_writer = FakeWriter(current_raw, candidate_raw)
+        fake_writer.order = []
+        plugin_snapshot = {"plugins": tuple(
+            (name, version, True, True)
+            for name, version in PROMOTER.EXPECTED_POLICY_PLUGIN_VERSIONS.items()),
+            "composition": "c"}
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            releases = root / "releases"
+            (releases / "active-release").mkdir(parents=True)
+            current = root / "current"
+            original_resolve, original_is_symlink = Path.resolve, Path.is_symlink
+
+            def resolve(path, strict=False):
+                if path == current:
+                    return releases / "active-release"
+                return original_resolve(path, strict=strict)
+
+            def is_symlink(path):
+                if path == current:
+                    return True
+                return original_is_symlink(path)
+
+            with patch.object(PROMOTER, "ROOT", root), \
+                 patch.object(PROMOTER, "RELEASES", releases), \
+                 patch.object(Path, "resolve", resolve), \
+                 patch.object(Path, "is_symlink", is_symlink), \
+                 patch.object(PROMOTER.os, "geteuid", return_value=0, create=True), \
+             patch.object(PROMOTER, "_policy_writer", return_value=fake_writer), \
+             patch.object(PROMOTER, "_services_active", return_value=True), \
+             patch.object(PROMOTER, "_healthy", return_value=True), \
+             patch.object(PROMOTER, "_plugin_snapshot", return_value=plugin_snapshot), \
+                 patch.object(PROMOTER, "_file_lock", side_effect=lambda *a, **k: __import__("contextlib").nullcontext()), \
+                 patch.object(PROMOTER, "_policy_recompose", side_effect=lambda baseline, **kwargs: fake_writer.order.append("recompose") or True):
+                result = PROMOTER.policy_apply(
+                    "active-release", hashlib.sha256(current_raw).hexdigest(),
+                    hashlib.sha256(candidate_raw).hexdigest())
+        self.assertEqual(result["status"], "applied")
+        self.assertTrue(fake_writer.locks_held)
+        self.assertEqual(fake_writer.expected, hashlib.sha256(candidate_raw).hexdigest())
+        self.assertEqual(fake_writer.order, ["apply", "recompose"])
+        self.assertNotIn("command_id", result)
+        self.assertNotIn("binding_digest", result)
+
+    def test_policy_apply_fails_closed_when_recomposition_fails(self):
+        class FakeWriter:
+            def __init__(self, current_raw, candidate_raw):
+                self.current_raw = current_raw
+                self.candidate_raw = candidate_raw
+
+            def _read_config(self, path, *, expected_owner_uid=None):
+                return self.current_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+
+            def prepare_candidate(self, raw):
+                return self.candidate_raw, tuple(sorted(POLICY_ACTION_IDS))
+
+            def apply_config(self, *args, **kwargs):
+                self.order.append("apply")
+                return {"status": "applied", "config_sha256": self.candidate_sha,
+                        "backup_sha256": self.current_sha, "backup_id": "backup-safe",
+                        "actions": sorted(POLICY_ACTION_IDS)}
+
+            def rollback_config(self, *args, **kwargs):
+                self.order.append("rollback")
+                return {"status": "rolled_back"}
+
+        rows = [
+            {"action_id": action_id, "version": "1.0.0", "revision": "r" + str(index)}
+            for index, action_id in enumerate(sorted(POLICY_ACTION_IDS), 1)]
+        current_raw = self._policy_config([])
+        candidate_raw = self._policy_config(rows)
+        fake_writer = FakeWriter(current_raw, candidate_raw)
+        fake_writer.current_sha = hashlib.sha256(current_raw).hexdigest()
+        fake_writer.candidate_sha = hashlib.sha256(candidate_raw).hexdigest()
+        fake_writer.order = []
+        plugin_snapshot = {"plugins": tuple(
+            (name, version, True, True)
+            for name, version in PROMOTER.EXPECTED_POLICY_PLUGIN_VERSIONS.items()),
+            "composition": "c"}
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            releases = root / "releases"
+            (releases / "active-release").mkdir(parents=True)
+            current = root / "current"
+            original_resolve, original_is_symlink = Path.resolve, Path.is_symlink
+
+            def resolve(path, strict=False):
+                if path == current:
+                    return releases / "active-release"
+                return original_resolve(path, strict=strict)
+
+            def is_symlink(path):
+                if path == current:
+                    return True
+                return original_is_symlink(path)
+
+            with patch.object(PROMOTER, "ROOT", root), \
+                 patch.object(PROMOTER, "RELEASES", releases), \
+                 patch.object(Path, "resolve", resolve), \
+                 patch.object(Path, "is_symlink", is_symlink), \
+                 patch.object(PROMOTER.os, "geteuid", return_value=0, create=True), \
+             patch.object(PROMOTER, "_services_active", return_value=True), \
+             patch.object(PROMOTER, "_healthy", return_value=True), \
+             patch.object(PROMOTER, "_plugin_snapshot", return_value=plugin_snapshot), \
+                 patch.object(PROMOTER, "_file_lock", side_effect=lambda *a, **k: __import__("contextlib").nullcontext()), \
+                 patch.object(PROMOTER, "_policy_writer", return_value=fake_writer), \
+             patch.object(PROMOTER, "_policy_recompose", side_effect=[False, True]), \
+             patch.object(PROMOTER, "_audit", return_value=False):
+                with self.assertRaises(PROMOTER.DeployError) as raised:
+                    PROMOTER.policy_apply("active-release", fake_writer.current_sha,
+                                          fake_writer.candidate_sha)
+        self.assertEqual(str(raised.exception), "assistant_action_policy_recompose_failed_rolled_back")
+        self.assertEqual(fake_writer.order, ["apply", "rollback"])
+
+    def test_policy_rollback_recomposes_even_when_config_was_already_restored(self):
+        backup_raw = self._policy_config([])
+        backup_sha = hashlib.sha256(backup_raw).hexdigest()
+
+        class FakeWriter:
+            def _read_config(self, path, *, expected_owner_uid=None):
+                return backup_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+
+            def _backup_manifest(self, root, backup_id, *, uid=None):
+                return ({"backup_file": "plugins.json"}, backup_raw)
+
+            def rollback_config(self, *args, **kwargs):
+                self.called = True
+                return {"status": "already_rolled_back", "config_sha256": backup_sha}
+
+        writer = FakeWriter()
+        writer.called = False
+        recompositions = []
+        with patch.object(PROMOTER.os, "geteuid", return_value=0, create=True), \
+             patch.object(PROMOTER, "_policy_writer", return_value=writer), \
+             patch.object(PROMOTER, "_policy_rollback_precondition",
+                          return_value={"plugins": None, "composition": None}), \
+             patch.object(PROMOTER, "_file_lock",
+                          side_effect=lambda *a, **k: __import__("contextlib").nullcontext()), \
+             patch.object(PROMOTER, "_policy_recompose",
+                          side_effect=lambda baseline, **kwargs:
+                          recompositions.append((baseline, kwargs)) or True):
+            result = PROMOTER.policy_rollback(
+                "active-release", "assistant-action-policies-20261202T102914Z-0123456789ab",
+                backup_sha, backup_sha)
+        self.assertTrue(writer.called)
+        self.assertEqual(result["status"], "already_rolled_back")
+        self.assertEqual(len(recompositions), 1)
+        self.assertEqual(recompositions[0][1]["expected_config_sha256"], backup_sha)
+
+    def test_failed_policy_rollback_does_not_reactivate_current_configuration(self):
+        backup_raw = self._policy_config([])
+        current_raw = self._policy_config([{
+            "action_id": "servers-manager.site.associate_account",
+            "version": "1.0.0", "revision": "policy-v1"}])
+        backup_sha = hashlib.sha256(backup_raw).hexdigest()
+        current_sha = hashlib.sha256(current_raw).hexdigest()
+
+        class FakeWriter:
+            def _read_config(self, path, *, expected_owner_uid=None):
+                return current_raw, SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100600)
+
+            def _backup_manifest(self, root, backup_id, *, uid=None):
+                return ({"backup_file": "plugins.json"}, backup_raw)
+
+            def rollback_config(self, *args, **kwargs):
+                return {"status": "rolled_back", "config_sha256": backup_sha}
+
+            def apply_config(self, *args, **kwargs):
+                raise AssertionError("rollback recovery must not reactivate candidate config")
+
+        with patch.object(PROMOTER.os, "geteuid", return_value=0, create=True), \
+             patch.object(PROMOTER, "_policy_writer", return_value=FakeWriter()), \
+             patch.object(PROMOTER, "_policy_rollback_precondition",
+                          return_value={"plugins": None, "composition": None}), \
+             patch.object(PROMOTER, "_file_lock",
+                          side_effect=lambda *a, **k: __import__("contextlib").nullcontext()), \
+             patch.object(PROMOTER, "_policy_recompose", return_value=False), \
+             patch.object(PROMOTER, "_stop_services_fail_closed", return_value=True), \
+             patch.object(PROMOTER, "_audit", return_value=True):
+            with self.assertRaisesRegex(
+                    PROMOTER.DeployError,
+                    "assistant_action_policy_rollback_failed_services_stopped"):
+                PROMOTER.policy_rollback(
+                    "active-release", "assistant-action-policies-20261202T102914Z-0123456789ab",
+                    current_sha, backup_sha)
+
+    def test_recovery_clears_only_promoter_service_start_limits_before_restart(self):
+        calls = []
+
+        def run(*args, **kwargs):
+            calls.append(args)
+            return "ok"
+
+        stop_calls = []
+        with patch.object(PROMOTER, "_run", side_effect=run), \
+             patch.object(PROMOTER.subprocess, "run",
+                          side_effect=lambda args, **kwargs:
+                          stop_calls.append(tuple(args)) or SimpleNamespace(returncode=0)), \
+             patch.object(PROMOTER, "_promotion_healthy", return_value=True):
+            self.assertTrue(PROMOTER._recover_services(123.0))
+        reset_calls = [call for call in calls if call[:2] == ("systemctl", "reset-failed")]
+        self.assertEqual(reset_calls, [("systemctl", "reset-failed", *PROMOTER.SERVICES)])
+        starts = [call[2] for call in calls if call[:2] == ("systemctl", "start")]
+        self.assertEqual(starts, list(PROMOTER.SERVICES))
+        self.assertEqual(stop_calls, [
+            ("systemctl", "stop", service) for service in reversed(PROMOTER.SERVICES)])
+
+    def test_recovery_contains_stop_timeout_without_escaping(self):
+        with patch.object(PROMOTER.subprocess, "run",
+                          side_effect=PROMOTER.subprocess.TimeoutExpired("systemctl", 30)):
+            self.assertFalse(PROMOTER._recover_services(123.0))
+
+    def test_policy_runtime_snapshot_requires_exact_loaded_ids_versions_and_revisions(self):
+        expected = [
+            {"action_id": "servers-manager.site.associate_account", "version": "1.0.0",
+             "revision": "policy-v1"}
+        ]
+        good = {"config_sha256": "a" * 64, "actions": expected,
+                "generated_at": 100.0, "pid": 101}
+        worker = {**good, "role": "worker", "pid": 202}
+        with patch.object(PROMOTER, "_read_policy_runtime_snapshot", side_effect=[good, worker]), \
+             patch.object(PROMOTER, "_run", side_effect=["101", "202"]):
+            self.assertTrue(PROMOTER._policy_runtime_snapshot_matches("a" * 64, expected))
+        stale = {**good, "actions": [{**expected[0], "revision": "policy-old"}]}
+        with patch.object(PROMOTER, "_read_policy_runtime_snapshot",
+                          side_effect=[stale, {**worker, "actions": stale["actions"]}]), \
+             patch.object(PROMOTER, "_run", side_effect=["101", "202"]):
+            self.assertFalse(PROMOTER._policy_runtime_snapshot_matches("a" * 64, expected))
+
+    def test_policy_plan_requires_exact_owner_plugin_versions(self):
+        rows = tuple((name, version, True, True)
+                     for name, version in PROMOTER.EXPECTED_POLICY_PLUGIN_VERSIONS.items())
+        PROMOTER._require_policy_plugin_versions({"plugins": rows})
+        stale = tuple((name, "0.0.0" if name == "sql-manager" else version, True, True)
+                      for name, version in PROMOTER.EXPECTED_POLICY_PLUGIN_VERSIONS.items())
+        with self.assertRaisesRegex(PROMOTER.DeployError,
+                                    "assistant_action_policy_plugin_versions_mismatch"):
+            PROMOTER._require_policy_plugin_versions({"plugins": stale})
+
+    def test_rollback_precondition_allows_unhealthy_composition_for_recovery(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            releases = root / "releases"
+            active = releases / "active-release"
+            active.mkdir(parents=True)
+            current = root / "current"
+            with patch.object(PROMOTER, "ROOT", root), \
+                 patch.object(PROMOTER, "RELEASES", releases), \
+                 patch.object(PROMOTER.Path, "is_symlink", return_value=True), \
+                 patch.object(PROMOTER.Path, "resolve", return_value=active), \
+                 patch.object(PROMOTER, "_plugin_snapshot",
+                              side_effect=PROMOTER.DeployError("composition_unavailable")), \
+                 patch.object(PROMOTER, "_services_active", side_effect=AssertionError("health gate")), \
+                 patch.object(PROMOTER, "_healthy", side_effect=AssertionError("health gate")):
+                result = PROMOTER._policy_rollback_precondition("active-release")
+        self.assertEqual(result, {"plugins": None, "composition": None})
+
     def test_host_preflight_only_probes_existing_locks_and_creates_no_files(self):
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)

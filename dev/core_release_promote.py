@@ -16,9 +16,14 @@ import configparser
 import csv
 import email
 import hashlib
+import importlib.util
 import io
 import json
 import os
+try:
+    import pwd
+except ImportError:  # Linux host helper only.
+    pwd = None
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -108,6 +113,11 @@ PREFLIGHT_ARTIFACTS = {
             },
         },
     },
+}
+EXPECTED_POLICY_PLUGIN_VERSIONS = {
+    "servers-manager": PREFLIGHT_ARTIFACTS["servers"]["version"],
+    "sql-manager": PREFLIGHT_ARTIFACTS["sql"]["version"],
+    "domain-watcher": PREFLIGHT_ARTIFACTS["domain"]["version"],
 }
 
 
@@ -691,6 +701,308 @@ def _same_plugin_set(left: dict[str, object], right: dict[str, object]) -> bool:
     return left.get("plugins") == right.get("plugins")
 
 
+def _policy_writer():
+    """Load the reviewed host policy writer from the active release only."""
+    path = ROOT / "current" / "app" / "core" / "assistant_action_policy_config.py"
+    if path.is_symlink() or not path.is_file():
+        _fail("assistant_action_policy_writer_unavailable")
+    resolved = path.resolve(strict=True)
+    if resolved.parent != (ROOT / "current" / "app" / "core").resolve(strict=True):
+        _fail("assistant_action_policy_writer_path_invalid")
+    spec = importlib.util.spec_from_file_location("_host_assistant_action_policy_config", resolved)
+    if spec is None or spec.loader is None:
+        _fail("assistant_action_policy_writer_unavailable")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        _fail("assistant_action_policy_writer_load_failed")
+    return module
+
+
+def _policy_recompose(baseline: dict[str, object], *, expected_config_sha256: str,
+                      expected_action_rows: list[dict[str, str]]) -> bool:
+    """Recompose through the promoter-owned service lifecycle and health gate."""
+    started_after = time.time()
+    try:
+        _stop_services()
+        _start_services()
+        if not _promotion_healthy(started_after):
+            _recover_services(time.time())
+            return False
+        current = _plugin_snapshot()
+        if isinstance(baseline.get("plugins"), tuple) and not _same_plugin_set(current, baseline):
+            _recover_services(time.time())
+            return False
+        if not _policy_runtime_snapshot_matches(
+                expected_config_sha256, expected_action_rows, started_after):
+            _recover_services(time.time())
+            return False
+        return True
+    except Exception:
+        _recover_services(time.time())
+        return False
+
+
+def _policy_change_precondition(expected_current: str) -> dict[str, object]:
+    current_link = ROOT / "current"
+    if not current_link.is_symlink():
+        _fail("current_release_not_symlink")
+    active = current_link.resolve(strict=True)
+    if active.parent != RELEASES or active.name != expected_current:
+        _fail("active_release_changed")
+    if not _services_active() or not _healthy(CORE_HEALTH) or not _healthy(GATEWAY_HEALTH):
+        _fail("predeploy_health_failed")
+    snapshot = _plugin_snapshot()
+    _require_policy_plugin_versions(snapshot)
+    return snapshot
+
+
+def _require_policy_plugin_versions(snapshot: dict[str, object]) -> None:
+    rows = snapshot.get("plugins")
+    if not isinstance(rows, tuple):
+        _fail("assistant_action_policy_plugin_composition_invalid")
+    versions = {row[0]: row[1] for row in rows
+                if isinstance(row, tuple) and len(row) == 4}
+    if any(versions.get(plugin) != version
+           for plugin, version in EXPECTED_POLICY_PLUGIN_VERSIONS.items()):
+        _fail("assistant_action_policy_plugin_versions_mismatch")
+
+
+def _policy_rollback_precondition(expected_current: str) -> dict[str, object]:
+    """Permit recovery while unhealthy, but retain release and composition checks."""
+    current_link = ROOT / "current"
+    if not current_link.is_symlink():
+        _fail("current_release_not_symlink")
+    active = current_link.resolve(strict=True)
+    if active.parent != RELEASES or active.name != expected_current:
+        _fail("active_release_changed")
+    try:
+        return _plugin_snapshot()
+    except DeployError:
+        # A failed composition must not prevent restoring the last known config.
+        return {"plugins": None, "composition": None}
+
+
+def _configured_action_policy_rows(raw: bytes) -> list[dict[str, str]]:
+    try:
+        config = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        _fail("assistant_action_policy_config_invalid")
+    if not isinstance(config, dict) or config.get("format") != 1 \
+            or not isinstance(config.get("plugins"), list):
+        _fail("assistant_action_policy_config_invalid")
+    rows = []
+    for plugin in config["plugins"]:
+        if not isinstance(plugin, dict):
+            _fail("assistant_action_policy_config_invalid")
+        for policy in plugin.get("resource_authorization_policies", []):
+            if not isinstance(policy, dict) or not isinstance(policy.get("operations"), dict):
+                _fail("assistant_action_policy_config_invalid")
+            for operation in policy["operations"].values():
+                if not isinstance(operation, dict):
+                    _fail("assistant_action_policy_config_invalid")
+                versions = operation.get("assistant_action_versions", {})
+                revisions = operation.get("assistant_action_policy_revisions", {})
+                bindings = operation.get("assistant_action_target_bindings", {})
+                if not all(isinstance(value, dict) for value in (versions, revisions, bindings)):
+                    _fail("assistant_action_policy_config_invalid")
+                for action_id, version in versions.items():
+                    revision = revisions.get(action_id)
+                    if (not isinstance(action_id, str) or not isinstance(version, str)
+                            or not isinstance(revision, str) or not revision
+                            or action_id not in bindings):
+                        _fail("assistant_action_policy_config_invalid")
+                    rows.append({"action_id": action_id, "version": version,
+                                 "revision": revision})
+    rows.sort(key=lambda item: item["action_id"])
+    if len({item["action_id"] for item in rows}) != len(rows):
+        _fail("assistant_action_policy_config_invalid")
+    return rows
+
+
+def _read_policy_runtime_snapshot(role: str) -> dict:
+    if pwd is None:
+        _fail("assistant_action_policy_snapshot_unavailable")
+    path = INSTANCE / f"assistant-action-policy-status-{role}.json"
+    if path.is_symlink() or not path.is_file():
+        _fail("assistant_action_policy_runtime_snapshot_missing")
+    fd = _open_private_file(path, os.O_RDONLY)
+    try:
+        info = os.fstat(fd)
+        expected_uid = pwd.getpwnam("flarecore").pw_uid
+        if stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != expected_uid:
+            _fail("assistant_action_policy_runtime_snapshot_permissions_invalid")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(128 * 1024 + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > 128 * 1024:
+        _fail("assistant_action_policy_runtime_snapshot_too_large")
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        _fail("assistant_action_policy_runtime_snapshot_invalid")
+    if (not isinstance(value, dict) or set(value) != {
+            "format", "role", "generated_at", "pid", "config_sha256", "actions"}
+            or value.get("format") != 1 or value.get("role") != role
+            or type(value.get("generated_at")) not in (int, float)
+            or type(value.get("pid")) is not int or value.get("pid") <= 1
+            or not SAFE_SHA256.fullmatch(value.get("config_sha256", ""))
+            or not isinstance(value.get("actions"), list)):
+        _fail("assistant_action_policy_runtime_snapshot_invalid")
+    return value
+
+
+def _policy_runtime_snapshot_matches(expected_config_sha256: str,
+                                    expected_action_rows: list[dict[str, str]],
+                                    started_after: float | None = None) -> bool:
+    try:
+        snapshots = [_read_policy_runtime_snapshot(role) for role in ("core", "worker")]
+    except Exception:
+        return False
+    for snapshot in snapshots:
+        if (snapshot["config_sha256"] != expected_config_sha256
+                or snapshot["actions"] != expected_action_rows
+                or (started_after is not None
+                    and snapshot["generated_at"] < started_after)):
+            return False
+    for role, service in zip(("core", "worker"), SERVICES[:2]):
+        try:
+            raw_pid = _run("systemctl", "show", "--property=MainPID", "--value", service)
+            if not raw_pid.isdigit() or int(raw_pid) != snapshots[0 if role == "core" else 1]["pid"]:
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def policy_plan(expected_current: str) -> dict:
+    if os.geteuid() != 0 or not SAFE_NAME.fullmatch(expected_current):
+        _fail("policy_plan_arguments_invalid")
+    writer = _policy_writer()
+    with _file_lock(DEPLOY_LOCK, create=False):
+        with _file_lock(OPERATIONS_LOCK, create=False):
+            baseline = _policy_change_precondition(expected_current)
+            raw, _ = writer._read_config(INSTANCE / "plugins.json", expected_owner_uid=0)
+            candidate, actions = writer.prepare_candidate(raw)
+            current_rows = _configured_action_policy_rows(raw)
+            if not _policy_runtime_snapshot_matches(_sha256(raw), current_rows,
+                                                    time.time() - 300):
+                _fail("assistant_action_policy_runtime_snapshot_mismatch")
+            return {"status": "policy_plan_ready", "current_release": expected_current,
+                    "current_config_sha256": _sha256(raw),
+                    "candidate_config_sha256": _sha256(candidate),
+                    "actions": list(actions), "loaded_action_policies": current_rows,
+                    "plugin_versions": {name: version for name, version
+                                        in EXPECTED_POLICY_PLUGIN_VERSIONS.items()},
+                    "writes_performed": False,
+                    "services_changed": False}
+
+
+def policy_apply(expected_current: str, expected_config_sha256: str,
+                 expected_candidate_sha256: str) -> dict:
+    if (os.geteuid() != 0 or not SAFE_NAME.fullmatch(expected_current)
+            or not SAFE_SHA256.fullmatch(expected_config_sha256)
+            or not SAFE_SHA256.fullmatch(expected_candidate_sha256)):
+        _fail("policy_apply_arguments_invalid")
+    writer = _policy_writer()
+    with _file_lock(DEPLOY_LOCK, create=False):
+        with _file_lock(OPERATIONS_LOCK, create=False):
+            baseline = _policy_change_precondition(expected_current)
+            current_raw, _ = writer._read_config(
+                INSTANCE / "plugins.json", expected_owner_uid=0)
+            candidate_raw, _ = writer.prepare_candidate(current_raw)
+            if (_sha256(candidate_raw) != expected_candidate_sha256
+                    or _sha256(current_raw) != expected_config_sha256):
+                _fail("assistant_action_policy_candidate_changed")
+            previous_rows = _configured_action_policy_rows(current_raw)
+            candidate_rows = _configured_action_policy_rows(candidate_raw)
+            try:
+                result = writer.apply_config(
+                    INSTANCE / "plugins.json", PRIVATE_BACKUPS, ROOT / "private-logs" /
+                    "assistant-action-policy-config.jsonl", DEPLOY_LOCK, OPERATIONS_LOCK,
+                    expected_config_sha256, expected_owner_uid=0,
+                    expected_candidate_sha256=expected_candidate_sha256,
+                    locks_held=True)
+            except Exception:
+                _audit("assistant_action_policy_apply", "failed", expected_current)
+                _fail("assistant_action_policy_apply_failed")
+            if result.get("status") not in {"applied", "already_applied"}:
+                _fail("assistant_action_policy_apply_result_invalid")
+            if not _policy_recompose(
+                    baseline, expected_config_sha256=expected_candidate_sha256,
+                    expected_action_rows=candidate_rows):
+                if result["status"] == "applied":
+                    try:
+                        writer.rollback_config(
+                            INSTANCE / "plugins.json", PRIVATE_BACKUPS, ROOT / "private-logs" /
+                            "assistant-action-policy-config.jsonl", DEPLOY_LOCK, OPERATIONS_LOCK,
+                            result["backup_id"], result["config_sha256"],
+                            result["backup_sha256"], expected_owner_uid=0, locks_held=True)
+                    except Exception:
+                        _recover_services(time.time())
+                        _fail("assistant_action_policy_recovery_failed")
+                    if not _policy_recompose(
+                            baseline, expected_config_sha256=expected_config_sha256,
+                            expected_action_rows=previous_rows):
+                        _fail("assistant_action_policy_recovery_failed")
+                    _fail("assistant_action_policy_recompose_failed_rolled_back")
+                if not _policy_recompose(
+                        baseline, expected_config_sha256=expected_candidate_sha256,
+                        expected_action_rows=candidate_rows):
+                    _fail("assistant_action_policy_recovery_failed")
+    return {"status": result["status"], "config_sha256": result["config_sha256"],
+            "backup_id": result.get("backup_id"),
+            "backup_sha256": result.get("backup_sha256"),
+            "actions": result.get("actions"),
+            "core_health": True, "gateway_health": True,
+            "composition_unchanged": True, "durable_audit_recorded": True}
+
+
+def policy_rollback(expected_current: str, backup_id: str,
+                    expected_config_sha256: str,
+                    expected_backup_sha256: str) -> dict:
+    if (os.geteuid() != 0 or not SAFE_NAME.fullmatch(expected_current)
+            or not SAFE_SHA256.fullmatch(expected_config_sha256)
+            or not SAFE_SHA256.fullmatch(expected_backup_sha256)):
+        _fail("policy_rollback_arguments_invalid")
+    writer = _policy_writer()
+    with _file_lock(DEPLOY_LOCK, create=False):
+        with _file_lock(OPERATIONS_LOCK, create=False):
+            baseline = _policy_rollback_precondition(expected_current)
+            current_raw, _ = writer._read_config(
+                INSTANCE / "plugins.json", expected_owner_uid=0)
+            manifest, backup_raw = writer._backup_manifest(
+                PRIVATE_BACKUPS, backup_id, uid=0)
+            if (_sha256(current_raw) != expected_config_sha256
+                    or _sha256(backup_raw) != expected_backup_sha256):
+                _fail("assistant_action_policy_rollback_precondition_failed")
+            backup_rows = _configured_action_policy_rows(backup_raw)
+            try:
+                result = writer.rollback_config(
+                    INSTANCE / "plugins.json", PRIVATE_BACKUPS, ROOT / "private-logs" /
+                    "assistant-action-policy-config.jsonl", DEPLOY_LOCK, OPERATIONS_LOCK,
+                    backup_id, expected_config_sha256, expected_backup_sha256,
+                    expected_owner_uid=0, locks_held=True)
+            except Exception:
+                _audit("assistant_action_policy_rollback", "failed", expected_current)
+                _fail("assistant_action_policy_rollback_failed")
+            if result.get("status") not in {"rolled_back", "already_rolled_back"}:
+                _fail("assistant_action_policy_rollback_result_invalid")
+            if not _policy_recompose(
+                    baseline, expected_config_sha256=expected_backup_sha256,
+                    expected_action_rows=backup_rows):
+                stopped = _stop_services_fail_closed()
+                _audit("assistant_action_policy_rollback", "failed_services_stopped"
+                       if stopped else "failed_services_may_be_active", expected_current)
+                _fail("assistant_action_policy_rollback_failed_services_stopped"
+                      if stopped else "assistant_action_policy_rollback_failed_services_may_be_active")
+    return {"status": result["status"], "config_sha256": result["config_sha256"],
+            "core_health": True, "gateway_health": True,
+            "composition_unchanged": True, "durable_audit_recorded": True}
+
+
 def _set_current(target: Path) -> None:
     temporary = ROOT / f".current-next-{os.getpid()}"
     if temporary.exists() or temporary.is_symlink():
@@ -705,6 +1017,17 @@ def _stop_services() -> None:
         _run("systemctl", "stop", service)
 
 
+def _stop_services_fail_closed() -> bool:
+    """Attempt every managed stop and report only if all commands succeeded."""
+    stopped = True
+    for service in reversed(SERVICES):
+        try:
+            _run("systemctl", "stop", service)
+        except Exception:
+            stopped = False
+    return stopped
+
+
 def _start_services() -> None:
     """Start Core before its worker and the dependent Gateway Host."""
     for service in SERVICES:
@@ -713,10 +1036,23 @@ def _start_services() -> None:
 
 def _recover_services(started_after: float) -> bool:
     """Best-effort full recovery, followed by the same promotion health gate."""
-    for service in reversed(SERVICES):
-        subprocess.run(("systemctl", "stop", service), capture_output=True, timeout=30)
+    try:
+        for service in reversed(SERVICES):
+            subprocess.run(("systemctl", "stop", service), check=True,
+                           capture_output=True, timeout=30)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return False
+    # systemd's start-limit-hit survives stop/start. Clear only the three
+    # services owned by this promoter before attempting recovery.
+    try:
+        _run("systemctl", "reset-failed", *SERVICES)
+    except DeployError:
+        return False
     for service in SERVICES:
-        subprocess.run(("systemctl", "start", service), capture_output=True, timeout=30)
+        try:
+            _run("systemctl", "start", service)
+        except DeployError:
+            return False
     return _promotion_healthy(started_after)
 
 
@@ -972,6 +1308,17 @@ def main() -> int:
     host_check = sub.add_parser("preflight")
     host_check.add_argument("--expected-current", required=True)
     host_check.add_argument("--release", required=True)
+    policy_plan_parser = sub.add_parser("policy-plan")
+    policy_plan_parser.add_argument("--expected-current", required=True)
+    policy_apply_parser = sub.add_parser("policy-apply")
+    policy_apply_parser.add_argument("--expected-current", required=True)
+    policy_apply_parser.add_argument("--expected-config-sha256", required=True)
+    policy_apply_parser.add_argument("--expected-candidate-sha256", required=True)
+    policy_rollback_parser = sub.add_parser("policy-rollback")
+    policy_rollback_parser.add_argument("--expected-current", required=True)
+    policy_rollback_parser.add_argument("--backup-id", required=True)
+    policy_rollback_parser.add_argument("--expected-config-sha256", required=True)
+    policy_rollback_parser.add_argument("--expected-backup-sha256", required=True)
     deploy = sub.add_parser("promote")
     deploy.add_argument("--archive", required=True, type=Path)
     deploy.add_argument("--sha256", required=True)
@@ -994,6 +1341,16 @@ def main() -> int:
                 args.file, args.artifact_manifest, args.output), sort_keys=True))
         elif args.action == "preflight":
             print(json.dumps(preflight_host(args.expected_current, args.release), sort_keys=True))
+        elif args.action == "policy-plan":
+            print(json.dumps(policy_plan(args.expected_current), sort_keys=True))
+        elif args.action == "policy-apply":
+            print(json.dumps(policy_apply(args.expected_current,
+                                          args.expected_config_sha256,
+                                          args.expected_candidate_sha256), sort_keys=True))
+        elif args.action == "policy-rollback":
+            print(json.dumps(policy_rollback(args.expected_current, args.backup_id,
+                                             args.expected_config_sha256,
+                                             args.expected_backup_sha256), sort_keys=True))
         elif args.action == "promote":
             print(json.dumps(promote(args.archive, args.sha256, args.expected_current),
                              sort_keys=True))
