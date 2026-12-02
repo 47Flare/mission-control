@@ -2744,7 +2744,7 @@ oauth_account_resolver=oauth_account_resolver,
                 or identity.role != "superadmin" or type(version) is not int):
             abort(401 if identity is None else 403)
         admin = auth_store.get_active_admin(identity.subject_id)
-        if not admin or admin.get("session_version") != version:
+        if not admin or admin["session_version"] != version:
             abort(403)
         request_ = AuthorizationRequest(identity, "admin:accounts:view")
         try:
@@ -3089,7 +3089,7 @@ oauth_account_resolver=oauth_account_resolver,
                     continue
             elif identity.role == "superadmin":
                 admin = auth_store.get_active_admin(identity.subject_id)
-                if not admin or admin.get("session_version") != version:
+                if not admin or admin["session_version"] != version:
                     continue
             family_selector = hmac.new(
                 rate_key, b"assistant-action-family-selector-v1\0" +
