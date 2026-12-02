@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import importlib
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +25,69 @@ ACCOUNT_A = "sql-action-account-a"
 ACCOUNT_B = "sql-action-account-b"
 DB_A = "sql-action-resource-a"
 DB_B = "sql-action-resource-b"
+
+
+class _CoreCandidateHarness:
+    """Rebind this module to the explicitly selected Core snapshot for verticals."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        configured = os.environ.get("ATLAS_ASSISTANT_ACTIONS_CORE")
+        cls._core_candidate_path = None
+        cls._saved_core_modules = None
+        if not configured:
+            return
+        core_path = Path(configured).resolve()
+        if not (core_path / "core" / "plugin_registry.py").is_file():
+            raise RuntimeError("ATLAS_ASSISTANT_ACTIONS_CORE is not a Core worktree")
+        cls._core_candidate_path = str(core_path)
+        cls._saved_core_modules = {
+            name: module for name, module in sys.modules.items()
+            if name == "core" or name.startswith("core.")}
+        for name in tuple(cls._saved_core_modules):
+            sys.modules.pop(name, None)
+        sys.path.insert(0, cls._core_candidate_path)
+        importlib.invalidate_caches()
+        import core as candidate_core
+        if Path(candidate_core.__file__).resolve().parent != core_path / "core":
+            raise RuntimeError("Core candidate import resolved outside the configured worktree")
+        from core import create_core_app as candidate_create_core_app
+        from core.assistant_actions import AssistantActionBroker as CandidateBroker
+        from core.contracts import (AuthorizationDecision as CandidateDecision,
+                                    AuthorizationRequest as CandidateRequest,
+                                    ClientContext as CandidateClientContext,
+                                    CoreServices as CandidateCoreServices,
+                                    Identity as CandidateIdentity)
+        from core.plugin_registry import manifest_from_mapping as candidate_manifest_parser
+        from core.plugins import PluginSource as CandidatePluginSource
+        globals().update({
+            "create_core_app": candidate_create_core_app,
+            "AssistantActionBroker": CandidateBroker,
+            "AuthorizationDecision": CandidateDecision,
+            "AuthorizationRequest": CandidateRequest,
+            "ClientContext": CandidateClientContext,
+            "CoreServices": CandidateCoreServices,
+            "Identity": CandidateIdentity,
+            "manifest_from_mapping": candidate_manifest_parser,
+            "PluginSource": CandidatePluginSource,
+        })
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            if cls._saved_core_modules is not None:
+                for name in tuple(sys.modules):
+                    if name == "core" or name.startswith("core."):
+                        sys.modules.pop(name, None)
+                sys.modules.update(cls._saved_core_modules)
+                try:
+                    sys.path.remove(cls._core_candidate_path)
+                except ValueError:
+                    pass
+                importlib.invalidate_caches()
+        finally:
+            super().tearDownClass()
 
 
 class Audit:
@@ -238,7 +304,7 @@ class CorePolicy:
         return AuthorizationDecision(True)
 
 
-class SQLManagerActionContextVerticalTests(unittest.TestCase):
+class SQLManagerActionContextVerticalTests(_CoreCandidateHarness, unittest.TestCase):
     def core_client_context(self):
         return ClientContext(self.selected, self.selected)
 
@@ -328,7 +394,7 @@ class SQLManagerActionContextVerticalTests(unittest.TestCase):
         self.assertEqual(self.adapter.queries, [])
 
 
-class SQLAssistantActionOAuthHTTPTests(unittest.TestCase):
+class SQLAssistantActionOAuthHTTPTests(_CoreCandidateHarness, unittest.TestCase):
     """Use the candidate Core OAuth and session/CSRF routes with only fixtures."""
 
     def test_database_associate_uses_privileged_core_edge_command(self):
