@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from flare_sql_manager.assistant_actions import SqlManagerActionService, register_actions
+from flare_sql_manager.assistant_actions import (
+    _ACTIONS, SqlManagerActionService, register_actions,
+)
 from flare_sql_manager.service import SqlManagerService
 
 
@@ -205,9 +207,50 @@ class SQLAssistantActionTests(unittest.TestCase):
         self.service = SqlManagerActionService(self.context)
 
     def invoke(self, action, parameters, *, resource_id=None, key="request_key_00000001"):
+        permission = dict(_ACTIONS)[action]
+        refs = {("account", self.client.access_account_id), ("service", "sqlsvc-a")}
+        if resource_id is not None:
+            refs.add(("database", resource_id))
+        calls = {"permissions": [], "authorizations": []}
+
+        def authorize_permission(requested, service_id):
+            calls["permissions"].append((requested, service_id))
+            return requested == permission and service_id == "sqlsvc-a"
+
+        def authorize(request):
+            calls["authorizations"].append(request)
+            return SimpleNamespace(allowed=(request.permission == permission
+                and request.client == self.client
+                and (request.resource_type, request.resource_id) in refs))
+
+        self.context.services.assistant_action_context = SimpleNamespace(
+            plugin_id="sql-manager", action_id=f"sql-manager.{action}",
+            service_key="sql-manager.sql", capability=permission,
+            identity=self.principal.identity, client=self.client,
+            resource_refs=tuple(refs), service_id="sqlsvc-a",
+            authorize=authorize, authorize_permission=authorize_permission)
         return self.service.execute(action, parameters, principal=self.principal,
                                     client=self.client, resource_id=resource_id,
                                     idempotency_key=key)
+
+    def test_handler_requires_live_host_action_context_and_callbacks(self):
+        self.context.services.assistant_action_context = None
+        with self.assertRaisesRegex(PermissionError, "assistant_action_context_unavailable"):
+            self.service.execute("database.detail", {"database_ref": "opaque-a-db1"},
+                principal=self.principal, client=self.client,
+                resource_id="opaque-a-db1", idempotency_key="missing_action_ctx_001")
+
+        self.context.services.assistant_action_context = SimpleNamespace(
+            plugin_id="sql-manager", action_id="sql-manager.database.detail",
+            service_key="sql-manager.sql", capability="sql-manager:view",
+            identity=self.principal.identity, client=self.client,
+            resource_refs=(("account", "acct-a"), ("database", "opaque-a-db1")),
+            service_id="sqlsvc-a", authorize=lambda _request: SimpleNamespace(allowed=False),
+            authorize_permission=lambda *_args: True)
+        with self.assertRaisesRegex(PermissionError, "assistant_action_revalidation_denied"):
+            self.service.execute("database.detail", {"database_ref": "opaque-a-db1"},
+                principal=self.principal, client=self.client,
+                resource_id="opaque-a-db1", idempotency_key="denied_action_ctx_0001")
 
     def test_database_inventory_item_is_registry_and_resource_scoped(self):
         with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
@@ -385,14 +428,14 @@ class SQLAssistantActionTests(unittest.TestCase):
 
     def test_concurrent_retry_with_same_key_applies_effect_once(self):
         def invoke():
-            with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
-                       return_value=self.registry):
-                return self.invoke("database.privileges.set",
-                    {"database_ref": "opaque-a-db1", "username": "a_user",
-                     "privileges": ["SELECT", "INSERT"]}, resource_id="opaque-a-db1",
-                    key="concurrent_retry_key_0001")
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _index: invoke(), range(2)))
+            return self.invoke("database.privileges.set",
+                {"database_ref": "opaque-a-db1", "username": "a_user",
+                 "privileges": ["SELECT", "INSERT"]}, resource_id="opaque-a-db1",
+                key="concurrent_retry_key_0001")
+        with patch("flare_sql_manager.assistant_actions.DatabaseRegistry.from_context",
+                   return_value=self.registry):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _index: invoke(), range(2)))
         self.assertEqual(results[0], results[1])
         self.assertEqual(len(self.port.by_account["acct-a"].calls), 1)
         self.assertEqual(len(self.port.by_account["acct-a"].outbox), 1)

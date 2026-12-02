@@ -56,6 +56,8 @@ class SqlManagerActionService:
         permission = dict(_ACTIONS).get(action_id)
         if permission is None:
             raise ValueError("unknown_sql_manager_action")
+        self._authorize_action_context(action_id, permission, principal, client,
+                                       account_id, resource_id)
         # Use the same capability revalidated by the action broker when asking
         # the Registry to resolve the service and resource. Entitlement reads
         # have their own separately authorized permission below.
@@ -173,6 +175,51 @@ class SqlManagerActionService:
                 {"username": username, "confirm_username": username}, delete_user)
 
         raise ValueError("unknown_sql_manager_action")
+
+    def _authorize_action_context(self, action_id, permission, principal, client,
+                                  account_id, resource_id):
+        services = getattr(self._context, "services", None)
+        action_context = getattr(services, "assistant_action_context", None)
+        identity = getattr(principal, "identity", None)
+        if (action_context is None
+                or getattr(action_context, "plugin_id", None) != "sql-manager"
+                or getattr(action_context, "action_id", None) != f"sql-manager.{action_id}"
+                or getattr(action_context, "service_key", None) != "sql-manager.sql"
+                or getattr(action_context, "capability", None) != permission
+                or getattr(action_context, "client", None) != client
+                or getattr(action_context, "identity", None) is None
+                or getattr(action_context.identity, "authenticated", False) is not True
+                or getattr(action_context.identity, "subject_id", None)
+                    != getattr(identity, "subject_id", None)
+                or getattr(action_context.identity, "role", None)
+                    != getattr(identity, "role", None)
+                or getattr(action_context, "service_id", None) is None
+                or not callable(getattr(action_context, "authorize", None))
+                or not callable(getattr(action_context, "authorize_permission", None))):
+            raise PermissionError("assistant_action_context_unavailable")
+        refs = set(getattr(action_context, "resource_refs", ()))
+        account_ref = ("account", account_id)
+        if account_ref not in refs:
+            raise PermissionError("assistant_action_account_context_mismatch")
+        resource_type = "database" if resource_id is not None else "account"
+        target_id = resource_id if resource_id is not None else account_id
+        if (resource_id is not None and (resource_type, resource_id) not in refs):
+            raise PermissionError("assistant_action_resource_context_mismatch")
+        try:
+            permission_allowed = action_context.authorize_permission(
+                permission, action_context.service_id)
+            # This import is deliberately inside the invocation path: the plugin
+            # remains importable outside Core, while the host SDK object is
+            # required to authorize an actual action invocation.
+            from core.contracts import AuthorizationRequest
+            decision = action_context.authorize(AuthorizationRequest(
+                identity=action_context.identity, permission=permission,
+                client=client, resource_id=target_id,
+                resource_type=resource_type))
+        except Exception:
+            raise PermissionError("assistant_action_revalidation_unavailable") from None
+        if permission_allowed is not True or getattr(decision, "allowed", False) is not True:
+            raise PermissionError("assistant_action_revalidation_denied")
 
     def _account_id(self, principal, client):
         identity = getattr(principal, "identity", None)

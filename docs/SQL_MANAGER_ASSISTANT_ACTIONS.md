@@ -4,7 +4,7 @@
 
 Esta é uma candidata local baseada no SQL Manager 0.7.24 (`c408240`). Não foi publicada nem instalada no DEV; não altera o manifesto ativo do host.
 
-O manifesto foi validado contra o Core candidato `feature/mission-control-mcp-operations` em `4cad3d30cf2e79f998262db95558ca7f49a70227`. Usa o contrato experimental tipado `assistant_actions`, incluindo `operation`, `oauth_scope`, `service` e `result_schema`. Não declara `confirmation_class`. O Core controla aprovação dos IDs, scopes OAuth, confirmação e revalidação em cada invocação.
+O manifesto foi validado contra o Core candidato `feature/mission-control-mcp-operations` em `4cad3d30cf2e79f998262db95558ca7f49a70227`. Usa o contrato experimental tipado `assistant_actions`, incluindo `operation`, `oauth_scope`, `service` e `result_schema`. Não declara `confirmation_class`: a classificação efetiva pertence à política privada do host. Uma worktree Core posterior, ainda local e não publicada, sobre esse HEAD, fornece `services.assistant_action_context` durante o handler aprovado. O plugin agora exige esse contexto, confere os campos derivados pelo host e chama `authorize_permission` e `authorize` para o serviço, conta e recurso exatos antes de chegar ao serviço SQL. A integração não autoriza por si só nenhuma ação: IDs, scopes, grants e mapa de políticas continuam dependentes da aprovação host-owned.
 
 ## Ações candidatas
 
@@ -22,7 +22,7 @@ Todas declaram `service=sql-manager.sql`. As ações de base usam referência `d
 | `database.delete` | recurso `database` | `sql-manager:delete` | `delete` | crítica, confirmação explícita do nome |
 | `user.delete` | conta/serviço ativo | `sql-manager:delete` | `delete` | crítica, confirmação explícita do nome |
 
-Para o catálogo MCP, o Core exige `mcp:read` em todas as chamadas e adicionalmente `mcp:write` para `create/update` ou `mcp:delete` para `delete`. O parser Core atual não tem um `confirmation_class`: o nível disponível é `risk` (`low/high/critical`) combinado com `confirmation_required`. As cinco escritas declaram confirmação obrigatória; o Core apresenta a confirmação ligada ao ator, à conta, ao recurso e aos parâmetros. A lista seguinte é apenas uma proposta de revisão do host, não uma allowlist ativa:
+Para o catálogo MCP, a aprovação Core exige os scopes e grants configurados pelo host. A worktree Core candidata aplica `AssistantActionPolicy` privada por ação e versão de política; não se adiciona `confirmation_class` ao manifesto do plugin. Os testes verticais aprovam apenas `database.detail` com política `none`, em composição sintética isolada. Qualquer aprovação para o host real deve definir explicitamente as classes e scopes conforme o impacto; operações `delete` exigem a classe host `destructive`, e operações `admin` exigem `privileged`. Não há allowlist ativa nem configuração DEV neste trabalho.
 
 | ID candidato | Scope OAuth | Recurso recebido | Risco/confirm. Core | Regra operacional do handler |
 |---|---|---|---|---|
@@ -54,7 +54,7 @@ Isto não pode ser implementado corretamente como uma transação genérica do p
 - O `_provision_lock()` atual usa `GET_LOCK` para serializar quota/provisionamento; esse lock não torna DDL/DCL transacional.
 - O `PluginStorage.transaction()` do Core é SQLite do plugin e não participa na ligação MariaDB. O ledger de Assistant Actions do Core também grava a claim antes do handler, numa store separada.
 - `context.services.audit.emit(event, fields, *, context=None)` é uma emissão ao Core, não uma escrita no mesmo commit MariaDB; não há contrato que permita ao plugin enfileirar esse evento na transação SQL.
-- O Core candidate `4cad3d3` não declara nem fornece `PluginActionContext` ou uma fachada pública de recibos/outbox ligada ao provider. O contexto OAuth-aware de Service Entitlements é interno e request-scoped; não é uma API de unidade de trabalho.
+- A API `services.assistant_action_context` da worktree Core candidata é contexto de identidade/autorização, não uma fachada de execução atómica nem unidade de trabalho para providers. A árvore Core com esta extensão permanece local e não publicada; o teste vertical compõe-a explicitamente apenas para validar o contrato candidato.
 
 Logo, não se deve anunciar “exactly once” nem rollback de writes MariaDB. Mesmo um recibo SQLite anterior/posterior deixa uma janela de falha entre a mutação MariaDB e a gravação do resultado. A ação pode terminar em estado incerto e requer reconciliação; retry automático pode duplicar ou contrariar a operação original.
 
@@ -78,4 +78,4 @@ O Core mantém ledger/idempotência de invocações e auditoria. O plugin emite 
 
 `tests/test_sql_manager_assistant_actions.py` usa exclusivamente um provider sintético em memória. Verifica isolamento A/B, referências canónicas, Registry/servidor, leituras, quotas OAuth-aware, confirmação, replay com a mesma chave, conflito de payload, concorrência (um único efeito), rollback sintético, quarentena de efeito parcial/incerto sem retry, falha fechada quando falta protocolo de recibo, registo dos nove handlers e schemas sem segredos. A transação sintética é uma fixture de teste; não representa garantia do provider MariaDB.
 
-O parser oficial `manifest_from_mapping` e o contrato de entitlements foram consultados na revisão Core indicada acima. Não foi encontrada API pública `PluginActionContext` nessa revisão. Não houve ligação a MariaDB, Gateway, CTs ou Core DEV. Esta documentação não declara aprovação do host, integração MCP executada, garantia transacional com MariaDB real, publicação ou funcionamento real do phpMyAdmin.
+O parser oficial `manifest_from_mapping`, o `PluginManager`, o `AssistantActionBroker` e `AssistantActionPolicy` foram exercitados no teste vertical contra a worktree Core candidata. O teste comprova autorização de leitura de uma base sintética A e recusa da base B, incluindo depois da troca do contexto selecionado, antes de qualquer chamada ao provider SQL. Não houve ligação a MariaDB, Gateway, CTs ou Core DEV. Esta documentação não declara aprovação do host, integração MCP em runtime DEV, garantia transacional com MariaDB real, publicação ou funcionamento real do phpMyAdmin.
