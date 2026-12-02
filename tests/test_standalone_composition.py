@@ -4,6 +4,8 @@ import tempfile
 import types
 import unittest
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
+                             _ensure_assistant_action_store_key,
                              _load_assistant_action_store_key,
                              _customer_storage_port_is_approved,
                              _load_plugin_catalog,
@@ -627,6 +630,112 @@ class StandaloneCompositionTests(unittest.TestCase):
         (root / "assistant-action-state.sqlite3").write_bytes(b"synthetic existing state")
         with self.assertRaisesRegex(StandaloneConfigurationError, "key is missing"):
             initialize_standalone_instance(root)
+        self.assertFalse(key_path.exists())
+
+    def test_composition_bootstraps_missing_key_only_for_empty_ledger(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        key_path = self.root / "assistant-actions.key"
+        key_path.unlink()
+
+        app = create_standalone_app(self.root)
+
+        self.assertEqual(len(_load_assistant_action_store_key(self.root)), 32)
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+        original_key = key_path.read_bytes()
+        self.assertEqual(_ensure_assistant_action_store_key(self.root),
+                         bytes.fromhex(original_key.decode("ascii").strip()))
+        self.assertEqual(key_path.read_bytes(), original_key)
+
+    def test_worker_composition_bootstraps_missing_key_for_empty_ledger(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        (self.root / "assistant-actions.key").unlink()
+
+        app = create_standalone_app(self.root, worker_mode=True)
+
+        self.assertEqual(len(_load_assistant_action_store_key(self.root)), 32)
+        self.assertIsNotNone(app.extensions.get("47flare.plugin_manager"))
+
+    def test_concurrent_key_bootstrap_uses_one_exclusive_winner(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        key_path = self.root / "assistant-actions.key"
+        key_path.unlink()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            apps = list(pool.map(
+                lambda _index: create_standalone_app(self.root), range(8)))
+
+        keys = [_ensure_assistant_action_store_key(self.root) for _app in apps]
+        self.assertEqual(len(set(keys)), 1)
+        self.assertEqual(len(keys[0]), 32)
+        self.assertEqual(len(key_path.read_text(encoding="ascii").strip()), 64)
+
+    def test_composition_fails_closed_when_ledger_exists_without_key(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        key_path = self.root / "assistant-actions.key"
+        key_path.unlink()
+        (self.root / "assistant-action-state.sqlite3").write_bytes(
+            b"synthetic existing state")
+
+        with self.assertRaisesRegex(StandaloneConfigurationError,
+                                   "key is missing for existing state"):
+            create_standalone_app(self.root)
+
+        self.assertFalse(key_path.exists())
+
+    def test_composition_fails_closed_for_orphaned_ledger_wal_or_shm(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        (self.root / "assistant-actions.key").unlink()
+
+        for suffix in ("-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                sidecar = self.root / f"assistant-action-state.sqlite3{suffix}"
+                sidecar.write_bytes(b"synthetic existing sidecar")
+                with self.assertRaisesRegex(StandaloneConfigurationError,
+                                           "key is missing for existing state"):
+                    create_standalone_app(self.root)
+                self.assertFalse((self.root / "assistant-actions.key").exists())
+                sidecar.unlink()
+
+    def test_initializer_and_composition_share_the_same_lock(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        (self.root / "assistant-actions.key").unlink()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            initialize = pool.submit(initialize_standalone_instance, self.root)
+            compose = pool.submit(create_standalone_app, self.root)
+            self.assertEqual(initialize.result(), self.root.resolve())
+            app = compose.result()
+
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+        self.assertEqual(len(_load_assistant_action_store_key(self.root)), 32)
+
+    def test_orphaned_ledger_symlink_blocks_key_bootstrap(self):
+        initialize_standalone_instance(self.root)
+        key_path = self.root / "assistant-actions.key"
+        key_path.unlink()
+        target = self.root / "synthetic-target"
+        target.write_bytes(b"synthetic")
+        sidecar = self.root / "assistant-action-state.sqlite3-wal"
+        try:
+            os.symlink(target, sidecar)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is unavailable on this host")
+
+        with self.assertRaisesRegex(StandaloneConfigurationError,
+                                   "key is missing for existing state"):
+            _ensure_assistant_action_store_key(self.root)
         self.assertFalse(key_path.exists())
 
     def test_unmanaged_nonempty_root_is_rejected(self):

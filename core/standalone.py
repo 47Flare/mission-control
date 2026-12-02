@@ -43,6 +43,8 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
     "activity_plugin", "plugins",
 })
 _PLUGIN_CATALOG_FILE = "plugins.json"
+_COMPOSITION_LOCK_ARTIFACTS = frozenset({
+    "plugin-composition.lock", "plugin-composition-holders"})
 _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
 
@@ -271,6 +273,33 @@ def _load_assistant_action_store_key(root: Path) -> bytes:
     return bytes.fromhex(value)
 
 
+def _assistant_action_state_exists(root: Path) -> bool:
+    return any((root / name).exists() or (root / name).is_symlink() for name in (
+        "assistant-action-state.sqlite3",
+        "assistant-action-state.sqlite3-wal",
+        "assistant-action-state.sqlite3-shm"))
+
+
+def _ensure_assistant_action_store_key(root: Path) -> bytes:
+    """Load the action ledger key, bootstrapping it only for a new ledger.
+
+    Core and worker composition is serialized by the instance composition lock.
+    O_EXCL prevents replacement; an unexpected non-cooperating initializer
+    collision fails closed. Existing ledger state without its key is
+    unrecoverable and must never be assigned a replacement.
+    """
+    path = root / "assistant-actions.key"
+    if path.exists() or path.is_symlink():
+        return _load_assistant_action_store_key(root)
+
+    if _assistant_action_state_exists(root):
+        raise StandaloneConfigurationError(
+            "assistant action ledger key is missing for existing state")
+
+    _write_new_file(path, (secrets.token_hex(32) + "\n").encode("ascii"), 0o600)
+    return _load_assistant_action_store_key(root)
+
+
 def _load_plugin_catalog(root: Path):
     """Read strict host approvals; package metadata alone never enables code."""
     from .plugin_sources import PluginDistributionSpec
@@ -450,8 +479,24 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
     if not root.parent.is_dir():
         raise StandaloneConfigurationError("the parent of the standalone root must already exist")
     if not root.exists():
-        root.mkdir(mode=0o700)
-    elif not (root / "standalone.json").exists() and any(root.iterdir()):
+        try:
+            root.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    _check_private_path(root, directory=True)
+    if not (root / "standalone.json").exists() and any(
+            path.name not in _COMPOSITION_LOCK_ARTIFACTS for path in root.iterdir()):
+        raise StandaloneConfigurationError("refusing to initialize a non-empty unmanaged directory")
+    from .plugin_operation_lock import PluginOperationLock
+    with PluginOperationLock(root, timeout=300, owner="standalone_initialize",
+                             namespace="composition").exclusive():
+        return _initialize_standalone_instance_unlocked(root)
+
+
+def _initialize_standalone_instance_unlocked(instance_root: str | Path) -> Path:
+    root = _absolute_instance_root(instance_root)
+    if not (root / "standalone.json").exists() and any(
+            path.name not in _COMPOSITION_LOCK_ARTIFACTS for path in root.iterdir()):
         raise StandaloneConfigurationError("refusing to initialize a non-empty unmanaged directory")
     if os.name != "nt":
         os.chmod(root, 0o700)
@@ -476,7 +521,7 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
 
     action_key_path = root / "assistant-actions.key"
     if not action_key_path.exists():
-        if (root / "assistant-action-state.sqlite3").exists():
+        if _assistant_action_state_exists(root):
             raise StandaloneConfigurationError(
                 "assistant action ledger key is missing for existing state")
         _write_new_file(action_key_path,
@@ -666,7 +711,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
-    assistant_action_store_key = _load_assistant_action_store_key(root)
+    assistant_action_store_key = _ensure_assistant_action_store_key(root)
     from .local_auth import create_local_auth_components
     dev_environment = os.environ.get("CORE_ENVIRONMENT", "").strip().casefold() == "development"
     explicitly_noncommercial = os.environ.get("CORE_COMMERCIAL_PRODUCTION", "").strip() == "0"
