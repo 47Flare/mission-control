@@ -105,7 +105,11 @@ def register_standalone_google(app, *, root, database_path, store, services,
         session.pop("standalone_google_admin_link_user_id", None)
         try:
             return redirect(flow.start())
-        except OAuthFlowError:
+        except OAuthFlowError as exc:
+            current_app.logger.warning(
+                "Google login start failed (%s; provider_type=%s; provider_code=%s)",
+                exc.code, exc.diagnostic_type or "unspecified",
+                exc.diagnostic_provider_code or "unspecified")
             return "Não foi possível iniciar a autenticação Google.", 503
 
     @bp.get("/dashboard/client/login/google")

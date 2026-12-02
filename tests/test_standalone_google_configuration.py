@@ -46,11 +46,16 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 raise requests.Timeout("synthetic upstream timeout")
 
             with patch("requests.sessions.Session.request", autospec=True,
-                       side_effect=timeout_request):
+                       side_effect=timeout_request), \
+                    self.assertLogs(app.logger, level="WARNING") as captured:
                 response = client.get("/dashboard/login/google")
 
             self.assertEqual(response.status_code, 503)
             self.assertEqual(observed, [("GET", (0.5, 4.0))])
+            self.assertTrue(any("Google login start failed (provider_error; "
+                                "provider_type=Timeout; provider_code=unspecified)" in line
+                                for line in captured.output))
+            self.assertNotIn("synthetic upstream timeout", "\n".join(captured.output))
             self.assertNotIn(b"synthetic upstream timeout", response.data)
             self.assertNotIn(b"client_secret", response.data)
             with client.session_transaction() as browser_session:
