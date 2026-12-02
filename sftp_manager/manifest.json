@@ -1,6 +1,6 @@
 {
   "name": "sftp-manager",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "entrypoint": "sftp_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -18,7 +18,10 @@
   "assistant_actions": [
     {
       "id": "hosting.inventory",
-      "name": {"pt": "Consultar acessos SFTP", "en": "List SFTP accesses"},
+      "name": {
+        "pt": "Consultar acessos SFTP",
+        "en": "List SFTP accesses"
+      },
       "description": {
         "pt": "Consulta os acessos SFTP do alojamento autorizado selecionado.",
         "en": "Lists SFTP accesses for the selected authorized hosting."
@@ -30,7 +33,11 @@
       "version": "1.0.0",
       "parameters": {
         "type": "object",
-        "properties": {"include_revoked": {"type": "boolean"}},
+        "properties": {
+          "include_revoked": {
+            "type": "boolean"
+          }
+        },
         "required": [],
         "additionalProperties": false
       },
@@ -46,28 +53,408 @@
       "result_schema": {
         "type": "object",
         "properties": {
-          "hosting_id": {"type": "string", "minLength": 1, "maxLength": 64},
-          "name": {"type": "string", "maxLength": 160},
-          "endpoint": {"type": "string", "maxLength": 253},
-          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-          "host_key_fingerprint": {"type": "string", "maxLength": 64},
+          "hosting_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "endpoint": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "host_key_fingerprint": {
+            "type": "string",
+            "maxLength": 64
+          },
           "accesses": {
-            "type": "array", "minItems": 0, "maxItems": 100, "uniqueItems": false,
+            "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "registry_resource_id": {"type": "string", "minLength": 1, "maxLength": 64},
-                "label": {"type": "string", "maxLength": 80},
-                "username": {"type": "string", "maxLength": 32},
-                "fingerprint": {"type": "string", "maxLength": 64},
-                "status": {"type": "string", "maxLength": 16, "enum": ["pending", "active", "revoking", "replacing", "revoked", "unknown"]}
+                "registry_resource_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "username": {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "status": {
+                  "type": "string",
+                  "maxLength": 16,
+                  "enum": [
+                    "pending",
+                    "active",
+                    "revoking",
+                    "replacing",
+                    "revoked",
+                    "unknown"
+                  ]
+                }
               },
-              "required": ["label", "username", "fingerprint", "status"],
+              "required": [
+                "label",
+                "username",
+                "fingerprint",
+                "status"
+              ],
               "additionalProperties": false
-            }
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": false
           }
         },
-        "required": ["hosting_id", "name", "accesses"],
+        "required": [
+          "hosting_id",
+          "name",
+          "accesses"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "hosting.create",
+      "name": {
+        "pt": "Criar acesso SFTP",
+        "en": "Create SFTP access"
+      },
+      "description": {
+        "pt": "Cria um acesso por chave no alojamento autorizado.",
+        "en": "Creates a key-based access for the authorized hosting."
+      },
+      "result": {
+        "pt": "Acesso criado sem devolver chaves.",
+        "en": "Created access without returning keys."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "public_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "label",
+          "public_key"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "sftp-manager:create",
+      "scope": "resource",
+      "resource_type": "hosting",
+      "risk": "medium",
+      "effect": "write",
+      "confirmation_required": true,
+      "operation": "create",
+      "oauth_scope": "mcp:write",
+      "service": "sftp-manager.access",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "access_resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "hosting_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "enum": [
+              "active",
+              "revoked",
+              "unknown"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "host_key_fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "access_resource_id",
+          "hosting_id",
+          "label",
+          "username",
+          "fingerprint",
+          "status",
+          "endpoint",
+          "port",
+          "host_key_fingerprint"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "access.replace_key",
+      "name": {
+        "pt": "Substituir chave SFTP",
+        "en": "Rotate SFTP key"
+      },
+      "description": {
+        "pt": "Substitui a chave do acesso SFTP autorizado.",
+        "en": "Replaces the key for the authorized SFTP access."
+      },
+      "result": {
+        "pt": "Acesso atualizado sem devolver chaves.",
+        "en": "Updated access without returning keys."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "public_key"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "sftp-manager:replace-key",
+      "scope": "resource",
+      "resource_type": "sftp_access",
+      "risk": "high",
+      "effect": "write",
+      "confirmation_required": true,
+      "operation": "update",
+      "oauth_scope": "mcp:write",
+      "service": "sftp-manager.access",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "access_resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "hosting_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "enum": [
+              "active",
+              "revoked",
+              "unknown"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "host_key_fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "access_resource_id",
+          "hosting_id",
+          "label",
+          "username",
+          "fingerprint",
+          "status",
+          "endpoint",
+          "port",
+          "host_key_fingerprint"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "access.revoke",
+      "name": {
+        "pt": "Revogar acesso SFTP",
+        "en": "Revoke SFTP access"
+      },
+      "description": {
+        "pt": "Revoga o acesso SFTP selecionado.",
+        "en": "Revokes the selected SFTP access."
+      },
+      "result": {
+        "pt": "Estado da revogação sem devolver chaves.",
+        "en": "Revocation status without returning keys."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "sftp-manager:revoke",
+      "scope": "resource",
+      "resource_type": "sftp_access",
+      "risk": "high",
+      "effect": "write",
+      "confirmation_required": true,
+      "operation": "delete",
+      "oauth_scope": "mcp:delete",
+      "service": "sftp-manager.access",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "access_resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "hosting_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "enum": [
+              "active",
+              "revoked",
+              "unknown"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "host_key_fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "access_resource_id",
+          "hosting_id",
+          "label",
+          "username",
+          "fingerprint",
+          "status",
+          "endpoint",
+          "port",
+          "host_key_fingerprint"
+        ],
         "additionalProperties": false
       }
     }

@@ -1,8 +1,8 @@
 """OAuth assistant actions for the SFTP Manager.
 
-Only account/resource-scoped inventory is currently declared and registered.
-Create, revoke and key replacement handler candidates below reuse the existing
-SftpManager service and are intentionally not reachable through the catalog.
+Mutation declarations and handlers reuse SftpManager's existing operations.
+Core exposes each action only after the host approves its capability and
+confirmation policy.
 """
 from __future__ import annotations
 
@@ -35,6 +35,20 @@ _INVENTORY_RESULT = _object({
                   "minItems": 0, "maxItems": 100, "uniqueItems": False},
 }, ("hosting_id", "name", "accesses"))
 
+_ACCESS_MUTATION_RESULT = _object({
+    "access_resource_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "hosting_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "label": {"type": "string", "minLength": 1, "maxLength": 80},
+    "username": {"type": "string", "minLength": 1, "maxLength": 32},
+    "fingerprint": {"type": "string", "minLength": 1, "maxLength": 64},
+    "status": {"type": "string", "minLength": 1, "maxLength": 16,
+                "enum": ["active", "revoked", "unknown"]},
+    "endpoint": {"type": "string", "minLength": 1, "maxLength": 253},
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "host_key_fingerprint": {"type": "string", "minLength": 1, "maxLength": 64},
+}, ("access_resource_id", "hosting_id", "label", "username", "fingerprint",
+    "status", "endpoint", "port", "host_key_fingerprint"))
+
 _ACTIONS = ({
     "id": "hosting.inventory",
     "name": {"pt": "Consultar acessos SFTP", "en": "List SFTP accesses"},
@@ -51,20 +65,79 @@ _ACTIONS = ({
     "result_schema": _INVENTORY_RESULT,
 },)
 
+_MUTATION_DECLARATIONS = (
+    {
+        "id": "hosting.create",
+        "name": {"pt": "Criar acesso SFTP", "en": "Create SFTP access"},
+        "description": {"pt": "Cria um acesso por chave no alojamento autorizado.",
+                        "en": "Creates a key-based access for the authorized hosting."},
+        "result": {"pt": "Acesso criado sem devolver chaves.",
+                   "en": "Created access without returning keys."},
+        "version": "1.0.0",
+        "parameters": _object({
+            "label": {"type": "string", "minLength": 1, "maxLength": 80},
+            "public_key": {"type": "string", "minLength": 1, "maxLength": 4096,
+                           "writeOnly": True},
+        }, ("label", "public_key")),
+        "capability": "sftp-manager:create", "scope": "resource",
+        "resource_type": "hosting", "risk": "medium", "effect": "write",
+        "confirmation_required": True, "operation": "create",
+        "oauth_scope": "mcp:write", "service": "sftp-manager.access",
+        "result_schema": _ACCESS_MUTATION_RESULT,
+    },
+    {
+        "id": "access.replace_key",
+        "name": {"pt": "Substituir chave SFTP", "en": "Rotate SFTP key"},
+        "description": {"pt": "Substitui a chave do acesso SFTP autorizado.",
+                        "en": "Replaces the key for the authorized SFTP access."},
+        "result": {"pt": "Acesso atualizado sem devolver chaves.",
+                   "en": "Updated access without returning keys."},
+        "version": "1.0.0",
+        "parameters": _object({
+            "public_key": {"type": "string", "minLength": 1, "maxLength": 4096,
+                           "writeOnly": True},
+        }, ("public_key",)),
+        "capability": "sftp-manager:replace-key", "scope": "resource",
+        "resource_type": "sftp_access", "risk": "high", "effect": "write",
+        "confirmation_required": True, "operation": "update",
+        "oauth_scope": "mcp:write", "service": "sftp-manager.access",
+        "result_schema": _ACCESS_MUTATION_RESULT,
+    },
+    {
+        "id": "access.revoke",
+        "name": {"pt": "Revogar acesso SFTP", "en": "Revoke SFTP access"},
+        "description": {"pt": "Revoga o acesso SFTP selecionado.",
+                        "en": "Revokes the selected SFTP access."},
+        "result": {"pt": "Estado da revogação sem devolver chaves.",
+                   "en": "Revocation status without returning keys."},
+        "version": "1.0.0",
+        "parameters": _object({"confirm": {"type": "boolean", "enum": [True]}},
+                               ("confirm",)),
+        "capability": "sftp-manager:revoke", "scope": "resource",
+        "resource_type": "sftp_access", "risk": "high", "effect": "write",
+        "confirmation_required": True, "operation": "delete",
+        "oauth_scope": "mcp:delete", "service": "sftp-manager.access",
+        "result_schema": _ACCESS_MUTATION_RESULT,
+    },
+)
+
 
 class AssistantActionUnavailable(RuntimeError):
     """The hosting or its SFTP inventory is outside the authorized scope."""
 
 
 def action_declarations():
-    """Return JSON-ready declarations supported by current plugin ports."""
+    """Return handler-backed declarations; host approval still gates visibility."""
     import copy
-    return copy.deepcopy(list(_ACTIONS))
+    return copy.deepcopy([*_ACTIONS, *_MUTATION_DECLARATIONS])
 
 
 def register_actions(plugin, register):
-    """Register only actions backed by safe, existing OAuth-aware paths."""
+    """Stage existing operations; PluginContext rejects actions without host approval."""
     register("hosting.inventory", lambda **values: hosting_inventory(plugin, **values))
+    register("hosting.create", lambda **values: create_access_action(plugin, **values))
+    register("access.replace_key", lambda **values: replace_access_key_action(plugin, **values))
+    register("access.revoke", lambda **values: revoke_access_action(plugin, **values))
 
 
 def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
@@ -312,7 +385,7 @@ def create_access_action(plugin, *, parameters, principal, client, resource_id,
 
 def revoke_access_action(plugin, *, parameters, principal, client, resource_id,
                          idempotency_key):
-    if parameters != {}:
+    if parameters != {"confirm": True}:
         raise AssistantActionUnavailable("invalid_revoke_parameters")
     context = _action_context(plugin, "revoke", client, principal, resource_id,
                               idempotency_key)

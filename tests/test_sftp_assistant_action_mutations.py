@@ -219,7 +219,7 @@ def test_synthetic_create_rotate_revoke_reuses_business_service_and_scopes_outpu
 
     revoke_call, _ = _call(plugin, "sftp-manager.access.revoke",
         permission="sftp-manager:revoke", resource_id=access_id,
-        idem="synthetic-test-idem-0003")
+        parameters={"confirm": True}, idem="synthetic-test-idem-0003")
     revoked = revoke_access_action(plugin, **revoke_call)
     assert revoked["status"] == "revoked"
     assert repository.list_accesses("account-a", "res_host_a")[0].status == "revoked"

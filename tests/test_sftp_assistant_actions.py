@@ -146,15 +146,30 @@ def _invoke(plugin, *, account="account-a", resource_id="res_host_a", actor="use
     return result, context, checked
 
 
-def test_manifest_declares_only_supported_inventory_action():
+def test_manifest_declares_handler_backed_actions_with_host_gated_mutations():
     manifest = json.loads((ROOT / "sftp_manager" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["assistant_actions"] == action_declarations()
-    assert [action["id"] for action in action_declarations()] == ["hosting.inventory"]
-    action = action_declarations()[0]
+    actions = {action["id"]: action for action in action_declarations()}
+    assert set(actions) == {"hosting.inventory", "hosting.create",
+                            "access.replace_key", "access.revoke"}
+    action = actions["hosting.inventory"]
     assert action["scope"] == "resource" and action["resource_type"] == "hosting"
     assert action["capability"] == "sftp-manager:view"
     assert action["effect"] == "read" and action["confirmation_required"] is False
-    assert "create" not in action["id"] and "revoke" not in action["id"]
+    for action_id, capability, resource_type, operation, scope in (
+            ("hosting.create", "sftp-manager:create", "hosting", "create", "mcp:write"),
+            ("access.replace_key", "sftp-manager:replace-key", "sftp_access", "update", "mcp:write"),
+            ("access.revoke", "sftp-manager:revoke", "sftp_access", "delete", "mcp:delete")):
+        candidate = actions[action_id]
+        assert candidate["capability"] == capability
+        assert candidate["resource_type"] == resource_type
+        assert candidate["operation"] == operation and candidate["oauth_scope"] == scope
+        assert candidate["effect"] == "write" and candidate["confirmation_required"] is True
+        assert "private_key" not in repr(candidate["parameters"])
+        assert "secret" not in repr(candidate["parameters"]).lower()
+    assert actions["hosting.create"]["parameters"]["properties"]["public_key"]["writeOnly"] is True
+    assert actions["access.replace_key"]["parameters"]["properties"]["public_key"]["writeOnly"] is True
+    assert actions["access.revoke"]["parameters"]["required"] == ["confirm"]
 
 
 def test_inventory_is_account_hosting_and_principal_scoped_and_secret_safe():
@@ -202,11 +217,13 @@ def test_inventory_rejects_unknown_parameters():
         _invoke(plugin)
 
 
-def test_registration_exposes_no_unsupported_mutations():
+def test_registration_stages_existing_mutations_behind_core_host_approval():
     plugin = _Plugin()
     registered = {}
     register_actions(plugin, lambda action_id, handler: registered.setdefault(action_id, handler))
-    assert tuple(registered) == ("hosting.inventory",)
+    assert tuple(registered) == ("hosting.inventory", "hosting.create",
+                                 "access.replace_key", "access.revoke")
+    assert all(callable(handler) for handler in registered.values())
 
 
 def test_synthetic_oauth_entitlement_call_uses_exact_service_permission_and_context():
