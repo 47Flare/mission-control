@@ -1,0 +1,39 @@
+# SSL Manager — ações MCP candidatas
+
+**Estado:** extensão local para revisão; não integra o manifesto operacional, host allowlist ou DEV. Não autoriza certificados, DNS nem serviços reais.
+
+O artefacto [SSL_MANAGER_MCP_ACTION_CANDIDATE.json](SSL_MANAGER_MCP_ACTION_CANDIDATE.json) contém o overlay exato do contrato candidate MCP (operação, OAuth scope, serviço e result schemas). A branch `feature/ssl-manager` mantém em `manifest.json` apenas o shape aceite pelo parser Core da release; os campos do overlay só podem ser incorporados ao manifesto depois de integrar o parser MCP correspondente. Não editar o catálogo/allowlist host-owned a partir deste documento.
+
+## Ações que têm handlers locais
+
+| ID qualificado | Handler SSL | Operação / OAuth | Capability e recurso | Serviço | Confirmação proposta ao host |
+|---|---|---|---|---|---|
+| `ssl-manager.inventory.by_domain` | `assistant_inventory` | `read` / `mcp:read` | `ssl-manager:view`, `domain` | `ssl.hosting` | `none` para esta leitura de baixo risco; policy host-owned pode elevar |
+| `ssl-manager.certificate.validity` | `assistant_validity` | `read` / `mcp:read` | `ssl-manager:view`, `domain` | `ssl.hosting` | `none` para esta leitura de baixo risco; policy host-owned pode elevar |
+| `ssl-manager.domain.preflight` | `assistant_preflight` | `read` / `mcp:read` | `ssl-manager:diagnose`, `domain` | `ssl.hosting` | `none` para esta leitura de baixo risco; policy host-owned pode elevar |
+
+Os argumentos não aceitam conta, utilizador, role, hostname, servidor, path ou endpoint. O Core fornece o Domain ref e o contexto de ação OAuth. O handler exige `services.assistant_action_context` ativo, ação/plugin/capability/serviço correspondentes, recurso Domain no conjunto host-minted, cliente igual ao contexto ativo e autorização Core da capability no service ID. O broker deve validar à parte a disponibilidade do serviço/pacote (`ssl.hosting` e, para inventário/validade, o entitlement M2.5 `ssl-manager:inventory`), bem como o grant de utilizador. O handler não chama `core.service_entitlements.limits_for_service`, que ainda não é OAuth-aware. Reobtém Domain e relação Domain→Hosting pela vista autorizada do Resource Registry. Não cria contexto de Superadmin nem escolhe conta. O Core deve aplicar os seus grants OAuth vinculados a família/conta/recurso/operação, inclusive para Superadmin; role isolada não basta.
+
+### Resultado e disponibilidade por ação
+
+- `inventory.by_domain`: lê observações persistidas no storage privado, depois da revalidação Registry. Requer que o port `servers_manager.certificate_inventory.v1` esteja injetado; se faltar, responde `unavailable`, sem tratar uma base vazia como prova de inventário vazio. A origem real Caddy/Certbot continua gate para expor a ação. Responde apenas nomes/SAN que correspondem ao Domain autorizado e metadados públicos; inclui `last_checked_at` na ação de inventário.
+- `certificate.validity`: mesma fonte e autorização do inventário; calcula `days_remaining` a partir da observação persistida e inclui `last_checked_at` para que o consumidor possa avaliar frescura. Não força uma leitura remota e não renova.
+- `domain.preflight`: usa exclusivamente `core.domain_dns_snapshot` por Domain ref, se essa capability estiver aprovada/injetada. Limita tamanho e quantidade de RDATA. Sem port responde `unavailable`. Com dados responde `assessment=review_required` e **sempre** `issuance_ready=false`: não valida desafio ACME, gestor disponível, CAA contra política efetiva do gestor, certificado servido ou capacidade de escrita.
+
+As três handlers são somente de leitura do ponto de vista do SSL Manager. Podem produzir audit/read logs no Core e consultas DNS; não alteram certificado, configuração, DNS nem serviço. A resposta JSON de cada handler é limitada pelo `result_schema` do artefacto candidate. `confirmation_class` pertence à policy `PluginSource` do host, não ao overlay deste plugin; nenhuma ação de escrita está declarada.
+
+## Operações deliberadamente não expostas
+
+Não há ação `issue`, `renew` ou `revoke`. `OperationQueue` tem enum `ISSUE`/`RENEW`, idempotency key única e lock por conjunto de nomes no SQLite de referência para laboratório, mas não é ligado ao scheduler/Core nem a um gestor real. Os métodos `CaddyAdapter.request_issue`, `CaddyAdapter.request_renewal`, `CertbotAdapter.request_issue` e `CertbotAdapter.request_renewal` levantam erro de capability ausente. Não existe adapter de revogação. O cenário de ACME staging é sintético e não obtém receipt remoto.
+
+Assim, não há mutação, side effect remoto, retry operacional ou garantia de exactly-once. O handler não implementa receipt nem usa a chave `idempotency_key`; as leituras são seguras para repetição em termos de efeitos do plugin, mas os dados podem variar por atualização do inventário/DNS. No candidate MCP, o ledger, receipts, anti-replay, correlação e audit start/outcome são responsabilidade do Core broker. Não transferir essa garantia para `OperationQueue` local.
+
+Não expor segredo/token, PEM/DER, chave privada, paths/configuração integral, conteúdo de outras contas, SAN não correspondente, endpoint/hostname fornecido pelo cliente, execução shell/SSH, nem operações em que falte provider read-only aprovado. Não oferecer transferência cross-account ou selecionar vários `resource_id` numa só chamada.
+
+## Validação sintética e gate de integração
+
+- Teste SSL de contrato/handler cobre parser do manifesto base, registo dos três handlers, account A a ler só os nomes do Domain A, rejeição de contexto da conta B para o recurso A, e `unavailable` quando o provider de inventário falta. Outro teste invalida bindings depois de transferência de Domain.
+- Validei o overlay com `parse_assistant_action` e `validate_parameters` do checkout Core candidate `feature/mcp-plugin-action-context`. Três declarações e respostas sintéticas de inventário, validade e preflight DNS passam os result schemas; o preflight completo permanece `issuance_ready=false`. O teste A/B SSL cobre a recusa da conta B para recurso A e da conta A para recurso B, além da filtragem de SAN.
+- Checkout Core candidate observado: branch `feature/mcp-plugin-action-context`, HEAD commitado `4cad3d3`, worktree modificada e com `core/plugin_action_context.py` novo; este estado local, não commitado, é a referência do parser/capability consultado. O candidate contém catálogo/execução MCP e fluxo Core de confirmação/ledger, mas não está integrado numa release DEV. A suíte focada `test_assistant_action_runtime`, `test_core_resource_registry` e `test_g60_plugin_distribution_specs` passou 42/42 nesta revisão. Isto valida peças Core isoladamente; ainda não foi executada a composição cruzada SSL `PluginManager → broker → handler`.
+- A release Core que a Atlas identificou como disponível ainda usa o parser experimental anterior. O manifesto SSL base não contém `service` nem `result_schema` e não é elegível para o catálogo MCP candidate. O overlay JSON os inclui, mas não é carregado pelo PluginManager atual. O `from_manager` candidate exige policy host-owned por ação e omite qualquer ação sem confirmação de policy, handler aprovado ou serviço elegível; mantenha a host allowlist vazia até integração conjunta e provider real.
+- Suite completa do pacote SSL nesta tranche: 80 testes aprovados. Os testes cobrem o contexto host-minted em doubles SSL, A/B e resposta fail-closed sem provider real, mas não percorrem o broker Core em conjunto. Ainda falta o teste cruzado com `PluginManager` + broker, contexto OAuth selado/expirado, revogação live de grant/família/serviço, receipts/ledger e auditoria. As operações de inventário/validade devem ficar indisponíveis no catálogo quando a fonte real não estiver operacional; os handlers locais respondem `unavailable` sem fonte/storage. A host allowlist operacional continua vazia.

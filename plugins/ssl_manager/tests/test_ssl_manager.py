@@ -759,17 +759,39 @@ class CoreResourceShapeTests(unittest.TestCase):
                                      revision=1, metadata={"fqdn": "owned.example"})
             hosting = SimpleNamespace(id="res_" + "c" * 32, type="hosting",
                                       account_id="acct-a", revision=2)
+            domain_b_ref = "res_" + "d" * 32
+            domain_b = SimpleNamespace(id=domain_b_ref, type="domain", account_id="acct-b",
+                                       revision=1, metadata={"fqdn": "private.example"})
+            hosting_b = SimpleNamespace(id="res_" + "e" * 32, type="hosting",
+                                        account_id="acct-b", revision=2)
             class Resources:
                 def get(self, ref, *, permission):
-                    return domain if ref == domain_ref and permission in {
-                        "ssl-manager:view", "ssl-manager:diagnose"} else None
+                    return ({domain_ref: domain, domain_b_ref: domain_b}.get(ref)
+                            if permission in {"ssl-manager:view", "ssl-manager:diagnose"}
+                            else None)
                 def related(self, ref, relation, *, permission):
                     if (ref == domain_ref and relation == "domain-watcher.domain.hosted_on"
                             and permission in {"ssl-manager:view", "ssl-manager:diagnose"}):
                         return (hosting,)
+                    if (ref == domain_b_ref and relation == "domain-watcher.domain.hosted_on"
+                            and permission in {"ssl-manager:view", "ssl-manager:diagnose"}):
+                        return (hosting_b,)
                     return ()
             plugin = SslManagerPlugin()
-            plugin.context = SimpleNamespace(resources=Resources())
+            principal = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-a"))
+            def action_context(local_id, permission, client=principal.client, ref=domain_ref):
+                return SimpleNamespace(
+                    plugin_id="ssl-manager", action_id=f"ssl-manager.{local_id}",
+                    service_key="ssl.hosting", capability=permission, client=client,
+                    permissions={"ssl-manager:view", "ssl-manager:diagnose"},
+                    resource_refs=(("domain", ref),), service_id="service-a",
+                    authorize_permission=lambda requested, _sid: requested == permission)
+            source = SimpleNamespace(inventory=lambda **_kwargs: None)
+            plugin.context = SimpleNamespace(
+                resources=Resources(), services=SimpleNamespace(
+                    assistant_action_context=action_context(
+                        "inventory.by_domain", "ssl-manager:view"),
+                    plugin_ports={"servers_manager.certificate_inventory.v1": source}))
             record = CertificateRecord(
                 primary_name="owned.example", sans=("owned.example", "other-tenant.example"),
                 manager=ManagerKind.CADDY, issuer="Test CA", expires_at=datetime.now(timezone.utc),
@@ -777,9 +799,9 @@ class CoreResourceShapeTests(unittest.TestCase):
                 source="manager_inventory", metadata={"path": "/must/not/leak"})
             plugin._authorized_inventory_entries = lambda: (
                 _InventoryViewRecord("c" * 32, record, (domain_ref,)),)
-            principal = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-a"))
             result = plugin.assistant_inventory(parameters={"limit": 10}, principal=principal,
-                                                resource_id=domain_ref, idempotency_key="x" * 16)
+                                                resource_id=domain_ref, idempotency_key="x" * 16,
+                                                client=principal.client)
             self.assertEqual(result["status"], "available")
             self.assertEqual(len(result["certificates"]), 1)
             output = json.dumps(result)
@@ -789,12 +811,54 @@ class CoreResourceShapeTests(unittest.TestCase):
             denied = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-b"))
             with self.assertRaises(PermissionError):
                 plugin.assistant_inventory(parameters={"limit": 10}, principal=denied,
-                                           resource_id=domain_ref, idempotency_key="x" * 16)
-            plugin.context.services = SimpleNamespace(plugin_ports={})
+                                           resource_id=domain_ref, idempotency_key="x" * 16,
+                                           client=denied.client)
+            with self.assertRaises(PermissionError):
+                plugin.assistant_inventory(parameters={"limit": 10}, principal=principal,
+                                           resource_id=domain_b_ref, idempotency_key="b" * 16,
+                                           client=principal.client)
+            plugin.context.services.plugin_ports = {}
+            no_source = plugin.assistant_inventory(
+                parameters={"limit": 10}, principal=principal, client=principal.client,
+                resource_id=domain_ref, idempotency_key="z" * 16)
+            self.assertEqual(no_source, {"status": "unavailable", "certificates": [],
+                                         "truncated": False})
+            plugin.context.services = SimpleNamespace(
+                assistant_action_context=action_context(
+                    "domain.preflight", "ssl-manager:diagnose"), plugin_ports={})
             preflight = plugin.assistant_preflight(
                 parameters={"include_records": False}, principal=principal,
                 resource_id=domain_ref, idempotency_key="y" * 16)
             self.assertEqual(preflight["status"], "unavailable")
+            self.assertFalse(preflight["issuance_ready"])
+
+            class DnsSnapshot:
+                def query(self, ref, record_type, *, permission):
+                    values = {"A": ("198.51.100.8",), "AAAA": (), "CNAME": ()}[record_type]
+                    return SimpleNamespace(
+                        domain_ref=ref, record_type=record_type,
+                        query_name="owned.example", canonical_name="owned.example",
+                        answer_status="answer" if values else "no_data",
+                        records=tuple((record_type, value) for value in values),
+                        dnssec_state="indeterminate", proxy_state="indeterminate",
+                        ttl_seconds=60)
+                def query_caa_policy(self, ref, *, permission, max_ancestors=5):
+                    return SimpleNamespace(
+                        domain_ref=ref, query_name="owned.example", effective_name=None,
+                        checked_names=("owned.example",), records=(),
+                        policy_status="not_found", complete=True,
+                        dnssec_state="indeterminate", proxy_state="indeterminate",
+                        ttl_seconds=60)
+            plugin.context.services = SimpleNamespace(
+                assistant_action_context=action_context(
+                    "domain.preflight", "ssl-manager:diagnose"),
+                plugin_ports={"core.domain_dns_snapshot": DnsSnapshot()})
+            preflight = plugin.assistant_preflight(
+                parameters={"include_records": True}, principal=principal,
+                resource_id=domain_ref, idempotency_key="w" * 16)
+            self.assertEqual(preflight["status"], "available")
+            self.assertEqual(preflight["answers"][0]["records"], ["198.51.100.8"])
+            self.assertEqual(preflight["proxy_state"], "indeterminate")
             self.assertFalse(preflight["issuance_ready"])
         finally:
             sys.path.remove(str(repository))

@@ -1,0 +1,505 @@
+{
+  "plugin_id": "ssl-manager",
+  "status": "local-candidate-not-active-manifest",
+  "actions": [
+    {
+      "id": "inventory.by_domain",
+      "name": {
+        "pt": "Consultar certificados",
+        "en": "List certificates"
+      },
+      "description": {
+        "pt": "Consulta metadados dos certificados associados ao domínio autorizado.",
+        "en": "Reads certificate metadata associated with the authorized domain."
+      },
+      "result": {
+        "pt": "Metadados públicos e estado de validade.",
+        "en": "Public metadata and validity state."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "certificates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "matching_names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  },
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true
+                },
+                "manager": {
+                  "type": "string",
+                  "enum": [
+                    "caddy",
+                    "certbot",
+                    "unknown"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 16
+                },
+                "issuer": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "expires_at": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "days_remaining": {
+                  "type": "integer",
+                  "minimum": -36500,
+                  "maximum": 36500
+                },
+                "fingerprint_sha256": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64
+                },
+                "chain_trusted": {
+                  "type": "boolean"
+                },
+                "auto_renewal": {
+                  "type": "boolean"
+                },
+                "operational_state": {
+                  "type": "string",
+                  "enum": [
+                    "awaiting_hosting",
+                    "awaiting_diagnosis",
+                    "awaiting_dns",
+                    "awaiting_validation",
+                    "issuing",
+                    "active",
+                    "renewal_due",
+                    "renewing",
+                    "issuance_failed",
+                    "renewal_failed",
+                    "expired",
+                    "invalid",
+                    "not_applied",
+                    "manager_unknown",
+                    "management_conflict",
+                    "monitoring_suspended"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "last_checked_at": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                }
+              },
+              "required": [
+                "matching_names",
+                "manager",
+                "operational_state",
+                "source"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 50,
+            "uniqueItems": false
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "certificates",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "ssl-manager:view",
+      "scope": "resource",
+      "resource_type": "domain",
+      "risk": "low",
+      "effect": "read",
+      "operation": "read",
+      "oauth_scope": "mcp:read",
+      "service": "ssl.hosting",
+      "confirmation_required": false
+    },
+    {
+      "id": "certificate.validity",
+      "name": {
+        "pt": "Verificar validade SSL",
+        "en": "Check SSL validity"
+      },
+      "description": {
+        "pt": "Verifica expiração dos certificados ligados ao domínio autorizado.",
+        "en": "Checks expiry for certificates bound to the authorized domain."
+      },
+      "result": {
+        "pt": "Estado de validade sem alterações.",
+        "en": "Validity state without changes."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "certificates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "matching_names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  },
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true
+                },
+                "expires_at": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "days_remaining": {
+                  "type": "integer",
+                  "minimum": -36500,
+                  "maximum": 36500
+                },
+                "operational_state": {
+                  "type": "string",
+                  "enum": [
+                    "awaiting_hosting",
+                    "awaiting_diagnosis",
+                    "awaiting_dns",
+                    "awaiting_validation",
+                    "issuing",
+                    "active",
+                    "renewal_due",
+                    "renewing",
+                    "issuance_failed",
+                    "renewal_failed",
+                    "expired",
+                    "invalid",
+                    "not_applied",
+                    "manager_unknown",
+                    "management_conflict",
+                    "monitoring_suspended"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "fingerprint_sha256": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64
+                },
+                "last_checked_at": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                }
+              },
+              "required": [
+                "matching_names",
+                "operational_state"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 50,
+            "uniqueItems": false
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "certificates",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "ssl-manager:view",
+      "scope": "resource",
+      "resource_type": "domain",
+      "risk": "low",
+      "effect": "read",
+      "operation": "read",
+      "oauth_scope": "mcp:read",
+      "service": "ssl.hosting",
+      "confirmation_required": false
+    },
+    {
+      "id": "domain.preflight",
+      "name": {
+        "pt": "Diagnosticar DNS para SSL",
+        "en": "Diagnose DNS for SSL"
+      },
+      "description": {
+        "pt": "Consulta DNS do domínio autorizado; não inicia nem autoriza emissão.",
+        "en": "Reads DNS for the authorized domain; it does not start or authorize issuance."
+      },
+      "result": {
+        "pt": "Evidência DNS e estado indeterminado quando aplicável.",
+        "en": "DNS evidence and indeterminate state where applicable."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "include_records": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "include_records"
+        ],
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable",
+              "changed"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "assessment": {
+            "type": "string",
+            "enum": [
+              "review_required"
+            ],
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "issuance_ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "dns_capability_unavailable",
+              "read_only_diagnostics_only"
+            ],
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "answers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "record_type": {
+                  "type": "string",
+                  "enum": [
+                    "A",
+                    "AAAA",
+                    "CNAME"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 5
+                },
+                "answer_status": {
+                  "type": "string",
+                  "enum": [
+                    "answer",
+                    "no_data",
+                    "unavailable"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 16
+                },
+                "records": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 0,
+                  "maxItems": 32,
+                  "uniqueItems": true
+                },
+                "dnssec_state": {
+                  "type": "string",
+                  "enum": [
+                    "secure",
+                    "indeterminate"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 16
+                },
+                "records_truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "record_type",
+                "answer_status",
+                "records",
+                "dnssec_state",
+                "records_truncated"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 3,
+            "uniqueItems": false
+          },
+          "caa": {
+            "type": "object",
+            "properties": {
+              "policy_status": {
+                "type": "string",
+                "enum": [
+                  "found",
+                  "not_found",
+                  "incomplete",
+                  "unavailable"
+                ],
+                "minLength": 1,
+                "maxLength": 16
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "dnssec_state": {
+                "type": "string",
+                "enum": [
+                  "secure",
+                  "indeterminate"
+                ],
+                "minLength": 1,
+                "maxLength": 16
+              },
+              "records": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "minItems": 0,
+                "maxItems": 32,
+                "uniqueItems": true
+              },
+              "records_truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "policy_status",
+              "complete",
+              "dnssec_state",
+              "records",
+              "records_truncated"
+            ],
+            "additionalProperties": false
+          },
+          "dnssec_state": {
+            "type": "string",
+            "enum": [
+              "secure",
+              "indeterminate"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "proxy_state": {
+            "type": "string",
+            "enum": [
+              "indeterminate"
+            ],
+            "minLength": 1,
+            "maxLength": 16
+          }
+        },
+        "required": [
+          "status",
+          "assessment",
+          "issuance_ready"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "ssl-manager:diagnose",
+      "scope": "resource",
+      "resource_type": "domain",
+      "risk": "low",
+      "effect": "read",
+      "operation": "read",
+      "oauth_scope": "mcp:read",
+      "service": "ssl.hosting",
+      "confirmation_required": false
+    }
+  ]
+}

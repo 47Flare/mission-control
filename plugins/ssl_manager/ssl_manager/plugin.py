@@ -495,13 +495,31 @@ class SslManagerPlugin:
             report=report, state=state,
         )
 
-    def _assistant_domain(self, resource_id, principal, permission):
+    def _assistant_domain(self, resource_id, principal, permission, *,
+                          action_local_id, client=None):
         """Resolve an action's resource through the current scoped Core view."""
         if (not isinstance(resource_id, str)
                 or not re.fullmatch(r"res_[a-f0-9]{32}", resource_id)):
             raise PermissionError("authorized domain resource required")
-        client = getattr(principal, "client", None)
+        client = client if client is not None else getattr(principal, "client", None)
         account_id = getattr(client, "access_account_id", None)
+        services = getattr(self.context, "services", None)
+        action_context = getattr(services, "assistant_action_context", None)
+        if (action_context is None
+                or getattr(action_context, "plugin_id", None) != "ssl-manager"
+                or getattr(action_context, "action_id", None)
+                    != f"ssl-manager.{action_local_id}"
+                or getattr(action_context, "service_key", None) != "ssl.hosting"
+                or getattr(action_context, "capability", None) != permission
+                or getattr(action_context, "client", None) != client
+                or permission not in getattr(action_context, "permissions", ())
+                or ("domain", resource_id) not in getattr(action_context, "resource_refs", ())
+                or not isinstance(getattr(action_context, "service_id", None), str)):
+            raise PermissionError("host action context is missing or mismatched")
+        entitlement_check = getattr(action_context, "authorize_permission", None)
+        if not callable(entitlement_check) or entitlement_check(
+                permission, action_context.service_id) is not True:
+            raise PermissionError("service entitlement is unavailable")
         resources = getattr(self.context, "resources", None)
         get = getattr(resources, "get", None) if resources is not None else None
         related = getattr(resources, "related", None) if resources is not None else None
@@ -537,50 +555,90 @@ class SslManagerPlugin:
             if not names:
                 continue
             record = entry.record
-            rows.append({
+            row = {
                 "matching_names": names,
                 "manager": record.manager.value,
+                "operational_state": record.operational_state.value,
+                "source": record.source,
+            }
+            optional = {
                 "issuer": record.issuer,
                 "expires_at": record.expires_at.isoformat() if record.expires_at else None,
                 "days_remaining": record.days_remaining,
                 "fingerprint_sha256": record.fingerprint_sha256,
                 "chain_trusted": record.chain_trusted,
                 "auto_renewal": record.auto_renewal,
-                "operational_state": record.operational_state.value,
-                "source": record.source,
-            })
+                "last_checked_at": (record.last_checked_at.isoformat()
+                                    if record.last_checked_at else None),
+            }
+            row.update({key: value for key, value in optional.items() if value is not None})
+            rows.append(row)
         rows.sort(key=lambda row: (row["expires_at"] is None,
                                    row["expires_at"] or "", row["manager"]))
         return rows
 
-    def assistant_inventory(self, *, parameters, principal, resource_id, idempotency_key):
+    def assistant_inventory(self, *, parameters, principal, resource_id,
+                            idempotency_key, client=None):
         domain, _account_id = self._assistant_domain(
-            resource_id, principal, "ssl-manager:view")
+            resource_id, principal, "ssl-manager:view",
+            action_local_id="inventory.by_domain", client=client)
+        services = getattr(self.context, "services", None)
+        ports = getattr(services, "plugin_ports", {}) if services else {}
+        source = ports.get("servers_manager.certificate_inventory.v1") if hasattr(ports, "get") else None
+        if not callable(getattr(source, "inventory", None)):
+            return {"status": "unavailable", "certificates": [], "truncated": False}
         canonical_name = self._canonical_domain_names(domain)
         rows = []
         for name in sorted(canonical_name):
             current = self._assistant_inventory_rows(resource_id, name)
             if current is None:
-                return {"status": "unavailable", "certificates": []}
+                return {"status": "unavailable", "certificates": [], "truncated": False}
             rows.extend(current)
-        unique = {row["fingerprint_sha256"]: row for row in rows
-                  if row["fingerprint_sha256"]}
+        unique = {}
+        for row in rows:
+            identity = (row.get("fingerprint_sha256"), row["manager"],
+                        tuple(row["matching_names"]), row.get("expires_at"))
+            unique.setdefault(identity, row)
         selected = list(unique.values())[:parameters["limit"]]
         return {"status": "available", "certificates": selected,
                 "truncated": len(unique) > len(selected)}
 
-    def assistant_validity(self, *, parameters, principal, resource_id, idempotency_key):
-        result = self.assistant_inventory(parameters=parameters, principal=principal,
-                                          resource_id=resource_id,
-                                          idempotency_key=idempotency_key)
+    def assistant_validity(self, *, parameters, principal, resource_id,
+                           idempotency_key, client=None):
+        domain, _account_id = self._assistant_domain(
+            resource_id, principal, "ssl-manager:view",
+            action_local_id="certificate.validity", client=client)
+        services = getattr(self.context, "services", None)
+        ports = getattr(services, "plugin_ports", {}) if services else {}
+        source = ports.get("servers_manager.certificate_inventory.v1") if hasattr(ports, "get") else None
+        if not callable(getattr(source, "inventory", None)):
+            return {"status": "unavailable", "certificates": [], "truncated": False}
+        rows = []
+        for name in sorted(self._canonical_domain_names(domain)):
+            current = self._assistant_inventory_rows(resource_id, name)
+            if current is None:
+                return {"status": "unavailable", "certificates": [], "truncated": False}
+            rows.extend(current)
+        unique = {}
+        for row in rows:
+            identity = (row.get("fingerprint_sha256"), row["manager"],
+                        tuple(row["matching_names"]), row.get("expires_at"))
+            unique.setdefault(identity, row)
+        selected = list(unique.values())[:parameters["limit"]]
+        result = {"status": "available", "certificates": selected,
+                  "truncated": len(unique) > len(selected)}
         return {"status": result["status"], "certificates": [
             {key: row[key] for key in ("matching_names", "expires_at", "days_remaining",
-                                       "operational_state", "fingerprint_sha256")}
+                                       "operational_state", "fingerprint_sha256",
+                                       "last_checked_at")
+             if key in row}
             for row in result["certificates"]], "truncated": result["truncated"]}
 
-    def assistant_preflight(self, *, parameters, principal, resource_id, idempotency_key):
+    def assistant_preflight(self, *, parameters, principal, resource_id,
+                            idempotency_key, client=None):
         domain, _account_id = self._assistant_domain(
-            resource_id, principal, "ssl-manager:diagnose")
+            resource_id, principal, "ssl-manager:diagnose",
+            action_local_id="domain.preflight", client=client)
         self._canonical_domain_names(domain)
         services = getattr(self.context, "services", None)
         ports = getattr(services, "plugin_ports", {}) if services else {}
@@ -593,24 +651,31 @@ class SslManagerPlugin:
         # Revalidate ownership/association after the external DNS reads. This is
         # diagnostic evidence only; it never authorizes or triggers issuance.
         current, _ = self._assistant_domain(
-            resource_id, principal, "ssl-manager:diagnose")
+            resource_id, principal, "ssl-manager:diagnose",
+            action_local_id="domain.preflight", client=client)
         if (self._resource_revision(current) != self._resource_revision(domain)):
             return {"status": "changed", "assessment": "review_required",
                     "issuance_ready": False}
         answers = [{
             "record_type": item.record_type,
             "answer_status": item.answer_status,
-            "records": list(item.records) if parameters["include_records"] else [],
+            "records": [record for record in item.records
+                        if parameters["include_records"] and len(record) <= 4096][:32],
+            "records_truncated": bool(parameters["include_records"]
+                                       and any(len(record) > 4096 for record in item.records)),
             "dnssec_state": item.dnssec_state,
         } for item in report.answers]
+        caa_records = list(report.caa_policy.records) if parameters["include_records"] else []
         return {"status": "available", "assessment": "review_required",
                 "issuance_ready": False, "reason": "read_only_diagnostics_only",
                 "answers": answers,
                 "caa": {"policy_status": report.caa_policy.policy_status,
                         "complete": report.caa_policy.complete,
                         "dnssec_state": report.caa_policy.dnssec_state,
-                        "records": (list(report.caa_policy.records)
-                                    if parameters["include_records"] else [])},
+                        "records": [record for record in caa_records
+                                    if len(record) <= 4096][:32],
+                        "records_truncated": bool(any(
+                            len(record) > 4096 for record in caa_records))},
                 "dnssec_state": report.dnssec_state,
                 "proxy_state": report.proxy_state}
 

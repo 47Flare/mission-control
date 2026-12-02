@@ -1,5 +1,13 @@
 # SSL Manager — proposta de integração Atlas
 
+## Atualização — 2026-12-02 — MCP candidate e handlers read-only
+
+- A nota de 2026-12-01 abaixo é histórica quanto ao estado do MCP: a release DEV continua no parser experimental anterior, mas a branch candidate `feature/mcp-plugin-action-context` passou a conter catálogo/execução MCP, contexto de ação OAuth host-minted, confirmação, ledger/receipts e audit no Core. Atlas reportou 184 testes Core e verticais Accounting 9/9 + Servers 4/4; nesta worktree foram repetidos 42 testes focados de runtime de ações, Resource Registry e distribuição, todos aprovados. A branch candidate Core está modificada e não integrada/publicada.
+- SSL mantém três ações read-only no manifesto compatível com a release e um overlay MCP candidate separado: `inventory.by_domain`, `certificate.validity` e `domain.preflight`. Os handlers agora exigem `services.assistant_action_context` ativo, action/plugin/service/capability corretos, Domain ref incluída no contexto host, entitlement autorizado para o service ID e revalidação Domain→Hosting. Não recebem hostname, account ID, endpoint ou identidade escolhidos pelo chamador.
+- Os testes do pacote SSL passaram 80/80. Cobrem binding de contexto em doubles, isolamento A/B e comportamento indisponível sem provider. Ainda não foi executada a composição cruzada `PluginManager → AssistantActionBroker → handler` com Resource Registry real. Não declarar o vertical MCP integrado até esse teste cruzado e revogações live estarem cobertos.
+- Não existe provider/producer Caddy/Certbot real com prova Linux de ACL. Assim, inventário e validade não são elegíveis para catálogo nem DEV; o catálogo operacional e host allowlist permanecem vazios. O DNS candidate também não está publicado. `domain.preflight` nunca declara prontidão de emissão (`issuance_ready=false`). Não há ações issue/renew/revoke.
+- Não alterei manifesto ativo do Core, catálogo/allowlist, DEV, CT, serviços reais, permissões nem GitHub. Próximos passos locais: teste cruzado do broker com fixtures, revogação de OAuth family/grant/service, validação result_schema, e commit coerente desta integração candidata; publicação requer gates host-owned separados.
+
 ## Atualização — 2026-12-01 — Registry real e assistant actions
 
 - Branch local `feature/ssl-manager`, HEAD `1a805da4db87308c360a556eb6247800fff3747e`, worktree limpa. Commits locais coerentes: `0240fc4` corrige a leitura do FQDN do Resource Registry e `1a805da` acrescenta handlers candidatos de ações read-only.
