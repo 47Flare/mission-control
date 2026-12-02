@@ -2,7 +2,7 @@
 
 ## Status
 
-Design proposal only. No association Assistant Action is declared or registered, and no Registry mutation/event port is implemented by this plugin. The Core candidate inspected at the current worktree does not yet expose `AuthorizedActionTargets`; its `PluginActionContext` carries one `ClientContext` and `resource_refs`, which cannot authorize a destination account.
+Design proposal only. No association Assistant Action is declared or registered, and no Registry edge handoff/receipt port is implemented by this plugin. `AuthorizedActionTargets` was not present in the inspected candidate worktrees `feature/mcp-plugin-action-context` (`4cad3d3`) or `feature/core-resource-auth-multiservice-01` (`65edf1f`); the former `PluginActionContext` carries one `ClientContext` and `resource_refs`, which cannot authorize a destination account. If Atlas has a newer isolated branch, its exact ref/API must be supplied and reviewed before wiring.
 
 This command is additive: it attaches a resource to a destination account and preserves every existing account association. It is not a transfer and never changes the resource's host, parent, endpoint, or operational configuration.
 
@@ -30,6 +30,46 @@ The Core target proof must bind, at minimum:
 
 The Core revalidates these facts immediately before accepting the intent. The handler must fail closed if the target object is absent, expired, consumed, revoked, or does not bind the exact resource/source/destination tuple.
 
+### Proposed host-minted target DTO shape
+
+The following is the proposed typed contract shape for Atlas review, **not an API currently implemented in either branch**. It is an immutable Python value, not JSON supplied by MCP/browser. All refs are canonical opaque IDs from Core; timestamps are UTC; revisions are positive integers except an absent/revoked target edge may use expected revision `0`.
+
+```text
+AuthorizedActionTargetsV1 {
+  schema_version: "1"
+  plugin_id: "servers-manager"
+  action_id: "servers-manager.account.associate"
+  confirmation_ref: opaque string
+  authorization_ref: opaque one-shot Core intent reference
+  issued_at: UTC datetime
+  expires_at: UTC datetime
+  source: {
+    resource_type: one of server, virtual_machine, container, hosting,
+                   site, directory, database_service, database
+    resource_id: canonical stable Registry resource ID
+    provider_id: "servers-manager"
+    provider_epoch: integer
+    resource_revision: integer
+    account_ref: source account ref
+    edge_id: source Registry edge ID
+    edge_revision: integer
+    service_association_ref: active source service association ID
+    service_revision: integer
+  }
+  destination: {
+    account_ref: Core-selected destination account ref
+    edge_id: optional existing revoked destination edge ID
+    expected_edge_revision: 0 or current revoked-edge revision
+    service_association_ref: active destination service association ID
+    service_revision: integer
+  }
+  policy_revision: opaque Core policy revision
+  grant_ref: opaque exact Resource Authorization grant reference
+}
+```
+
+The host binds actor/session/OAuth family, action, confirmation, source resource and source/destination accounts to the opaque authorization/confirmation references; the plugin must not recreate or infer those bindings. The active source edge is retained. The host rejects a destination that already has an active edge (the command may then return an already-associated idempotent result) or a target service/edge revision that changed.
+
 ## Local intent and Core handoff
 
 Use an additive plugin table `account_association_commands` and outbox row in the same plugin SQLite transaction. Suggested command fields:
@@ -48,6 +88,41 @@ Use an additive plugin table `account_association_commands` and outbox row in th
 | `state`, `core_receipt_ref`, timestamps | Durable lifecycle and reconciliation state. |
 
 The proposed versioned handoff event is `servers_manager.resource_account_edge.v1`, with `event_id=command_id`, `operation=attach`, canonical Registry resource ID, source and destination account/service-association references, expected resource/source-edge/target-edge/service revisions, and an opaque Core authorization-intent reference bound to this command. It contains no endpoint, credentials, host command, or arbitrary Registry metadata. The host owns delivery and Registry projection; the plugin must not call Registry APIs with a destination `account_id` or mutate Registry storage.
+
+Proposed event payload:
+
+```json
+{
+  "schema_version": 1,
+  "event_id": "<command_id>",
+  "event_type": "servers_manager.resource_account_edge.v1",
+  "operation": "attach",
+  "resource": {
+    "resource_id": "<canonical_registry_id>",
+    "resource_type": "hosting",
+    "provider_id": "servers-manager",
+    "provider_epoch": 1,
+    "expected_revision": 7
+  },
+  "source": {
+    "account_ref": "<opaque_account_ref>",
+    "edge_id": "<source_edge_id>",
+    "expected_edge_revision": 2,
+    "service_association_ref": "<source_service_ref>",
+    "expected_service_revision": 4
+  },
+  "destination": {
+    "account_ref": "<opaque_account_ref>",
+    "edge_id": null,
+    "expected_edge_revision": 0,
+    "service_association_ref": "<target_service_ref>",
+    "expected_service_revision": 3
+  },
+  "authorization_ref": "<opaque_core_intent_ref>"
+}
+```
+
+The event is authenticated by host composition and linked to the persisted Core intent; it is not a bearer grant. Core deduplicates by `event_id` and payload digest and returns a receipt through the host-owned status port. That port and producer are absent today.
 
 The Core-side association projection must return a typed receipt containing `command_id`, `status`, canonical `resource_id`, stable `edge_id`, new edge revision, and a stable reason code. Resource metadata revision remains unchanged by an account-edge change. Receipt lookup by `command_id` is required for recovery. The precise Core port/event consumer is not present in the inspected candidate and requires Atlas to publish it before implementation can be connected.
 
@@ -69,6 +144,8 @@ If Core accepted but the acknowledgement was lost, the Core receipt is authorita
 The local application validates resource ownership and parent/service compatibility before creating the intent. Current store invariants remain authoritative, including account-compatible host/hosting/service/site relationships and dependency guards. For an additive association, the destination must also be authorized for each required parent relationship. No host migration or operational action is part of this command.
 
 ## Registry account edge contract required
+
+The current authoritative Resource Registry implementation is branch `feature/atlas-resource-registry` at `b4f8953859c07d23e61e5b9ad8b62e03b478a03f`, clean and in sync with its origin. The published contract is [PLUGIN_RESOURCE_DISCOVERY.md](core/PLUGIN_RESOURCE_DISCOVERY.md), Resource Registry v1 (`atlas-resource-registry-798cde5`). It exposes `register`, `update(expected_revision)`, `invalidate`, `relate`, `unrelate`, `discover`, `get`, `related`, and `discover_services`. There is no account-edge attach/detach API, versioned association event, or command receipt lookup in that branch. The current database resource row has a single `account_id`; the v1 discovery/query model scopes to it.
 
 Atlas has selected an explicit many-to-many edge, not transfer of the Registry resource's `account_id`. The Core-owned table/aggregate should be equivalent to `core_resource_account_edges`:
 
