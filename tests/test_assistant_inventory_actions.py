@@ -126,11 +126,17 @@ class AssistantInventoryActionTests(unittest.TestCase):
         self.assertEqual(context.actions, {})
         self.assertEqual(context.permissions, [])
 
-    def test_account_association_actions_remain_uncomposed_without_multi_account_authority(self):
+    def test_association_candidates_are_host_backed_and_manifest_stays_disabled(self):
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=object()))
-        self.assertEqual(set(handlers), {"server.create", "database_service.create"})
-        self.assertFalse(any(action.endswith(".associate_account") for action in handlers))
+        association_handlers = {f"{kind}.associate_account" for kind in (
+            "server", "virtual_machine", "container", "hosting", "site",
+            "directory", "database_service", "database")}
+        self.assertEqual(set(handlers), {
+            "server.create", "database_service.create", *association_handlers})
+        manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertNotIn("assistant_actions", manifest)
 
     def test_action_context_rejects_association_target_outside_selected_account(self):
         client = SimpleNamespace(access_account_id="acct_a")

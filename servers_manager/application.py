@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
+import re
 
 from .store import ACCOUNT_EDGE_ACTION_BINDINGS, InventoryValidationError
 
@@ -77,6 +78,77 @@ class InventoryApplication:
         if not isinstance(service_id, str) or not service_id or allowed is not True:
             raise InventoryValidationError("action_authorization_denied")
         return context
+
+    def associate_registry_account_edge(self, *, action_id, principal, client,
+                                        resource_id, command_id, binding_digest,
+                                        authorized_targets):
+        """Apply an additive Registry account edge through the host-only command.
+
+        The Core has already bound the source/destination targets, command ID,
+        and authorization claim to the active action context. This method does
+        not accept a destination account and never mutates plugin inventory.
+        """
+        if (not isinstance(action_id, str)
+                or not action_id.startswith("servers-manager.")
+                or not isinstance(resource_id, str) or not resource_id
+                or not isinstance(command_id, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", command_id) is None
+                or not isinstance(binding_digest, str)
+                or re.fullmatch(r"[a-f0-9]{64}", binding_digest) is None
+                or authorized_targets is None):
+            raise InventoryValidationError("authorized_resource_edge_context_required")
+        action_context = self.action_context(
+            action_id=action_id, principal=principal, client=client,
+            capability="servers-manager:inventory.associate")
+        command = getattr(action_context, "resource_account_edge_command", None)
+        apply = getattr(command, "apply", None)
+        if not callable(apply):
+            raise InventoryValidationError("resource_account_edge_command_unavailable")
+        try:
+            receipt = apply()
+        except Exception:
+            # The Core receipt resolver is authoritative after an uncertain
+            # result; never fall back to a local mutation or another dispatch.
+            raise InventoryValidationError("resource_account_edge_command_uncertain") from None
+
+        receipt_values = self._edge_receipt_values(receipt)
+        if (receipt_values.get("command_id") != command_id
+                or receipt_values.get("binding_digest") != binding_digest
+                or receipt_values.get("action_id") != action_id
+                or receipt_values.get("action_version") != "1.0.0"
+                or receipt_values.get("status") != "completed"
+                or receipt_values.get("resource_id") != resource_id):
+            raise InventoryValidationError("resource_account_edge_receipt_mismatch")
+        edge_id = receipt_values.get("edge_id")
+        edge_revision = receipt_values.get("edge_revision")
+        reason_code = receipt_values.get("reason_code")
+        replayed = receipt_values.get("replayed")
+        if (not isinstance(edge_id, str) or not edge_id or len(edge_id) > 128
+                or type(edge_revision) is not int or edge_revision < 1
+                or reason_code not in {"attached", "already_associated"}
+                or type(replayed) is not bool):
+            raise InventoryValidationError("resource_account_edge_receipt_invalid")
+        # This projection intentionally omits Core command, binding, actor and
+        # policy references. It also omits the transport-specific replay flag:
+        # a fresh apply returns false while a later receipt lookup returns true.
+        # Core's action receipt resolver projects these stable fields.
+        return {"resource_id": resource_id, "edge_id": edge_id,
+                "edge_revision": edge_revision, "reason_code": reason_code}
+
+    @staticmethod
+    def _edge_receipt_values(receipt):
+        if isinstance(receipt, Mapping):
+            return dict(receipt)
+        params = getattr(type(receipt), "__dataclass_params__", None)
+        if (not is_dataclass(receipt) or params is None or params.frozen is not True):
+            raise InventoryValidationError("resource_account_edge_receipt_invalid")
+        names = {item.name for item in fields(receipt)}
+        required = {"command_id", "binding_digest", "action_id", "action_version",
+                    "status", "resource_id", "edge_id", "edge_revision",
+                    "reason_code", "replayed"}
+        if not required.issubset(names):
+            raise InventoryValidationError("resource_account_edge_receipt_invalid")
+        return {name: getattr(receipt, name) for name in names}
 
     def validate_accounts(self, account_ids, *, action_context=None):
         accounts = self.store._accounts(account_ids)

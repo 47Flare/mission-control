@@ -94,27 +94,11 @@ class AssistantInventoryMutationTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_account_association_preserves_other_account_and_is_scoped(self):
+    def test_account_association_never_falls_back_to_local_inventory_mutation(self):
         row = self.store.create(server_form(), "acct_a")
         self.registry_ref("server", row["id"], "acct_a", "registry-shared-server")
-        result = invoke(self.handlers, "server.associate_account", "acct_b", {
-            "resource_ref": "registry-shared-server", "associated": True,
-        }, "synthetic-associate-b-0001")
-        self.assertEqual(result["resource"]["local_id"], row["id"])
-        self.assertEqual(self.store.accounts(row["id"]), ["acct_a", "acct_b"])
-        self.registry_ref("server", row["id"], "acct_b", "registry-shared-server-b")
-        denied = invoke(self.handlers, "server.update", "acct_b", {
-            "resource_ref": "registry-shared-server-b", "fields": {"name": "Changed by B"},
-        }, "synthetic-update-b-0001")
-        self.assertEqual(denied["resource"]["name"], "Changed by B")
-
-        other = self.store.create(server_form("B only"), "acct_b")
-        self.registry_ref("server", other["id"], "acct_b", "registry-server-b")
-        with self.assertRaisesRegex(InventoryActionDenied, "resource_not_available"):
-            invoke(self.handlers, "server.update", "acct_a", {
-                "resource_ref": "registry-server-b", "fields": {"name": "leak"},
-            }, "synthetic-update-a-0001")
-        self.assertEqual(self.store.get(other["id"])["name"], "B only")
+        self.assertNotIn("server.associate_account", self.handlers)
+        self.assertEqual(self.store.accounts(row["id"]), ["acct_a"])
 
     def test_instance_create_uses_typed_host_reference_and_existing_store_validation(self):
         host = self.store.create(server_form(), "acct_a")

@@ -7,6 +7,7 @@ outboxes; these handlers never provision or contact infrastructure.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 
 from .assistant_actions import (
     InventoryActionDenied, RESOURCE_TYPES, _account, _category, _public_resource,
@@ -116,13 +117,15 @@ _UPDATE_PARENTS = {
 
 
 def _action(action_id, description, parameters, result_schema, *, capability,
-            operation="create", risk="high"):
-    pt_verb = "Criar" if action_id.endswith(".create") else (
+            operation="create", risk="high", scope="account", resource_type=None):
+    pt_verb = "Associar a conta selecionada a" if action_id.endswith(".associate_account") else (
+        "Criar" if action_id.endswith(".create") else (
         "Atualizar" if action_id.endswith(".update") else (
-            "Arquivar" if action_id.endswith(".archive") else "Alterar associação de conta a"))
-    en_verb = "Create" if action_id.endswith(".create") else (
+            "Arquivar" if action_id.endswith(".archive") else "Alterar associação de conta a")))
+    en_verb = "Associate selected account with" if action_id.endswith(".associate_account") else (
+        "Create" if action_id.endswith(".create") else (
         "Update" if action_id.endswith(".update") else (
-            "Archive" if action_id.endswith(".archive") else "Change account association for"))
+            "Archive" if action_id.endswith(".archive") else "Change account association for")))
     return {
         "id": action_id,
         "name": {"pt": f"{pt_verb} {action_id.split('.')[0]}",
@@ -132,7 +135,7 @@ def _action(action_id, description, parameters, result_schema, *, capability,
         "result": {"pt": "Resultado da operação no inventário.",
                    "en": "Inventory operation result."},
         "version": "1.0.0", "parameters": parameters,
-        "capability": capability, "scope": "account", "resource_type": None,
+        "capability": capability, "scope": scope, "resource_type": resource_type,
         "risk": risk, "effect": "write", "confirmation_required": True,
         "operation": operation,
         "oauth_scope": {"create": "mcp:write", "update": "mcp:write",
@@ -163,6 +166,14 @@ _APPLICATION_CREATE_RESULT = _object({
     "replayed": {"type": "boolean"},
     "operation_state": _string(16, minimum=1, enum=("completed", "uncertain")),
 }, ("resource", "effects", "replayed", "operation_state"))
+
+_ACCOUNT_EDGE_RESULT = _object({
+    "resource_id": _string(128, minimum=1),
+    "edge_id": _string(128, minimum=1),
+    "edge_revision": {"type": "integer", "minimum": 1},
+    "reason_code": _string(32, minimum=1,
+                            enum=("attached", "already_associated")),
+}, ("resource_id", "edge_id", "edge_revision", "reason_code"))
 
 
 def mutation_action_declarations():
@@ -206,10 +217,12 @@ def mutation_action_declarations():
             _object({"resource_ref": target}, ("resource_ref",)), _MUTATION_RESULT,
             capability="servers-manager:inventory.archive", operation="admin", risk="critical"))
         actions.append(_action(f"{kind}.associate_account",
-            f"Associar ou remover a conta selecionada de {kind}.",
-            _object({"resource_ref": target, "associated": {"type": "boolean"}},
-                    ("resource_ref", "associated")), _MUTATION_RESULT,
-            capability="servers-manager:inventory.associate", operation="admin", risk="critical"))
+            f"Associar a conta selecionada a {kind}; as associações existentes serão preservadas. A remoção não está disponível.",
+            _object({"resource_ref": target,
+                     "associated": {"type": "boolean", "enum": [True]}},
+                    ("resource_ref", "associated")), _ACCOUNT_EDGE_RESULT,
+            capability="servers-manager:inventory.associate", operation="admin", risk="critical",
+            scope="resource", resource_type=kind))
     return actions
 
 
@@ -227,15 +240,14 @@ def _row(store, kind, ident):
                  and (kind not in {"virtual_machine", "container"} or row.get("kind") == kind)), None)
 
 
-def _local_for_ref(store, kind, reference, account_id, *, across_accounts=False):
-    ident = store.local_id_for_registry_ref(kind, reference,
-        None if across_accounts else account_id)
+def _local_for_ref(store, kind, reference, account_id):
+    ident = store.local_id_for_registry_ref(kind, reference, account_id)
     if ident is None:
         raise InventoryActionDenied("resource_not_available")
     row = _row(store, kind, ident)
     if row is None:
         raise InventoryActionDenied("resource_not_available")
-    if not across_accounts and account_id not in row.get("accounts", ()):
+    if account_id not in row.get("accounts", ()):
         raise InventoryActionDenied("resource_not_available")
     return ident, row
 
@@ -275,13 +287,36 @@ def _all_associated_fields(kind, row, fields):
 
 
 def _handler(store, kind, verb, application=None):
-    def run(*, parameters, principal, client, resource_id, idempotency_key):
+    def run(*, parameters, principal, client, resource_id, idempotency_key,
+            command_id=None, binding_digest=None, authorized_targets=None):
         account_id = _account(client)
         identity = getattr(principal, "identity", None)
         actor_id = getattr(identity, "subject_id", None)
         if not isinstance(actor_id, str) or not actor_id:
             raise InventoryActionDenied("authenticated_actor_required")
         action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
+
+        if verb == "associate":
+            if application is None:
+                raise InventoryActionDenied("resource_account_edge_command_unavailable")
+            if (set(parameters) != {"resource_ref", "associated"}
+                    or parameters.get("associated") is not True
+                    or not isinstance(resource_id, str)
+                    or parameters.get("resource_ref") != resource_id
+                    or not isinstance(command_id, str)
+                    or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", command_id) is None
+                    or not isinstance(binding_digest, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", binding_digest) is None
+                    or authorized_targets is None):
+                raise InventoryActionDenied("authorized_resource_edge_context_required")
+            try:
+                return application.associate_registry_account_edge(
+                    action_id=f"servers-manager.{action_id}",
+                    principal=principal, client=client, resource_id=resource_id,
+                    command_id=command_id, binding_digest=binding_digest,
+                    authorized_targets=authorized_targets)
+            except InventoryValidationError as exc:
+                raise InventoryActionDenied(str(exc)) from None
 
         if application is not None and kind == "server" and verb == "create":
             try:
@@ -346,11 +381,7 @@ def _handler(store, kind, verb, application=None):
                     row = store.create_database(fields, service_id, account_id, sites)
             else:
                 reference = parameters["resource_ref"]
-                if verb == "associate":
-                    ident, row = _local_for_ref(store, kind, reference, account_id,
-                                                across_accounts=True)
-                else:
-                    ident, row = _local_for_ref(store, kind, reference, account_id)
+                ident, row = _local_for_ref(store, kind, reference, account_id)
                 if verb == "archive":
                     method = {
                         "server": store.archive, "virtual_machine": store.archive_instance,
@@ -361,17 +392,6 @@ def _handler(store, kind, verb, application=None):
                     }[kind]
                     method(ident)
                     row = _row(store, kind, ident)
-                elif verb == "associate":
-                    associated = parameters["associated"]
-                    accounts = list(row.get("accounts", ()))
-                    has_account = account_id in accounts
-                    if associated and row.get("status") == "archived":
-                        raise InventoryActionDenied("archived_resource_cannot_be_associated")
-                    if associated != has_account:
-                        accounts = (accounts + [account_id] if associated else
-                                    [item for item in accounts if item != account_id])
-                        row = _update(store, kind, ident, row, {}, parameters,
-                                      account_id=account_id, accounts=accounts)
                 else:
                     fields = dict(parameters["fields"])
                     row = _update(store, kind, ident, row, fields, parameters,
@@ -444,14 +464,18 @@ def build_mutation_action_handlers(plugin):
     result = {}
     application = getattr(plugin, "_application", None)
     if application is not None:
-        # Until each operation has route parity, expose only the create flows
-        # whose route and action both call a shared application service.
+        # Mutations without shared business/application flows remain hidden.
         result["server.create"] = _handler(plugin._store, "server", "create", application)
         result["database_service.create"] = _handler(
             plugin._store, "database_service", "create", application)
+        # Additive account associations are delegated only to the host-owned
+        # Resource Registry command capability. Detach is not declared.
+        for kind in _FIELDS:
+            result[f"{kind}.associate_account"] = _handler(
+                plugin._store, kind, "associate", application)
         return result
     for kind in _FIELDS:
-        for verb in ("create", "update", "archive", "associate"):
+        for verb in ("create", "update", "archive"):
             action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
             result[action_id] = _handler(plugin._store, kind, verb, application)
     return result
