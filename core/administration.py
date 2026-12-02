@@ -68,14 +68,22 @@ def _email(value, *, required=True):
 class AdministrationStore:
     """SQLite records colocated with standalone authentication state."""
 
-    def __init__(self, database_path, *, dev_test_users_host_enabled=False):
+    def __init__(self, database_path, *, dev_test_users_host_enabled=False,
+                 authorization_coordinator=None):
         self.path = database_path
         self.dev_test_users_host_enabled = dev_test_users_host_enabled is True
+        self.authorization_coordinator = authorization_coordinator
 
     def _connect(self):
         if self.path.is_symlink() or not self.path.is_file():
             raise RuntimeError("standalone_database_unavailable")
-        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        if self.authorization_coordinator is not None:
+            from .authorization_coordinator import coordinated_sqlite_connect
+            db = coordinated_sqlite_connect(
+                self.path, coordinator=self.authorization_coordinator,
+                timeout=5, isolation_level=None)
+        else:
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=5000")
         db.execute("PRAGMA foreign_keys=ON")
@@ -3766,6 +3774,73 @@ class AdministrationStore:
                 "SELECT id,name FROM core_accounts WHERE id=? AND status='active'",
                 (account_id,)).fetchone()
             return dict(row) if row is not None else None
+        finally:
+            db.close()
+
+    def account_target_revision(self, account_id):
+        """Return the live revision used by Core account confirmation targets."""
+        if not isinstance(account_id, str) or not account_id:
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT updated_at FROM core_accounts "
+                             "WHERE id=? AND status='active'", (account_id,)).fetchone()
+            return row["updated_at"] if row is not None else None
+        finally:
+            db.close()
+
+    def resource_service_revision(self, account_id, service_id, plugin_id):
+        """Stable live revision for a particular active provider service binding."""
+        if not all(isinstance(value, str) and value
+                   for value in (account_id, service_id, plugin_id)):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT s.id,s.account_id,s.plugin_id,s.status,
+                    s.catalog_service_id,s.updated_at,c.service_key,c.status AS catalog_status,
+                    c.updated_at AS catalog_updated_at
+                FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.id=? AND s.account_id=? AND s.plugin_id=?
+                  AND s.status='active' AND c.plugin_id=? AND c.status='active'
+                  AND a.status='active'""",
+                (service_id, account_id, plugin_id, plugin_id)).fetchone()
+            if row is None:
+                return None
+            material = __import__("json").dumps(
+                tuple(row), ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(material).hexdigest()
+        finally:
+            db.close()
+
+    def active_account_matches_exact(self, name):
+        """Return at most two exact active-name matches for a Core-owned lookup."""
+        if (not isinstance(name, str) or not name or len(name) > 160
+                or name != name.strip()):
+            return ()
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT id,name FROM core_accounts "
+                "WHERE status='active' AND name=? ORDER BY id LIMIT 2", (name,)).fetchall()
+            return tuple(dict(row) for row in rows)
+        finally:
+            db.close()
+
+    def active_account_target_summary(self, account_id):
+        """Resolve one active account for a Core confirmation target, never a list."""
+        if not isinstance(account_id, str) or not account_id or len(account_id) > 256:
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT id,name,updated_at FROM core_accounts "
+                             "WHERE id=? AND status='active' LIMIT 1",
+                             (account_id,)).fetchone()
+            if row is None:
+                return None
+            return {"id": row["id"], "name": row["name"],
+                    "revision": row["updated_at"]}
         finally:
             db.close()
 

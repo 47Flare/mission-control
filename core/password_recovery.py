@@ -42,17 +42,25 @@ class RecoveryRequest:
 class PasswordRecoveryStore:
     """Additive recovery state and atomic operations over the Core SQLite."""
 
-    def __init__(self, database_path, *, key: bytes, clock=None):
+    def __init__(self, database_path, *, key: bytes, clock=None,
+                 authorization_coordinator=None):
         self.path = database_path
         if not isinstance(key, bytes) or len(key) < 32:
             raise ValueError("password_recovery_key_invalid")
         self.key = key
         self.clock = clock or time.time
+        self.authorization_coordinator = authorization_coordinator
 
     def _connect(self):
         if self.path.is_symlink() or not self.path.is_file():
             raise RuntimeError("password_recovery_store_unavailable")
-        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        if self.authorization_coordinator is not None:
+            from .authorization_coordinator import coordinated_sqlite_connect
+            db = coordinated_sqlite_connect(
+                self.path, coordinator=self.authorization_coordinator,
+                timeout=5, isolation_level=None)
+        else:
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=5000")
         db.execute("PRAGMA foreign_keys=ON")

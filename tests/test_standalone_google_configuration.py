@@ -14,6 +14,40 @@ from core.standalone_google import _clear_pending_google_authorizations
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def test_google_login_start_logs_only_sanitized_provider_diagnostics(self):
+        import requests
+        import secrets
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-start-diagnostic-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            LocalAuthStore(root / "standalone.sqlite3").bootstrap_admin(
+                "owner@example.test", secrets.token_urlsafe(24))
+            (root / "google-oauth.json").write_text(json.dumps({
+                "client_id": "synthetic-client-id.apps.googleusercontent.com",
+                "client_secret": secrets.token_urlsafe(32),
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+            }), encoding="utf-8")
+            app = create_standalone_app(root)
+            observed = []
+
+            def timeout_request(_session, method, _url, *args, **kwargs):
+                observed.append((method, kwargs.get("timeout")))
+                raise requests.Timeout("synthetic upstream timeout")
+
+            with patch("requests.sessions.Session.request", autospec=True,
+                       side_effect=timeout_request), \
+                    self.assertLogs(app.logger, level="WARNING") as captured:
+                response = app.test_client().get("/dashboard/login/google")
+
+            self.assertEqual(response.status_code, 503)
+            self.assertTrue(any("Google login start failed (provider_error; "
+                                "provider_type=Timeout; provider_code=unspecified)" in line
+                                for line in captured.output))
+            self.assertNotIn("synthetic upstream timeout", "\n".join(captured.output))
+            self.assertNotIn(b"synthetic upstream timeout", response.data)
+            self.assertEqual(len(observed), 1)
+
     def _google_test_app(self, temp):
         root = Path(temp) / "instance"
         initialize_standalone_instance(root)

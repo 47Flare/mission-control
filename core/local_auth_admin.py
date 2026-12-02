@@ -12,6 +12,14 @@ import sys
 from .local_auth import LocalAuthStore, _normalize_email
 
 
+def _authorization_coordinator_for_instance(path: Path):
+    coordinator_path = path.parent / "authorization-coordinator.sqlite3"
+    if not coordinator_path.exists() and not coordinator_path.is_symlink():
+        return None
+    from .authorization_coordinator import CoreAuthorizationCoordinator
+    return CoreAuthorizationCoordinator(coordinator_path)
+
+
 def bootstrap(database: str | Path) -> int:
     path = Path(database)
     if (not path.is_absolute() or path.name != "standalone.sqlite3"
@@ -36,7 +44,8 @@ def bootstrap(database: str | Path) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("Bootstrap recusado: executar numa consola interativa local.", file=sys.stderr)
         return 2
-    store = LocalAuthStore(path)
+    store = LocalAuthStore(path,
+        authorization_coordinator=_authorization_coordinator_for_instance(path))
     try:
         store.initialize_schema()
         if store.admin_exists():
@@ -94,7 +103,9 @@ def rotate_password(database: str | Path) -> int:
         print("Rotação recusada: confirmação não coincide.", file=sys.stderr)
         return 2
     try:
-        changed = LocalAuthStore(path).change_admin_password(username,current,new)
+        changed = LocalAuthStore(path,
+            authorization_coordinator=_authorization_coordinator_for_instance(path)
+        ).change_admin_password(username,current,new)
     except ValueError:
         print("Rotação recusada: a nova password não cumpre os requisitos.", file=sys.stderr)
         return 2
@@ -126,7 +137,8 @@ def unlock_admin_login(database: str | Path) -> int:
             raise ValueError("instance database mismatch")
         rate_key = __import__("hmac").digest(bytes.fromhex(session_key),
             b"47flare-standalone-rate-limit-v1", "sha256")
-        store = LocalAuthStore(path, rate_limit_key=rate_key)
+        store = LocalAuthStore(path, rate_limit_key=rate_key,
+            authorization_coordinator=_authorization_coordinator_for_instance(path))
         username = input("Email de login do Superadmin a desbloquear: ").strip()
         row = store._find_admin(_normalize_email(username))
         if row is None or row["active"] != 1:
@@ -165,7 +177,8 @@ def recover_admin_password(database: str | Path) -> int:
             raise ValueError("instance database mismatch")
         rate_key = hmac.digest(bytes.fromhex(session_key),
                                b"47flare-standalone-rate-limit-v1", "sha256")
-        store = LocalAuthStore(path, rate_limit_key=rate_key)
+        store = LocalAuthStore(path, rate_limit_key=rate_key,
+            authorization_coordinator=_authorization_coordinator_for_instance(path))
         username = input("Email de login do Superadmin: ").strip()
         new_password = getpass.getpass("Nova password: ")
         confirmation = getpass.getpass("Confirmar nova password: ")
@@ -201,7 +214,8 @@ def migrate_legacy_superadmin_email(database: str | Path) -> int:
         if _email(confirmation) != target_email:
             print("Migração cancelada.")
             return 2
-        store = AdministrationStore(path)
+        store = AdministrationStore(path,
+            authorization_coordinator=_authorization_coordinator_for_instance(path))
         store.initialize_schema()
         store.synchronize_local_admins()
         db = store._connect()
