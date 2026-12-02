@@ -61,14 +61,15 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
             command_id=command_id or self.command_id,
             binding_digest=digest or self.digest,
             targets=targets or targets_a_to_b(),
-            action="servers-manager.inventory.associate",
+            action_id="servers-manager.hosting.associate_account",
+            action_version="1.0.0",
         )
 
     def _rows(self):
         db = sqlite3.connect(self.path)
         try:
             command = db.execute(
-                "SELECT command_id,binding_digest,payload_hash,status,reason_code "
+                "SELECT command_id,binding_digest,payload_hash,action_id,action_version,command_kind,status,reason_code "
                 "FROM resource_account_edge_commands").fetchall()
             outbox = db.execute(
                 "SELECT command_id,payload_json,status FROM resource_account_edge_outbox").fetchall()
@@ -85,19 +86,34 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
         self.assertEqual(commands[0][0], self.command_id)
-        self.assertEqual(commands[0][3], "pending")
+        self.assertEqual(commands[0][3:7], (
+            "servers-manager.hosting.associate_account", "1.0.0",
+            "resource_account_edge.attach", "pending"))
         self.assertEqual(outbox[0][0], self.command_id)
         self.assertEqual(outbox[0][2], "pending")
         payload = json.loads(outbox[0][1])
-        self.assertEqual(payload["action"], "servers-manager.inventory.associate")
+        self.assertEqual(payload["action_id"], "servers-manager.hosting.associate_account")
+        self.assertEqual(payload["action_version"], "1.0.0")
+        self.assertEqual(payload["command_kind"], "resource_account_edge.attach")
         self.assertEqual(payload["targets"]["source"]["account_id"], "acct_a")
         self.assertEqual(payload["targets"]["destination"]["account_id"], "acct_b")
         self.assertEqual(self.store.list_databases(), before)
-        self.assertEqual(self.app.get_command_receipt(self.command_id, self.digest), receipt)
-        self.assertIsNone(self.app.get_command_receipt("cmd_absent_000000000001", self.digest))
+        self.assertEqual(self.app.get_command_receipt(
+            self.command_id, self.digest,
+            "servers-manager.hosting.associate_account", "1.0.0"), receipt)
+        self.assertIsNone(self.app.get_command_receipt(
+            "cmd_absent_000000000001", self.digest,
+            "servers-manager.hosting.associate_account", "1.0.0"))
         self.assertEqual(
-            self.app.get_command_receipt(self.command_id, "b" * 64),
+            self.app.get_command_receipt(
+                self.command_id, "b" * 64,
+                "servers-manager.hosting.associate_account", "1.0.0"),
             {"status": "conflict", "binding_digest": "b" * 64})
+        self.assertEqual(
+            self.app.get_command_receipt(
+                self.command_id, self.digest,
+                "servers-manager.site.associate_account", "1.0.0"),
+            {"status": "conflict", "binding_digest": self.digest})
 
     def test_same_command_and_binding_replays_pending_receipt(self):
         self.execute()
@@ -136,28 +152,31 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
 
     def test_uncertain_state_survives_restart_and_is_never_retried_automatically(self):
         self.execute()
-        uncertain = self.store.mark_account_edge_command_uncertain(
-            command_id=self.command_id, binding_digest=self.digest)
+        uncertain = self.app.mark_account_edge_command_uncertain(
+            command_id=self.command_id, binding_digest=self.digest,
+            action_id="servers-manager.hosting.associate_account", action_version="1.0.0")
         self.assertEqual(uncertain, {"status": "uncertain", "binding_digest": self.digest})
         self.store = InventoryStore(self.path)
         self.app.store = self.store
-        self.assertEqual(self.app.get_command_receipt(self.command_id, self.digest), uncertain)
+        self.assertEqual(self.app.get_command_receipt(
+            self.command_id, self.digest,
+            "servers-manager.hosting.associate_account", "1.0.0"), uncertain)
         replay = self.execute()
         self.assertEqual(replay, uncertain)
         commands, outbox = self._rows()
         self.assertEqual(len(commands), 1)
         self.assertEqual(len(outbox), 1)
-        self.assertEqual(commands[0][3], "uncertain")
+        self.assertEqual(commands[0][6], "uncertain")
         self.assertEqual(outbox[0][2], "uncertain")
 
     def test_crash_after_local_commit_reopens_same_receipt(self):
         original = self.execute()
         recovered = InventoryStore(self.path).get_account_edge_command_receipt(
-            self.command_id, self.digest)
+            self.command_id, self.digest, "servers-manager.hosting.associate_account", "1.0.0")
         self.assertEqual(original, {"status": "pending", "binding_digest": self.digest})
         self.assertEqual(recovered, original)
 
-    def test_previous_local_candidate_schema_migrates_pending_receipt_safely(self):
+    def test_previous_local_candidate_schema_with_rows_is_rejected_as_ambiguous(self):
         db = sqlite3.connect(self.path)
         try:
             db.execute("DROP TABLE resource_account_edge_outbox")
@@ -187,9 +206,8 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
             db.commit()
         finally:
             db.close()
-        migrated = InventoryStore(self.path)
-        self.assertEqual(migrated.get_account_edge_command_receipt(
-            self.command_id, self.digest), {"status": "pending", "binding_digest": self.digest})
+        with self.assertRaisesRegex(RuntimeError, "servers_manager_edge_command_migration_ambiguous"):
+            InventoryStore(self.path)
 
     def test_outbox_failure_rolls_back_receipt(self):
         db = sqlite3.connect(self.path)
@@ -224,7 +242,18 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         with self.assertRaisesRegex(InventoryValidationError, "account_edge_action_invalid"):
             self.app.execute_account_edge_command(
                 command_id=self.command_id, binding_digest=self.digest,
-                targets=targets_a_to_b(), action="servers-manager.inventory.delete")
+                targets=targets_a_to_b(), action_id="servers-manager.inventory.associate",
+                action_version="1.0.0")
+        with self.assertRaisesRegex(InventoryValidationError, "account_edge_action_invalid"):
+            self.app.execute_account_edge_command(
+                command_id=self.command_id, binding_digest=self.digest,
+                targets=targets_a_to_b(), action_id="servers-manager.hosting.associate_account",
+                action_version="2.0.0")
+        with self.assertRaisesRegex(InventoryValidationError, "authorized_targets_invalid"):
+            self.app.execute_account_edge_command(
+                command_id=self.command_id, binding_digest=self.digest,
+                targets=targets_a_to_b(), action_id="servers-manager.site.associate_account",
+                action_version="1.0.0")
         self.assertEqual(self._rows(), ([], []))
 
 

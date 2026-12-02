@@ -12,16 +12,22 @@ change the manifest, activate a handler, publish a wheel, or connect to DEV.
 ## Internal façade
 
 `InventoryApplication.execute_account_edge_command(*, command_id,
-binding_digest, targets, action)` accepts only a Core-minted command ID, the
-Core-provided 64-character binding digest, the fixed action
-`servers-manager.inventory.associate`, and a frozen typed target object. The
-target shape currently matches the Core candidate's immutable source and
+binding_digest, targets, action_id, action_version)` accepts a Core-minted
+command ID, the Core-provided 64-character binding digest, the exact action ID
+and version bound by Core, and a frozen typed target object. The closed local
+mapping is `servers-manager.<resource_type>.associate_account` at version
+`1.0.0` for the eight declared inventory resource types. Each maps internally
+to the command kind `resource_account_edge.attach` and relation
+`servers-manager.account-association.v1`. Unknown IDs, wrong versions, or an
+action/type mismatch fail closed. Action ID/version and command kind are
+persisted with the intent and checked again by the resolver. These local
+candidate mappings do not approve or activate host actions.
+
+The target shape currently matches the Core candidate's immutable source and
 destination target DTOs. The source must identify a resource plus its current
 resource/service/owner-edge revisions; the destination must identify an
 account target and its service/edge revisions. Mutable objects, alternate
-shapes, invalid slots and inconsistent account targets fail closed. The
-relation is fixed to `servers-manager.account-association.v1` from that Core
-candidate.
+shapes, invalid slots and inconsistent account targets fail closed.
 
 The host remains responsible for authorization and for minting the target DTO.
 The facade does not treat the DTO's IDs as authority by themselves, and it
@@ -33,14 +39,17 @@ the supplied binding digest is accidentally unchanged.
 
 The local SQLite transaction writes the command receipt and immutable outbox
 intent together under `BEGIN IMMEDIATE`. The internal lookup is
-`get_command_receipt(command_id, binding_digest)`; the returned envelope omits
-the command ID and uses the Core resolver shape. A missing command returns
-`None`. Matching commands return exactly `{status, binding_digest}`; a digest or
-payload disagreement returns `{status: conflict, binding_digest: <Core-provided>}`
-without revealing the stored digest. If status is `completed`, the envelope may
-also contain only `result`. Identical replays return the same envelope. A
-command can be marked `uncertain`; replay then continues to return `uncertain`
-and never dispatches it automatically.
+`get_command_receipt(command_id, binding_digest, action_id, action_version)`;
+the returned envelope omits the command ID and uses the Core resolver shape. A
+missing command returns `None`. Matching commands return exactly
+`{status, binding_digest}`; a digest, action, version, or payload disagreement
+returns `{status: conflict, binding_digest: <Core-provided>}` without revealing
+the stored digest. If status is `completed`, the envelope may also contain only
+`result`. Identical replays return the same envelope. A command can be marked
+`uncertain`; replay then continues to return `uncertain` and never dispatches
+it automatically. Non-empty receipt rows from the earlier local candidate,
+which did not persist action ID/version, are rejected as an ambiguous schema
+migration instead of being assigned a new binding.
 
 ## Fail-closed boundary
 

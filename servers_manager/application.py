@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 
-from .store import InventoryValidationError
+from .store import ACCOUNT_EDGE_ACTION_BINDINGS, InventoryValidationError
 
 
 _LIST_METHODS = {
@@ -159,27 +159,26 @@ class InventoryApplication:
         return {name: value[name] for name in sorted(required)}
 
     @classmethod
-    def _account_edge_targets_payload(cls, authorized_targets):
+    def _account_edge_targets_payload(cls, authorized_targets, action_id):
         params = getattr(type(authorized_targets), "__dataclass_params__", None)
         if (not is_dataclass(authorized_targets) or params is None or params.frozen is not True
                 or {item.name for item in fields(authorized_targets)} != {"source", "destination"}):
             raise InventoryValidationError("authorized_targets_invalid")
         source = cls._immutable_target(authorized_targets.source, "source")
         destination = cls._immutable_target(authorized_targets.destination, "destination")
-        if (source["kind"] != "resource" or destination["kind"] != "account"
+        action_binding = ACCOUNT_EDGE_ACTION_BINDINGS.get(action_id)
+        if (action_binding is None
+                or source["resource_type"] != action_binding["resource_type"]
+                or source["kind"] != "resource" or destination["kind"] != "account"
                 or destination["resource_type"] != "account"
                 or destination["resource_id"] != destination["account_id"]
                 or destination["resource_revision"] is not None
                 or source["account_id"] == destination["account_id"]):
             raise InventoryValidationError("authorized_targets_invalid")
-        return {
-            "relation_type": "servers-manager.account-association.v1",
-            "source": source,
-            "destination": destination,
-        }
+        return {"source": source, "destination": destination}
 
     def execute_account_edge_command(self, *, command_id, binding_digest,
-                                     targets, action):
+                                     targets, action_id, action_version):
         """Persist a Core-minted edge intent; never mutate local inventory.
 
         The handler is intentionally not registered in the current plugin
@@ -187,12 +186,13 @@ class InventoryApplication:
         This facade records a pending outbox command only; a separate Core
         receipt coordinator is required before any completion or dispatch.
         """
-        if action != "servers-manager.inventory.associate":
+        action_binding = ACCOUNT_EDGE_ACTION_BINDINGS.get(action_id)
+        if action_binding is None or action_binding["action_version"] != action_version:
             raise InventoryValidationError("account_edge_action_invalid")
-        payload = self._account_edge_targets_payload(targets)
+        payload = self._account_edge_targets_payload(targets, action_id)
         receipt = self.store.execute_account_edge_command(
             command_id=command_id, binding_digest=binding_digest,
-            action=action, targets=payload)
+            action_id=action_id, action_version=action_version, targets=payload)
         if not isinstance(receipt, Mapping):
             raise InventoryValidationError("account_edge_receipt_unavailable")
         status = receipt.get("status")
@@ -203,9 +203,20 @@ class InventoryApplication:
             raise InventoryValidationError("account_edge_receipt_invalid")
         return dict(receipt)
 
-    def get_command_receipt(self, command_id, binding_digest):
+    def get_command_receipt(self, command_id, binding_digest, action_id, action_version):
         """Host resolver lookup; command IDs never enter schemas or responses."""
-        return self.store.get_account_edge_command_receipt(command_id, binding_digest)
+        return self.store.get_account_edge_command_receipt(
+            command_id, binding_digest, action_id, action_version)
+
+    def mark_account_edge_command_uncertain(self, *, command_id, binding_digest,
+                                            action_id, action_version):
+        """Mark only the action/version-bound command uncertain; never redispatch."""
+        if (action_id not in ACCOUNT_EDGE_ACTION_BINDINGS
+                or ACCOUNT_EDGE_ACTION_BINDINGS[action_id]["action_version"] != action_version):
+            raise InventoryValidationError("account_edge_action_invalid")
+        return self.store.mark_account_edge_command_uncertain(
+            command_id=command_id, binding_digest=binding_digest,
+            action_id=action_id, action_version=action_version)
 
     @staticmethod
     def filter_account(rows, account_id):

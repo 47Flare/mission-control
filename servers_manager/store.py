@@ -13,6 +13,7 @@ import re
 import sqlite3
 import uuid
 from contextvars import ContextVar
+from types import MappingProxyType
 
 
 class InventoryValidationError(ValueError):
@@ -35,6 +36,17 @@ def _validate_command_id(value):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):
         raise ValueError("account_edge_command_id_invalid")
     return value
+
+
+ACCOUNT_EDGE_ACTION_BINDINGS = MappingProxyType({
+    f"servers-manager.{kind}.associate_account": MappingProxyType({
+        "action_version": "1.0.0", "resource_type": kind,
+        "command_kind": "resource_account_edge.attach",
+        "relation_type": "servers-manager.account-association.v1",
+    })
+    for kind in ("server", "virtual_machine", "container", "hosting", "site",
+                 "directory", "database_service", "database")
+})
 
 
 class _ActionTransactionConnection:
@@ -283,7 +295,8 @@ class InventoryStore:
         finally:
             db.close()
 
-    def execute_account_edge_command(self, *, command_id, binding_digest, action, targets):
+    def execute_account_edge_command(self, *, command_id, binding_digest,
+                                     action_id, action_version, targets):
         """Durably accept a Core-authorized edge intent without applying it.
 
         The Core Registry receipt/edge is a different SQLite store. Until a
@@ -295,10 +308,15 @@ class InventoryStore:
         if (not isinstance(binding_digest, str)
                 or not re.fullmatch(r"[a-f0-9]{64}", binding_digest)):
             raise ValueError("account_edge_binding_digest_invalid")
-        if action != "servers-manager.inventory.associate":
+        action_binding = ACCOUNT_EDGE_ACTION_BINDINGS.get(action_id)
+        if action_binding is None or action_binding["action_version"] != action_version:
             raise ValueError("account_edge_action_invalid")
         if not isinstance(targets, Mapping):
             raise ValueError("account_edge_targets_invalid")
+        source = targets.get("source")
+        resource_type = source.get("resource_type") if isinstance(source, Mapping) else None
+        if action_binding["resource_type"] != resource_type:
+            raise ValueError("account_edge_action_target_mismatch")
         try:
             canonical_targets = json.dumps(
                 targets, ensure_ascii=False, sort_keys=True,
@@ -307,7 +325,10 @@ class InventoryStore:
             raise ValueError("account_edge_targets_invalid") from exc
         if len(canonical_targets.encode("utf-8")) > 16384:
             raise ValueError("account_edge_targets_too_large")
-        payload = {"action": action, "targets": json.loads(canonical_targets)}
+        payload = {"action_id": action_id, "action_version": action_version,
+                   "command_kind": action_binding["command_kind"],
+                   "relation_type": action_binding["relation_type"],
+                   "targets": json.loads(canonical_targets)}
         payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                   separators=(",", ":"), allow_nan=False)
         payload_hash = hashlib.sha256(payload_json.encode("utf-8", "strict")).hexdigest()
@@ -319,12 +340,15 @@ class InventoryStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute(
-                    "SELECT binding_digest,payload_hash,status,result_json "
+                "SELECT binding_digest,payload_hash,action_id,action_version,command_kind,status,result_json "
                 "FROM resource_account_edge_commands WHERE command_id=?", (command_id,),
             ).fetchone()
             if prior is not None:
                 if (not hmac.compare_digest(prior["binding_digest"], binding_digest)
-                        or not hmac.compare_digest(prior["payload_hash"], payload_hash)):
+                        or not hmac.compare_digest(prior["payload_hash"], payload_hash)
+                        or prior["action_id"] != action_id
+                        or prior["action_version"] != action_version
+                        or prior["command_kind"] != action_binding["command_kind"]):
                     db.commit()
                     return {"status": "conflict", "binding_digest": binding_digest}
                 db.commit()
@@ -333,9 +357,10 @@ class InventoryStore:
 
             db.execute(
                 "INSERT INTO resource_account_edge_commands "
-                "(command_id,binding_digest,payload_hash,status,reason_code,created_at,updated_at) "
-                "VALUES(?,?,?,'pending','core_receipt_reconciliation_required',?,?)",
-                (command_id, binding_digest, payload_hash, now, now),
+                "(command_id,binding_digest,payload_hash,action_id,action_version,command_kind,status,reason_code,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,'pending','core_receipt_reconciliation_required',?,?)",
+                (command_id, binding_digest, payload_hash, action_id, action_version,
+                 action_binding["command_kind"], now, now),
             )
             db.execute(
                 "INSERT INTO resource_account_edge_outbox "
@@ -367,43 +392,58 @@ class InventoryStore:
             envelope["result"] = result
         return envelope
 
-    def get_account_edge_command_receipt(self, command_id, binding_digest):
+    def get_account_edge_command_receipt(self, command_id, binding_digest,
+                                         action_id, action_version):
         """Host resolver lookup; command ID is never present in its response."""
         command_id = _validate_command_id(command_id)
         if (not isinstance(binding_digest, str)
                 or not re.fullmatch(r"[a-f0-9]{64}", binding_digest)):
             raise ValueError("account_edge_binding_digest_invalid")
+        action_binding = ACCOUNT_EDGE_ACTION_BINDINGS.get(action_id)
+        if action_binding is None or action_binding["action_version"] != action_version:
+            raise ValueError("account_edge_action_invalid")
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             row = db.execute(
-                "SELECT binding_digest,status,result_json "
+                "SELECT binding_digest,action_id,action_version,command_kind,status,result_json "
                 "FROM resource_account_edge_commands WHERE command_id=?", (command_id,),
             ).fetchone()
             if row is None:
                 return None
-            if not hmac.compare_digest(row["binding_digest"], binding_digest):
+            if (not hmac.compare_digest(row["binding_digest"], binding_digest)
+                    or row["action_id"] != action_id
+                    or row["action_version"] != action_version
+                    or row["command_kind"] != action_binding["command_kind"]):
                 return {"status": "conflict", "binding_digest": binding_digest}
             return self._command_receipt_envelope(
                 row["status"], binding_digest, row["result_json"])
         finally:
             db.close()
 
-    def mark_account_edge_command_uncertain(self, *, command_id, binding_digest):
+    def mark_account_edge_command_uncertain(self, *, command_id, binding_digest,
+                                            action_id, action_version):
         """Record an externally attempted command as uncertain; never retries it."""
         command_id = _validate_command_id(command_id)
         if (not isinstance(binding_digest, str)
                 or not re.fullmatch(r"[a-f0-9]{64}", binding_digest)):
             raise ValueError("account_edge_binding_digest_invalid")
+        action_binding = ACCOUNT_EDGE_ACTION_BINDINGS.get(action_id)
+        if action_binding is None or action_binding["action_version"] != action_version:
+            raise ValueError("account_edge_action_invalid")
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT binding_digest,status FROM resource_account_edge_commands WHERE command_id=?",
+                "SELECT binding_digest,action_id,action_version,command_kind,status "
+                "FROM resource_account_edge_commands WHERE command_id=?",
                 (command_id,),
             ).fetchone()
-            if row is None or not hmac.compare_digest(row["binding_digest"], binding_digest):
+            if (row is None or not hmac.compare_digest(row["binding_digest"], binding_digest)
+                    or row["action_id"] != action_id
+                    or row["action_version"] != action_version
+                    or row["command_kind"] != action_binding["command_kind"]):
                 raise AccountEdgeCommandError("account_edge_command_not_found")
             if row["status"] == "completed":
                 raise AccountEdgeCommandError("account_edge_command_already_completed")
@@ -530,6 +570,9 @@ class InventoryStore:
                   command_id TEXT PRIMARY KEY,
                   binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),
                   payload_hash TEXT NOT NULL CHECK(length(payload_hash)=64),
+                  action_id TEXT NOT NULL,
+                  action_version TEXT NOT NULL,
+                  command_kind TEXT NOT NULL,
                   status TEXT NOT NULL CHECK(status IN ('pending','uncertain','failed','completed')),
                   reason_code TEXT NOT NULL,
                   result_json TEXT CHECK(result_json IS NULL OR length(result_json)<=32768),
@@ -742,6 +785,15 @@ class InventoryStore:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
             edge_command_columns = {row[1] for row in db.execute(
                 "PRAGMA table_info(resource_account_edge_commands)")}
+            missing_binding = {"action_id", "action_version", "command_kind"} - edge_command_columns
+            if missing_binding:
+                legacy_count = db.execute(
+                    "SELECT COUNT(*) FROM resource_account_edge_commands").fetchone()[0]
+                if legacy_count:
+                    raise RuntimeError("servers_manager_edge_command_migration_ambiguous")
+                for column in sorted(missing_binding):
+                    db.execute(f"ALTER TABLE resource_account_edge_commands ADD COLUMN {column} "
+                               "TEXT NOT NULL DEFAULT ''")
             if "result_json" not in edge_command_columns:
                 db.execute("ALTER TABLE resource_account_edge_commands ADD COLUMN result_json TEXT")
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
