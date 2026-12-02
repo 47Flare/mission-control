@@ -37,8 +37,37 @@ _READ_ONLY_TOOL_NAMES = frozenset({
 })
 _OAUTH_PRINCIPAL: ContextVar["OAuthPrincipal | None"] = ContextVar(
     "47flare_external_oauth_principal", default=None)
-_OAUTH_ACTION_ACCOUNT: ContextVar[str | None] = ContextVar(
-    "47flare_external_oauth_action_account", default=None)
+_OAUTH_ACTION_LEASE: ContextVar["_OAuthActionLease | None"] = ContextVar(
+    "47flare_external_oauth_action_lease", default=None)
+
+
+@dataclass
+class _OAuthActionLease:
+    """Mutable validity marker prevents copied contexts surviving dispatch."""
+    principal: Any
+    client: ClientContext
+    action_id: str
+    active: bool = True
+
+
+def _oauth_action_lease(principal, client, action_id):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def scope():
+        if (_OAUTH_PRINCIPAL.get() != principal
+                or not isinstance(client, ClientContext)
+                or client.access_account_id not in principal.account_ids
+                or not isinstance(action_id, str) or not action_id):
+            raise PermissionError("assistant_action_context_invalid")
+        lease = _OAuthActionLease(principal, client, action_id)
+        token = _OAUTH_ACTION_LEASE.set(lease)
+        try:
+            yield lease
+        finally:
+            lease.active = False
+            _OAUTH_ACTION_LEASE.reset(token)
+    return scope()
 
 
 class _RefreshReplay(Exception):
@@ -136,7 +165,8 @@ def _safe_authorization_response_fields(response, *, expected_state=None,
 class OAuthStore:
     """Private OAuth persistence; bearer credentials are never stored raw."""
 
-    def __init__(self, path: str | Path, *, rate_key: bytes, clock=None):
+    def __init__(self, path: str | Path, *, rate_key: bytes, clock=None,
+                 authorization_coordinator=None):
         self.path = Path(path)
         if not self.path.is_absolute() or self.path.is_symlink():
             raise ValueError("external_oauth_database_path_invalid")
@@ -144,6 +174,7 @@ class OAuthStore:
             raise ValueError("external_oauth_rate_key_invalid")
         self.rate_key = rate_key
         self.clock = clock or time.time
+        self.authorization_coordinator = authorization_coordinator
         self.refresh_reuse_audit = None
         self.authorization_code_reuse_audit = None
         self.assistant_action_family_revoker = None
@@ -152,7 +183,13 @@ class OAuthStore:
     def _connect(self):
         if not self.path.exists() or self.path.is_symlink():
             raise RuntimeError("external_oauth_store_unavailable")
-        db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+        if self.authorization_coordinator is not None:
+            from .authorization_coordinator import coordinated_sqlite_connect
+            db = coordinated_sqlite_connect(
+                self.path, coordinator=self.authorization_coordinator,
+                timeout=5, isolation_level=None)
+        else:
+            db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=5000")
@@ -778,23 +815,36 @@ class _RequestPrincipal:
 
 class _ExternalIdentityService:
     def current_identity(self):
+        lease = _OAUTH_ACTION_LEASE.get()
+        if lease is not None:
+            principal = _OAUTH_PRINCIPAL.get()
+            if (not lease.active or principal != lease.principal
+                    or lease.client.access_account_id not in principal.account_ids):
+                return None
+            identity = principal.identity
+            if identity.role == "client":
+                return Identity(identity.subject_id, lease.client.access_account_id,
+                                identity.role, True)
+            return identity
         principal = _OAUTH_PRINCIPAL.get()
         if principal is None:
             return None
-        identity = principal.identity
-        account_id = _OAUTH_ACTION_ACCOUNT.get()
-        if (identity.role == "client" and isinstance(account_id, str)
-                and account_id in principal.account_ids):
-            return Identity(identity.subject_id, account_id, identity.role, True)
-        return identity
+        return principal.identity
 
 
 class _ExternalClientContext:
     def __call__(self):
-        identity = _ExternalIdentityService().current_identity()
-        if identity is None or identity.role != "client" or not identity.account_id:
+        lease = _OAUTH_ACTION_LEASE.get()
+        if lease is not None:
+            principal = _OAUTH_PRINCIPAL.get()
+            if (not lease.active or principal != lease.principal
+                    or lease.client.access_account_id not in principal.account_ids):
+                return None
+            return lease.client
+        principal = _OAUTH_PRINCIPAL.get()
+        if principal is None or principal.identity.role != "client" or not principal.identity.account_id:
             return None
-        return ClientContext(identity.account_id, identity.account_id)
+        return ClientContext(principal.identity.account_id, principal.identity.account_id)
 
 
 class _ExternalAuthorization:
@@ -810,6 +860,12 @@ class _ExternalAuthorization:
         if principal is None or request_.identity.authenticated is not True:
             from .contracts import AuthorizationDecision
             return AuthorizationDecision(False, "identity_not_current")
+        lease = _OAUTH_ACTION_LEASE.get()
+        if lease is not None and (
+                not lease.active or principal != lease.principal
+                or request_.client != lease.client):
+            from .contracts import AuthorizationDecision
+            return AuthorizationDecision(False, "assistant_action_lease_expired")
         identity = principal.identity
         same_principal = request_.identity == identity
         if identity.role == "client":
@@ -862,13 +918,14 @@ class MCPReadAdapter:
 
     def __init__(self, *, oauth_store, store, auth_store, local_authorization, plugin_manager,
                  resource_registry, account_directory, account_context, audit,
-                 resource_authorization=None):
+                 resource_authorization=None, authorization_coordinator=None):
         self.oauth_store = oauth_store
         self.store, self.auth_store = store, auth_store
         self.local_authorization, self.plugin_manager = local_authorization, plugin_manager
         self.resource_registry, self.account_directory = resource_registry, account_directory
         self.account_context, self.audit = account_context, audit
         self.resource_authorization = resource_authorization
+        self.authorization_coordinator = authorization_coordinator
         self.identity_service = _ExternalIdentityService()
         self.client_context = _ExternalClientContext()
         self.authorization = _ExternalAuthorization(store, local_authorization,
@@ -877,11 +934,15 @@ class MCPReadAdapter:
         self.action_store = None
         self.action_runtime = None
 
-    def configure_action_runtime(self, root, action_store_key):
+    def configure_action_runtime(self, root, action_store_key, *,
+                                 authorization_coordinator=None):
         """Compose the protocol-neutral action runtime from current host services."""
         from .assistant_action_runtime import AssistantActionRuntime
         from .assistant_action_store import SQLiteActionStateStore
         from .assistant_actions import AssistantActionBroker
+
+        if authorization_coordinator is None:
+            authorization_coordinator = self.authorization_coordinator
 
         if not isinstance(action_store_key, bytes) or len(action_store_key) != 32:
             raise ValueError("assistant_action_store_key_invalid")
@@ -902,41 +963,35 @@ class MCPReadAdapter:
             if not isinstance(context, ClientContext):
                 return False
             view = self._action_resource_view(action)
-            account_token = _OAUTH_ACTION_ACCOUNT.set(context.access_account_id)
             try:
-                resource = view.get(resource_id, permission=action.capability, context=context)
-                return resource is not None and resource.type == resource_type
+                with _oauth_action_lease(_OAUTH_PRINCIPAL.get(), context, action.id):
+                    resource = view.get(resource_id, permission=action.capability, context=context)
+                    return resource is not None and resource.type == resource_type
             except Exception:
                 return False
-            finally:
-                _OAUTH_ACTION_ACCOUNT.reset(account_token)
 
         def action_resources(action, context):
             if not isinstance(context, ClientContext):
                 return ()
             view = self._action_resource_view(action)
-            account_token = _OAUTH_ACTION_ACCOUNT.set(context.access_account_id)
             try:
-                resources = view.discover(action.resource_type,
-                    permission=action.capability, context=context)
-                return tuple(item.id for item in resources)
+                with _oauth_action_lease(_OAUTH_PRINCIPAL.get(), context, action.id):
+                    resources = view.discover(action.resource_type,
+                        permission=action.capability, context=context)
+                    return tuple(item.id for item in resources)
             except Exception:
                 return ()
-            finally:
-                _OAUTH_ACTION_ACCOUNT.reset(account_token)
 
         def action_resource_revision(action, resource_id, context):
             if not isinstance(context, ClientContext):
                 return None
             view = self._action_resource_view(action)
-            account_token = _OAUTH_ACTION_ACCOUNT.set(context.access_account_id)
             try:
-                resource = view.get(resource_id, permission=action.capability, context=context)
-                return str(resource.revision) if resource is not None else None
+                with _oauth_action_lease(_OAUTH_PRINCIPAL.get(), context, action.id):
+                    resource = view.get(resource_id, permission=action.capability, context=context)
+                    return str(resource.revision) if resource is not None else None
             except Exception:
                 return None
-            finally:
-                _OAUTH_ACTION_ACCOUNT.reset(account_token)
 
         def availability(action, context):
             plugin_id = action.id.split(".", 1)[0]
@@ -976,8 +1031,10 @@ class MCPReadAdapter:
             selected = self.action_store.selected_oauth_account_context(
                 family_id=principal.oauth_family_id, client_id=principal.client_id,
                 actor_id=principal.identity.subject_id,
-                session_version=principal.session_version)
-            if selected is None and len(principal.account_ids) == 1:
+                session_version=principal.session_version,
+                require_audit=principal.identity.role == "superadmin")
+            if (selected is None and principal.identity.role == "client"
+                    and len(principal.account_ids) == 1):
                 selected = principal.account_ids[0]
             if selected not in principal.account_ids:
                 return None
@@ -987,6 +1044,30 @@ class MCPReadAdapter:
             if account_context(principal, selected) is None:
                 return None
             return selected
+
+        def action_handler_context(action, principal, client):
+            """Expose only the live, broker-selected account during plugin dispatch."""
+            if not isinstance(client, ClientContext):
+                raise PermissionError("assistant_action_account_context_required")
+            live = self.action_runtime.broker._principal()
+            if live != principal:
+                raise PermissionError("assistant_action_identity_changed")
+            request_principal = _OAUTH_PRINCIPAL.get()
+            if (request_principal is None
+                    or request_principal.identity != live.identity
+                    or request_principal.client_id != live.client_id
+                    or request_principal.family_id != live.oauth_family_id
+                    or request_principal.session_version != live.session_version
+                    or request_principal.account_ids != live.account_ids
+                    or frozenset(request_principal.scope.split()) != live.oauth_scopes):
+                raise PermissionError("assistant_action_request_identity_changed")
+            selected = self.action_runtime.broker._context_for_action(action, live)
+            if selected != client or selected.access_account_id not in live.account_ids:
+                raise PermissionError("assistant_action_account_context_changed")
+            account_id = selected.access_account_id
+            if self.store.account_is_active(account_id) is not True:
+                raise PermissionError("assistant_action_account_unavailable")
+            return _oauth_action_lease(request_principal, selected, action.id)
 
         def superadmin_action_authorizer(action, principal, client, resource_id=None):
             provider = self.resource_authorization
@@ -1014,6 +1095,15 @@ class MCPReadAdapter:
                 oauth_scopes=principal.oauth_scopes,
                 session_version=principal.session_version) is True
 
+        def superadmin_action_targets_authorizer(action, principal, client, resource_id,
+                                                 targets, request_digest, idempotency_key):
+            provider = self.resource_authorization
+            return bool(provider is not None and principal is not None
+                        and provider.revalidate_assistant_action_target_grant(
+                            principal=principal, action=action, client_context=client,
+                            targets=targets, request_digest=request_digest,
+                            idempotency_key=idempotency_key) is True)
+
         oauth_context = lambda: ({
             "client_id": principal.client_id,
             "scopes": principal.scope.split(),
@@ -1024,6 +1114,124 @@ class MCPReadAdapter:
         audit_reference = lambda value: hmac.new(
             action_store_key, b"47flare-assistant-action-audit-v1\0" +
             value.encode("utf-8", "strict"), hashlib.sha256).hexdigest()
+        host_receipt_resolvers = {}
+        host_command_factories = {}
+        resource_registry = self.resource_registry
+        provider = self.resource_authorization
+        if (provider is not None
+                and callable(getattr(resource_registry,
+                                    "build_host_account_edge_handoff", None))
+                and callable(getattr(resource_registry,
+                                    "host_account_edge_command", None))
+                and callable(getattr(resource_registry,
+                                    "resolve_host_account_edge_receipt", None))):
+            from .assistant_actions import parse_assistant_action
+            for action_id, metadata in getattr(
+                    self.plugin_manager, "assistant_actions", {}).items():
+                plugin_id = action_id.split(".", 1)[0]
+                source = getattr(self.plugin_manager, "sources", {}).get(plugin_id)
+                if source is None:
+                    continue
+                try:
+                    action = parse_assistant_action(
+                        metadata, plugin_id=plugin_id,
+                        plugin_permissions=source.manifest.permissions,
+                        plugin_resource_types=tuple(item.get("id") for item in
+                            source.manifest.resource_types))
+                    target_policy = provider.assistant_action_target_binding(action)
+                    policy_revision = provider.assistant_action_policy_revision(action)
+                except Exception:
+                    continue
+                if target_policy is None or not isinstance(policy_revision, str):
+                    continue
+
+                def receipt_resolver(*, command_id, binding_digest,
+                                     action=action, revision=policy_revision):
+                    return resource_registry.resolve_host_account_edge_receipt(
+                        command_id=command_id, binding_digest=binding_digest,
+                        action_id=action.id, action_version=action.version,
+                        policy_revision=revision)
+
+                def command_factory(*, action=action, target_policy=target_policy,
+                                    revision=policy_revision, **values):
+                    current_principal = values.get("principal")
+                    current_client = values.get("client")
+                    targets = values.get("authorized_targets")
+                    command_id = values.get("command_id")
+                    binding_digest = values.get("binding_digest")
+                    confirmation_resource_revision = values.get(
+                        "confirmation_resource_revision")
+                    parameters = values.get("parameters")
+                    idempotency_key = values.get("idempotency_key")
+                    correlation_id = values.get("correlation_id")
+                    request_digest = values.get("request_digest")
+                    if (current_principal is None or not isinstance(current_client, ClientContext)
+                            or targets is None
+                            or not isinstance(command_id, str)
+                            or not isinstance(binding_digest, str)
+                            or not isinstance(parameters, dict)
+                            or not isinstance(idempotency_key, str)
+                            or not isinstance(correlation_id, str)
+                            or not isinstance(request_digest, str)):
+                        raise ValueError("edge_command_context_invalid")
+                    scope_digest = hashlib.sha256(" ".join(sorted(
+                        current_principal.oauth_scopes or ())).encode()).hexdigest()
+                    handoff = resource_registry.build_host_account_edge_handoff(
+                        action=action, parameters=parameters,
+                        authorized_targets=targets, command_id=command_id,
+                        binding_digest=binding_digest, policy_revision=revision,
+                        confirmation_resource_revision=confirmation_resource_revision,
+                        target_policy=target_policy, payload_digest=request_digest,
+                        idempotency_key_ref=audit_reference(idempotency_key),
+                        scope_digest=scope_digest,
+                        resource_revision=action_resource_revision(
+                            action, values.get("resource_id"), current_client),
+                        authorization_ref=audit_reference("authorization:" + command_id),
+                        actor_ref=audit_reference(current_principal.identity.subject_id),
+                        client_ref=audit_reference(current_principal.client_id or ""),
+                        family_ref=audit_reference(current_principal.oauth_family_id or ""),
+                        correlation_id=correlation_id,
+                        source_account_ref=audit_reference(
+                            targets.for_slot("source").account_id),
+                        destination_account_ref=audit_reference(
+                            targets.for_slot("destination").account_id),
+                        resource_ref=audit_reference(
+                            targets.for_slot("source").resource_id))
+
+                    def authorize_exact(received):
+                        if received != handoff:
+                            return False
+                        try:
+                            broker = self.action_runtime.broker
+                            live_principal = broker._principal()
+                            live_client = broker._context_for_action(action, live_principal)
+                            return (live_client == current_client
+                                and provider.assistant_action_policy_revision(action) == revision
+                                and provider.revalidate_assistant_action_target_grant(
+                                    principal=live_principal, action=action,
+                                    client_context=live_client, targets=targets,
+                                    request_digest=request_digest,
+                                    idempotency_key=idempotency_key) is True)
+                        except Exception:
+                            return False
+
+                    def relation_exact(received):
+                        try:
+                            return bool(received == handoff
+                                and received.relation_type == target_policy.relation_type
+                                and provider.assistant_action_target_binding(action)
+                                    == target_policy
+                                and provider.assistant_action_policy_revision(action)
+                                    == revision)
+                        except Exception:
+                            return False
+
+                    return resource_registry.host_account_edge_command(
+                        handoff, authorizer=authorize_exact,
+                        relation_is_allowed=relation_exact)
+
+                host_receipt_resolvers[action_id] = receipt_resolver
+                host_command_factories[action_id] = command_factory
         broker = AssistantActionBroker.from_manager(
             self.plugin_manager,
             identity=self.identity_service.current_identity,
@@ -1037,10 +1245,20 @@ class MCPReadAdapter:
             audit_reference=audit_reference,
             oauth_context=oauth_context,
             oauth_family_is_active=self.oauth_store.family_is_active,
+            authorization_coordinator=authorization_coordinator,
             oauth_account_context=account_context,
             oauth_active_account=oauth_active_account,
             superadmin_action_authorizer=superadmin_action_authorizer,
             superadmin_action_preflight=superadmin_action_preflight,
+            superadmin_action_targets_authorizer=superadmin_action_targets_authorizer,
+            authorization_claim_policy_revision=(
+                getattr(self.resource_authorization,
+                        "assistant_action_policy_revision", None)),
+            confirmation_policy=getattr(self.resource_authorization,
+                                        "assistant_action_confirmation_policy", None),
+            host_receipt_resolvers=host_receipt_resolvers,
+            host_command_factories=host_command_factories,
+            handler_context_scope=action_handler_context,
             resource_revision=action_resource_revision,
             require_durable_ledger=True)
         self.action_runtime = AssistantActionRuntime(broker)
@@ -1162,20 +1380,20 @@ class MCPReadAdapter:
         result = "denied"
         account_id = None
         try:
+            account_id = self._selected_account(principal)
             if tool == "current_identity":
                 result = "allowed"
-                return {"subject_id": principal.identity.subject_id,
-                        "role": principal.identity.role,
-                        "account_ids": list(principal.account_ids)}
-            account_id = arguments.get("account_id")
+                return {"role": principal.identity.role,
+                        "account_selected": account_id is not None}
             if tool == "available_accounts":
-                rows = self._accounts(principal)
+                rows = ([{"selected": True}] if account_id is not None else [])
                 result = "allowed"
                 return rows
-            if not isinstance(account_id, str) or account_id not in principal.account_ids:
-                raise PermissionError("mcp_account_not_consented")
-            if self.store.account_is_active(account_id) is not True:
-                raise PermissionError("mcp_account_unavailable")
+            if not isinstance(account_id, str):
+                raise PermissionError("mcp_account_context_required")
+            requested_account = arguments.get("account_id")
+            if requested_account is not None and requested_account != account_id:
+                raise PermissionError("mcp_account_context_mismatch")
             identity = (Identity(principal.identity.subject_id, account_id,
                                  principal.identity.role, True)
                         if principal.identity.role == "client" else principal.identity)
@@ -1199,27 +1417,44 @@ class MCPReadAdapter:
             _OAUTH_PRINCIPAL.reset(context_token)
             self._audit(principal, tool, account_id, result)
 
-    def _accounts(self, principal):
-        if principal.identity.role == "client":
-            rows = self.store.client_contexts(principal.identity.subject_id)
-        else:
-            rows = self.account_directory.for_plugin("core").list_active()
-        allowed = set(principal.account_ids)
-        result = []
-        for row in rows:
-            account_id = row.get("account_id", row.get("id"))
-            if account_id not in allowed:
-                continue
-            if principal.identity.role == "superadmin":
-                if self.store.account_is_active(account_id) is not True:
-                    continue
-                account_identity = Identity(principal.identity.subject_id, account_id,
-                                            "superadmin", True)
-                if not self._admin_allowed(account_identity, account_id,
-                                           "admin:accounts:view", account_id):
-                    continue
-            result.append({"account_id": account_id, "name": row["name"]})
-        return result
+    def _selected_account(self, principal):
+        """Resolve one human-selected account; never expose or enumerate consented IDs."""
+        if (principal is None or principal.client_id is None
+                or principal.family_id is None
+                or not self.oauth_store.family_is_active(
+                    principal.family_id, principal.client_id)):
+            return None
+        selected = None
+        if self.action_store is not None:
+            try:
+                selected = self.action_store.selected_oauth_account_context(
+                    family_id=principal.family_id, client_id=principal.client_id,
+                    actor_id=principal.identity.subject_id,
+                    session_version=principal.session_version,
+                    require_audit=principal.identity.role == "superadmin")
+            except Exception:
+                return None
+        # A Superadmin must explicitly bind the account to this OAuth family
+        # through the session+CSRF account-context flow, even for one consented
+        # account. Client tokens with a single consented account retain their
+        # existing implicit account context.
+        if (selected is None and principal.identity.role == "client"
+                and len(principal.account_ids) == 1):
+            selected = principal.account_ids[0]
+        if (not isinstance(selected, str) or selected not in principal.account_ids
+                or self.store.account_is_active(selected) is not True):
+            return None
+        if principal.identity.role == "superadmin":
+            return selected if self._resolve_admin_context(selected) is not None else None
+        if principal.identity.role != "client":
+            return None
+        try:
+            return selected if any(
+                row.get("account_id", row.get("id")) == selected
+                for row in self.store.client_contexts(principal.identity.subject_id)
+            ) else None
+        except Exception:
+            return None
 
     def _services(self, identity, account_id):
         rows = self.store.resource_services_for_account(account_id)
@@ -1258,7 +1493,7 @@ class MCPReadAdapter:
         context = ClientContext(account_id, account_id, identity.role == "superadmin")
         resources = self.resource_view.discover(resource_type, permission=permission,
                                                 context=context)
-        return [{"id": item.id, "type": item.type, "account_id": item.account_id,
+        return [{"id": item.id, "type": item.type,
                  "provider_id": item.provider_id, "service_id": item.service_id,
                  "status": item.status, "metadata": dict(item.metadata),
                  "revision": item.revision} for item in resources]
@@ -1307,7 +1542,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                             account_directory, account_context, audit,
                             resource_uri=None, csrf=None,
                             action_confirmation_authorizer=None,
-                            action_store_key=None, resource_authorization=None):
+                            action_store_key=None, resource_authorization=None,
+                            authorization_coordinator=None):
     """Install Core AS and the authenticated MCP adapter if explicitly configured."""
     if not issuer:
         return None
@@ -1332,7 +1568,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     except ImportError as exc:
         raise RuntimeError("external_oauth_authlib_unavailable") from exc
 
-    oauth_store = OAuthStore(Path(root) / "external-oauth.sqlite3", rate_key=rate_key)
+    oauth_store = OAuthStore(Path(root) / "external-oauth.sqlite3", rate_key=rate_key,
+                             authorization_coordinator=authorization_coordinator)
     oauth_store.initialize_schema()
     if resource_authorization is not None:
         oauth_store.assistant_action_family_revoker = (
@@ -1341,9 +1578,11 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         local_authorization=local_authorization, plugin_manager=plugin_manager,
         resource_registry=resource_registry, account_directory=account_directory,
         account_context=account_context, audit=audit,
-        resource_authorization=resource_authorization)
+        resource_authorization=resource_authorization,
+        authorization_coordinator=authorization_coordinator)
     if action_store_key is not None:
-        adapter.configure_action_runtime(root, action_store_key)
+        adapter.configure_action_runtime(root, action_store_key,
+                                         authorization_coordinator=authorization_coordinator)
     app.config.update(OAUTH2_ACCESS_TOKEN_GENERATOR=True,
         OAUTH2_REFRESH_TOKEN_GENERATOR=True,
         OAUTH2_TOKEN_EXPIRES_IN={"authorization_code": 600, "refresh_token": 600},
@@ -1586,7 +1825,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             return False
         account_id = adapter.action_store.selected_oauth_account_context(
             family_id=family_id, client_id=client_id,
-            actor_id=identity.subject_id, session_version=version)
+            actor_id=identity.subject_id, session_version=version,
+            require_audit=False)
         if account_id is None and len(family["account_ids"]) == 1:
             account_id = family["account_ids"][0]
         if (account_id not in family["account_ids"]
@@ -1630,6 +1870,163 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         finally:
             _OAUTH_PRINCIPAL.reset(context_token)
 
+    def _pending_authorized_targets(pending):
+        from .resource_authorization import (
+            AssistantActionTargetBinding, AuthorizedActionTargets)
+        rows = pending.get("authorized_targets") if isinstance(pending, dict) else None
+        if not isinstance(rows, list) or len(rows) != 2:
+            return None
+        try:
+            targets = AuthorizedActionTargets(tuple(
+                AssistantActionTargetBinding(**row) for row in rows))
+        except Exception:
+            return None
+        if targets.binding_digest != pending.get("target_binding_hash"):
+            return None
+        return targets
+
+    def bind_assistant_action_destination(identity, version, action, pending,
+                                          destination_name):
+        """Resolve a human-entered exact destination and encrypt its target binding."""
+        provider = adapter.resource_authorization
+        if (provider is None or adapter.action_store is None
+                or not provider.assistant_action_uses_targets(action)
+                or identity is None or identity.role != "superadmin"
+                or not isinstance(version, int)
+                or not isinstance(destination_name, str) or not destination_name
+                or len(destination_name) > 160
+                or destination_name != destination_name.strip()
+                or request.content_length is not None and request.content_length > 4096):
+            return False
+        if not oauth_store.allow("assistant_action_target_selection", identity.subject_id,
+                                 limit=12, window=60):
+            return False
+        try:
+            from .contracts import AuthorizationRequest
+            view_accounts = local_authorization.authorize_admin_subject(
+                identity.subject_id, version, AuthorizationRequest(
+                    identity=Identity(identity.subject_id, None, "superadmin", True),
+                    permission="admin:accounts:view", client=None,
+                    resource_id=None, resource_type="account"))
+            if getattr(view_accounts, "allowed", False) is not True:
+                return False
+        except Exception:
+            return False
+        try:
+            matches = store.active_account_matches_exact(destination_name)
+        except Exception:
+            return False
+        if len(matches) != 1:
+            return False
+        destination_id = matches[0].get("id")
+        destination = store.active_account_target_summary(destination_id)
+        if (not isinstance(destination, dict) or destination.get("name") != destination_name
+                or store.account_is_active(destination_id) is not True):
+            return False
+        family_id, client_id = pending.get("family_id"), pending.get("client_id")
+        try:
+            family = next((row for row in oauth_store.active_families_for_subject(
+                identity.subject_id, "superadmin", version)
+                if row.get("family_id") == family_id
+                and row.get("client_id") == client_id), None)
+        except Exception:
+            return False
+        if (family is None or family.get("subject_id") != identity.subject_id
+                or family.get("session_version") != version
+                or not oauth_store.family_is_active(family_id, client_id)
+                or destination_id not in family.get("account_ids", ())
+                or pending.get("account_id") not in family.get("account_ids", ())
+                or pending.get("session_version") != version
+                or pending.get("actor_id") != identity.subject_id
+                or pending.get("action_id") != action.id
+                or pending.get("action_version") != action.version):
+            return False
+        source_account_id = adapter.action_store.selected_oauth_account_context(
+            family_id=family_id, client_id=client_id, actor_id=identity.subject_id,
+            session_version=version, require_audit=True)
+        if (source_account_id != pending.get("account_id")
+                or store.account_is_active(source_account_id) is not True):
+            return False
+        principal = _RequestPrincipal(
+            Identity(identity.subject_id, None, "superadmin", True), version,
+            family["session_hash"], family["account_ids"], client_id,
+            family["scope"], family["expires_at"], family_id)
+        context_token = _OAUTH_PRINCIPAL.set(principal)
+        try:
+            broker = adapter.action_runtime.broker
+            action_principal = broker._principal()
+            source_context = broker._context_for_action(action, action_principal)
+            if (source_context is None
+                    or source_context.access_account_id != source_account_id):
+                return False
+            resource = adapter._action_resource_view(action).get(
+                pending.get("resource_id"), permission=action.capability,
+                context=source_context)
+            target_policy = provider.assistant_action_target_binding(action)
+            if target_policy is None:
+                return False
+            if (resource is None or resource.type != action.resource_type
+                    or resource.account_id != source_account_id
+                    or resource.type != target_policy.target_resource_type
+                    or resource.provider_id != target_policy.target_provider_id
+                    or not isinstance(resource.revision, int)):
+                return False
+            destination_service_id = store.resource_service_id_for_key(
+                destination_id, target_policy.target_service_key,
+                target_policy.target_provider_id)
+            if (not isinstance(destination_service_id, str)
+                    or not store.resource_service_is_active(
+                        destination_id, destination_service_id,
+                        target_policy.target_provider_id)):
+                return False
+            from .resource_authorization import (
+                AssistantActionTargetBinding, AuthorizedActionTargets)
+            targets = AuthorizedActionTargets((
+                AssistantActionTargetBinding(
+                    "source", "resource", resource.type, resource.id,
+                    source_account_id, resource.service_id, str(resource.revision)),
+                AssistantActionTargetBinding(
+                    "destination", "account", "account", destination_id,
+                    destination_id, destination_service_id, destination["revision"]),
+            ))
+            if provider.preflight_assistant_action_targets(
+                    principal=action_principal, action=action,
+                    client_context=source_context, targets=targets) is not True:
+                return False
+            parameters = pending.get("parameters")
+            idempotency_key = pending.get("idempotency_key")
+            if not isinstance(parameters, dict) or not isinstance(idempotency_key, str):
+                return False
+            request_digest = hashlib.sha256(json.dumps(
+                parameters, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            reference = broker.audit_reference
+            audit_fields = {
+                "actor_ref": reference(identity.subject_id),
+                "operation_ref": reference(pending["operation_id"]),
+                "source_ref": reference(resource.id),
+                "destination_ref": reference(destination_id),
+                "correlation_id": pending.get("correlation_id"),
+            }
+            audit.emit("assistant_action_target_selection_attempt", audit_fields)
+            target_rows = [{
+                "slot": item.slot, "kind": item.kind,
+                "resource_type": item.resource_type, "resource_id": item.resource_id,
+                "account_id": item.account_id, "service_id": item.service_id,
+                "revision": item.revision,
+            } for item in targets.bindings]
+            if not adapter.action_store.bind_pending_action_targets(
+                    pending["operation_id"], actor_id=identity.subject_id,
+                    session_version=version, targets=target_rows,
+                    target_binding_hash=targets.binding_digest,
+                    destination_label=destination_name):
+                return False
+            return flush_assistant_action_target_audit_outbox()
+        except Exception:
+            return False
+        finally:
+            _OAUTH_PRINCIPAL.reset(context_token)
+
     def authorize_superadmin_action_confirmation(identity, action, pending):
         provider = adapter.resource_authorization
         if (provider is None or identity is None or identity.authenticated is not True
@@ -1662,9 +2059,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             return False
         account_id = adapter.action_store.selected_oauth_account_context(
             family_id=family_id, client_id=client_id,
-            actor_id=identity.subject_id, session_version=version)
-        if account_id is None and len(family["account_ids"]) == 1:
-            account_id = family["account_ids"][0]
+            actor_id=identity.subject_id, session_version=version,
+            require_audit=True)
         if (account_id not in family["account_ids"]
                 or pending.get("account_id") != account_id
                 or store.account_is_active(account_id) is not True):
@@ -1715,8 +2111,39 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                     and binding.session_version == version
                     and binding.oauth_family_id == family_id
                     and binding.resource_id == pending.get("resource_id")
-                    and binding.resource_revision == pending.get("resource_revision")):
+                    and binding.resource_revision == pending.get("resource_revision")
+                    and binding.confirmation_class == pending.get("confirmation_class")
+                    and binding.confirmation_policy_revision == pending.get(
+                        "confirmation_policy_revision")):
                 return False
+            if provider.assistant_action_uses_targets(action):
+                targets = _pending_authorized_targets(pending)
+                if targets is None:
+                    # The first human POST only binds the destination. It
+                    # does not approve or issue execution authority.
+                    if request.method == "POST":
+                        return False
+                    return provider.preflight_assistant_action_grant(
+                        identity=action_principal.identity, client_context=client,
+                        action=action, account_id=account_id, resource_id=resource_id,
+                        client_id=client_id, family_id=family_id,
+                        account_ids=family["account_ids"],
+                        oauth_scopes=action_principal.oauth_scopes,
+                        session_version=version) is True
+                if provider.preflight_assistant_action_targets(
+                        principal=action_principal, action=action,
+                        client_context=client, targets=targets) is not True:
+                    return False
+                if request.method == "POST":
+                    provider.issue_assistant_action_target_grant(
+                        action=action, targets=targets, client_id=client_id,
+                        family_id=family_id, account_ids=family["account_ids"],
+                        oauth_scopes=action_principal.oauth_scopes,
+                        session_version=version, request_digest=hashlib.sha256(
+                            json.dumps(parameters, ensure_ascii=False, sort_keys=True,
+                                separators=(",", ":"), allow_nan=False).encode()
+                        ).hexdigest(), idempotency_key=idempotency_key, ttl_seconds=300)
+                return True
             if request.method == "POST":
                 provider.issue_assistant_action_grant(
                     action=action, account_id=account_id, resource_id=resource_id,
@@ -2046,10 +2473,329 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                         client_id=client_id, category="revocation")
         return redirect("/dashboard/admin/core/mcp-oauth-test-clients?revoked=1", code=303)
 
+    def account_lookup_admin():
+        """Require a live Superadmin session and current account-view authority."""
+        identity = identity_service.current_identity()
+        version = live_session_version(identity) if identity is not None else None
+        if (identity is None or identity.authenticated is not True
+                or identity.role != "superadmin" or type(version) is not int):
+            abort(401 if identity is None else 403)
+        admin = auth_store.get_active_admin(identity.subject_id)
+        if not admin or admin.get("session_version") != version:
+            abort(403)
+        request_ = AuthorizationRequest(identity, "admin:accounts:view")
+        try:
+            decision = local_authorization.authorize_admin_subject(
+                identity.subject_id, version, request_)
+        except Exception:
+            decision = None
+        if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
+            abort(403)
+        return identity, version
+
+    def account_lookup_audit(identity, outcome, correlation_id):
+        if adapter.action_store is None:
+            abort(503)
+        try:
+            audit.emit("assistant_action_account_context_lookup", {
+                "actor_ref": adapter.action_store._mac(
+                    "account-context-lookup-actor", identity.subject_id),
+                "outcome": outcome,
+                "correlation_id": correlation_id,
+            })
+        except Exception:
+            abort(503)
+
+    def flush_account_context_audit_outbox():
+        """Deliver durable selection outcomes before serving any MCP request."""
+        if adapter.action_store is None:
+            return True
+        try:
+            pending = adapter.action_store.pending_oauth_account_context_audit()
+            for item in pending:
+                event_ref = item["event_ref"]
+                audit.emit("assistant_action_account_context_lookup", {
+                    "event_ref": event_ref,
+                    "actor_ref": item["actor_ref"],
+                    "client_ref": item["client_ref"],
+                    "family_ref": item["family_ref"],
+                    "account_ref": item["account_ref"],
+                    "outcome": item["outcome"],
+                    "correlation_id": item["correlation_id"],
+                })
+                if not adapter.action_store.mark_oauth_account_context_audit_delivered(
+                        event_ref):
+                    return False
+            return True
+        except Exception:
+            return False
+
+    def flush_assistant_action_target_audit_outbox():
+        """Deliver target-binding outcomes persisted atomically with the ticket."""
+        if adapter.action_store is None:
+            return True
+        try:
+            for item in adapter.action_store.pending_assistant_action_target_audit():
+                audit.emit("assistant_action_target_selection", item)
+                if not adapter.action_store.mark_assistant_action_target_audit_delivered(
+                        item["event_ref"]):
+                    return False
+            return True
+        except Exception:
+            return False
+
+    def account_lookup_families(identity, version, account_id, nonce, expires_at):
+        try:
+            families = oauth_store.active_families_for_subject(
+                identity.subject_id, identity.role, version)
+        except Exception:
+            abort(503)
+        result = []
+        for family in families:
+            if (family.get("subject_id") != identity.subject_id
+                    or family.get("role") != "superadmin"
+                    or family.get("session_version") != version
+                    or account_id not in family.get("account_ids", ())
+                    or "mcp:read" not in str(family.get("scope", "")).split()
+                    or not oauth_store.family_is_active(
+                        family.get("family_id"), family.get("client_id"))):
+                continue
+            if store.account_is_active(account_id) is not True:
+                continue
+            try:
+                context = account_context(account_id)
+            except Exception:
+                context = None
+            if not isinstance(context, ClientContext):
+                continue
+            selector = adapter.action_store.account_context_lookup_selector(
+                family_id=family["family_id"], client_id=family["client_id"],
+                actor_id=identity.subject_id, session_version=version,
+                account_id=account_id, nonce=nonce, expires_at=expires_at)
+            if selector is not None:
+                result.append({"client_name": family["client_name"],
+                               "selector": selector})
+        return tuple(result)
+
+    def selected_account_context_is_live(identity, version):
+        """Return only whether this actor has a currently valid MCP selection."""
+        if adapter.action_store is None:
+            return False
+        try:
+            families = oauth_store.active_families_for_subject(
+                identity.subject_id, identity.role, version)
+            for family in families:
+                family_id = family.get("family_id")
+                client_id = family.get("client_id")
+                if (family.get("subject_id") != identity.subject_id
+                        or family.get("role") != "superadmin"
+                        or family.get("session_version") != version
+                        or "mcp:read" not in str(family.get("scope", "")).split()
+                        or not oauth_store.family_is_active(family_id, client_id)):
+                    continue
+                account_id = adapter.action_store.selected_oauth_account_context(
+                    family_id=family_id, client_id=client_id,
+                    actor_id=identity.subject_id, session_version=version,
+                    require_audit=True)
+                if (account_id not in family.get("account_ids", ())
+                        or store.account_is_active(account_id) is not True):
+                    continue
+                context = account_context(account_id)
+                if not isinstance(context, ClientContext):
+                    continue
+                request_ = AuthorizationRequest(identity, "admin:accounts:view",
+                    client=context, resource_id=account_id, resource_type="account")
+                decision = local_authorization.authorize_admin_subject(
+                    identity.subject_id, version, request_)
+                if isinstance(decision, AuthorizationDecision) and decision.allowed is True:
+                    return True
+        except Exception:
+            return False
+        return False
+
+    @bp.route("/dashboard/admin/core/mcp-account-context", methods=["GET", "POST"])
+    def mcp_account_context_lookup_page():
+        """Find one active account by exact name and bind it to a consented MCP family.
+
+        The account lookup never returns a directory/list to the browser or MCP
+        model. The only account selector is a short-lived HMAC handle bound to
+        this Superadmin session and a family that already consented to the account.
+        """
+        identity, version = account_lookup_admin()
+        if csrf is None or adapter.action_store is None:
+            abort(503)
+        if not flush_account_context_audit_outbox():
+            abort(503)
+        outcome = request.args.get("selected") == "1"
+        families = ()
+        status = "selected" if outcome else ""
+        name = ""
+        if request.method == "POST":
+            if request.content_length is not None and request.content_length > 4096:
+                abort(413)
+            if csrf.validate_current_request() is not True:
+                abort(400)
+            if not oauth_store.allow("account_context_lookup", identity.subject_id,
+                                     limit=12, window=60):
+                abort(429)
+            name = request.form.get("account_name", "")
+            if (not isinstance(name, str) or not name or len(name) > 160
+                    or name != name.strip()):
+                abort(400)
+            correlation_id = secrets.token_hex(16)
+            nonce = session.get("mcp_account_lookup_nonce")
+            nonce_expires = session.get("mcp_account_lookup_expires")
+            if request.form.get("lookup") == "1":
+                try:
+                    matches = store.active_account_matches_exact(name)
+                except Exception:
+                    account_lookup_audit(identity, "lookup_unavailable", correlation_id)
+                    abort(503)
+                if len(matches) == 0:
+                    session.pop("mcp_account_lookup_nonce", None)
+                    session.pop("mcp_account_lookup_expires", None)
+                    account_lookup_audit(identity, "no_match", correlation_id)
+                    status = "no_match"
+                elif len(matches) != 1:
+                    session.pop("mcp_account_lookup_nonce", None)
+                    session.pop("mcp_account_lookup_expires", None)
+                    account_lookup_audit(identity, "ambiguous", correlation_id)
+                    status = "ambiguous"
+                else:
+                    match = matches[0]
+                    account_id = match.get("id")
+                    if (not isinstance(account_id, str) or not account_id
+                            or store.account_is_active(account_id) is not True):
+                        account_lookup_audit(identity, "account_unavailable", correlation_id)
+                        abort(404)
+                    nonce_expires = int(time.time()) + 300
+                    try:
+                        nonce = adapter.action_store.issue_account_context_lookup_nonce(
+                            actor_id=identity.subject_id, session_version=version,
+                            ttl_seconds=300)
+                    except Exception:
+                        account_lookup_audit(identity, "nonce_unavailable", correlation_id)
+                        abort(503)
+                    session["mcp_account_lookup_nonce"] = nonce
+                    session["mcp_account_lookup_expires"] = nonce_expires
+                    families = account_lookup_families(
+                        identity, version, account_id, nonce, nonce_expires)
+                    account_lookup_audit(identity,
+                        "unique_consent_available" if families else "unique_consent_missing",
+                        correlation_id)
+                    status = "unique" if families else "consent_missing"
+            elif request.form.get("select") == "1":
+                if (not isinstance(nonce, str) or not nonce
+                        or type(nonce_expires) is not int
+                        or nonce_expires <= int(time.time())):
+                    abort(404)
+                try:
+                    matches = store.active_account_matches_exact(name)
+                except Exception:
+                    account_lookup_audit(identity, "lookup_unavailable", correlation_id)
+                    abort(503)
+                if len(matches) != 1:
+                    session.pop("mcp_account_lookup_nonce", None)
+                    session.pop("mcp_account_lookup_expires", None)
+                    account_lookup_audit(identity,
+                        "ambiguous" if len(matches) > 1 else "no_match", correlation_id)
+                    abort(404)
+                match = matches[0]
+                account_id = match.get("id")
+                selector = request.form.get("selector", "")
+                candidates = account_lookup_families(
+                    identity, version, account_id, nonce, nonce_expires)
+                selected = next((item for item in candidates
+                                 if hmac.compare_digest(item["selector"], selector)), None)
+                if selected is None:
+                    account_lookup_audit(identity, "selection_denied", correlation_id)
+                    abort(403)
+                family = next((item for item in oauth_store.active_families_for_subject(
+                    identity.subject_id, "superadmin", version)
+                    if hmac.compare_digest(adapter.action_store.account_context_lookup_selector(
+                        family_id=item.get("family_id", ""),
+                        client_id=item.get("client_id", ""),
+                        actor_id=identity.subject_id, session_version=version,
+                        account_id=account_id, nonce=nonce,
+                        expires_at=nonce_expires) or "", selector)), None)
+                if (family is None
+                        or account_id not in family.get("account_ids", ())
+                        or not oauth_store.family_is_active(
+                            family.get("family_id"), family.get("client_id"))
+                        or store.account_is_active(account_id) is not True):
+                    account_lookup_audit(identity, "selection_stale", correlation_id)
+                    abort(403)
+                try:
+                    context = account_context(account_id)
+                except Exception:
+                    context = None
+                if not isinstance(context, ClientContext):
+                    account_lookup_audit(identity, "authorization_changed", correlation_id)
+                    abort(403)
+                try:
+                    consumed = adapter.action_store.consume_account_context_lookup_nonce(
+                        nonce=nonce, actor_id=identity.subject_id,
+                        session_version=version)
+                except Exception:
+                    account_lookup_audit(identity, "unavailable", correlation_id)
+                    abort(503)
+                if consumed is not True:
+                    account_lookup_audit(identity, "selection_replayed_or_expired",
+                                          correlation_id)
+                    abort(403)
+                # This is deliberately an attempt event, emitted before binding;
+                # an audit failure therefore cannot leave a newly selected context.
+                account_lookup_audit(identity, "selection_attempted", correlation_id)
+                expires_at = min(int(family["expires_at"]),
+                                 int(time.time()) + 30 * 86400)
+                if not adapter.action_store.select_oauth_account_context(
+                        family_id=family["family_id"], client_id=family["client_id"],
+                        actor_id=identity.subject_id, session_version=version,
+                        account_id=account_id, expires_at=expires_at,
+                        audit_correlation_id=correlation_id):
+                    account_lookup_audit(identity, "selection_binding_failed", correlation_id)
+                    abort(503)
+                if not flush_account_context_audit_outbox():
+                    abort(503)
+                session.pop("mcp_account_lookup_nonce", None)
+                session.pop("mcp_account_lookup_expires", None)
+                return redirect(request.path + "?selected=1", code=303)
+            else:
+                abort(400)
+
+        selected_page = (status == "selected"
+                         and selected_account_context_is_live(identity, version))
+        if status == "selected" and not selected_page:
+            status = "selection_unavailable"
+        response = current_app.make_response(render_template_string("""<!doctype html>
+<html lang="pt-PT"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Contexto MCP do Mission Control</title><main><h1>Selecionar conta para MCP</h1>
+{% if selected_page %}<p role="status">Contexto selecionado. O Core continua a validar autorização e consentimento em cada pedido.</p>
+{% else %}<p>Pesquisa apenas por nome exato. O resultado não lista outras contas nem revela identificadores.</p>
+{% if status == 'selection_unavailable' %}<p role="status">Não foi possível confirmar um contexto MCP ativo. Volta a selecionar uma conta autorizada.</p>{% endif %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token }}">
+<label>Nome exato da conta <input name="account_name" maxlength="160" required value="{{ name }}"></label>
+<input type="hidden" name="lookup" value="1"><button type="submit">Procurar correspondência exata</button></form>
+{% if status == 'no_match' %}<p role="status">Não foi encontrada uma conta ativa com esse nome exato.</p>{% endif %}
+{% if status == 'ambiguous' %}<p role="status">O nome exato corresponde a mais do que uma conta. Não foi selecionada nenhuma.</p>{% endif %}
+{% if status == 'consent_missing' %}<p role="status">A conta existe, mas nenhuma família MCP ativa já consentiu essa conta. Não foi alterado o consentimento.</p>{% endif %}
+{% if status == 'unique' %}<section><h2>Correspondência única</h2><p>Conta: {{ name }}</p>
+<p>Escolhe uma integração ativa cujo consentimento já inclua esta conta.</p>
+{% for family in families %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token }}">
+<input type="hidden" name="account_name" value="{{ name }}">
+<input type="hidden" name="select" value="1"><input type="hidden" name="selector" value="{{ family.selector }}">
+<button type="submit">Usar com {{ family.client_name }}</button></form>{% endfor %}</section>{% endif %}
+{% endif %}</main></html>""", selected_page=selected_page, status=status,
+            name=name, families=families, csrf_token=csrf.token()))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
     def action_account_context_choices(identity):
         version = live_session_version(identity) if identity is not None else None
         if (identity is None or identity.authenticated is not True
-                or identity.role not in {"client", "superadmin"}
+                or identity.role != "client"
                 or type(version) is not int):
             return (), {}
         try:
@@ -2110,6 +2856,9 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         if csrf is None or adapter.action_store is None:
             abort(503)
         identity = identity_service.current_identity()
+        if (identity is not None and identity.authenticated is True
+                and identity.role == "superadmin"):
+            return redirect("/dashboard/admin/core/mcp-account-context", code=303)
         choices, selector_map = action_account_context_choices(identity)
         if not choices:
             abort(401 if identity is None else 403)
@@ -2173,6 +2922,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
     def assistant_action_confirmation_page(operation_id):
         if csrf is None or adapter.action_store is None or adapter.action_runtime is None:
             abort(503)
+        if not flush_assistant_action_target_audit_outbox():
+            abort(503)
         identity = identity_service.current_identity()
         version = live_session_version(identity) if identity is not None else None
         if (identity is None or identity.authenticated is not True
@@ -2185,6 +2936,10 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         action = adapter.action_runtime.broker.actions.get(pending.get("action_id"))
         if action is None or action.version != pending.get("action_version"):
             abort(404)
+        provider = adapter.resource_authorization
+        target_action = bool(provider is not None
+                             and provider.assistant_action_uses_targets(action))
+        targets = _pending_authorized_targets(pending) if target_action else None
         try:
             authorized = (action_confirmation_authorizer is not None
                          and action_confirmation_authorizer(identity, action, pending) is True)
@@ -2196,24 +2951,39 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             abort(404)
         details = {
             "action": action.id, "operation": action.operation,
-            "account_id": pending.get("account_id"),
-            "resource_id": pending.get("resource_id"),
             "parameters": redact_write_only_parameters(
                 action.parameters, pending.get("parameters") or {}),
             "expires_at": pending.get("expires_at"),
         }
+        if target_action:
+            details["source"] = "Recurso de origem validado no Core"
+            details["parameters"] = "Parâmetros exatos vinculados ao pedido MCP; não são apresentados como seletores de autorização."
+            if targets is not None:
+                details["destination"] = pending.get("destination_label")
+        if pending.get("confirmation_class") == "privileged":
+            details["impact"] = (
+                "Esta associação concede à conta de destino acesso ao recurso. "
+                "Confirmação privilegiada; política "
+                + str(pending.get("confirmation_policy_revision", ""))
+            )
         response = current_app.make_response(render_template_string("""<!doctype html>
 <html lang="pt-PT"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Confirmar operação</title><main><h1>Confirmar operação</h1>
 <p>{{ action.name['pt'] }} / {{ action.name['en'] }}</p>
 <p>Operação: <code>{{ action.operation }}</code> · Risco: <code>{{ action.risk }}</code></p>
+{% if impact %}<p role="note">{{ impact }}</p>{% endif %}
 <p>A confirmação autoriza apenas esta operação e estes parâmetros. A execução volta a verificar a autorização atual.</p>
 <pre>{{ details }}</pre>
-{% if request.args.get('confirmed') == '1' %}<p role="status">Confirmação registada. Regressa ao cliente MCP para concluir a execução.</p>
+{% if target_action and not targets %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token }}">
+<label>Conta de destino já consentida <input name="destination_name" maxlength="160" required autocomplete="off"></label>
+<button type="submit">Validar destino</button></form>
+{% elif request.args.get('confirmed') == '1' %}<p role="status">Confirmação registada. Regressa ao cliente MCP para concluir a execução.</p>
 {% else %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token }}">
 <button type="submit">Confirmar esta operação</button></form>{% endif %}</main></html>""",
             action=action, details=json.dumps(details, ensure_ascii=False,
                                               sort_keys=True, indent=2),
+            impact=details.get("impact"),
+            target_action=target_action, targets=targets,
             csrf_token=csrf.token()))
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -2226,6 +2996,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             abort(503)
         if csrf.validate_current_request() is not True:
             abort(400)
+        if not flush_assistant_action_target_audit_outbox():
+            abort(503)
         identity = identity_service.current_identity()
         version = live_session_version(identity) if identity is not None else None
         if (identity is None or identity.authenticated is not True
@@ -2240,6 +3012,16 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
             abort(404)
         if action_confirmation_authorizer is None:
             abort(503)
+        provider = adapter.resource_authorization
+        if (provider is not None and provider.assistant_action_uses_targets(action)
+                and _pending_authorized_targets(pending) is None):
+            destination_name = request.form.get("destination_name")
+            if not bind_assistant_action_destination(
+                    identity, version, action, pending, destination_name):
+                if not flush_assistant_action_target_audit_outbox():
+                    abort(503)
+                abort(404)
+            return redirect(request.path, code=303)
         try:
             allowed = action_confirmation_authorizer(identity, action, pending)
         except Exception:
@@ -2294,6 +3076,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         principal = adapter._live_principal(item)
         if principal is None or request.content_length and request.content_length > 32768:
             return jsonify({"error": "unauthorized"}), 401
+        if not flush_account_context_audit_outbox():
+            return jsonify({"error": "unavailable"}), 503
         try:
             output = adapter.call(item, tool_name, request.get_json(silent=True) or {})
         except PermissionError:
@@ -2325,6 +3109,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         principal = action_request_principal()
         if principal is None:
             return jsonify({"error": "unauthorized"}), 401
+        if not flush_account_context_audit_outbox():
+            return jsonify({"error": "unavailable"}), 503
         if adapter.action_runtime is None:
             return jsonify({"error": "unavailable"}), 503
         token = _OAUTH_PRINCIPAL.set(principal)
@@ -2341,6 +3127,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         principal = action_request_principal()
         if principal is None or request.content_length and request.content_length > 32768:
             return jsonify({"error": "unauthorized"}), 401
+        if not flush_account_context_audit_outbox():
+            return jsonify({"error": "unavailable"}), 503
         if adapter.action_runtime is None:
             return jsonify({"error": "unavailable"}), 503
         token = _OAUTH_PRINCIPAL.set(principal)
@@ -2358,6 +3146,10 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
         principal = action_request_principal()
         if principal is None or request.content_length and request.content_length > 4096:
             return jsonify({"error": "unauthorized"}), 401
+        if not flush_account_context_audit_outbox():
+            return jsonify({"error": "unavailable"}), 503
+        if not flush_assistant_action_target_audit_outbox():
+            return jsonify({"error": "unavailable"}), 503
         if adapter.action_runtime is None:
             return jsonify({"error": "unavailable"}), 503
         payload = request.get_json(silent=True)

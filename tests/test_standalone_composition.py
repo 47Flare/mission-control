@@ -30,8 +30,10 @@ from core.resource_authorization import (PluginResourceAuthorizationPolicy,
 
 
 class _LocalAuthStore:
-    def __init__(self, database_path, *, rate_limit_key=None):
+    def __init__(self, database_path, *, rate_limit_key=None,
+                 authorization_coordinator=None):
         self.path = Path(database_path)
+        self.authorization_coordinator = authorization_coordinator
 
     def initialize_schema(self):
         db = sqlite3.connect(self.path)
@@ -109,9 +111,12 @@ def _fake_local_auth_module():
     module = types.ModuleType("core.local_auth")
     module.LocalAuthStore = _LocalAuthStore
 
-    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None, administration_store=None):
+    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None,
+                                     administration_store=None,
+                                     authorization_coordinator=None):
         csrf = csrf or SessionCSRF()
-        store = _LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
+        store = _LocalAuthStore(database_path, rate_limit_key=rate_limit_key,
+                                authorization_coordinator=authorization_coordinator)
         identity = _TestIdentity()
         services = CoreServices(
             identity=identity,
@@ -149,6 +154,48 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_multi_target_admin_authorization_uses_exact_account_and_resource_scopes(self):
+        from types import SimpleNamespace
+        from core.contracts import AuthorizationDecision
+        from core.standalone import _standalone_assistant_action_admin_authorization_live
+
+        calls = []
+        class Authorization:
+            @staticmethod
+            def authorize_admin_subject(actor_id, version, request):
+                calls.append((request.permission, request.resource_id,
+                              request.resource_type, request.client.access_account_id))
+                allowed = (request.permission, request.resource_type) in {
+                    ("admin:accounts:view", "account"),
+                    ("admin:resources:authorize", "account"),
+                }
+                return AuthorizationDecision(allowed, "synthetic")
+
+        auth = SimpleNamespace(
+            store=SimpleNamespace(get_active_admin=lambda actor: {
+                "role": "superadmin", "session_version": 9}),
+            services=SimpleNamespace(authorization=Authorization()))
+        administration = SimpleNamespace(account_is_active=lambda account: True)
+        policy = SimpleNamespace(resource_type="database")
+        operation = SimpleNamespace()
+        self.assertTrue(_standalone_assistant_action_admin_authorization_live(
+            auth=auth, administration=administration, actor_id="admin-1",
+            session_version=9, account_id="account-b", plugin_policy=policy,
+            operation_policy=operation, resource_id="account-b",
+            target_kind="account", target_resource_type="account"))
+        self.assertEqual(calls, [
+            ("admin:accounts:view", "account-b", "account", "account-b"),
+            ("admin:resources:authorize", "account-b", "account", "account-b")])
+
+        calls.clear()
+        self.assertFalse(_standalone_assistant_action_admin_authorization_live(
+            auth=auth, administration=administration, actor_id="admin-1",
+            session_version=9, account_id="account-b", plugin_policy=policy,
+            operation_policy=operation, resource_id="database-b",
+            target_kind="resource", target_resource_type="database"))
+        self.assertEqual(calls, [
+            ("admin:resources:authorize", "database-b", "database", "account-b")])
+
     def test_plugin_catalog_loads_explicit_host_resource_authorization_policies(self):
         initialize_standalone_instance(self.root)
         catalog = {"format": 1, "plugins": [{
@@ -172,6 +219,21 @@ class StandaloneCompositionTests(unittest.TestCase):
                     "max_ttl_seconds": 60,
                     "assistant_action_versions": {
                         "synthetic-ledger.ledger.read": "1.2.3"},
+                    "assistant_action_target_slots": {
+                        "synthetic-ledger.ledger.read": ["source", "destination"]},
+                    "assistant_action_policy_revisions": {
+                        "synthetic-ledger.ledger.read": "ledger-binding-v1"},
+                    "assistant_action_target_bindings": {
+                        "synthetic-ledger.ledger.read": {
+                            "command_plugin_id": "synthetic-ledger",
+                            "command_service_key": "synthetic-ledger.books",
+                            "capability": "ledger:read", "oauth_scope": "mcp:read",
+                            "target_provider_id": "synthetic-ledger",
+                            "target_resource_type": "financial-ledger",
+                            "target_service_key": "synthetic-ledger.books",
+                            "relation_type": "ledger.account-association.v1",
+                            "confirmation_class": "privileged",
+                            "slots": ["source", "destination"]}},
                 }},
             }],
         }]}
@@ -189,6 +251,18 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(policy.operations["ledger.read"].permission, "ledger:read")
         self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_versions),
                          {"synthetic-ledger.ledger.read": "1.2.3"})
+        self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_target_slots),
+                         {"synthetic-ledger.ledger.read": ("source", "destination")})
+        self.assertEqual(dict(policy.operations["ledger.read"].assistant_action_policy_revisions),
+                         {"synthetic-ledger.ledger.read": "ledger-binding-v1"})
+        target_policy = policy.operations[
+            "ledger.read"].assistant_action_target_bindings["synthetic-ledger.ledger.read"]
+        self.assertEqual((target_policy.command_plugin_id,
+                          target_policy.target_provider_id,
+                          target_policy.target_resource_type,
+                          target_policy.target_service_key),
+                         ("synthetic-ledger", "synthetic-ledger", "financial-ledger",
+                          "synthetic-ledger.books"))
         configured = _resource_authorization_policies_for_specs(specs)
         self.assertEqual(configured["synthetic-ledger"], spec.resource_authorization_policies)
         self.assertIn("sql-manager", configured)
@@ -469,7 +543,8 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertNotIn(("/dashboard/admin/plugin-lifecycle/status", "GET"), rules)
 
     def test_unapproved_log_viewer_does_not_compose_remote_host_port(self):
-        with patch("core.log_viewer_host.compose_log_viewer_host_port") as compose:
+        from core import log_viewer_host
+        with patch.object(log_viewer_host, "compose_log_viewer_host_port") as compose:
             app = self._initialized_app()
         compose.assert_not_called()
         manager = app.extensions["47flare.plugin_manager"]

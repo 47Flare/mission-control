@@ -11,7 +11,7 @@ from flask import Flask, session
 
 from core.contracts import ClientContext, Identity
 from core.resource_authorization import (
-    PluginResourceAuthorizationPolicy, ResourceAuthorizationDenied,
+    AssistantActionTargetPolicy, PluginResourceAuthorizationPolicy, ResourceAuthorizationDenied,
     ResourceOperationPolicy, SQLiteResourceAuthorizationProvider,
 )
 
@@ -34,7 +34,8 @@ class ResourceAuthorizationTests(unittest.TestCase):
         self.now = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
         self.state = {"account": True, "service": True, "plugin": True,
                       "resource": True, "permissions": True,
-                      "admin": True, "admin_permission": True, "family": True}
+                      "admin": True, "admin_permission": True, "family": True,
+                      "target_relation": True}
         self.audit_events = []
         resource_owners = {"db-a": "acct-a", "db-b": "acct-b"}
         operations = {
@@ -52,7 +53,23 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 assistant_action_versions={"sql-manager.database.lookup": "1.0.0"}),
             "admin": ResourceOperationPolicy(
                 "sql-manager:manage", ("sql-manager:manage",), ("POST",),
-                assistant_action_versions={"sql-manager.database.admin": "1.0.0"}),
+                assistant_action_versions={
+                    "sql-manager.database.admin": "1.0.0",
+                    "sql-manager.database.associate": "1.0.0"},
+                assistant_action_target_slots={
+                    "sql-manager.database.associate": ("source", "destination")},
+                assistant_action_policy_revisions={
+                    "sql-manager.database.associate": "patricia-assoc-v1"},
+                assistant_action_target_bindings={
+                    "sql-manager.database.associate": AssistantActionTargetPolicy(
+                        command_plugin_id="sql-manager",
+                        command_service_key="sql-manager.sql",
+                        capability="sql-manager:manage", oauth_scope="mcp:admin",
+                        target_provider_id="sql-manager",
+                        target_resource_type="database",
+                        target_service_key="sql-manager.sql",
+                        relation_type="servers-manager.account-association.v1",
+                        confirmation_class="privileged")}),
             "delete": ResourceOperationPolicy(
                 "sql-manager:delete", ("sql-manager:delete",), ("POST",)),
             "sql-write": ResourceOperationPolicy(
@@ -103,6 +120,12 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 and (values["resource_id"] == values["account_id"]
                      or resource_owners.get(values["resource_id"])
                         == values["account_id"])),
+            assistant_action_targets_are_live=lambda **values: (
+                self.state["target_relation"] is True
+                and values["targets"].for_slot("source").resource_id == "db-a"
+                and values["targets"].for_slot("source").revision == "rev-a"
+                and values["targets"].for_slot("destination").account_id == "acct-b"
+                and values["targets"].for_slot("destination").revision == "acct-rev-b"),
             plugin_permission_is_declared=lambda plugin, permission: (
                 self.state["permissions"] and plugin == "sql-manager"
                 and permission in self.policy.operations[
@@ -147,6 +170,226 @@ class ResourceAuthorizationTests(unittest.TestCase):
         }
         arguments.update(changes)
         return self.provider.issue_assistant_action_grant(**arguments)
+
+    @staticmethod
+    def _association_targets(destination="acct-b"):
+        from core.resource_authorization import (
+            AssistantActionTargetBinding, AuthorizedActionTargets)
+        return AuthorizedActionTargets((
+            AssistantActionTargetBinding(
+                "source", "resource", "database", "db-a", "acct-a",
+                "service-acct-a", "rev-a"),
+            AssistantActionTargetBinding(
+                "destination", "account", "account", destination, destination,
+                f"service-{destination}",
+                "acct-rev-b" if destination == "acct-b" else "acct-rev-c"),
+        ))
+
+    @staticmethod
+    def _association_action():
+        return SimpleNamespace(
+            id="sql-manager.database.associate", version="1.0.0",
+            operation="admin", capability="sql-manager:manage",
+            oauth_scope="mcp:admin", scope="resource", resource_type="database",
+            service="sql-manager.sql", risk="critical", effect="write",
+            confirmation_required=True)
+
+    def test_multi_target_grant_binds_both_consented_targets_and_revalidates(self):
+        from core.resource_authorization import AssistantActionTargetBinding, AuthorizedActionTargets
+        action = self._association_action()
+        targets = self._association_targets()
+        principal = SimpleNamespace(
+            identity=Identity("admin-1", None, "superadmin", True),
+            oauth_family_id="family-a", client_id="client-a", session_version=7,
+            oauth_scopes=frozenset({"mcp:read", "mcp:admin"}),
+            account_ids=("acct-a", "acct-b"))
+        context = ClientContext("acct-a", "acct-a", True)
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="GET"):
+            self._admin_session()
+            self.assertTrue(self.provider.preflight_assistant_action_targets(
+                principal=principal, action=action, client_context=context,
+                targets=targets))
+            self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+                principal=principal, action=action, client_context=context,
+                targets=targets, request_digest="a" * 64,
+                idempotency_key="association_request_001"))
+        with self.app.test_request_context("/dashboard/assistant-actions/op/confirm",
+                                           method="POST"):
+            self._admin_session()
+            grant = self.provider.issue_assistant_action_target_grant(
+                action=action, targets=targets, client_id="client-a",
+                family_id="family-a", account_ids=("acct-a", "acct-b"),
+                oauth_scopes=("mcp:read", "mcp:admin"), session_version=7,
+                request_digest="a" * 64, idempotency_key="association_request_001")
+        self.assertTrue(grant.authorization_ref)
+        self.assertTrue(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        # A consented but different destination is a different authorization.
+        changed_destination = self._association_targets("acct-c")
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context,
+            targets=changed_destination, request_digest="a" * 64,
+            idempotency_key="association_request_001"))
+        changed_revision = self._association_targets()
+        from dataclasses import replace
+        changed_revision = AuthorizedActionTargets((
+            replace(changed_revision.bindings[0], revision="rev-2"),
+            changed_revision.bindings[1]))
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context,
+            targets=changed_revision, request_digest="a" * 64,
+            idempotency_key="association_request_001"))
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_002"))
+        self.state["service"] = False
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        self.state["service"] = True
+        self.now += timedelta(seconds=301)
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        self.now -= timedelta(seconds=301)
+        self.state["target_relation"] = False
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        self.state["target_relation"] = True
+        saved_policy = self.provider.policies[("sql-manager", "sql-manager.sql", "database")]
+        changed_operation = ResourceOperationPolicy(
+            "sql-manager:manage", ("sql-manager:manage",), ("POST",),
+            assistant_action_versions={
+                "sql-manager.database.admin": "1.0.0",
+                "sql-manager.database.associate": "1.0.0"},
+            assistant_action_target_slots={
+                "sql-manager.database.associate": ("source", "destination")},
+            assistant_action_policy_revisions={
+                "sql-manager.database.associate": "patricia-assoc-v2"},
+            assistant_action_target_bindings={
+                "sql-manager.database.associate": AssistantActionTargetPolicy(
+                    command_plugin_id="sql-manager",
+                    command_service_key="sql-manager.sql",
+                    capability="sql-manager:manage", oauth_scope="mcp:admin",
+                    target_provider_id="sql-manager", target_resource_type="database",
+                    target_service_key="sql-manager.sql",
+                    relation_type="servers-manager.account-association.v1",
+                    confirmation_class="privileged")})
+        self.provider.policies[("sql-manager", "sql-manager.sql", "database")] = (
+            PluginResourceAuthorizationPolicy(
+                "sql-manager", "sql-manager.sql", "database", {
+                    **saved_policy.operations, "admin": changed_operation}))
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        self.provider.policies[("sql-manager", "sql-manager.sql", "database")] = saved_policy
+        self.state["family"] = False
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        self.state["family"] = True
+        self.provider.revoke_assistant_action_family_internal("family-a", "client-a")
+        self.assertFalse(self.provider.revalidate_assistant_action_target_grant(
+            principal=principal, action=action, client_context=context, targets=targets,
+            request_digest="a" * 64, idempotency_key="association_request_001"))
+        self.assertTrue(any(event == "resource_authorization.allowed"
+                            for event, _fields in self.audit_events))
+        self.assertTrue(any(event == "resource_authorization.denied"
+                            for event, _fields in self.audit_events))
+        # Audit records and callbacks only receive a digest for the set.
+        self.assertFalse(any("db-a" in str(fields) or "acct-b" in str(fields)
+                             for _event, fields in self.audit_events))
+
+    def test_target_policy_separates_command_and_resource_provider_exactly(self):
+        from dataclasses import replace
+        action = self._association_action()
+        targets = self._association_targets()
+        principal = SimpleNamespace(
+            identity=Identity("admin-1", None, "superadmin", True),
+            oauth_family_id="family-a", client_id="client-a", session_version=7,
+            oauth_scopes=frozenset({"mcp:read", "mcp:admin"}),
+            account_ids=("acct-a", "acct-b"))
+        context = ClientContext("acct-a", "acct-a", True)
+        target_policy = self.provider.assistant_action_target_binding(action)
+        self.assertEqual(self.provider.assistant_action_confirmation_policy(action),
+                         ("privileged", "patricia-assoc-v1"))
+        self.assertEqual((target_policy.command_plugin_id,
+                          target_policy.command_service_key,
+                          target_policy.target_provider_id,
+                          target_policy.target_service_key),
+                         ("sql-manager", "sql-manager.sql", "sql-manager",
+                          "sql-manager.sql"))
+        wrong_scope = SimpleNamespace(**{**vars(action), "oauth_scope": "mcp:write"})
+        self.assertFalse(self.provider.preflight_assistant_action_targets(
+            principal=principal, action=wrong_scope, client_context=context,
+            targets=targets))
+        underdeclared = SimpleNamespace(**{**vars(action), "risk": "low"})
+        self.assertEqual(self.provider.assistant_action_confirmation_policy(underdeclared),
+                         ("invalid", "invalid"))
+        for changes in ({"confirmation_required": False}, {"effect": "read"}):
+            forged = SimpleNamespace(**{**vars(action), **changes})
+            self.assertEqual(self.provider.assistant_action_confirmation_policy(forged),
+                             ("invalid", "invalid"))
+        with self.assertRaises(ValueError):
+            replace(target_policy, confirmation_class="standard")
+        policy_key = ("sql-manager", "sql-manager.sql", "database")
+        original_policy = self.provider.policies[policy_key]
+        original_operation = original_policy.operations["admin"]
+        no_target_operation = ResourceOperationPolicy(
+            original_operation.permission, original_operation.required_permissions,
+            original_operation.methods,
+            assistant_action_versions=original_operation.assistant_action_versions)
+        self.provider.policies[policy_key] = PluginResourceAuthorizationPolicy(
+            "sql-manager", "sql-manager.sql", "database",
+            {**original_policy.operations, "admin": no_target_operation})
+        self.assertIsNone(self.provider.assistant_action_confirmation_policy(action))
+        self.provider.policies[policy_key] = original_policy
+        wrong_target = replace(target_policy, target_provider_id="domain-watcher",
+                               target_service_key="domain-watcher.domains")
+        changed_operation = ResourceOperationPolicy(
+            original_operation.permission, original_operation.required_permissions,
+            original_operation.methods,
+            assistant_action_versions=original_operation.assistant_action_versions,
+            assistant_action_target_slots=original_operation.assistant_action_target_slots,
+            assistant_action_policy_revisions=(
+                original_operation.assistant_action_policy_revisions),
+            assistant_action_target_bindings={action.id: wrong_target})
+        self.provider.policies[policy_key] = PluginResourceAuthorizationPolicy(
+            "sql-manager", "sql-manager.sql", "database",
+            {**original_policy.operations, "admin": changed_operation})
+        self.assertFalse(self.provider.preflight_assistant_action_targets(
+            principal=principal, action=action, client_context=context,
+            targets=targets))
+        self.provider.policies[policy_key] = original_policy
+
+    def test_multi_target_grant_fails_closed_for_nonconsented_or_malformed_target(self):
+        action = self._association_action()
+        targets = self._association_targets()
+        principal = SimpleNamespace(
+            identity=Identity("admin-1", None, "superadmin", True),
+            oauth_family_id="family-a", client_id="client-a", session_version=7,
+            oauth_scopes=frozenset({"mcp:read", "mcp:admin"}),
+            account_ids=("acct-a",))
+        with self.app.test_request_context("/oauth/mcp/v1/actions", method="GET"):
+            self._admin_session()
+            self.assertFalse(self.provider.preflight_assistant_action_targets(
+                principal=principal, action=action,
+                client_context=ClientContext("acct-a", "acct-a", True),
+                targets=targets))
+            self.state["family"] = True
+            self.provider._assistant_action_targets_are_live = None
+            principal.account_ids = ("acct-a", "acct-b")
+            self.assertFalse(self.provider.preflight_assistant_action_targets(
+                principal=principal, action=action,
+                client_context=ClientContext("acct-a", "acct-a", True),
+                targets=targets))
+        with self.assertRaises(ValueError):
+            from core.resource_authorization import AssistantActionTargetBinding
+            AssistantActionTargetBinding(
+                "source", "resource", "database", "db-a", "acct-a", None, "rev-a")
 
     def test_oauth_bound_assistant_grant_is_exact_and_revalidated(self):
         action = self._assistant_action()

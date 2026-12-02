@@ -146,6 +146,30 @@ class MissionControlMCPTests(unittest.TestCase):
             {"current_identity", "available_accounts", "available_services",
              "effective_permissions", "authorized_resources"},
         )
+        by_name = {tool.name: tool for tool in tools}
+        for name in ("available_services", "effective_permissions", "authorized_resources"):
+            self.assertNotIn("account_id", by_name[name].input_schema["properties"])
+        self.assertIn("resource_type", by_name["authorized_resources"].input_schema["properties"])
+        self.assertIn("permission", by_name["authorized_resources"].input_schema["properties"])
+
+    def test_static_read_tools_never_send_model_selected_account_id(self):
+        server = create_server(self.settings, action_client=_ActionClient())
+        calls = []
+
+        async def fake_call(_core, tool, arguments):
+            calls.append((tool, arguments))
+            return []
+
+        with patch("mission_control_mcp.server.CoreReadClient.call", new=fake_call):
+            asyncio.run(server.call_tool("available_services", {}))
+            asyncio.run(server.call_tool("effective_permissions", {}))
+            asyncio.run(server.call_tool("authorized_resources", {
+                "resource_type": "database", "permission": "sql-manager:view"}))
+        self.assertEqual(calls, [
+            ("available_services", {}), ("effective_permissions", {}),
+            ("authorized_resources", {
+                "resource_type": "database", "permission": "sql-manager:view"}),
+        ])
 
     def test_dynamic_catalog_call_uses_exact_authorized_action_and_envelope(self):
         action = _synthetic_action()
@@ -353,13 +377,15 @@ class MissionControlMCPTests(unittest.TestCase):
         with patch("mission_control_mcp.server.CoreTokenVerifier.verify_token",
                    new=AsyncMock(return_value=access_token)), \
              patch("mission_control_mcp.server.CoreReadClient.call",
-                   new=AsyncMock(return_value={"subject_id": "subject-1", "role": "client",
-                                              "account_ids": ["account-a"]})):
+                   new=AsyncMock(return_value={"role": "client",
+                                              "account_selected": True})):
             tool_names, result, action_result = asyncio.run(run_client())
         self.assertEqual(tool_names, ["current_identity", "available_accounts",
             "available_services", "effective_permissions", "authorized_resources",
             action_tool_name("disposable-manager.inventory.summary")])
         self.assertFalse(result.is_error)
+        self.assertNotIn("subject_id", result.content[0].text)
+        self.assertNotIn("account_ids", result.content[0].text)
         self.assertFalse(action_result.is_error)
         self.assertIn('"synthetic":true', action_result.content[0].text)
         self.assertEqual(action_client.calls[0][0], "disposable-manager.inventory.summary")

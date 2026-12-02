@@ -143,6 +143,7 @@ class _Staged:
     menus: list[dict] = field(default_factory=list)
     permissions: list[str] = field(default_factory=list)
     assistant_actions: dict[str, object] = field(default_factory=dict)
+    assistant_action_receipt_resolvers: dict[str, object] = field(default_factory=dict)
     periodic_tasks: dict[str, object] = field(default_factory=dict)
 
 
@@ -225,8 +226,8 @@ class PluginContext:
             raise ValueError("permission must use canonical module:action syntax")
         self._stage.permissions.append(permission)
 
-    def register_assistant_action(self, action_id, handler):
-        """Stage an explicitly host-approved manifest action; never exposes arbitrary tools."""
+    def register_assistant_action(self, action_id, handler, *, receipt_resolver=None):
+        """Stage an approved action and optional internal read-only receipt resolver."""
         if action_id not in self._assistant_action_ids:
             raise ValueError("assistant action is not declared in the plugin manifest")
         if (not self._assistant_action_catalog_enabled
@@ -234,7 +235,11 @@ class PluginContext:
             return False
         if not callable(handler) or action_id in self._stage.assistant_actions:
             raise ValueError("assistant action handler is invalid or duplicated")
+        if receipt_resolver is not None and not callable(receipt_resolver):
+            raise ValueError("assistant action receipt resolver is invalid")
         self._stage.assistant_actions[action_id] = handler
+        if receipt_resolver is not None:
+            self._stage.assistant_action_receipt_resolvers[action_id] = receipt_resolver
         return True
 
     def register_periodic_task(self, task_id, handler):
@@ -264,6 +269,7 @@ class PluginManager:
         self.permission_owners = {}
         self._instances = {}
         self.assistant_action_handlers = {}
+        self.assistant_action_receipt_resolvers = {}
         self.assistant_actions = {}
         self.periodic_tasks = {}
         self._disabled = set()
@@ -440,6 +446,10 @@ class PluginManager:
         if set(stage.assistant_actions) != expected_actions:
             raise PluginFatalError(
                 f"approved assistant actions were not fully registered by plugin {name}")
+        if not set(stage.assistant_action_receipt_resolvers).issubset(
+                stage.assistant_actions):
+            raise PluginFatalError(
+                f"receipt resolver is not bound to a registered action in plugin {name}")
         declared_tasks = {item["id"] for item in source.manifest.periodic_tasks}
         if set(stage.periodic_tasks) != declared_tasks:
             raise PluginFatalError(
@@ -805,6 +815,9 @@ class PluginManager:
                 qualified_id = f"{name}.{local_id}"
                 self.assistant_actions[qualified_id] = declared_actions[local_id]
                 self.assistant_action_handlers[qualified_id] = handler
+                receipt_resolver = stage.assistant_action_receipt_resolvers.get(local_id)
+                if receipt_resolver is not None:
+                    self.assistant_action_receipt_resolvers[qualified_id] = receipt_resolver
             for task_id, handler in stage.periodic_tasks.items():
                 self.periodic_tasks[f"{name}:{task_id}"] = handler
             self._instances[name] = (plugin, context)

@@ -25,6 +25,24 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def add_account(self, name="Example account"):
         return self.store.mutate(self.actor, "account_create", {"name": name})
 
+    def test_exact_active_account_lookup_is_bounded_and_does_not_search(self):
+        account = self.add_account("Patrícia Example")
+        self.add_account("Patricia Example")
+        self.add_account("Patrícia Example")
+
+        matches = self.store.active_account_matches_exact("Patrícia Example")
+        self.assertEqual(len(matches), 2)
+        self.assertEqual({row["id"] for row in matches}, {account,
+            next(row["id"] for row in self.store.snapshot()["accounts"]
+                 if row["name"] == "Patrícia Example" and row["id"] != account)})
+        self.assertEqual(self.store.active_account_matches_exact("Patrícia"), ())
+        patricia = next(row for row in self.store.snapshot()["accounts"]
+                        if row["name"] == "Patricia Example")
+        self.assertEqual(self.store.active_account_matches_exact("Patricia Example"),
+                         ({"id": patricia["id"], "name": patricia["name"]},))
+        self.assertEqual(self.store.active_account_matches_exact(" Patrícia Example"), ())
+        self.assertEqual(self.store.active_account_matches_exact(""), ())
+
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()
         user = self.store.mutate(self.actor, "user_create", {

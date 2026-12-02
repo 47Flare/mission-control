@@ -94,7 +94,7 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             session_version=4, account_id="synthetic-account-a", expires_at=expiry))
         self.assertEqual(self.store.selected_oauth_account_context(
             family_id="family-a", client_id="client-a", actor_id="actor-a",
-            session_version=4), "synthetic-account-a")
+            session_version=4, require_audit=False), "synthetic-account-a")
         self.assertIsNone(self.store.selected_oauth_account_context(
             family_id="family-b", client_id="client-a", actor_id="actor-a",
             session_version=4))
@@ -120,6 +120,83 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
             family_id="family-a", client_id="client-a", actor_id="actor-a",
             session_version=4))
 
+    def test_legacy_superadmin_binding_is_rejected_until_audited_reselection(self):
+        expiry = int(self.clock()) + 60
+        self.assertTrue(self.store.select_oauth_account_context(
+            family_id="family-legacy", client_id="client-a", actor_id="actor-a",
+            session_version=4, account_id="synthetic-account-a", expires_at=expiry))
+        binding = dict(family_id="family-legacy", client_id="client-a",
+                       actor_id="actor-a", session_version=4)
+        self.assertEqual(self.store.selected_oauth_account_context(
+            **binding, require_audit=False),
+                         "synthetic-account-a")
+        self.assertIsNone(self.store.selected_oauth_account_context(
+            **binding, require_audit=True))
+        self.assertTrue(self.store.select_oauth_account_context(
+            family_id="family-legacy", client_id="client-a", actor_id="actor-a",
+            session_version=4, account_id="synthetic-account-a", expires_at=expiry,
+            audit_correlation_id="b" * 32))
+        self.assertEqual(self.store.selected_oauth_account_context(
+            **binding, require_audit=True), "synthetic-account-a")
+
+    def test_existing_oauth_account_context_table_migrates_audit_reference_additively(self):
+        legacy_path = Path(self.temp.name) / "legacy-actions.sqlite3"
+        db = sqlite3.connect(legacy_path)
+        db.execute("""CREATE TABLE assistant_action_account_contexts(
+            family_hash TEXT NOT NULL, client_hash TEXT NOT NULL, actor_hash TEXT NOT NULL,
+            session_version INTEGER NOT NULL, key_version TEXT NOT NULL,
+            account_nonce BLOB NOT NULL, account_ciphertext BLOB NOT NULL,
+            selected_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+            PRIMARY KEY(family_hash,client_hash))""")
+        db.close()
+        legacy = SQLiteActionStateStore(
+            legacy_path, key=b"legacy-account-context-key-32-bytes!!", clock=self.clock)
+        legacy.initialize_schema()
+        migrated_db = sqlite3.connect(legacy_path)
+        try:
+            columns = {row[1] for row in migrated_db.execute(
+                "PRAGMA table_info(assistant_action_account_contexts)")}
+        finally:
+            migrated_db.close()
+        self.assertIn("audit_event_ref", columns)
+
+    def test_oauth_account_context_binding_commits_sanitized_audit_outbox_atomically(self):
+        expiry = int(self.clock()) + 60
+        self.assertTrue(self.store.select_oauth_account_context(
+            family_id="private-family", client_id="private-client", actor_id="private-actor",
+            session_version=4, account_id="private-account", expires_at=expiry,
+            audit_correlation_id="a" * 32))
+        self.assertEqual(self.store.selected_oauth_account_context(
+            family_id="private-family", client_id="private-client",
+            actor_id="private-actor", session_version=4), "private-account")
+        pending = self.store.pending_oauth_account_context_audit()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["outcome"], "selection_bound")
+        self.assertEqual(pending[0]["correlation_id"], "a" * 32)
+        self.assertNotIn("private-account", repr(pending))
+        self.assertNotIn("private-family", repr(pending))
+        self.assertNotIn("private-client", repr(pending))
+        self.assertNotIn("private-actor", repr(pending))
+        self.assertTrue(self.store.mark_oauth_account_context_audit_delivered(
+            pending[0]["event_ref"]))
+        self.assertEqual(self.store.pending_oauth_account_context_audit(), ())
+
+    def test_privileged_confirmation_policy_revision_invalidates_ticket(self):
+        original = ConfirmationBinding(
+            **{**binding().__dict__, "confirmation_class": "privileged",
+               "confirmation_policy_revision": "association-v1"})
+        ticket = self.store.issue(original, ttl_seconds=300,
+                                  payload=pending_payload(original))
+        self.assertIsNotNone(ticket.operation_id)
+        changed = ConfirmationBinding(
+            **{**original.__dict__, "confirmation_policy_revision": "association-v2"})
+        self.assertFalse(self.store.approve(
+            ticket.operation_id, changed, approver_actor_id=original.actor_id,
+            approver_session_version=original.session_version))
+        self.assertTrue(self.store.approve(
+            ticket.operation_id, original, approver_actor_id=original.actor_id,
+            approver_session_version=original.session_version))
+
     def test_confirmation_is_bound_one_shot_and_persistent(self):
         current = binding()
         ticket = self.store.issue(current, ttl_seconds=300, payload=pending_payload(current))
@@ -143,6 +220,64 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
         self.assertTrue(replay.replayed)
         self.assertEqual(replay.state, "completed")
         self.assertEqual(replay.result_digest, "c" * 64)
+
+    def test_pending_confirmation_targets_are_encrypted_and_part_of_exact_binding(self):
+        from dataclasses import replace
+        import hashlib
+        canonical_parameters = SQLiteActionStateStore._canonical(
+            {"synthetic": "disposable"}).encode()
+        current = replace(binding(),
+            parameters_hash=hashlib.sha256(canonical_parameters).hexdigest(),
+            oauth_scope_hash=hashlib.sha256(b"mcp:read mcp:write").hexdigest())
+        payload = pending_payload(current)
+        payload.update({"client_id": current.client_id,
+                        "oauth_scopes": ["mcp:read", "mcp:write"],
+                        "account_id": current.account_id,
+                        "resource_id": current.resource_id,
+                        "resource_revision": current.resource_revision,
+                        "correlation_id": "c" * 32})
+        ticket = self.store.issue(current, ttl_seconds=300,
+                                  payload=payload)
+        target_rows = [
+            {"slot": "source", "kind": "resource", "resource_type": "database",
+             "resource_id": "synthetic-db-a", "account_id": "synthetic-account-a",
+             "service_id": "synthetic-service-a", "revision": "rev-1"},
+            {"slot": "destination", "kind": "account", "resource_type": "account",
+             "resource_id": "synthetic-account-b", "account_id": "synthetic-account-b",
+             "service_id": "synthetic-service-b", "revision": "acct-rev-2"},
+        ]
+        digest = "f" * 64
+        self.assertTrue(self.store.bind_pending_action_targets(
+            ticket.operation_id, actor_id=current.actor_id,
+            session_version=current.session_version, targets=target_rows,
+            target_binding_hash=digest, destination_label="Synthetic B"))
+        pending = self.store.pending_for_approval(
+            ticket.operation_id, actor_id=current.actor_id,
+            session_version=current.session_version)
+        self.assertEqual(pending["target_binding_hash"], digest)
+        self.assertEqual(pending["authorized_targets"], target_rows)
+        self.assertFalse(self.store.bind_pending_action_targets(
+            ticket.operation_id, actor_id=current.actor_id,
+            session_version=current.session_version, targets=target_rows,
+            target_binding_hash="e" * 64, destination_label="Synthetic C"))
+        db = sqlite3.connect(self.path)
+        try:
+            columns = db.execute("SELECT payload_nonce,payload_ciphertext FROM "
+                                 "assistant_action_invocations WHERE operation_id=?",
+                                 (ticket.operation_id,)).fetchone()
+            self.assertNotIn(b"synthetic-account-b", bytes(columns[1]))
+        finally:
+            db.close()
+        self.assertTrue(self.store.approve_pending(
+            ticket.operation_id, approver_actor_id=current.actor_id,
+            approver_session_version=current.session_version))
+        bound = replace(current, target_binding_hash=digest)
+        claim = self.store.claim(bound, confirmation_token=None,
+                                 confirmation_required=True)
+        self.assertEqual(claim.operation_id, ticket.operation_id)
+        with self.assertRaises(IdempotencyConflict):
+            self.store.claim(replace(current, target_binding_hash="e" * 64),
+                             confirmation_token=None, confirmation_required=True)
 
     def test_idempotency_rejects_changed_payload_and_never_reexecutes_completed(self):
         current = binding()
@@ -201,6 +336,63 @@ class SQLiteActionStateStoreTests(unittest.TestCase):
         with self.assertRaises(ActionLedgerError):
             self.store.finish(claim.operation_id, success=True, result_digest="a" * 64)
         self.assertEqual(self.store.reconcile_stale_executions(), 0)
+
+    def test_verified_plugin_receipt_completes_uncertain_tombstone_idempotently(self):
+        current = binding()
+        claim = self.store.claim(current, confirmation_token=None,
+                                 confirmation_required=False)
+        self.store.finish(claim.operation_id, success=False, uncertain=True,
+                          error_code="handler_exception")
+        self.assertTrue(self.store.complete_reconciled(
+            claim.operation_id, result_digest="e" * 64))
+        self.assertEqual(self.store.receipt(current).state, "completed")
+        self.assertEqual(self.store.receipt(current).result_digest, "e" * 64)
+        self.assertTrue(self.store.complete_reconciled(
+            claim.operation_id, result_digest="e" * 64))
+        with self.assertRaises(IdempotencyConflict):
+            self.store.complete_reconciled(claim.operation_id, result_digest="f" * 64)
+
+    def test_uncertain_approved_payload_is_only_available_for_same_session_reconciliation(self):
+        current = binding()
+        ticket = self.store.issue(current, ttl_seconds=30, payload=pending_payload(current))
+        self.assertTrue(self.store.approve(ticket.operation_id, current,
+            approver_actor_id=current.actor_id,
+            approver_session_version=current.session_version))
+        claim = self.store.claim(current, confirmation_token=None,
+                                 confirmation_required=True)
+        self.store.finish(claim.operation_id, success=False, uncertain=True,
+                          error_code="handler_exception")
+        self.clock.value += 60
+        self.assertIsNone(self.store.approved_pending_for_execution(
+            ticket.operation_id, actor_id="other-actor",
+            session_version=current.session_version))
+        self.assertIsNone(self.store.approved_pending_for_execution(
+            ticket.operation_id, actor_id=current.actor_id,
+            session_version=current.session_version + 1))
+        recovered = self.store.approved_pending_for_execution(
+            ticket.operation_id, actor_id=current.actor_id,
+            session_version=current.session_version)
+        self.assertEqual(recovered["parameters"], {"synthetic": "disposable"})
+        with self.assertRaises(ActionOutcomeUncertain):
+            self.store.claim(current, confirmation_token=None,
+                             confirmation_required=True)
+
+    def test_stale_approved_execution_retains_payload_only_for_reconciliation(self):
+        current = binding()
+        ticket = self.store.issue(current, ttl_seconds=30, payload=pending_payload(current))
+        self.assertTrue(self.store.approve(ticket.operation_id, current,
+            approver_actor_id=current.actor_id,
+            approver_session_version=current.session_version))
+        self.store.claim(current, confirmation_token=None, confirmation_required=True)
+        self.clock.value += EXECUTION_LEASE_SECONDS + 1
+        recovered = self.store.approved_pending_for_execution(
+            ticket.operation_id, actor_id=current.actor_id,
+            session_version=current.session_version)
+        self.assertEqual(recovered["parameters"], {"synthetic": "disposable"})
+        self.assertEqual(self.store.receipt(current).state, "uncertain")
+        with self.assertRaises(ActionOutcomeUncertain):
+            self.store.claim(current, confirmation_token=None,
+                             confirmation_required=True)
 
     def test_live_long_execution_renews_lease_before_stale_reconciliation(self):
         current = binding()

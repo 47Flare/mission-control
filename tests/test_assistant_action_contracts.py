@@ -203,7 +203,9 @@ class AssistantActionContractTests(unittest.TestCase):
         class Plugin:
             def register(self, context):
                 self.registered = context.register_assistant_action(
-                    "mailbox.create", lambda **_kwargs: "synthetic")
+                    "mailbox.create", lambda **_kwargs: {"ok": True},
+                    receipt_resolver=lambda **_kwargs: {"status": "pending",
+                        "binding_digest": "a" * 64})
             def initialize(self, _context): pass
             def shutdown(self, _context): pass
 
@@ -218,12 +220,15 @@ class AssistantActionContractTests(unittest.TestCase):
         manager = app.extensions["47flare.plugin_manager"]
         self.assertTrue(plugin.registered)
         self.assertEqual(tuple(manager.assistant_action_handlers), ("mailer.mailbox.create",))
+        self.assertIn("mailer.mailbox.create",
+                      manager.assistant_action_receipt_resolvers)
         broker = AssistantActionBroker.from_manager(
             manager, identity=lambda: self.identity, client_context=lambda: self.context,
             authorization=self.host, audit=self.audit,
             confirmation_store=self.store,
             availability_check=lambda _action, _client: True,
             audit_reference=lambda value: "synthetic-ref-" + value)
+        self.assertIn("mailer.mailbox.create", broker.receipt_resolvers)
         self.assertEqual([row["id"] for row in broker.discover()], ["mailer.mailbox.create"])
 
         unapproved = Plugin()
@@ -235,6 +240,7 @@ class AssistantActionContractTests(unittest.TestCase):
         manager = app.extensions["47flare.plugin_manager"]
         self.assertFalse(unapproved.registered)
         self.assertEqual(manager.assistant_action_handlers, {})
+        self.assertEqual(manager.assistant_action_receipt_resolvers, {})
 
         dynamic = Plugin()
         dynamic_source = PluginSource(

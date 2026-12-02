@@ -52,6 +52,25 @@ def _action_correlation_id(value: str | None = None) -> str:
     return value
 
 
+def _contains_private_command_id(value, command_id):
+    """Reject any occurrence of a host-only command handle in nested data."""
+    if not isinstance(command_id, str) or not command_id:
+        return False
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            if isinstance(key, str) and (
+                    key.replace("_", "").replace("-", "").lower() in {
+                        "commandid", "operationcommandid"}
+                    or command_id in key):
+                return True
+            if _contains_private_command_id(child, command_id):
+                return True
+        return False
+    if isinstance(value, (list, tuple)):
+        return any(_contains_private_command_id(item, command_id) for item in value)
+    return isinstance(value, str) and command_id in value
+
+
 @dataclass(frozen=True)
 class AssistantAction:
     id: str
@@ -185,6 +204,9 @@ class ConfirmationBinding:
     oauth_scope_hash: str | None = None
     resource_revision: str | None = None
     oauth_family_id: str | None = None
+    target_binding_hash: str | None = None
+    confirmation_class: str | None = None
+    confirmation_policy_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -248,7 +270,15 @@ class AssistantActionBroker:
                  oauth_active_account: Callable[[ActionPrincipal], str | None] | None = None,
                  superadmin_action_authorizer: Callable[[AssistantAction, ActionPrincipal, ClientContext | None, str | None], bool] | None = None,
                  superadmin_action_preflight: Callable[[AssistantAction, ActionPrincipal, ClientContext | None, str | None], bool] | None = None,
+                 superadmin_action_targets_authorizer: Callable | None = None,
+                 authorization_claim_policy_revision: Callable | None = None,
+                 confirmation_policy: Callable | None = None,
+                 receipt_resolvers: Mapping[str, Callable] | None = None,
+                 host_receipt_resolvers: Mapping[str, Callable] | None = None,
+                 host_command_factories: Mapping[str, Callable] | None = None,
+                 handler_context_scope: Callable | None = None,
                  resource_revision: Callable[[AssistantAction, str, ClientContext | None], str | None] | None = None,
+                 authorization_coordinator=None,
                  require_durable_ledger: bool = False,
                  clock: Callable[[], float] = time.time):
         self.actions = dict(actions)
@@ -269,9 +299,105 @@ class AssistantActionBroker:
         self.oauth_active_account = oauth_active_account
         self.superadmin_action_authorizer = superadmin_action_authorizer
         self.superadmin_action_preflight = superadmin_action_preflight
+        self.superadmin_action_targets_authorizer = superadmin_action_targets_authorizer
+        self.authorization_claim_policy_revision = authorization_claim_policy_revision
+        self.confirmation_policy = confirmation_policy
+        self.receipt_resolvers = dict(receipt_resolvers or {})
+        self.host_receipt_resolvers = dict(host_receipt_resolvers or {})
+        self.receipt_resolvers.update(self.host_receipt_resolvers)
+        self.host_command_factories = dict(host_command_factories or {})
+        self.handler_context_scope = handler_context_scope
         self.resource_revision = resource_revision
+        self.authorization_coordinator = authorization_coordinator
         self.require_durable_ledger = require_durable_ledger
         self.clock = clock
+
+    @staticmethod
+    def _validated_plugin_receipt(action, resolver, *, command_id, binding_digest):
+        """Query a registered plugin receipt; never dispatch or retry a handler."""
+        if not callable(resolver):
+            raise ActionUnavailable("action outcome requires reconciliation")
+        try:
+            receipt = resolver(command_id=command_id, binding_digest=binding_digest)
+        except Exception:
+            raise ActionUnavailable("action outcome requires reconciliation") from None
+        if not isinstance(receipt, Mapping):
+            raise ActionUnavailable("action outcome requires reconciliation")
+        status = receipt.get("status")
+        if status == "completed":
+            if set(receipt) != {"status", "binding_digest", "result"}:
+                raise ActionUnavailable("action outcome requires reconciliation")
+            if receipt.get("binding_digest") != binding_digest:
+                raise ActionUnavailable("action outcome requires reconciliation")
+            result = receipt.get("result")
+            try:
+                if action.result_schema is None:
+                    raise ValueError("result schema is required for receipt reconciliation")
+                validate_parameters(action.result_schema, result)
+            except Exception:
+                raise ActionUnavailable("action outcome requires reconciliation") from None
+            if _contains_private_command_id(result, command_id):
+                raise ActionUnavailable("action outcome requires reconciliation")
+            return status, result
+        if status in {"pending", "uncertain", "conflict", "failed"}:
+            if set(receipt) != {"status", "binding_digest"}:
+                raise ActionUnavailable("action outcome requires reconciliation")
+            if receipt.get("binding_digest") != binding_digest:
+                raise ActionUnavailable("action outcome requires reconciliation")
+            return status, None
+        raise ActionUnavailable("action outcome requires reconciliation")
+
+    def _reconcile_command_receipt(self, action, claim, authorization_claim,
+                                   authorization_binding_digest, fields, *,
+                                   expected_result=None):
+        resolver = self.receipt_resolvers.get(action.id)
+        status, result = self._validated_plugin_receipt(
+            action, resolver, command_id=authorization_claim.command_id,
+            binding_digest=authorization_binding_digest)
+        if status != "completed":
+            try:
+                self.authorization_coordinator.mark_uncertain(
+                    authorization_claim.command_id, authorization_binding_digest)
+                self.audit.emit("assistant_action_outcome_uncertain", {
+                    **fields, "reason_code": "plugin_receipt_not_completed"})
+            except Exception:
+                pass
+            raise ActionUnavailable("action outcome requires reconciliation") from None
+        if expected_result is not None:
+            try:
+                expected = self.confirmation_store._canonical(expected_result)
+                received = self.confirmation_store._canonical(result)
+            except Exception:
+                raise ActionUnavailable("action outcome requires reconciliation") from None
+            if expected != received:
+                try:
+                    self.authorization_coordinator.mark_uncertain(
+                        authorization_claim.command_id, authorization_binding_digest)
+                except Exception:
+                    pass
+                raise ActionUnavailable("action outcome requires reconciliation") from None
+        try:
+            result_digest = self.confirmation_store.digest_result(result)
+            self.audit.emit("assistant_action_receipt_reconciled", {
+                **fields, "result_digest": result_digest,
+            })
+            self.authorization_coordinator.mark_completed(
+                authorization_claim.command_id, authorization_binding_digest,
+                result_digest)
+            if claim.state == "uncertain":
+                self.confirmation_store.complete_reconciled(
+                    claim.operation_id, result_digest=result_digest)
+            else:
+                self.confirmation_store.finish(claim.operation_id, success=True,
+                                               result_digest=result_digest)
+        except Exception:
+            try:
+                self.authorization_coordinator.mark_uncertain(
+                    authorization_claim.command_id, authorization_binding_digest)
+            except Exception:
+                pass
+            raise ActionUnavailable("action outcome requires reconciliation") from None
+        return result
 
     @classmethod
     def from_manager(cls, manager, **host_services):
@@ -282,6 +408,10 @@ class AssistantActionBroker:
         sources = getattr(manager, "sources", {})
         states = getattr(manager, "states", {})
         registered_handlers = getattr(manager, "assistant_action_handlers", {})
+        registered_receipt_resolvers = getattr(
+            manager, "assistant_action_receipt_resolvers", {})
+        host_receipt_resolvers = host_services.pop("host_receipt_resolvers", {})
+        host_command_factories = host_services.pop("host_command_factories", {})
         for action_id, metadata in catalog.items():
             plugin_id = action_id.split(".", 1)[0]
             source = sources.get(plugin_id)
@@ -305,6 +435,15 @@ class AssistantActionBroker:
             actions[action_id] = parsed
             handlers[action_id] = handler
         return cls(actions=actions, handlers=handlers,
+                   receipt_resolvers={action_id: registered_receipt_resolvers[action_id]
+                       for action_id in actions
+                       if action_id in registered_receipt_resolvers},
+                   host_receipt_resolvers={action_id: resolver
+                       for action_id, resolver in host_receipt_resolvers.items()
+                       if action_id in actions},
+                   host_command_factories={action_id: factory
+                       for action_id, factory in host_command_factories.items()
+                       if action_id in actions},
                    plugin_states=states, **host_services)
 
     def _principal(self) -> ActionPrincipal:
@@ -346,6 +485,31 @@ class AssistantActionBroker:
         plugin_id = action.id.split(".", 1)[0]
         return self.plugin_states.get(plugin_id) == "enabled" and action.id in self.handlers
 
+    def _confirmation_policy(self, action: AssistantAction):
+        """Resolve security-sensitive classification from host policy, never plugin metadata."""
+        is_privileged_edge = (action.operation == "admin" and action.scope == "resource"
+            and action.effect == "write" and action.risk == "critical"
+            and action.confirmation_required is True)
+        if self.confirmation_policy is None:
+            if is_privileged_edge:
+                raise ActionUnavailable("host confirmation policy is unavailable")
+            return None, None
+        try:
+            value = self.confirmation_policy(action)
+        except Exception:
+            value = ("invalid", "invalid") if is_privileged_edge else None
+        if value is None and not is_privileged_edge:
+            return None, None
+        if (not is_privileged_edge
+                or action.id not in self.host_command_factories
+                or action.id not in self.host_receipt_resolvers):
+            raise ActionUnavailable("host confirmation policy is unavailable")
+        if (not isinstance(value, tuple) or len(value) != 2
+                or value[0] != "privileged"
+                or not isinstance(value[1], str) or not value[1]):
+            raise ActionUnavailable("host confirmation policy is unavailable")
+        return value
+
     def _context_for_action(self, action: AssistantAction, principal: ActionPrincipal,
                             ) -> ClientContext | None:
         if action.scope == "user":
@@ -354,7 +518,8 @@ class AssistantActionBroker:
             return self.client_context()
         account_id = (self.oauth_active_account(principal)
                       if self.oauth_active_account is not None else None)
-        if account_id is None and len(principal.account_ids) == 1:
+        if (account_id is None and principal.identity.role == "client"
+                and len(principal.account_ids) == 1):
             account_id = principal.account_ids[0]
         if (not isinstance(account_id, str) or account_id not in principal.account_ids
                 or self.oauth_account_context is None
@@ -371,7 +536,9 @@ class AssistantActionBroker:
     def _authorize(self, action: AssistantAction, principal: ActionPrincipal,
                    resource_id: str | None, client: ClientContext | None = None,
                    *, check_resource: bool = True,
-                   require_superadmin_grant: bool = True) -> None:
+                   require_superadmin_grant: bool = True,
+                   authorized_targets=None, request_digest=None,
+                   idempotency_key=None) -> None:
         if action.scope != "resource" and resource_id is not None:
             raise ActionDenied("action does not accept a target resource")
         if action.operation == "admin" and principal.identity.role != "superadmin":
@@ -409,10 +576,17 @@ class AssistantActionBroker:
             grant_required = (require_superadmin_grant
                               and (action.effect != "read"
                                    or action.operation == "admin"))
-            checker = (self.superadmin_action_authorizer if grant_required
-                       else self.superadmin_action_preflight)
-            if checker is None or checker(action, principal, client, resource_id) is not True:
-                raise ActionDenied("superadmin action delegation is unavailable")
+            if authorized_targets is not None:
+                checker = self.superadmin_action_targets_authorizer
+                if (not grant_required or checker is None or checker(
+                        action, principal, client, resource_id, authorized_targets,
+                        request_digest, idempotency_key) is not True):
+                    raise ActionDenied("superadmin action target grant is unavailable")
+            else:
+                checker = (self.superadmin_action_authorizer if grant_required
+                           else self.superadmin_action_preflight)
+                if checker is None or checker(action, principal, client, resource_id) is not True:
+                    raise ActionDenied("superadmin action delegation is unavailable")
 
     def _authorize_parameter_references(self, action: AssistantAction,
                                         parameters: Mapping[str, Any],
@@ -434,6 +608,7 @@ class AssistantActionBroker:
             if not self._is_live(action):
                 continue
             try:
+                confirmation_class, confirmation_policy_revision = self._confirmation_policy(action)
                 if action.scope == "user":
                     account_ids = (None,)
                 elif principal.oauth_scopes is None:
@@ -441,7 +616,9 @@ class AssistantActionBroker:
                 else:
                     selected_account = (self.oauth_active_account(principal)
                         if self.oauth_active_account is not None else None)
-                    if selected_account is None and len(principal.account_ids) == 1:
+                    if (selected_account is None
+                            and principal.identity.role == "client"
+                            and len(principal.account_ids) == 1):
                         selected_account = principal.account_ids[0]
                     account_ids = ((selected_account,)
                         if selected_account in principal.account_ids else ())
@@ -469,6 +646,8 @@ class AssistantActionBroker:
                          "oauth_scope": action.oauth_scope,
                          "confirmation_required": action.confirmation_required,
                          "parameters": dict(action.parameters)}
+            if confirmation_class is not None:
+                row["confirmation_class"] = confirmation_class
             if action.result_schema is not None:
                 row["result_schema"] = dict(action.result_schema)
             rows.append(row)
@@ -485,7 +664,9 @@ class AssistantActionBroker:
 
     def _binding(self, action: AssistantAction, principal: ActionPrincipal,
                  parameters: Mapping[str, Any], resource_id: str | None,
-                 idempotency_key: str, client: ClientContext | None = None) -> ConfirmationBinding:
+                 idempotency_key: str, client: ClientContext | None = None,
+                 target_binding_hash: str | None = None) -> ConfirmationBinding:
+        confirmation_class, confirmation_policy_revision = self._confirmation_policy(action)
         canonical = json.dumps(parameters, ensure_ascii=False, sort_keys=True,
                                separators=(",", ":"), allow_nan=False)
         revision = None
@@ -520,7 +701,10 @@ class AssistantActionBroker:
             oauth_scope_hash=(sha256(" ".join(sorted(principal.oauth_scopes)).encode()).hexdigest()
                               if principal.oauth_scopes is not None else None),
             oauth_family_id=principal.oauth_family_id,
-            resource_revision=revision)
+            resource_revision=revision,
+            target_binding_hash=target_binding_hash,
+            confirmation_class=confirmation_class,
+            confirmation_policy_revision=confirmation_policy_revision)
 
     def request_confirmation(self, action_id: str, parameters: Mapping[str, Any], *,
                              resource_id: str | None = None,
@@ -530,6 +714,7 @@ class AssistantActionBroker:
         action = self.actions.get(action_id)
         if action is None or action_id not in self.handlers:
             raise ActionUnavailable("unknown action")
+        self._confirmation_policy(action)
         validate_parameters(action.parameters, parameters, allow_write_only=True)
         principal = self._principal()
         client = self._context_for_action(action, principal)
@@ -573,6 +758,8 @@ class AssistantActionBroker:
             "oauth_scopes": sorted(principal.oauth_scopes)
                 if principal.oauth_scopes is not None else None,
             "correlation_id": correlation_id,
+            "confirmation_class": binding.confirmation_class,
+            "confirmation_policy_revision": binding.confirmation_policy_revision,
         }
         ticket = None
         try:
@@ -618,17 +805,33 @@ class AssistantActionBroker:
                resource_id: str | None = None,
                idempotency_key: str,
                confirmation_token: str | None = None,
-               correlation_id: str | None = None) -> Any:
+               correlation_id: str | None = None,
+               authorized_targets=None) -> Any:
         correlation_id = _action_correlation_id(correlation_id)
         action = self.actions.get(action_id)
         if action is None or action_id not in self.handlers:
             raise ActionUnavailable("unknown action")
+        self._confirmation_policy(action)
         validate_parameters(action.parameters, parameters, allow_write_only=True)
         principal = self._principal()
         client = self._context_for_action(action, principal)
         self._authorize_parameter_references(action, parameters, client)
         # Re-evaluate current identity, account, resource and grants on every call.
-        self._authorize(action, principal, resource_id, client)
+        target_digest = getattr(authorized_targets, "binding_digest", None)
+        if authorized_targets is not None:
+            from .resource_authorization import AuthorizedActionTargets
+            if not isinstance(authorized_targets, AuthorizedActionTargets):
+                raise ActionDenied("authorized action targets are invalid")
+            if (self.authorization_coordinator is None
+                    or not callable(self.receipt_resolvers.get(action_id))):
+                raise ActionUnavailable(
+                    "multi-target action receipt reconciliation is unavailable")
+        request_digest = sha256(json.dumps(
+            parameters, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        self._authorize(action, principal, resource_id, client,
+                        authorized_targets=authorized_targets,
+                        request_digest=request_digest, idempotency_key=idempotency_key)
         if not isinstance(idempotency_key, str) or re.fullmatch(
                 r"[A-Za-z0-9_-]{16,128}", idempotency_key) is None:
             raise AssistantActionError("a bounded idempotency key is required")
@@ -644,15 +847,17 @@ class AssistantActionBroker:
                 and not callable(claim_method)):
             raise ConfirmationRequired("explicit confirmation is required")
         binding = self._binding(action, principal, parameters, resource_id, idempotency_key,
-                                client)
+                                client, target_binding_hash=target_digest)
         claim = None
+        authorization_claim = None
+        authorization_binding_digest = None
         if callable(claim_method):
             try:
                 claim = claim_method(binding, confirmation_token=None,
                                      confirmation_required=action.confirmation_required)
             except Exception as exc:
                 from .assistant_action_store import (
-                    ActionAlreadyRunning, ActionLedgerError, ActionOutcomeUncertain,
+                    ActionAlreadyRunning, ActionClaim, ActionLedgerError, ActionOutcomeUncertain,
                     ActionPreviouslyFailed, IdempotencyConflict,
                 )
                 if isinstance(exc, IdempotencyConflict):
@@ -672,14 +877,32 @@ class AssistantActionBroker:
                             })
                         except Exception:
                             raise ActionUnavailable("durable audit is unavailable") from None
-                    raise AssistantActionError("operation outcome requires reconciliation") from None
+                    if (authorized_targets is None or self.authorization_coordinator is None
+                            or action_id not in self.receipt_resolvers):
+                        raise AssistantActionError(
+                            "operation outcome requires reconciliation") from None
+                    try:
+                        prior = self.confirmation_store.receipt(binding)
+                        if prior is None or prior.state != "uncertain":
+                            raise ValueError("uncertain receipt missing")
+                        claim = ActionClaim(prior.operation_id, state="uncertain")
+                        authorization_claim = self.authorization_coordinator.claim_for_request(
+                            prior.operation_id)
+                        if authorization_claim is None:
+                            raise ValueError("authorization claim missing")
+                        authorization_binding_digest = authorization_claim.binding_digest
+                    except Exception:
+                        raise ActionUnavailable(
+                            "action outcome requires reconciliation") from None
                 if isinstance(exc, ActionPreviouslyFailed):
                     raise AssistantActionError("operation cannot be retried automatically") from None
-                if isinstance(exc, ActionLedgerError):
+                if (isinstance(exc, ActionLedgerError)
+                        and not isinstance(exc, ActionOutcomeUncertain)):
                     if action.confirmation_required:
                         raise InvalidConfirmation("confirmation is invalid, expired, or already used") from None
                     raise ActionUnavailable("durable action ledger refused the request") from None
-                raise ActionUnavailable("durable action ledger is unavailable") from None
+                if not isinstance(exc, ActionOutcomeUncertain):
+                    raise ActionUnavailable("durable action ledger is unavailable") from None
             if claim.replayed:
                 return {"operation_id": claim.operation_id, "status": claim.state,
                         "replayed": True, "result_digest": claim.result_digest}
@@ -688,7 +911,9 @@ class AssistantActionBroker:
                 current = self._principal()
                 current_client = self._context_for_action(action, current)
                 self._authorize_parameter_references(action, parameters, current_client)
-                self._authorize(action, current, resource_id, current_client)
+                self._authorize(action, current, resource_id, current_client,
+                    authorized_targets=authorized_targets,
+                    request_digest=request_digest, idempotency_key=idempotency_key)
             except Exception:
                 try:
                     self.confirmation_store.finish(claim.operation_id, success=False,
@@ -696,6 +921,117 @@ class AssistantActionBroker:
                 except Exception:
                     pass
                 raise
+            if authorized_targets is not None:
+                coordinator = self.authorization_coordinator
+                if coordinator is None:
+                    try:
+                        self.confirmation_store.finish(claim.operation_id, success=False,
+                            error_code="authorization_coordinator_unavailable")
+                    except Exception:
+                        pass
+                    raise ActionUnavailable(
+                        "multi-target action authorization is unavailable") from None
+                policy_revision_resolver = self.authorization_claim_policy_revision
+                try:
+                    policy_revision = (policy_revision_resolver(action)
+                                       if callable(policy_revision_resolver) else None)
+                except Exception:
+                    policy_revision = None
+                if (not isinstance(policy_revision, str) or not policy_revision
+                        or len(policy_revision) > 64):
+                    try:
+                        self.confirmation_store.finish(claim.operation_id, success=False,
+                            error_code="authorization_policy_revision_unavailable")
+                    except Exception:
+                        pass
+                    raise ActionUnavailable(
+                        "host action policy revision is unavailable") from None
+                from .authorization_coordinator import (
+                    AuthorizationClaimConflict, AuthorizationClaimUnavailable)
+                coordinator_binding = {
+                    "actor_ref": self.audit_reference(current.identity.subject_id),
+                    "client_ref": self.audit_reference(current.client_id or ""),
+                    "family_ref": self.audit_reference(current.oauth_family_id or ""),
+                    "account_ref": self.audit_reference(current_client.access_account_id),
+                    "action_id": action.id, "action_version": action.version,
+                    "policy_target_digest": target_digest,
+                    "policy_revision": policy_revision,
+                    "operation": action.operation,
+                    "payload_digest": binding.parameters_hash,
+                    "idempotency_key_ref": self.audit_reference(idempotency_key),
+                    "resource_revision": binding.resource_revision,
+                    "scope_digest": binding.oauth_scope_hash,
+                }
+
+                def validate_at_linearization():
+                    try:
+                        live = self._principal()
+                        live_client = self._context_for_action(action, live)
+                        if (live.identity.subject_id != current.identity.subject_id
+                                or live.client_id != current.client_id
+                                or live.oauth_family_id != current.oauth_family_id
+                                or live.session_version != current.session_version
+                                or live_client != current_client):
+                            return False
+                        self._authorize_parameter_references(action, parameters, live_client)
+                        self._authorize(action, live, resource_id, live_client,
+                            authorized_targets=authorized_targets,
+                            request_digest=request_digest,
+                            idempotency_key=idempotency_key)
+                        return True
+                    except Exception:
+                        return False
+
+                try:
+                    authorization_claim = coordinator.claim(
+                        claim.operation_id, coordinator_binding,
+                        validate_at_linearization)
+                    authorization_binding_digest = authorization_claim.binding_digest
+                    if not authorization_claim.created:
+                        if authorization_claim.state == "completed":
+                            if claim.state == "uncertain":
+                                digest = authorization_claim.outcome_digest
+                                if (not isinstance(digest, str) or len(digest) != 64
+                                        or not callable(getattr(
+                                            self.confirmation_store,
+                                            "complete_reconciled", None))):
+                                    raise ActionUnavailable(
+                                        "operation requires receipt reconciliation")
+                                try:
+                                    self.confirmation_store.complete_reconciled(
+                                        claim.operation_id, result_digest=digest)
+                                except Exception:
+                                    raise ActionUnavailable(
+                                        "operation requires receipt reconciliation") from None
+                            return {"operation_id": claim.operation_id,
+                                    "status": "completed", "replayed": True,
+                                    "result_digest": authorization_claim.outcome_digest}
+                        if authorization_claim.state not in {"dispatched", "uncertain"}:
+                            raise ActionUnavailable(
+                                "operation requires receipt reconciliation")
+                        result = self._reconcile_command_receipt(
+                            action, claim, authorization_claim,
+                            authorization_binding_digest, {
+                                "plugin": action_id.split(".", 1)[0],
+                                "action": action.id,
+                                "actor_ref": self.audit_reference(current.identity.subject_id),
+                                "account_ref": self.audit_reference(
+                                    current_client.access_account_id),
+                                "correlation_id": correlation_id,
+                            })
+                        return {"status": "completed", "replayed": True,
+                                "result_digest": self.confirmation_store.digest_result(result)}
+                except AuthorizationClaimConflict:
+                    raise AssistantActionError(
+                        "operation binding conflicts with an earlier claim") from None
+                except AuthorizationClaimUnavailable as exc:
+                    try:
+                        self.confirmation_store.finish(claim.operation_id, success=False,
+                            error_code="authorization_claim_denied")
+                    except Exception:
+                        pass
+                    raise ActionUnavailable(
+                        "authorization changed before the operation was claimed") from exc
         elif self.require_durable_ledger:
             raise ActionUnavailable("durable action ledger is required")
         if action.confirmation_required:
@@ -709,7 +1045,9 @@ class AssistantActionBroker:
                 current = self._principal()
                 current_client = self._context_for_action(action, current)
                 self._authorize_parameter_references(action, parameters, current_client)
-                self._authorize(action, current, resource_id, current_client)
+                self._authorize(action, current, resource_id, current_client,
+                    authorized_targets=authorized_targets,
+                    request_digest=request_digest, idempotency_key=idempotency_key)
         handler = self.handlers[action_id]
         # Write a sanitized attempt marker before allowing a side effect.
         fields = {
@@ -724,8 +1062,17 @@ class AssistantActionBroker:
         if claim is not None:
             fields["operation_ref"] = self.audit_reference(claim.operation_id)
         try:
+            if authorization_claim is not None:
+                self.authorization_coordinator.mark_dispatched(
+                    authorization_claim.command_id, authorization_binding_digest)
             self.audit.emit("assistant_action_started", fields)
         except Exception:
+            if authorization_claim is not None:
+                try:
+                    self.authorization_coordinator.mark_uncertain(
+                        authorization_claim.command_id, authorization_binding_digest)
+                except Exception:
+                    pass
             if claim is not None:
                 try:
                     self.confirmation_store.finish(claim.operation_id, success=False,
@@ -754,6 +1101,7 @@ class AssistantActionBroker:
                                                 name="assistant-action-lease", daemon=True)
             heartbeat_thread.start()
         action_scope = None
+        entitlement_lease = {"active": True}
         if (principal.oauth_scopes is not None and client is not None
                 and action.service is not None):
             from .service_entitlements import (
@@ -762,6 +1110,11 @@ class AssistantActionBroker:
             )
 
             def authorize_entitlement_permission(entitlement_permission, service_id):
+                # This scope also serves direct broker compositions that do not
+                # use the external OAuth adapter. The mutable lease prevents a
+                # copied Context from retaining entitlement authority later.
+                if entitlement_lease["active"] is not True:
+                    return False
                 current = self._principal()
                 current_client = self._context_for_action(action, current)
                 if current_client != client:
@@ -785,19 +1138,77 @@ class AssistantActionBroker:
                     service_key=action.service, permission=action.capability,
                     client=client,
                     authorize_permission=authorize_entitlement_permission))
+        edge_command = None
         try:
-            if action_scope is None:
+            is_host_edge_action = (
+                authorized_targets is not None
+                and action_id in self.host_receipt_resolvers)
+            # Registry edge commands are Core-owned. Their private command ID
+            # and binding digest stay in the Core capability/resolver closure;
+            # the plugin receives only the short-lived no-argument capability.
+            target_command = ({} if is_host_edge_action else
+                ({"command_id": authorization_claim.command_id,
+                  "binding_digest": authorization_binding_digest}
+                 if authorization_claim is not None and claim is not None else {}))
+            if is_host_edge_action:
+                factory = self.host_command_factories.get(action_id)
+                if not callable(factory) or authorization_claim is None:
+                    raise ActionUnavailable("host action command is unavailable")
+                try:
+                    edge_command = factory(
+                        action=action, parameters=dict(parameters), principal=current,
+                        client=current_client, resource_id=resource_id,
+                        authorized_targets=authorized_targets,
+                        command_id=authorization_claim.command_id,
+                        binding_digest=authorization_binding_digest,
+                        confirmation_resource_revision=binding.resource_revision,
+                        policy_revision=policy_revision,
+                        request_digest=request_digest, idempotency_key=idempotency_key,
+                        correlation_id=correlation_id)
+                except Exception:
+                    raise ActionUnavailable("host action command is unavailable") from None
+                if not callable(getattr(edge_command, "apply", None)):
+                    raise ActionUnavailable("host action command is unavailable")
+                target_command["resource_account_edge_command"] = edge_command
+            from contextlib import ExitStack
+            with ExitStack() as scopes:
+                if action_scope is not None:
+                    scopes.enter_context(action_scope)
+                if callable(self.handler_context_scope):
+                    scopes.enter_context(self.handler_context_scope(
+                        action, principal, client))
                 result = handler(parameters=dict(parameters), principal=principal,
                                  client=client, resource_id=resource_id,
-                                 idempotency_key=idempotency_key)
-            else:
-                with action_scope:
-                    result = handler(parameters=dict(parameters), principal=principal,
-                                     client=client, resource_id=resource_id,
-                                     idempotency_key=idempotency_key)
+                                 idempotency_key=idempotency_key,
+                                 **target_command,
+                                 **({"authorized_targets": authorized_targets}
+                                    if authorized_targets is not None
+                                    and not is_host_edge_action else {}))
             if action.result_schema is not None:
                 validate_parameters(action.result_schema, result)
+            if (authorization_claim is not None
+                    and _contains_private_command_id(result,
+                        authorization_claim.command_id)):
+                raise ActionUnavailable("plugin result exposed a private command handle")
+            if authorization_claim is not None:
+                status, receipt_result = self._validated_plugin_receipt(
+                    action, self.receipt_resolvers.get(action_id),
+                    command_id=authorization_claim.command_id,
+                    binding_digest=authorization_binding_digest)
+                same_result = json.dumps(receipt_result, ensure_ascii=False,
+                    sort_keys=True, separators=(",", ":"), allow_nan=False) == json.dumps(
+                    result, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False)
+                if status != "completed" or not same_result:
+                    raise ActionUnavailable(
+                        "action outcome requires reconciliation")
         except Exception:
+            if authorization_claim is not None:
+                try:
+                    self.authorization_coordinator.mark_uncertain(
+                        authorization_claim.command_id, authorization_binding_digest)
+                except Exception:
+                    pass
             try:
                 self.audit.emit("assistant_action_failed", {
                     **fields, "reason_code": "handler_error",
@@ -809,8 +1220,19 @@ class AssistantActionBroker:
                             error_code="handler_exception", uncertain=True)
                     except Exception:
                         pass
+            # Plugin exception messages are untrusted and may contain private
+            # host command handles or business data for multi-target commands.
+            if authorization_claim is not None:
+                raise ActionUnavailable(
+                    "action outcome requires reconciliation") from None
             raise
         finally:
+            entitlement_lease["active"] = False
+            if edge_command is not None:
+                try:
+                    edge_command.close()
+                except Exception:
+                    pass
             if heartbeat_stop is not None:
                 heartbeat_stop.set()
             if heartbeat_thread is not None:
@@ -818,6 +1240,12 @@ class AssistantActionBroker:
         try:
             self.audit.emit("assistant_action_executed", fields)
         except Exception:
+            if authorization_claim is not None:
+                try:
+                    self.authorization_coordinator.mark_uncertain(
+                        authorization_claim.command_id, authorization_binding_digest)
+                except Exception:
+                    pass
             if claim is not None:
                 try:
                     self.confirmation_store.finish(claim.operation_id, success=False,
@@ -828,6 +1256,10 @@ class AssistantActionBroker:
         if claim is not None:
             try:
                 result_digest = self.confirmation_store.digest_result(result)
+                if authorization_claim is not None:
+                    self.authorization_coordinator.mark_completed(
+                        authorization_claim.command_id, authorization_binding_digest,
+                        result_digest)
                 self.confirmation_store.finish(claim.operation_id, success=True,
                                                result_digest=result_digest)
             except Exception:
@@ -857,7 +1289,23 @@ class AssistantActionBroker:
                 or not isinstance(parameters, dict)
                 or not isinstance(idempotency_key, str)):
             raise ActionUnavailable("approved action has changed or is unavailable")
+        authorized_targets = None
+        if payload.get("authorized_targets") is not None:
+            from .resource_authorization import (
+                AssistantActionTargetBinding, AuthorizedActionTargets)
+            rows = payload["authorized_targets"]
+            if not isinstance(rows, list) or len(rows) != 2:
+                raise InvalidConfirmation("approved target binding is invalid")
+            try:
+                authorized_targets = AuthorizedActionTargets(tuple(
+                    AssistantActionTargetBinding(**row) for row in rows))
+            except Exception:
+                raise InvalidConfirmation("approved target binding is invalid") from None
+            if (authorized_targets.binding_digest
+                    != payload.get("target_binding_hash")):
+                raise InvalidConfirmation("approved target binding changed")
         return self.invoke(action_id, parameters,
             resource_id=payload.get("resource_id"),
             idempotency_key=idempotency_key,
-            correlation_id=payload.get("correlation_id"))
+            correlation_id=payload.get("correlation_id"),
+            authorized_targets=authorized_targets)

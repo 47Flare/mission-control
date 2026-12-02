@@ -270,31 +270,29 @@ def create_server(settings: Settings | None = None, *, action_client=None) -> MC
 
     @server.tool()
     async def current_identity() -> dict:
-        """Devolve a identidade autenticada e as contas consentidas para esta integração."""
+        """Devolve o papel autenticado e se existe um contexto de conta selecionado."""
         return await core.call("current_identity", {})
 
     @server.tool()
     async def available_accounts() -> list[dict]:
-        """Lista as contas Core disponíveis neste consentimento MCP."""
+        """Indica apenas se existe uma conta selecionada no Core; não enumera contas."""
         return await core.call("available_accounts", {})
 
     @server.tool()
-    async def available_services(account_id: str) -> list[dict]:
-        """Lista serviços ativos acessíveis na conta indicada."""
-        return await core.call("available_services", {"account_id": account_id})
+    async def available_services() -> list[dict]:
+        """Lista serviços ativos da conta atualmente selecionada no Core."""
+        return await core.call("available_services", {})
 
     @server.tool()
-    async def effective_permissions(account_id: str) -> list[dict]:
-        """Lista as permissões efetivas atuais na conta indicada."""
-        return await core.call("effective_permissions", {"account_id": account_id})
+    async def effective_permissions() -> list[dict]:
+        """Lista permissões efetivas apenas da conta atualmente selecionada no Core."""
+        return await core.call("effective_permissions", {})
 
     @server.tool()
-    async def authorized_resources(account_id: str, resource_type: str,
-                                   permission: str) -> list[dict]:
-        """Descobre recursos autorizados por tipo e permissão Core declarados."""
+    async def authorized_resources(resource_type: str, permission: str) -> list[dict]:
+        """Descobre recursos da conta selecionada, por tipo e permissão Core declarados."""
         return await core.call("authorized_resources", {
-            "account_id": account_id, "resource_type": resource_type,
-            "permission": permission})
+            "resource_type": resource_type, "permission": permission})
 
     return server
 

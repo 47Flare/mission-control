@@ -82,7 +82,7 @@ def _standalone_resource_admin_authorization_live(*, auth, account_context,
 
 def _standalone_assistant_action_admin_authorization_live(*, auth, administration,
         actor_id, session_version, account_id, plugin_policy, operation_policy,
-        resource_id):
+        resource_id, target_kind="resource", target_resource_type=None):
     """Revalidate an OAuth action without depending on the browser account resolver."""
     row = auth.store.get_active_admin(actor_id)
     if (not row or row.get("role") != "superadmin"
@@ -95,10 +95,24 @@ def _standalone_assistant_action_admin_authorization_live(*, auth, administratio
         return False
     context = ClientContext(account_id, account_id, True)
     identity = Identity(actor_id, None, "superadmin", True)
-    decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
-        identity=identity, permission="admin:resources:authorize", client=context,
-        resource_id=resource_id, resource_type=plugin_policy.resource_type))
-    return getattr(decision, "allowed", False) is True
+    resource_type = target_resource_type or plugin_policy.resource_type
+    if target_kind == "account":
+        # A destination account is a Core account target, not a plugin resource.
+        # Require both visibility of the selected account and permission to
+        # authorize its operational resource association.
+        checks = (("admin:accounts:view", "account"),
+                  ("admin:resources:authorize", "account"))
+    elif target_kind == "resource":
+        checks = (("admin:resources:authorize", resource_type),)
+    else:
+        return False
+    for permission, exact_type in checks:
+        decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
+            identity=identity, permission=permission, client=context,
+            resource_id=resource_id, resource_type=exact_type))
+        if getattr(decision, "allowed", False) is not True:
+            return False
+    return True
 
 
 def _validate_standalone_imports(imported_modules, approved_sources):
@@ -297,7 +311,25 @@ def _load_plugin_catalog(root: Path):
             raise StandaloneConfigurationError("standalone plugin platform contexts are invalid")
         try:
             from .resource_authorization import (
-                PluginResourceAuthorizationPolicy, ResourceOperationPolicy)
+                AssistantActionTargetPolicy, PluginResourceAuthorizationPolicy,
+                ResourceOperationPolicy)
+            def parse_target_binding(value):
+                required = {"command_plugin_id", "command_service_key", "capability",
+                            "oauth_scope", "target_provider_id", "target_resource_type",
+                            "target_service_key", "relation_type", "confirmation_class", "slots"}
+                if not isinstance(value, dict) or set(value) != required \
+                        or not isinstance(value["slots"], list):
+                    raise ValueError("resource_authorization_target_binding_invalid")
+                return AssistantActionTargetPolicy(
+                    command_plugin_id=value["command_plugin_id"],
+                    command_service_key=value["command_service_key"],
+                    capability=value["capability"], oauth_scope=value["oauth_scope"],
+                    target_provider_id=value["target_provider_id"],
+                    target_resource_type=value["target_resource_type"],
+                    target_service_key=value["target_service_key"],
+                    relation_type=value["relation_type"],
+                    confirmation_class=value["confirmation_class"],
+                    slots=tuple(value["slots"]))
             policies = []
             for raw_policy in raw_policies:
                 if (not isinstance(raw_policy, dict)
@@ -310,14 +342,27 @@ def _load_plugin_catalog(root: Path):
                     allowed_fields = {"permission", "required_permissions", "methods",
                                       "gateway_methods", "max_ttl_seconds", "gateway_targets"}
                     if (not isinstance(raw_operation, dict)
-                            or set(raw_operation) - (allowed_fields | {"assistant_action_versions"})
+                            or set(raw_operation) - (allowed_fields | {
+                                "assistant_action_versions",
+                                "assistant_action_target_slots",
+                                "assistant_action_policy_revisions",
+                                "assistant_action_target_bindings"})
                             or not {"permission", "required_permissions", "methods"}.issubset(
                                 raw_operation)
                             or not isinstance(raw_operation["required_permissions"], list)
                             or not isinstance(raw_operation["methods"], list)
                             or not isinstance(raw_operation.get("gateway_methods", []), list)
                             or not isinstance(raw_operation.get("gateway_targets", []), list)
-                            or not isinstance(raw_operation.get("assistant_action_versions", {}), dict)):
+                            or not isinstance(raw_operation.get("assistant_action_versions", {}), dict)
+                            or not isinstance(raw_operation.get(
+                                "assistant_action_target_slots", {}), dict)
+                            or not isinstance(raw_operation.get(
+                                "assistant_action_policy_revisions", {}), dict)
+                            or not isinstance(raw_operation.get(
+                                "assistant_action_target_bindings", {}), dict)
+                            or any(not isinstance(slots, list)
+                                   for slots in raw_operation.get(
+                                       "assistant_action_target_slots", {}).values())):
                         raise ValueError("resource_authorization_operation_invalid")
                     operations[operation_name] = ResourceOperationPolicy(
                         permission=raw_operation["permission"],
@@ -327,7 +372,17 @@ def _load_plugin_catalog(root: Path):
                         max_ttl_seconds=raw_operation.get("max_ttl_seconds", 300),
                         gateway_targets=tuple(raw_operation.get("gateway_targets", [])),
                         assistant_action_versions=raw_operation.get(
-                            "assistant_action_versions", {}))
+                            "assistant_action_versions", {}),
+                        assistant_action_target_slots={
+                            action_id: tuple(slots) for action_id, slots in
+                            raw_operation.get("assistant_action_target_slots", {}).items()},
+                        assistant_action_policy_revisions=raw_operation.get(
+                            "assistant_action_policy_revisions", {}),
+                        assistant_action_target_bindings={
+                            action_id: parse_target_binding(value)
+                            for action_id, value in raw_operation.get(
+                                "assistant_action_target_bindings", {}).items()},
+                        )
                 policies.append(PluginResourceAuthorizationPolicy(
                     plugin_id=item["name"], service_key=raw_policy["service_key"],
                     resource_type=raw_policy["resource_type"], operations=operations))
@@ -583,6 +638,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     for path in (database_path, plugin_state_path):
         _check_private_path(path)
 
+    from .authorization_coordinator import CoreAuthorizationCoordinator
+    authorization_coordinator = CoreAuthorizationCoordinator(
+        root / "authorization-coordinator.sqlite3")
     from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
@@ -604,14 +662,17 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             raise StandaloneConfigurationError(
                 "DEV test automation credentials are invalid") from exc
     administration = AdministrationStore(
-        database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
+        database_path, dev_test_users_host_enabled=dev_test_users_host_enabled,
+        authorization_coordinator=authorization_coordinator)
     from .domain_ownership import DomainOwnershipStore, DomainOwnershipDirectory
     domain_ownership = DomainOwnershipStore(
         root / "domain-ownership.sqlite3",
-        account_is_active=administration.account_is_active)
+        account_is_active=administration.account_is_active,
+        authorization_coordinator=authorization_coordinator)
     domain_ownership.initialize_schema()
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
-                                        administration_store=administration)
+        administration_store=administration,
+        authorization_coordinator=authorization_coordinator)
     administration.migrate_supported_schema()
     administration.require_schema()
     administration.synchronize_local_admins()
@@ -628,7 +689,11 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         root / "resource-registry.sqlite3",
         service_is_active=administration.resource_service_is_active,
         services_for_account=administration.resource_services_for_account,
-        core_servers_for_account=administration.resource_registry_servers_for_account)
+        core_servers_for_account=administration.resource_registry_servers_for_account,
+        authorization_coordinator=authorization_coordinator,
+        account_is_active=administration.account_is_active,
+        account_revision=administration.account_target_revision,
+        service_revision=administration.resource_service_revision)
     resource_registry.initialize_schema()
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
@@ -735,6 +800,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         assistant_action_admin_authorization_is_live=lambda **values:
             _standalone_assistant_action_admin_authorization_live(
                 auth=auth, administration=administration, **values),
+        authorization_coordinator=authorization_coordinator,
         plugin_permission_is_declared=resource_permission_declared,
         oauth_family_is_active=lambda family_id, client_id: bool(
             oauth_store_ref.get("store") is not None
@@ -944,6 +1010,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                                  manager.sources.values())
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.administration.store"] = administration
+    app.extensions["47flare.authorization_coordinator"] = authorization_coordinator
     app.extensions["47flare.dev_test_users.host_enabled"] = dev_test_users_host_enabled
     app.extensions["47flare.dev_test_automation.enabled"] = dev_test_automation_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
@@ -1025,7 +1092,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .password_recovery import (PasswordRecoveryStore,
                                     configured_public_origin,
                                     register_password_recovery)
-    recovery_store = PasswordRecoveryStore(database_path, key=rate_limit_key)
+    recovery_store = PasswordRecoveryStore(
+        database_path, key=rate_limit_key,
+        authorization_coordinator=authorization_coordinator)
     recovery_store.initialize_schema()
 
     def recovery_email_language(kind, subject, accept_language):
@@ -1109,7 +1178,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         resource_registry=resource_registry, account_directory=account_directory,
         account_context=account_context, audit=services.audit, csrf=auth.csrf,
         action_store_key=assistant_action_store_key,
-        resource_authorization=resource_authorization)
+        resource_authorization=resource_authorization,
+        authorization_coordinator=authorization_coordinator)
     if oauth_adapter is not None:
         oauth_store_ref["store"] = oauth_adapter.oauth_store
 

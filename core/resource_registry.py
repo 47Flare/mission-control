@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,10 +16,14 @@ import re
 import sqlite3
 from collections.abc import Mapping
 import stat
+import threading
 from types import MappingProxyType
 from uuid import uuid4
 
 from .contracts import AuthorizationRequest, ClientContext
+
+
+_EDGE_ID = re.compile(r"^[a-z][a-z0-9._-]{0,95}$")
 
 
 def _now():
@@ -85,6 +90,118 @@ class Resource:
     revision: int
     last_validated_at: str
     external_ref: str | None = None
+    account_edge_id: str | None = None
+    account_edge_revision: int | None = None
+
+
+@dataclass(frozen=True)
+class ResourceAccountEdge:
+    id: str
+    resource_id: str
+    account_id: str
+    provider_id: str
+    service_id: str
+    relation_type: str
+    status: str
+    revision: int
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class ResourceAccountEdgeTarget:
+    slot: str
+    kind: str
+    resource_type: str
+    resource_id: str
+    account_id: str
+    service_id: str
+    resource_revision: int | None
+    service_revision: str
+    account_revision: str | None
+    edge_id: str | None
+    edge_revision: int
+
+
+@dataclass(frozen=True)
+class ResourceAccountEdgeHandoff:
+    command_id: str
+    binding_digest: str
+    command_plugin_id: str
+    action_id: str
+    action_version: str
+    policy_revision: str
+    confirmation_resource_revision: str
+    payload_digest: str
+    idempotency_key_ref: str
+    scope_digest: str
+    operation: str
+    resource_revision: int
+    authorization_ref: str
+    actor_ref: str
+    client_ref: str
+    family_ref: str
+    correlation_id: str
+    source_account_ref: str
+    destination_account_ref: str
+    resource_ref: str
+    relation_type: str
+    source: ResourceAccountEdgeTarget
+    destination: ResourceAccountEdgeTarget
+
+
+@dataclass(frozen=True)
+class ResourceAccountEdgeReceipt:
+    command_id: str
+    binding_digest: str
+    status: str
+    resource_id: str | None = None
+    edge_id: str | None = None
+    edge_revision: int | None = None
+    replayed: bool = False
+    reason_code: str | None = None
+    action_id: str | None = None
+    action_version: str | None = None
+    policy_revision: str | None = None
+
+
+class ResourceAccountEdgeCommand:
+    """Short-lived Core capability for one already-authorized edge command.
+
+    The plugin receives this object only from the action broker. It has no
+    arguments, cannot select targets, and becomes unusable when the handler
+    lease closes. Repeated calls during the same lease return the cached
+    receipt instead of performing another Registry write.
+    """
+
+    __slots__ = ("_apply", "_active", "_used", "_result", "_lock")
+
+    def __init__(self, apply):
+        if not callable(apply):
+            raise TypeError("resource_account_edge_command_invalid")
+        self._apply = apply
+        self._active = True
+        self._used = False
+        self._result = None
+        self._lock = threading.Lock()
+
+    def apply(self):
+        with self._lock:
+            if not self._active:
+                raise ResourceRegistryDenied("resource_account_edge_lease_expired")
+            if self._used:
+                return self._result
+            self._used = True
+            try:
+                self._result = self._apply()
+                return self._result
+            except Exception:
+                # Never call the mutating port twice within one handler lease.
+                raise
+
+    def close(self):
+        with self._lock:
+            self._active = False
 
 
 @dataclass(frozen=True)
@@ -114,7 +231,10 @@ class SQLiteResourceRegistry:
     """Private Core-owned resource index with provider and tenant boundaries."""
 
     def __init__(self, path, *, service_is_active, services_for_account,
-                 core_servers_for_account=None):
+                 core_servers_for_account=None, authorization_coordinator=None,
+                 account_is_active=None, account_revision=None, service_revision=None,
+                 account_edge_authorizer=None,
+                 account_edge_relation_is_allowed=None):
         if path is None or str(path).strip() in ("", ":memory:"):
             raise ValueError("an explicit private resource registry path is required")
         self.path = Path(path)
@@ -123,6 +243,13 @@ class SQLiteResourceRegistry:
         self._service_is_active = service_is_active
         self._services_for_account = services_for_account
         self._core_servers_for_account = core_servers_for_account
+        self.authorization_coordinator = authorization_coordinator
+        self._account_is_active = account_is_active
+        self._account_revision = account_revision
+        self._service_revision = service_revision
+        # These remain unset unless a reviewed Core host policy supplies them.
+        self._account_edge_authorizer = account_edge_authorizer
+        self._account_edge_relation_is_allowed = account_edge_relation_is_allowed
 
     def _connect(self):
         if self.path.is_symlink():
@@ -134,7 +261,13 @@ class SQLiteResourceRegistry:
                 raise ResourceRegistryError("resource_registry_permissions_invalid")
         old_umask = os.umask(0o077)
         try:
-            db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
+            if self.authorization_coordinator is not None:
+                from .authorization_coordinator import coordinated_sqlite_connect
+                db = coordinated_sqlite_connect(
+                    self.path, coordinator=self.authorization_coordinator,
+                    timeout=10, isolation_level=None)
+            else:
+                db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
         finally:
             os.umask(old_umask)
         db.row_factory = sqlite3.Row
@@ -197,6 +330,63 @@ class SQLiteResourceRegistry:
                 );
                 CREATE INDEX IF NOT EXISTS core_resource_relations_lookup
                     ON core_resource_relations(account_id,source_id,relation_type,status);
+                CREATE TABLE IF NOT EXISTS resource_account_edge_schema (
+                    version INTEGER NOT NULL CHECK(version=1)
+                );
+                INSERT INTO resource_account_edge_schema(version)
+                    SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM resource_account_edge_schema);
+                CREATE TABLE IF NOT EXISTS core_resource_account_edges (
+                    id TEXT PRIMARY KEY,
+                    resource_id TEXT NOT NULL REFERENCES core_resources(id),
+                    account_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    service_id TEXT NOT NULL,
+                    relation_type TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('active','revoked','unavailable')),
+                    revision INTEGER NOT NULL CHECK(revision > 0),
+                    provenance TEXT NOT NULL CHECK(provenance IN
+                        ('resource_owner','servers_manager.resource_account_edge.v1')),
+                    command_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(resource_id,account_id)
+                );
+                CREATE INDEX IF NOT EXISTS core_resource_account_edges_lookup
+                    ON core_resource_account_edges(account_id,status,resource_id);
+                CREATE INDEX IF NOT EXISTS core_resource_account_edges_resource
+                    ON core_resource_account_edges(resource_id,status);
+                CREATE TABLE IF NOT EXISTS core_resource_account_edge_commands (
+                    command_id TEXT PRIMARY KEY,
+                    payload_digest TEXT NOT NULL,
+                    binding_digest TEXT NOT NULL,
+                    action_id TEXT NOT NULL,
+                    action_version TEXT NOT NULL,
+                    policy_revision TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status='completed'),
+                    resource_id TEXT NOT NULL,
+                    edge_id TEXT NOT NULL,
+                    edge_revision INTEGER NOT NULL CHECK(edge_revision > 0),
+                    reason_code TEXT NOT NULL CHECK(reason_code IN ('attached','already_associated')),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS core_resource_account_edge_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    authorization_ref TEXT NOT NULL,
+                    actor_ref TEXT NOT NULL,
+                    client_ref TEXT NOT NULL,
+                    family_ref TEXT NOT NULL,
+                    source_account_ref TEXT NOT NULL,
+                    destination_account_ref TEXT NOT NULL,
+                    resource_ref TEXT NOT NULL,
+                    action_id TEXT NOT NULL,
+                    correlation_id TEXT NOT NULL,
+                    result TEXT NOT NULL CHECK(result IN ('attached','already_associated')),
+                    reason_code TEXT NOT NULL CHECK(reason_code IN
+                        ('resource_account_edge_attached','resource_account_edge_exists')),
+                    UNIQUE(authorization_ref,result)
+                );
                 CREATE TABLE IF NOT EXISTS core_resource_audit (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     occurred_at TEXT NOT NULL,
@@ -212,6 +402,38 @@ class SQLiteResourceRegistry:
                 "SELECT version FROM resource_registry_schema LIMIT 1").fetchone()
             if version is None or version[0] != 1:
                 raise ResourceRegistryError("resource_registry_schema_unsupported")
+            edge_version = db.execute(
+                "SELECT version FROM resource_account_edge_schema LIMIT 1").fetchone()
+            if edge_version is None or edge_version[0] != 1:
+                raise ResourceRegistryError("resource_account_edge_schema_unsupported")
+            edge_command_columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(core_resource_account_edge_commands)")}
+            required_receipt_columns = {
+                "binding_digest", "action_id", "action_version", "policy_revision"}
+            if required_receipt_columns - edge_command_columns:
+                legacy_commands = db.execute(
+                    "SELECT COUNT(*) FROM core_resource_account_edge_commands").fetchone()[0]
+                if legacy_commands:
+                    raise ResourceRegistryError(
+                        "legacy_resource_account_edge_receipts_require_reconciliation")
+                migrations = {
+                    "binding_digest": "TEXT NOT NULL DEFAULT ''",
+                    "action_id": "TEXT NOT NULL DEFAULT ''",
+                    "action_version": "TEXT NOT NULL DEFAULT ''",
+                    "policy_revision": "TEXT NOT NULL DEFAULT ''",
+                }
+                for column in sorted(required_receipt_columns - edge_command_columns):
+                    db.execute("ALTER TABLE core_resource_account_edge_commands ADD COLUMN "
+                               f"{column} {migrations[column]}")
+            now = _now()
+            db.execute("""INSERT OR IGNORE INTO core_resource_account_edges
+                (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                 revision,provenance,command_id,created_at,updated_at)
+                SELECT 'edge_' || lower(hex(randomblob(16))),id,account_id,provider_id,
+                       service_id,'core.resource_owner',
+                       CASE WHEN status='active' THEN 'active' ELSE 'unavailable' END,
+                       1,'resource_owner',NULL,created_at,updated_at
+                FROM core_resources""")
             db.execute("INSERT OR IGNORE INTO resource_registry_providers VALUES('core',1,1,?)",
                        (_now(),))
         finally:
@@ -253,6 +475,11 @@ class SQLiteResourceRegistry:
                     db.execute("UPDATE core_resource_relations SET status='unavailable',revision=revision+1,updated_at=? "
                                "WHERE provider_id=? AND provider_epoch=? AND status='active'",
                                (now, plugin_id, epoch))
+                    db.execute("""UPDATE core_resource_account_edges SET status='unavailable',
+                        revision=revision+1,updated_at=? WHERE provider_id=? AND status='active'
+                        AND resource_id IN (SELECT id FROM core_resources
+                          WHERE provider_id=? AND provider_epoch=?)""",
+                        (now, plugin_id, plugin_id, epoch))
                 if not was_active and requested:
                     epoch += 1
                 db.execute("UPDATE resource_registry_providers SET active=?,epoch=?,updated_at=? WHERE plugin_id=?",
@@ -298,14 +525,494 @@ class SQLiteResourceRegistry:
         return row["epoch"]
 
     @staticmethod
-    def _resource(row, *, include_external_ref=False):
+    def _resource(row, *, include_external_ref=False, access_account_id=None):
+        keys = set(row.keys())
+        service_id = (row["access_service_id"] if "access_service_id" in keys
+                      else row["service_id"])
         return Resource(
-            id=row["id"], type=row["resource_type"], account_id=row["account_id"],
-            provider_id=row["provider_id"], service_id=row["service_id"],
+            id=row["id"], type=row["resource_type"],
+            account_id=access_account_id or row["account_id"],
+            provider_id=row["provider_id"], service_id=service_id,
             status=row["status"],
             metadata=MappingProxyType(json.loads(row["metadata_json"])),
             revision=row["revision"], last_validated_at=row["last_validated_at"],
-            external_ref=row["external_ref"] if include_external_ref else None)
+            external_ref=row["external_ref"] if include_external_ref else None,
+            account_edge_id=row["account_edge_id"] if "account_edge_id" in keys else None,
+            account_edge_revision=(row["account_edge_revision"]
+                                   if "account_edge_revision" in keys else None))
+
+    @staticmethod
+    def _ensure_owner_edge(db, resource_row, now):
+        row = db.execute("""SELECT * FROM core_resource_account_edges
+            WHERE resource_id=? AND account_id=?""",
+            (resource_row["id"], resource_row["account_id"])).fetchone()
+        if row is None:
+            edge_id = "edge_" + uuid4().hex
+            status = "active" if resource_row["status"] == "active" else "unavailable"
+            db.execute("""INSERT INTO core_resource_account_edges
+                (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                 revision,provenance,command_id,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,1,'resource_owner',NULL,?,?)""",
+                (edge_id, resource_row["id"], resource_row["account_id"],
+                 resource_row["provider_id"], resource_row["service_id"],
+                 "core.resource_owner", status, now, now))
+            return edge_id
+        status = "active" if resource_row["status"] == "active" else "unavailable"
+        changed = row["service_id"] != resource_row["service_id"] or row["status"] != status
+        if changed:
+            db.execute("""UPDATE core_resource_account_edges SET service_id=?,status=?,
+                revision=revision+1,updated_at=? WHERE id=?""",
+                (resource_row["service_id"], status, now, row["id"]))
+        return row["id"]
+
+    @staticmethod
+    def _edge_handoff_digest(handoff):
+        canonical = {
+            "binding_digest": handoff.binding_digest,
+            "command_plugin_id": handoff.command_plugin_id,
+            "action_id": handoff.action_id,
+            "action_version": handoff.action_version,
+            "policy_revision": handoff.policy_revision,
+            "confirmation_resource_revision": handoff.confirmation_resource_revision,
+            "payload_digest": handoff.payload_digest,
+            "idempotency_key_ref": handoff.idempotency_key_ref,
+            "scope_digest": handoff.scope_digest,
+            "operation": handoff.operation,
+            "resource_revision": handoff.resource_revision,
+            "authorization_ref": handoff.authorization_ref,
+            "actor_ref": handoff.actor_ref,
+            "client_ref": handoff.client_ref,
+            "family_ref": handoff.family_ref,
+            "correlation_id": handoff.correlation_id,
+            "source_account_ref": handoff.source_account_ref,
+            "destination_account_ref": handoff.destination_account_ref,
+            "resource_ref": handoff.resource_ref,
+            "relation_type": handoff.relation_type,
+            "source": handoff.source.__dict__,
+            "destination": handoff.destination.__dict__,
+        }
+        return hashlib.sha256(json.dumps(
+            canonical, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=True).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _assistant_action_claim_binding_digest(handoff):
+        source, destination = handoff.source, handoff.destination
+        target_binding = [
+            {"slot": "source", "kind": "resource",
+             "resource_type": source.resource_type, "resource_id": source.resource_id,
+             "account_id": source.account_id, "service_id": source.service_id,
+             "revision": str(source.resource_revision)},
+            {"slot": "destination", "kind": "account",
+             "resource_type": "account", "resource_id": destination.account_id,
+             "account_id": destination.account_id, "service_id": destination.service_id,
+             "revision": destination.account_revision},
+        ]
+        target_digest = hashlib.sha256(json.dumps(
+            target_binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        binding = {
+            "actor_ref": handoff.actor_ref,
+            "client_ref": handoff.client_ref,
+            "family_ref": handoff.family_ref,
+            "account_ref": handoff.source_account_ref,
+            "action_id": handoff.action_id,
+            "action_version": handoff.action_version,
+            "policy_target_digest": target_digest,
+            "policy_revision": handoff.policy_revision,
+            "operation": handoff.operation,
+            "payload_digest": handoff.payload_digest,
+            "idempotency_key_ref": handoff.idempotency_key_ref,
+            "resource_revision": handoff.confirmation_resource_revision,
+            "scope_digest": handoff.scope_digest,
+        }
+        from .authorization_coordinator import CoreAuthorizationCoordinator
+        return CoreAuthorizationCoordinator.binding_digest(binding)
+
+    @staticmethod
+    def _validate_edge_handoff_shape(handoff):
+        if not isinstance(handoff, ResourceAccountEdgeHandoff):
+            return False
+        source, destination = handoff.source, handoff.destination
+        valid_id = lambda value: isinstance(value, str) and re.fullmatch(
+            r"[a-z][a-z0-9._-]{0,95}", value) is not None
+        return bool(
+            isinstance(source, ResourceAccountEdgeTarget)
+            and isinstance(destination, ResourceAccountEdgeTarget)
+            and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", handoff.command_id or "")
+            and re.fullmatch(r"[a-f0-9]{64}", handoff.binding_digest or "")
+            and valid_id(handoff.command_plugin_id)
+            and handoff.action_id.startswith(handoff.command_plugin_id + ".")
+            and re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", handoff.action_version or "")
+            and valid_id(handoff.policy_revision)
+            and re.fullmatch(r"[a-f0-9]{64}", handoff.confirmation_resource_revision or "")
+            and re.fullmatch(r"[a-f0-9]{64}", handoff.payload_digest or "")
+            and re.fullmatch(r"[a-f0-9]{64}", handoff.idempotency_key_ref or "")
+            and re.fullmatch(r"[a-f0-9]{64}", handoff.scope_digest or "")
+            and isinstance(handoff.operation, str) and 1 <= len(handoff.operation) <= 64
+            and type(handoff.resource_revision) is int and handoff.resource_revision > 0
+            and re.fullmatch(r"[A-Za-z0-9_-]{40,128}", handoff.authorization_ref or "")
+            and all(re.fullmatch(r"[a-f0-9]{64}", value or "") for value in (
+                handoff.actor_ref, handoff.client_ref, handoff.family_ref,
+                handoff.source_account_ref, handoff.destination_account_ref,
+                handoff.resource_ref))
+            and re.fullmatch(r"[a-f0-9]{32}", handoff.correlation_id or "")
+            and valid_id(handoff.relation_type)
+            and source.slot == "source" and source.kind == "resource"
+            and valid_id(source.resource_type)
+            and isinstance(source.resource_id, str) and 1 <= len(source.resource_id) <= 64
+            and isinstance(source.account_id, str) and 1 <= len(source.account_id) <= 64
+            and isinstance(source.service_id, str) and 1 <= len(source.service_id) <= 64
+            and type(source.resource_revision) is int and source.resource_revision > 0
+            and isinstance(source.service_revision, str) and 1 <= len(source.service_revision) <= 128
+            and source.account_revision is None
+            and isinstance(source.edge_id, str)
+            and re.fullmatch(r"edge_[a-f0-9]{32}", source.edge_id)
+            and type(source.edge_revision) is int and source.edge_revision > 0
+            and destination.slot == "destination" and destination.kind == "account"
+            and destination.resource_type == "account"
+            and destination.resource_id == destination.account_id
+            and isinstance(destination.account_id, str) and 1 <= len(destination.account_id) <= 64
+            and isinstance(destination.service_id, str) and 1 <= len(destination.service_id) <= 64
+            and destination.resource_revision is None
+            and isinstance(destination.service_revision, str)
+            and 1 <= len(destination.service_revision) <= 128
+            and isinstance(destination.account_revision, str)
+            and 1 <= len(destination.account_revision) <= 128
+            and (destination.edge_id is None or re.fullmatch(
+                r"edge_[a-f0-9]{32}", destination.edge_id))
+            and type(destination.edge_revision) is int and destination.edge_revision >= 0
+            and ((destination.edge_id is None) == (destination.edge_revision == 0))
+            and source.account_id != destination.account_id)
+
+    def apply_resource_account_edge_handoff(self, handoff, *,
+                                            _host_authorizer=None,
+                                            _host_relation_is_allowed=None):
+        """Apply one host-authorized additive edge; callbacks default to deny."""
+        authorizer = (_host_authorizer if callable(_host_authorizer)
+                      else self._account_edge_authorizer)
+        relation_is_allowed = (_host_relation_is_allowed
+                               if callable(_host_relation_is_allowed)
+                               else self._account_edge_relation_is_allowed)
+        if (not self._validate_edge_handoff_shape(handoff)
+                or not callable(authorizer)
+                or not callable(relation_is_allowed)
+                or not callable(self._account_is_active)
+                or not callable(self._service_revision)
+                or self.authorization_coordinator is None):
+            raise ResourceRegistryDenied("resource_account_edge_not_approved")
+        if self._assistant_action_claim_binding_digest(handoff) != handoff.binding_digest:
+            raise ResourceRegistryDenied("resource_account_edge_claim_binding_mismatch")
+        digest = self._edge_handoff_digest(handoff)
+        source, destination, now = handoff.source, handoff.destination, _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            claim = self.authorization_coordinator.claim_state(handoff.command_id)
+            if (claim is None or claim.state != "dispatched"
+                    or claim.binding_digest != handoff.binding_digest):
+                raise ResourceRegistryDenied("resource_account_edge_claim_unavailable")
+            prior = db.execute("SELECT * FROM core_resource_account_edge_commands WHERE command_id=?",
+                               (handoff.command_id,)).fetchone()
+            if prior is not None:
+                if prior["payload_digest"] != digest:
+                    raise ResourceRegistryConflict("resource_account_edge_idempotency_conflict")
+                if (prior["binding_digest"] != handoff.binding_digest
+                        or prior["action_id"] != handoff.action_id
+                        or prior["action_version"] != handoff.action_version
+                        or prior["policy_revision"] != handoff.policy_revision):
+                    raise ResourceRegistryConflict("resource_account_edge_binding_conflict")
+                db.commit()
+                return ResourceAccountEdgeReceipt(
+                    handoff.command_id, prior["binding_digest"], prior["status"], prior["resource_id"],
+                    prior["edge_id"], prior["edge_revision"], True, prior["reason_code"],
+                    prior["action_id"], prior["action_version"], prior["policy_revision"])
+            if (authorizer(handoff) is not True
+                    or relation_is_allowed(handoff) is not True):
+                raise ResourceRegistryDenied("resource_account_edge_authorization_revoked")
+            if any(self._account_is_active(account_id) is not True
+                   for account_id in (source.account_id, destination.account_id)):
+                raise ResourceRegistryDenied("resource_account_edge_account_inactive")
+            resource = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                  (source.resource_id,)).fetchone()
+            provider_id = resource["provider_id"] if resource is not None else None
+            provider = (db.execute("SELECT active,epoch FROM resource_registry_providers WHERE plugin_id=?",
+                                   (provider_id,)).fetchone() if provider_id else None)
+            if (resource is None or provider is None or not provider["active"]
+                    or resource["status"] != "active"
+                    or resource["resource_type"] != source.resource_type
+                    or resource["account_id"] != source.account_id
+                    or resource["provider_epoch"] != provider["epoch"]
+                    or resource["service_id"] != source.service_id
+                    or resource["revision"] != source.resource_revision):
+                raise ResourceRegistryConflict("resource_account_edge_source_changed")
+            if (self._service_is_active(source.account_id, source.service_id, provider_id) is not True
+                    or self._service_is_active(destination.account_id, destination.service_id,
+                                               provider_id) is not True
+                    or self._service_revision(source.account_id, source.service_id, provider_id)
+                    != source.service_revision
+                    or self._service_revision(destination.account_id, destination.service_id,
+                                              provider_id) != destination.service_revision):
+                raise ResourceRegistryConflict("resource_account_edge_service_changed")
+            source_edge = db.execute("SELECT * FROM core_resource_account_edges "
+                "WHERE id=? AND resource_id=? AND account_id=?",
+                (source.edge_id, source.resource_id, source.account_id)).fetchone()
+            if (source_edge is None or source_edge["status"] != "active"
+                    or source_edge["revision"] != source.edge_revision
+                    or source_edge["service_id"] != source.service_id):
+                raise ResourceRegistryConflict("resource_account_edge_source_edge_changed")
+            target_edge = db.execute("SELECT * FROM core_resource_account_edges "
+                "WHERE resource_id=? AND account_id=?",
+                (source.resource_id, destination.account_id)).fetchone()
+            if target_edge is not None and target_edge["status"] == "active":
+                if (target_edge["id"] != destination.edge_id
+                        or target_edge["revision"] != destination.edge_revision
+                        or target_edge["service_id"] != destination.service_id
+                        or target_edge["relation_type"] != handoff.relation_type):
+                    raise ResourceRegistryConflict("resource_account_edge_destination_changed")
+                edge_id, edge_revision = target_edge["id"], target_edge["revision"]
+                result, reason = "already_associated", "already_associated"
+            elif target_edge is None:
+                if destination.edge_id is not None or destination.edge_revision != 0:
+                    raise ResourceRegistryConflict("resource_account_edge_destination_changed")
+                edge_id, edge_revision = "edge_" + uuid4().hex, 1
+                result, reason = "attached", "attached"
+                db.execute("""INSERT INTO core_resource_account_edges
+                    (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                     revision,provenance,command_id,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,'active',1,'servers_manager.resource_account_edge.v1',?,?,?)""",
+                    (edge_id, source.resource_id, destination.account_id, provider_id,
+                     destination.service_id, handoff.relation_type, handoff.command_id, now, now))
+            else:
+                if (target_edge["id"] != destination.edge_id
+                        or target_edge["revision"] != destination.edge_revision
+                        or target_edge["status"] != "revoked"
+                        or target_edge["relation_type"] != handoff.relation_type):
+                    raise ResourceRegistryConflict("resource_account_edge_destination_changed")
+                edge_id, edge_revision = target_edge["id"], target_edge["revision"] + 1
+                result, reason = "attached", "attached"
+                db.execute("UPDATE core_resource_account_edges SET service_id=?,status='active',"
+                    "revision=?,provenance='servers_manager.resource_account_edge.v1',"
+                    "command_id=?,updated_at=? WHERE id=?",
+                    (destination.service_id, edge_revision, handoff.command_id, now, edge_id))
+            db.execute("""INSERT INTO core_resource_account_edge_commands
+                (command_id,payload_digest,binding_digest,action_id,action_version,policy_revision,
+                 status,resource_id,edge_id,edge_revision,reason_code,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,'completed',?,?,?,?,?,?)""",
+                (handoff.command_id, digest, handoff.binding_digest, handoff.action_id,
+                 handoff.action_version, handoff.policy_revision, source.resource_id,
+                 edge_id, edge_revision, reason, now, now))
+            db.execute("""INSERT INTO core_resource_account_edge_audit
+                (occurred_at,authorization_ref,actor_ref,client_ref,family_ref,source_account_ref,
+                 destination_account_ref,resource_ref,action_id,correlation_id,result,reason_code)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (now, handoff.authorization_ref, handoff.actor_ref, handoff.client_ref,
+                 handoff.family_ref, handoff.source_account_ref,
+                 handoff.destination_account_ref, handoff.resource_ref,
+                 handoff.action_id, handoff.correlation_id, result,
+                 "resource_account_edge_exists" if result == "already_associated"
+                 else "resource_account_edge_attached"))
+            db.commit()
+            return ResourceAccountEdgeReceipt(handoff.command_id, handoff.binding_digest, "completed",
+                source.resource_id, edge_id, edge_revision, False, reason,
+                handoff.action_id, handoff.action_version, handoff.policy_revision)
+        except (ResourceRegistryDenied, ResourceRegistryConflict):
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise ResourceRegistryError("resource_account_edge_unavailable") from None
+        finally:
+            db.close()
+
+    def resource_account_edge_receipt(self, command_id):
+        command_id = _text(command_id, "command_id", 128)
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM core_resource_account_edge_commands WHERE command_id=?",
+                             (command_id,)).fetchone()
+            if row is None:
+                return None
+            if not re.fullmatch(r"[a-f0-9]{64}", row["binding_digest"] or ""):
+                raise ResourceRegistryError("resource_account_edge_receipt_legacy")
+            return ResourceAccountEdgeReceipt(row["command_id"], row["binding_digest"], row["status"],
+                row["resource_id"], row["edge_id"], row["edge_revision"], True,
+                row["reason_code"], row["action_id"], row["action_version"],
+                row["policy_revision"])
+        finally:
+            db.close()
+
+    def host_account_edge_command(self, handoff, *, authorizer,
+                                  relation_is_allowed):
+        """Mint a no-argument, short-lived capability for the action broker."""
+        if (not self._validate_edge_handoff_shape(handoff)
+                or not callable(authorizer) or not callable(relation_is_allowed)):
+            raise ResourceRegistryDenied("resource_account_edge_not_approved")
+        def apply_once():
+            receipt = self.apply_resource_account_edge_handoff(
+                handoff, _host_authorizer=authorizer,
+                _host_relation_is_allowed=relation_is_allowed)
+            return {"status": ("already_associated"
+                if receipt.reason_code == "already_associated" else "associated")}
+        return ResourceAccountEdgeCommand(apply_once)
+
+    def build_host_account_edge_handoff(self, *, action, parameters,
+                                        authorized_targets, command_id,
+                                        binding_digest, policy_revision,
+                                        confirmation_resource_revision,
+                                        target_policy,
+                                        payload_digest, idempotency_key_ref,
+                                        scope_digest, resource_revision,
+                                        authorization_ref, actor_ref, client_ref,
+                                        family_ref, correlation_id,
+                                        source_account_ref,
+                                        destination_account_ref, resource_ref):
+        """Resolve every handoff field from Core state plus broker-minted targets."""
+        from .resource_authorization import AuthorizedActionTargets
+        if (not isinstance(authorized_targets, AuthorizedActionTargets)
+                or not isinstance(parameters, Mapping)
+                or getattr(action, "operation", None) != "admin"
+                or getattr(action, "scope", None) != "resource"
+                or getattr(action, "effect", None) != "write"
+                or getattr(action, "confirmation_required", None) is not True
+                or getattr(action, "resource_type", None)
+                   != authorized_targets.for_slot("source").resource_type
+                or getattr(action, "id", "").split(".", 1)[0]
+                   != getattr(target_policy, "command_plugin_id", None)
+                or getattr(action, "service", None)
+                   != getattr(target_policy, "command_service_key", None)
+                or getattr(action, "capability", None)
+                   != getattr(target_policy, "capability", None)
+                or getattr(action, "oauth_scope", None)
+                   != getattr(target_policy, "oauth_scope", None)
+                or authorized_targets.for_slot("source").resource_type
+                   != getattr(target_policy, "target_resource_type", None)
+                or not callable(self._account_is_active)
+                or not callable(self._account_revision)
+                or not callable(self._service_revision)):
+            raise ResourceRegistryDenied("resource_account_edge_not_approved")
+        source_binding = authorized_targets.for_slot("source")
+        destination_binding = authorized_targets.for_slot("destination")
+        try:
+            source_revision = int(source_binding.revision)
+        except (TypeError, ValueError):
+            raise ResourceRegistryDenied("resource_account_edge_target_invalid") from None
+        if (str(source_revision) != source_binding.revision
+                or destination_binding.revision != self._account_revision(
+                    destination_binding.account_id)):
+            raise ResourceRegistryConflict("resource_account_edge_target_revision_changed")
+        db = self._connect()
+        try:
+            source = db.execute("""SELECT r.*,e.id AS edge_id,e.revision AS edge_revision,
+                    e.status AS edge_status,e.service_id AS edge_service_id
+                FROM core_resources r JOIN core_resource_account_edges e
+                  ON e.resource_id=r.id AND e.account_id=r.account_id
+                WHERE r.id=? AND r.resource_type=? AND r.account_id=?
+                  AND r.status='active'""",
+                (source_binding.resource_id, source_binding.resource_type,
+                 source_binding.account_id)).fetchone()
+            if (source is None or source["revision"] != source_revision
+                    or source["service_id"] != source_binding.service_id
+                    or source["edge_status"] != "active"
+                    or source["edge_service_id"] != source_binding.service_id):
+                raise ResourceRegistryConflict("resource_account_edge_source_changed")
+            provider_id = source["provider_id"]
+            if provider_id != target_policy.target_provider_id:
+                raise ResourceRegistryDenied("resource_account_edge_provider_mismatch")
+            for account_id, service_id in (
+                    (source_binding.account_id, source_binding.service_id),
+                    (destination_binding.account_id, destination_binding.service_id)):
+                service_rows = [item for item in self._services_for_account(account_id)
+                    if item.get("plugin_id") == target_policy.target_provider_id
+                    and item.get("service_key") == target_policy.target_service_key
+                    and item.get("id") == service_id
+                    and item.get("status") == "active"
+                    and item.get("catalog_status") == "active"]
+                if len(service_rows) != 1:
+                    raise ResourceRegistryDenied(
+                        "resource_account_edge_service_binding_changed")
+            source_service_revision = self._service_revision(
+                source_binding.account_id, source_binding.service_id, provider_id)
+            destination_service_revision = self._service_revision(
+                destination_binding.account_id, destination_binding.service_id, provider_id)
+            if (not isinstance(source_service_revision, str)
+                    or not source_service_revision
+                    or not isinstance(destination_service_revision, str)
+                    or not destination_service_revision
+                    or self._account_is_active(source_binding.account_id) is not True
+                    or self._account_is_active(destination_binding.account_id) is not True
+                    or self._service_is_active(source_binding.account_id,
+                        source_binding.service_id, provider_id) is not True
+                    or self._service_is_active(destination_binding.account_id,
+                        destination_binding.service_id, provider_id) is not True):
+                raise ResourceRegistryDenied("resource_account_edge_target_unavailable")
+            destination_edge = db.execute("SELECT id,revision,status,service_id "
+                "FROM core_resource_account_edges WHERE resource_id=? AND account_id=?",
+                (source_binding.resource_id, destination_binding.account_id)).fetchone()
+        finally:
+            db.close()
+        if (not isinstance(confirmation_resource_revision, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", confirmation_resource_revision)):
+            raise ResourceRegistryDenied("resource_account_edge_claim_revision_invalid")
+        if source_binding.account_id == destination_binding.account_id:
+            raise ResourceRegistryDenied("resource_account_edge_same_account")
+        relation_type = target_policy.relation_type
+        source_target = ResourceAccountEdgeTarget(
+            "source", "resource", source_binding.resource_type,
+            source_binding.resource_id, source_binding.account_id,
+            source_binding.service_id, source_revision, source_service_revision,
+            None, source["edge_id"], source["edge_revision"])
+        existing_edge_id = destination_edge["id"] if destination_edge is not None else None
+        existing_edge_revision = (destination_edge["revision"]
+                                  if destination_edge is not None else 0)
+        destination_target = ResourceAccountEdgeTarget(
+            "destination", "account", "account", destination_binding.account_id,
+            destination_binding.account_id, destination_binding.service_id, None,
+            destination_service_revision, destination_binding.revision,
+            existing_edge_id, existing_edge_revision)
+        action_id = getattr(action, "id", None)
+        action_version = getattr(action, "version", None)
+        command_plugin_id = action_id.split(".", 1)[0] if isinstance(action_id, str) else None
+        return ResourceAccountEdgeHandoff(
+            command_id, binding_digest, command_plugin_id, action_id,
+            action_version, policy_revision, confirmation_resource_revision,
+            payload_digest, idempotency_key_ref,
+            scope_digest, action.operation, source_revision, authorization_ref,
+            actor_ref, client_ref, family_ref, correlation_id,
+            source_account_ref, destination_account_ref, resource_ref,
+            relation_type, source_target, destination_target)
+
+    def resolve_host_account_edge_receipt(self, *, command_id, binding_digest,
+                                          action_id, action_version,
+                                          policy_revision):
+        """Project only a matching durable Registry receipt for the broker."""
+        safe_digest = (binding_digest if isinstance(binding_digest, str)
+                       and re.fullmatch(r"[a-f0-9]{64}", binding_digest) else None)
+        if (safe_digest is None
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", command_id or "")
+                or not _EDGE_ID.fullmatch(action_id or "")
+                or not re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", action_version or "")
+                or not _EDGE_ID.fullmatch(policy_revision or "")):
+            raise ResourceRegistryDenied("resource_account_edge_receipt_unavailable")
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT c.*,e.account_id
+                FROM core_resource_account_edge_commands c
+                JOIN core_resource_account_edges e ON e.id=c.edge_id
+                WHERE c.command_id=?""", (command_id,)).fetchone()
+        finally:
+            db.close()
+        if row is None:
+            return {"status": "uncertain", "binding_digest": safe_digest}
+        if (row["binding_digest"] != safe_digest
+                or row["action_id"] != action_id
+                or row["action_version"] != action_version
+                or row["policy_revision"] != policy_revision):
+            return {"status": "conflict", "binding_digest": safe_digest}
+        if row["status"] != "completed":
+            return {"status": "uncertain", "binding_digest": safe_digest}
+        return {"status": "completed", "binding_digest": safe_digest,
+                "result": {"status": ("already_associated"
+                    if row["reason_code"] == "already_associated" else "associated")}}
 
     def _sync_core_servers(self, account_id):
         """Refresh a minimal index of existing Core servers; Core DB remains source."""
@@ -342,17 +1049,26 @@ class SQLiteResourceRegistry:
                                (resource_id, "server", account_id, "core",
                                 "core.server_inventory", epoch, resource_id, 1,
                                 "active", metadata, now, now, now))
+                    resource_row = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                              (resource_id,)).fetchone()
+                    self._ensure_owner_edge(db, resource_row, now)
                     self._audit(db, "core", account_id, "resource.core_server_indexed", resource_id)
                 else:
                     changed = row["metadata_json"] != metadata or row["status"] != "active"
                     db.execute("UPDATE core_resources SET metadata_json=?,status='active',"
                                "revision=revision+?,last_validated_at=?,updated_at=? WHERE id=?",
                                (metadata, int(changed), now, now, resource_id))
+                    resource_row = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                              (resource_id,)).fetchone()
+                    self._ensure_owner_edge(db, resource_row, now)
                     if changed:
                         self._audit(db, "core", account_id, "resource.core_server_refreshed", resource_id)
             for resource_id, row in existing.items():
                 db.execute("UPDATE core_resources SET status='unavailable',revision=revision+1,"
                            "updated_at=? WHERE id=?", (now, resource_id))
+                db.execute("UPDATE core_resource_account_edges SET status='unavailable',"
+                    "revision=revision+1,updated_at=? WHERE resource_id=? AND status='active'",
+                    (now, resource_id))
                 db.execute("UPDATE core_resource_relations SET status='unavailable',revision=revision+1,"
                            "updated_at=? WHERE target_id=? AND status='active'",
                            (now, resource_id))
@@ -391,18 +1107,23 @@ class SQLiteResourceRegistry:
         try:
             resources = tuple({
                 "id": row["id"], "type": row["resource_type"],
-                "provider_id": row["provider_id"], "service_id": row["service_id"],
-                "status": row["status"],
+                "provider_id": row["provider_id"], "service_id": row["edge_service_id"],
+                "status": row["status"] if row["status"] != "active" else row["edge_status"],
+                "account_edge_id": row["account_edge_id"],
+                "account_edge_revision": row["account_edge_revision"],
                 "label": _admin_display_label(row["resource_type"],
                     json.loads(row["metadata_json"]), row["id"]),
                 "provider_active": bool(row["provider_active"]),
                 "provider_epoch_current": row["provider_epoch"] == row["current_epoch"],
-            } for row in db.execute("""SELECT r.id,r.resource_type,r.provider_id,r.service_id,
+            } for row in db.execute("""SELECT r.id,r.resource_type,r.provider_id,
+                    e.service_id AS edge_service_id,e.id AS account_edge_id,
+                    e.revision AS account_edge_revision,e.status AS edge_status,
                     r.provider_epoch,r.status,r.metadata_json,p.active AS provider_active,
                     p.epoch AS current_epoch
-                FROM core_resources r LEFT JOIN resource_registry_providers p
-                  ON p.plugin_id=r.provider_id
-                WHERE r.account_id=? ORDER BY r.resource_type,r.provider_id,r.id""",
+                FROM core_resource_account_edges e
+                JOIN core_resources r ON r.id=e.resource_id
+                LEFT JOIN resource_registry_providers p ON p.plugin_id=r.provider_id
+                WHERE e.account_id=? ORDER BY r.resource_type,r.provider_id,r.id""",
                 (account_id,)).fetchall())
             relations = tuple({
                 "id": row["id"], "type": row["relation_type"],
@@ -446,11 +1167,13 @@ class SQLiteResourceRegistry:
             db = self._connect()
             try:
                 row = db.execute("SELECT r.id FROM core_resources r "
+                                 "JOIN core_resource_account_edges e ON e.resource_id=r.id "
                                  "JOIN resource_registry_providers p ON p.plugin_id=r.provider_id "
-                                 "WHERE r.id=? AND r.account_id=? AND r.provider_id=? "
-                                 "AND r.service_id=? AND r.resource_type=? AND r.status='active' "
+                                 "WHERE r.id=? AND e.account_id=? AND e.service_id=? "
+                                 "AND e.status='active' AND r.provider_id=? "
+                                 "AND r.resource_type=? AND r.status='active' "
                                  "AND p.active=1 AND r.provider_epoch=p.epoch",
-                                 (resource_id, account_id, plugin_id, service_id,
+                                 (resource_id, account_id, service_id, plugin_id,
                                   resource_type)).fetchone()
                 return row is not None
             finally:
@@ -531,10 +1254,21 @@ class PluginResourceRegistryView:
     def _epoch(self):
         return self._store._epoch(self.plugin_id, self._active_plugin)
 
+    def _active_access_account(self):
+        identity = self._identity.current_identity()
+        client = self._client_context()
+        if (identity is None or identity.authenticated is not True or client is None
+                or not isinstance(client.access_account_id, str)
+                or not client.access_account_id):
+            raise ResourceRegistryDenied("client_context_required")
+        return client.access_account_id
+
     def register(self, account_id, service_id, resource_type, external_ref, metadata):
         account_id = _text(account_id, "account_id", 64)
         service_id = _text(service_id, "service_id", 64)
         external_ref = _text(external_ref, "external_ref", 255)
+        if account_id != self._active_access_account():
+            raise ResourceRegistryDenied("resource_owner_account_required")
         declaration = self._resource_types.get(resource_type)
         if declaration is None:
             raise ResourceRegistryDenied("resource_type_not_declared")
@@ -545,6 +1279,8 @@ class PluginResourceRegistryView:
         now, db = _now(), self._store._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if account_id != self._active_access_account():
+                raise ResourceRegistryDenied("resource_owner_account_required")
             row = db.execute("SELECT * FROM core_resources WHERE account_id=? AND provider_id=? "
                              "AND resource_type=? AND provider_epoch=? AND external_ref=? "
                              "ORDER BY incarnation DESC LIMIT 1",
@@ -561,6 +1297,9 @@ class PluginResourceRegistryView:
                 db.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
                            (resource_id, resource_type, account_id, self.plugin_id, service_id,
                             epoch, external_ref, incarnation, "active", encoded, now, now, now))
+                result = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                    (resource_id,)).fetchone()
+                self._store._ensure_owner_edge(db, result, now)
                 self._store._audit(db, self.plugin_id, account_id,
                                    "resource.registered", resource_id)
             else:
@@ -568,10 +1307,17 @@ class PluginResourceRegistryView:
                 changed = any((row["service_id"] != service_id,
                                row["metadata_json"] != encoded,
                                row["status"] != "active"))
+                if row["service_id"] != service_id:
+                    db.execute("UPDATE core_resource_account_edges SET status='unavailable',"
+                        "revision=revision+1,updated_at=? WHERE resource_id=? AND account_id!=? "
+                        "AND status='active'", (now, resource_id, account_id))
                 revision = row["revision"] + int(changed)
                 db.execute("UPDATE core_resources SET service_id=?,status='active',metadata_json=?,"
                            "revision=?,last_validated_at=?,updated_at=? WHERE id=?",
                            (service_id, encoded, revision, now, now, resource_id))
+                result = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                    (resource_id,)).fetchone()
+                self._store._ensure_owner_edge(db, result, now)
                 self._store._audit(db, self.plugin_id, account_id,
                                    "resource.validated", resource_id)
             result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
@@ -597,6 +1343,8 @@ class PluginResourceRegistryView:
                              (resource_id, self.plugin_id, epoch)).fetchone()
             if row is None:
                 raise ResourceRegistryDenied("resource_not_owned")
+            if row["account_id"] != self._active_access_account():
+                raise ResourceRegistryDenied("resource_owner_account_required")
             if row["revision"] != expected_revision:
                 raise ResourceRegistryConflict("resource_revision_conflict")
             updated_service = service_id or row["service_id"]
@@ -614,6 +1362,18 @@ class PluginResourceRegistryView:
                            (updated_service, updated_status, encoded, now, now, resource_id))
                 self._store._audit(db, self.plugin_id, row["account_id"],
                                    "resource.updated", resource_id)
+                if updated_service != row["service_id"]:
+                    db.execute("UPDATE core_resource_account_edges SET status='unavailable',"
+                        "revision=revision+1,updated_at=? WHERE resource_id=? AND account_id!=? "
+                        "AND status='active'", (now, resource_id, row["account_id"]))
+                if updated_status == "revoked":
+                    db.execute("UPDATE core_resource_account_edges SET status='revoked',"
+                        "revision=revision+1,updated_at=? WHERE resource_id=? AND status!='revoked'",
+                        (now, resource_id))
+                elif updated_status == "active":
+                    updated_row = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                             (resource_id,)).fetchone()
+                    self._store._ensure_owner_edge(db, updated_row, now)
             result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
             db.commit()
             return self._store._resource(result, include_external_ref=True)
@@ -642,6 +1402,8 @@ class PluginResourceRegistryView:
             probe.close()
         if source_scope is None:
             raise ResourceRegistryDenied("resource_not_owned")
+        if source_scope["account_id"] != self._active_access_account():
+            raise ResourceRegistryDenied("resource_owner_account_required")
         self._store._sync_core_servers(source_scope["account_id"])
         db = self._store._connect()
         try:
@@ -651,7 +1413,8 @@ class PluginResourceRegistryView:
                                 (source_id, self.plugin_id, epoch)).fetchone()
             target = db.execute("SELECT * FROM core_resources WHERE id=? AND status='active'",
                                 (target_id,)).fetchone()
-            if (source is None or target is None or source["resource_type"] != relation["source_type"]
+            if (source is None or source["account_id"] != self._active_access_account()
+                    or target is None or source["resource_type"] != relation["source_type"]
                     or target["resource_type"] != relation["target_type"]
                     or target["account_id"] != source["account_id"]
                     or not self._active_plugin(target["provider_id"])
@@ -694,6 +1457,8 @@ class PluginResourceRegistryView:
                              (relation_id, self.plugin_id, epoch)).fetchone()
             if row is None:
                 raise ResourceRegistryDenied("relation_not_owned")
+            if row["account_id"] != self._active_access_account():
+                raise ResourceRegistryDenied("resource_owner_account_required")
             db.execute("UPDATE core_resource_relations SET status='revoked',revision=revision+1,updated_at=? WHERE id=?",
                        (now, relation_id))
             self._store._audit(db, self.plugin_id, row["account_id"],
@@ -766,33 +1531,53 @@ class PluginResourceRegistryView:
         except Exception:
             return False
 
-    def discover(self, resource_type, *, permission, context=None):
+    def discover(self, resource_type, *, permission, context=None, limit=100,
+                 service_id=None):
         if resource_type not in self._readable_types:
             raise ResourceRegistryDenied("resource_type_not_approved_for_discovery")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("resource_discovery_limit_invalid")
+        if service_id is not None:
+            service_id = _text(service_id, "service_id", 64)
         identity, client, account_id, authorized_permission, administrative = (
             self._authorized_context(permission, context))
         self._store._sync_core_servers(account_id)
-        epoch_by_provider = {}
         db = self._store._connect()
         try:
-            rows = db.execute("SELECT r.*,p.epoch,p.active FROM core_resources r "
-                              "JOIN resource_registry_providers p ON p.plugin_id=r.provider_id "
-                              "WHERE r.account_id=? AND r.resource_type=? AND r.status='active' "
-                              "ORDER BY r.id", (account_id, resource_type)).fetchall()
+            visible = []
+            after_id = ""
+            while len(visible) < limit:
+                rows = db.execute("""SELECT r.*,p.epoch,p.active,
+                        e.id AS account_edge_id,e.revision AS account_edge_revision,
+                        e.service_id AS access_service_id
+                    FROM core_resource_account_edges e
+                    JOIN core_resources r ON r.id=e.resource_id
+                    JOIN resource_registry_providers p ON p.plugin_id=r.provider_id
+                    WHERE e.account_id=? AND e.status='active' AND r.resource_type=?
+                      AND r.status='active' AND r.id>? AND (? IS NULL OR e.service_id=?)
+                    ORDER BY r.id LIMIT 100""",
+                    (account_id, resource_type, after_id, service_id, service_id)).fetchall()
+                if not rows:
+                    break
+                after_id = rows[-1]["id"]
+                for row in rows:
+                    if (not row["active"] or row["epoch"] != row["provider_epoch"]
+                            or not self._active_plugin(row["provider_id"])
+                            or self._store._service_is_active(
+                                account_id, row["access_service_id"],
+                                row["provider_id"]) is not True):
+                        continue
+                    if self._authorize(identity, client, authorized_permission,
+                            row["id"], resource_type,
+                            administrative=administrative):
+                        visible.append(self._store._resource(
+                            row, access_account_id=account_id))
+                        if len(visible) >= limit:
+                            break
+                if len(rows) < 100:
+                    break
         finally:
             db.close()
-        visible = []
-        for row in rows:
-            if (not row["active"] or row["epoch"] != row["provider_epoch"]
-                    or not self._active_plugin(row["provider_id"])):
-                continue
-            if self._store._service_is_active(account_id, row["service_id"],
-                                              row["provider_id"]) is not True:
-                continue
-            if self._authorize(identity, client, authorized_permission,
-                               row["id"], resource_type,
-                               administrative=administrative):
-                visible.append(self._store._resource(row))
         self._read_audit(account_id, resource_type, authorized_permission,
                          len(visible), administrative=administrative)
         return tuple(visible)
@@ -805,16 +1590,21 @@ class PluginResourceRegistryView:
         self._store._sync_core_servers(account_id)
         db = self._store._connect()
         try:
-            row = db.execute("SELECT r.*,p.epoch,p.active FROM core_resources r "
-                             "JOIN resource_registry_providers p ON p.plugin_id=r.provider_id "
-                             "WHERE r.id=? AND r.account_id=? AND r.status='active'",
+            row = db.execute("""SELECT r.*,p.epoch,p.active,
+                    e.id AS account_edge_id,e.revision AS account_edge_revision,
+                    e.service_id AS access_service_id
+                FROM core_resource_account_edges e
+                JOIN core_resources r ON r.id=e.resource_id
+                JOIN resource_registry_providers p ON p.plugin_id=r.provider_id """
+                             "WHERE r.id=? AND e.account_id=? AND e.status='active' "
+                             "AND r.status='active'",
                              (resource_id, account_id)).fetchone()
         finally:
             db.close()
         if (row is None or row["resource_type"] not in self._readable_types
                 or not row["active"] or row["epoch"] != row["provider_epoch"]
                 or not self._active_plugin(row["provider_id"])
-                or self._store._service_is_active(account_id, row["service_id"],
+                or self._store._service_is_active(account_id, row["access_service_id"],
                                                   row["provider_id"]) is not True
                 or not self._authorize(identity, client, authorized_permission, resource_id,
                                        row["resource_type"],
@@ -824,7 +1614,7 @@ class PluginResourceRegistryView:
             return None
         self._read_audit(account_id, row["resource_type"], authorized_permission, 1,
                          administrative=administrative)
-        return self._store._resource(row)
+        return self._store._resource(row, access_account_id=account_id)
 
     def related(self, resource_id, relation_type, *, permission, context=None):
         resource_id = _text(resource_id, "resource_id", 64)
@@ -835,8 +1625,13 @@ class PluginResourceRegistryView:
         self._store._sync_core_servers(account_id)
         db = self._store._connect()
         try:
-            source = db.execute("SELECT * FROM core_resources WHERE id=? AND account_id=? AND status='active'",
-                                (resource_id, account_id)).fetchone()
+            source = db.execute("""SELECT r.*,p.active,p.epoch,
+                    e.service_id AS access_service_id
+                FROM core_resource_account_edges e
+                JOIN core_resources r ON r.id=e.resource_id
+                JOIN resource_registry_providers p ON p.plugin_id=r.provider_id
+                WHERE r.id=? AND e.account_id=? AND e.status='active'
+                  AND r.status='active'""", (resource_id, account_id)).fetchone()
             if source is None:
                 self._read_audit(account_id, relation_type, authorized_permission, 0,
                                  administrative=administrative)
@@ -847,7 +1642,7 @@ class PluginResourceRegistryView:
                     or provider["epoch"] != source["provider_epoch"]
                     or not self._active_plugin(source["provider_id"])
                     or source["resource_type"] not in self._readable_types
-                    or self._store._service_is_active(account_id, source["service_id"],
+                    or self._store._service_is_active(account_id, source["access_service_id"],
                                                       source["provider_id"]) is not True):
                 self._read_audit(account_id, relation_type, authorized_permission, 0,
                                  administrative=administrative)
@@ -858,12 +1653,21 @@ class PluginResourceRegistryView:
                 self._read_audit(account_id, relation_type, authorized_permission, 0,
                                  administrative=administrative)
                 return ()
-            rows = db.execute("SELECT t.*,p.epoch,p.active FROM core_resource_relations x "
-                              "JOIN core_resources t ON t.id=x.target_id "
-                              "JOIN resource_registry_providers p ON p.plugin_id=t.provider_id "
-                              "WHERE x.source_id=? AND x.relation_type=? AND x.account_id=? "
-                              "AND x.status='active' AND t.status='active'",
-                              (resource_id, relation_type, account_id)).fetchall()
+            rows = db.execute("""SELECT t.*,p.epoch,p.active,
+                    te.id AS account_edge_id,te.revision AS account_edge_revision,
+                    te.service_id AS access_service_id
+                FROM core_resource_relations x
+                JOIN resource_registry_providers xp ON xp.plugin_id=x.provider_id
+                JOIN core_resource_account_edges se
+                  ON se.resource_id=x.source_id AND se.account_id=? AND se.status='active'
+                JOIN core_resource_account_edges te
+                  ON te.resource_id=x.target_id AND te.account_id=se.account_id
+                    AND te.status='active'
+                JOIN core_resources t ON t.id=x.target_id AND t.status='active'
+                JOIN resource_registry_providers p ON p.plugin_id=t.provider_id
+                WHERE x.source_id=? AND x.relation_type=? AND x.status='active'
+                  AND xp.active=1 AND xp.epoch=x.provider_epoch""",
+                (account_id, resource_id, relation_type)).fetchall()
         finally:
             db.close()
         visible = []
@@ -871,12 +1675,13 @@ class PluginResourceRegistryView:
             if (not row["active"] or row["epoch"] != row["provider_epoch"]
                     or row["resource_type"] not in self._readable_types
                     or not self._active_plugin(row["provider_id"])
-                    or self._store._service_is_active(account_id, row["service_id"], row["provider_id"]) is not True):
+                    or self._store._service_is_active(account_id, row["access_service_id"],
+                                                      row["provider_id"]) is not True):
                 continue
             if self._authorize(identity, client, authorized_permission,
                                row["id"], row["resource_type"],
                                administrative=administrative):
-                visible.append(self._store._resource(row))
+                visible.append(self._store._resource(row, access_account_id=account_id))
         self._read_audit(account_id, relation_type, authorized_permission,
                          len(visible), administrative=administrative)
         return tuple(visible)

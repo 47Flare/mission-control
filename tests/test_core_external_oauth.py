@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from tempfile import TemporaryDirectory
+from pathlib import Path
 import unittest
 import warnings
 from urllib.parse import parse_qs, urlsplit
@@ -15,7 +16,9 @@ from unittest.mock import patch
 from flask import Flask, Response, request
 
 from core.assistant_actions import ConfirmationBinding
-from core.contracts import AuthorizationDecision, Identity
+from core.authorization_coordinator import CoreAuthorizationCoordinator
+from core.contracts import (AuthorizationDecision, AuthorizationRequest,
+                            ClientContext, Identity)
 from core.external_oauth import (MCPReadAdapter, OAuthStore,
                                  _safe_authorization_response_fields,
                                  register_external_oauth)
@@ -32,6 +35,7 @@ class _Store:
     def __init__(self):
         self.allowed = True
         self.session_valid = True
+        self.inactive_accounts = set()
 
     def client_contexts(self, subject):
         return ([{"account_id": "account-a", "name": "Account A"},
@@ -46,7 +50,25 @@ class _Store:
                 and re.fullmatch(r"[0-9a-f]{64}", session_hash or "") is not None)
 
     def account_is_active(self, account_id):
-        return account_id in {"account-a", "account-b"}
+        return (account_id in {"account-a", "account-b"}
+                and account_id not in self.inactive_accounts)
+
+    def active_account_matches_exact(self, name):
+        rows = {
+            "Patricia Example": ({"id": "account-a", "name": name},),
+            "Destination Example": ({"id": "account-b", "name": name},),
+            "Duplicate Example": (
+                {"id": "account-a", "name": name},
+                {"id": "account-b", "name": name}),
+        }
+        return rows.get(name, ())
+
+    def active_account_target_summary(self, account_id):
+        rows = {"account-a": {"id": "account-a", "name": "Patricia Example",
+                              "revision": "account-rev-a"},
+                "account-b": {"id": "account-b", "name": "Destination Example",
+                              "revision": "account-rev-b"}}
+        return dict(rows[account_id]) if self.account_is_active(account_id) else None
 
     def resource_services_for_account(self, account_id):
         if not self.account_is_active(account_id):
@@ -131,6 +153,21 @@ class _Registry:
                     "account_id": context.access_account_id, "provider_id": "hosting",
                     "service_id": "service-a", "status": "active", "metadata": {},
                     "revision": 1})(),)
+
+            def get(self, resource_id, *, permission, context=None):
+                if resource_id != "db-a" or context is None:
+                    return None
+                identity = kwargs["identity"].current_identity()
+                decision = kwargs["authorization"].authorize(type("Request", (), {
+                    "identity": identity, "permission": permission,
+                    "client": context, "resource_id": resource_id,
+                    "resource_type": "database"})())
+                if not decision.allowed:
+                    return None
+                return type("Resource", (), {"id": "db-a", "type": "database",
+                    "account_id": "account-a", "provider_id": "fixture",
+                    "service_id": "fixture-service-a", "status": "active",
+                    "metadata": {"name": "synthetic-db"}, "revision": 1})()
         return View()
 
 
@@ -154,6 +191,8 @@ class CoreExternalOAuthTests(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.root = self.temp.name
+        self.authorization_coordinator = CoreAuthorizationCoordinator(
+            Path(self.root) / "authorization-coordinator.sqlite3")
         self.store = _Store()
         self.audit = _Audit()
         self.identity_service = _IdentityService()
@@ -175,8 +214,10 @@ class CoreExternalOAuthTests(unittest.TestCase):
             identity_service=self.identity_service, sessions=object(), store=self.store,
             auth_store=self.auth_store, local_authorization=self.local_authorization,
             plugin_manager=manager, resource_registry=_Registry(),
-            account_directory=self.account_directory, account_context=object(), audit=self.audit,
-            csrf=_TestCsrf())
+            account_directory=self.account_directory, account_context=self._account_context,
+            audit=self.audit,
+            csrf=_TestCsrf(),
+            authorization_coordinator=self.authorization_coordinator)
         self.client = self.app.test_client()
         with self.client.session_transaction() as session:
             session["standalone_client_version"] = 4
@@ -184,6 +225,13 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def _account_context(self, account_id):
+        if (self.store.account_is_active(account_id)
+                and self.local_authorization.allow_admin
+                and account_id in self.local_authorization.allowed_admin_accounts):
+            return ClientContext(account_id, account_id, delegated=True)
+        return None
 
     @staticmethod
     def _resource_source(name, resource_types, readable_types=(),
@@ -519,6 +567,28 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         return response.json
 
+    def _prepare_exact_superadmin_lookup(self, verifier="z" * 48):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Patricia Example"},
+            {"id": "account-b", "name": "Other Example"}]
+        self.adapter.configure_action_runtime(self.root, b"l" * 32)
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a"])
+        self._token(client_id, code, verifier)
+        page = self.client.get("/dashboard/admin/core/mcp-account-context")
+        csrf = re.search(rb'name="csrf" value="([^\"]+)"', page.data).group(1).decode()
+        found = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "lookup": "1", "account_name": "Patricia Example"})
+        self.assertEqual(found.status_code, 200, found.get_data(as_text=True))
+        selector = re.search(rb'name="selector" value="([0-9a-f]{64})"',
+                             found.data).group(1).decode()
+        family = self.adapter.oauth_store.active_families_for_subject(
+            "admin-1", "superadmin", 7)[0]
+        return client_id, csrf, selector, family
+
     def test_authlib_pkce_rotation_live_authorization_isolation_and_revoke(self):
         verifier = "v" * 48
         client_id, code = self._authorize("http://127.0.0.1/callback",
@@ -537,7 +607,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         identity = self.client.post("/oauth/mcp/v1/tools/current_identity",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(identity.status_code, 200)
-        self.assertEqual(identity.json["account_ids"], ["account-a"])
+        self.assertEqual(identity.json, {"role": "client", "account_selected": True})
 
         denied = self.client.post("/oauth/mcp/v1/tools/available_services",
             headers={"Authorization": "Bearer " + tokens["access_token"]},
@@ -548,10 +618,10 @@ class CoreExternalOAuthTests(unittest.TestCase):
             json={"account_id": "account-a", "resource_type": "core.server",
                   "permission": "servers:view"})
         self.assertEqual(resources.status_code, 200)
-        self.assertEqual(resources.json[0]["account_id"], "account-a")
+        self.assertNotIn("account_id", resources.json[0])
         accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
-        self.assertEqual(accounts.json, [{"account_id": "account-a", "name": "Account A"}])
+        self.assertEqual(accounts.json, [{"selected": True}])
 
         self.store.allowed = False
         services = self.client.post("/oauth/mcp/v1/tools/available_services",
@@ -576,6 +646,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(after_reuse.status_code, 401)
 
     def test_protocol_neutral_action_runtime_catalog_call_and_correlation(self):
+        from contextvars import copy_context
         from types import SimpleNamespace
 
         manager = self.app.extensions["47flare.plugin_manager"]
@@ -602,8 +673,19 @@ class CoreExternalOAuthTests(unittest.TestCase):
         manager.states = {"fixture": "enabled"}
         manager.permissions = {"servers:view"}
         manager.assistant_actions = {"fixture.fixture.lookup": metadata}
+        observed_contexts = []
+        copied_contexts = []
+
+        def lookup_handler(parameters, **_kwargs):
+            observed_contexts.append((self.adapter.client_context(),
+                                      self.adapter.identity_service.current_identity()))
+            copied_contexts.append(copy_context())
+            if parameters.get("query") == "raise":
+                raise RuntimeError("synthetic handler failure")
+            return {"found": True}
+
         manager.assistant_action_handlers = {
-            "fixture.fixture.lookup": lambda **_kwargs: {"found": True}}
+            "fixture.fixture.lookup": lookup_handler}
         self.adapter.configure_action_runtime(self.root, b"r" * 32)
         self.assertIn("fixture.fixture.lookup", self.adapter.action_runtime.broker.actions)
 
@@ -624,6 +706,35 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.get_json())
         self.assertEqual(result.json["status"], "completed")
         self.assertEqual(result.json["result"], {"found": True})
+        self.assertEqual(len(observed_contexts), 1)
+        action_client, action_identity = observed_contexts[0]
+        self.assertEqual(action_client, ClientContext("account-a", "account-a"))
+        self.assertEqual(action_identity.role, "client")
+        self.assertEqual(action_identity.account_id, "account-a")
+        # The account binding exists only for the handler lease.
+        self.assertIsNone(self.adapter.client_context())
+        self.assertIsNone(self.adapter.identity_service.current_identity())
+        self.assertIsNone(copied_contexts[0].run(self.adapter.client_context))
+        self.assertIsNone(copied_contexts[0].run(
+            self.adapter.identity_service.current_identity))
+        stale_identity = Identity("user-1", "account-a", "client", True)
+        stale_client = ClientContext("account-a", "account-a")
+        stale_decision = copied_contexts[0].run(
+            self.adapter.authorization.authorize,
+            AuthorizationRequest(identity=stale_identity, permission="servers:view",
+                client=stale_client, resource_id="synthetic", resource_type="core.server"))
+        self.assertFalse(stale_decision.allowed)
+        with self.assertRaises(Exception):
+            copied_contexts[0].run(self.adapter.resource_view.discover,
+                "core.server", permission="servers:view", context=stale_client)
+        failed = self.client.post("/oauth/mcp/v1/actions/fixture.fixture.lookup",
+            headers=headers, json={"parameters": {"query": "raise"},
+                "idempotency_key": "core_runtime_request_0002"})
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(len(copied_contexts), 2)
+        self.assertIsNone(copied_contexts[1].run(self.adapter.client_context))
+        self.assertIsNone(copied_contexts[1].run(
+            self.adapter.identity_service.current_identity))
         correlation_id = result.json["correlation_id"]
         self.assertRegex(correlation_id, r"^[0-9a-f]{32}$")
         self.assertTrue(any(event == "assistant_action_executed"
@@ -659,10 +770,201 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 303)
         self.assertEqual(self.adapter.action_store.selected_oauth_account_context(
             family_id=family["family_id"], client_id=client_id,
-            actor_id="user-1", session_version=4), "account-b")
+            actor_id="user-1", session_version=4, require_audit=False), "account-b")
         self.adapter.oauth_store.revoke_family(family["family_id"])
         self.assertFalse(self.adapter.oauth_store.family_is_active(
             family["family_id"], client_id))
+
+    def test_exact_superadmin_account_lookup_binds_only_unique_consented_account(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Patricia Example"},
+            {"id": "account-b", "name": "Other Example"}]
+        self.adapter.configure_action_runtime(self.root, b"l" * 32)
+        verifier = "z" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a"])
+        self._token(client_id, code, verifier)
+        page = self.client.get("/dashboard/admin/core/mcp-account-context")
+        self.assertEqual(page.status_code, 200)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        found = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "lookup": "1", "account_name": "Patricia Example"})
+        self.assertEqual(found.status_code, 200, self.audit.events)
+        self.assertIn(b"Correspond\xc3\xaancia \xc3\xbanica", found.data)
+        self.assertIn(b"Patricia Example", found.data)
+        self.assertNotIn(b"account-a", found.data)
+        self.assertNotIn(b"family_id", found.data)
+        selector = re.search(rb'name="selector" value="([0-9a-f]{64})"',
+                             found.data).group(1).decode()
+        family = self.adapter.oauth_store.active_families_for_subject(
+            "admin-1", "superadmin", 7)[0]
+        selected = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "select": "1", "selector": selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(selected.status_code, 303)
+        self.assertEqual(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7, require_audit=True), "account-a")
+        self.assertFalse(any("account-a" in repr(fields) or
+                             family["family_id"] in repr(fields)
+                             for event, fields in self.audit.events
+                             if event == "assistant_action_account_context_lookup"))
+        outcomes = [fields["outcome"] for event, fields in self.audit.events
+                    if event == "assistant_action_account_context_lookup"]
+        self.assertIn("selection_attempted", outcomes)
+        self.assertIn("selection_bound", outcomes)
+        with self.client.session_transaction() as session:
+            self.assertNotIn("mcp_account_lookup_nonce", session)
+        replay = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "select": "1", "selector": selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(replay.status_code, 404)
+        selected_page = self.client.get(
+            "/dashboard/admin/core/mcp-account-context?selected=1")
+        self.assertIn(b"Contexto selecionado", selected_page.data)
+        self.adapter.oauth_store.revoke_family(family["family_id"])
+        stale_success = self.client.get(
+            "/dashboard/admin/core/mcp-account-context?selected=1")
+        self.assertNotIn(b"Contexto selecionado", stale_success.data)
+        self.assertIn("Não foi possível confirmar um contexto MCP ativo",
+                      stale_success.get_data(as_text=True))
+
+    def test_exact_account_lookup_requires_live_superadmin_authority_and_csrf(self):
+        client = self.client
+        self.assertEqual(client.get(
+            "/dashboard/admin/core/mcp-account-context").status_code, 403)
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = False
+        self.assertEqual(client.get(
+            "/dashboard/admin/core/mcp-account-context").status_code, 403)
+        self.local_authorization.allow_admin = True
+        self.adapter.configure_action_runtime(self.root, b"c" * 32)
+        page = client.get("/dashboard/admin/core/mcp-account-context")
+        self.assertEqual(page.status_code, 200)
+        no_csrf = client.post("/dashboard/admin/core/mcp-account-context", data={
+            "lookup": "1", "account_name": "Patricia Example"})
+        self.assertEqual(no_csrf.status_code, 400)
+
+    def test_exact_account_lookup_revalidates_family_and_account_before_binding(self):
+        client_id, csrf, selector, family = self._prepare_exact_superadmin_lookup()
+        self.adapter.oauth_store.revoke_family(family["family_id"])
+        revoked = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "select": "1", "selector": selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(revoked.status_code, 403)
+        self.assertIsNone(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7))
+
+    def test_exact_account_lookup_revalidates_account_before_binding(self):
+        client_id, csrf, selector, family = self._prepare_exact_superadmin_lookup(
+            verifier="q" * 48)
+        self.store.inactive_accounts.add("account-a")
+        inactive = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "select": "1", "selector": selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(inactive.status_code, 403)
+        self.assertIsNone(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7))
+
+    def test_exact_account_lookup_revalidates_admin_permission_before_binding(self):
+        client_id, csrf, selector, family = self._prepare_exact_superadmin_lookup()
+        self.local_authorization.allow_admin = False
+        denied = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "select": "1", "selector": selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(denied.status_code, 403)
+        self.assertIsNone(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7))
+
+    def test_exact_account_lookup_audit_failure_keeps_durable_outbox_before_use(self):
+        client_id, csrf, selector, family = self._prepare_exact_superadmin_lookup()
+        emit = self.audit.emit
+        durable_seen = []
+
+        def fail_success_event(event, fields):
+            if (event == "assistant_action_account_context_lookup"
+                    and fields.get("outcome") == "selection_bound"):
+                durable_seen.append((
+                    self.adapter.action_store.selected_oauth_account_context(
+                        family_id=family["family_id"], client_id=client_id,
+                        actor_id="admin-1", session_version=7, require_audit=True),
+                    self.adapter.action_store.pending_oauth_account_context_audit()))
+                raise RuntimeError("synthetic audit sink failure")
+            emit(event, fields)
+
+        with patch.object(self.audit, "emit", side_effect=fail_success_event):
+            response = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+                "csrf": csrf, "select": "1", "selector": selector,
+                "account_name": "Patricia Example"})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(durable_seen[0][0], "account-a")
+        self.assertEqual(len(durable_seen[0][1]), 1)
+        self.assertEqual(durable_seen[0][1][0]["outcome"], "selection_bound")
+        self.assertEqual(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7, require_audit=True), "account-a")
+        self.assertEqual(len(self.adapter.action_store.pending_oauth_account_context_audit()), 1)
+        retried = self.client.get("/dashboard/admin/core/mcp-account-context?selected=1")
+        self.assertEqual(retried.status_code, 200)
+        self.assertIn(b"Contexto selecionado", retried.data)
+        self.assertEqual(self.adapter.action_store.pending_oauth_account_context_audit(), ())
+
+    def test_exact_superadmin_account_lookup_ambiguous_and_missing_consent_fail_closed(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.local_authorization.allowed_admin_accounts = {"account-a", "account-b"}
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Duplicate Example"},
+            {"id": "account-b", "name": "Duplicate Example"}]
+        self.adapter.configure_action_runtime(self.root, b"m" * 32)
+        verifier = "y" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a", "account-b"])
+        self._token(client_id, code, verifier)
+        page = self.client.get("/dashboard/admin/core/mcp-account-context")
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        ambiguous = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "lookup": "1", "account_name": "Duplicate Example"})
+        self.assertEqual(ambiguous.status_code, 200)
+        self.assertIn(b"mais do que uma conta", ambiguous.data)
+        self.assertNotIn(b"account-a", ambiguous.data)
+        self.assertNotIn(b"account-b", ambiguous.data)
+        self.assertNotIn(b'name="selector"', ambiguous.data)
+
+        no_match = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "lookup": "1", "account_name": "No Match"})
+        self.assertEqual(no_match.status_code, 200)
+        self.assertIn(b"N\xc3\xa3o foi encontrada", no_match.data)
+
+    def test_exact_lookup_never_binds_an_account_missing_from_existing_consent(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.local_authorization.allowed_admin_accounts = {"account-a", "account-b"}
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Patricia Example"},
+            {"id": "account-b", "name": "Other Example"}]
+        self.adapter.configure_action_runtime(self.root, b"n" * 32)
+        verifier = "x" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-b"])
+        self._token(client_id, code, verifier)
+        page = self.client.get("/dashboard/admin/core/mcp-account-context")
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        result = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "lookup": "1", "account_name": "Patricia Example"})
+        self.assertEqual(result.status_code, 200, self.audit.events)
+        self.assertIn(b"nenhuma fam\xc3\xadlia MCP ativa j\xc3\xa1 consentiu", result.data)
+        self.assertNotIn(b'account-a', result.data)
+        self.assertNotIn(b'name="selector"', result.data)
 
     def test_client_write_confirmation_and_execution_revalidate_live_oauth_context(self):
         from types import SimpleNamespace
@@ -788,7 +1090,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         from types import SimpleNamespace
         from core.contracts import ClientContext
         from core.resource_authorization import (
-            PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
+            AssistantActionTargetPolicy, PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
             SQLiteResourceAuthorizationProvider)
 
         self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
@@ -801,6 +1103,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
         action_id = "fixture.fixture.create"
         read_action_id = "fixture.fixture.lookup"
+        associate_action_id = "fixture.fixture.associate"
         metadata = {
             "id": "fixture.create", "name": {"pt": "Criar", "en": "Create"},
             "description": {"pt": "Teste", "en": "Test"},
@@ -831,33 +1134,94 @@ class CoreExternalOAuthTests(unittest.TestCase):
             "oauth_scope": "mcp:read", "confirmation_required": False,
             "service": "fixture.service",
         }
+        associate_metadata = {
+            "id": "fixture.associate", "name": {"pt": "Associar recurso", "en": "Associate resource"},
+            "description": {"pt": "Liga recurso existente", "en": "Attach existing resource"},
+            "result": {"pt": "Associação registada", "en": "Association recorded"},
+            "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "resource_ref": {"type": "string", "format": "resource_ref",
+                                  "resource_type": "database", "minLength": 1,
+                                  "maxLength": 256}},
+                "required": ["resource_ref"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "associated": {"type": "boolean"}}, "required": ["associated"],
+                "additionalProperties": False},
+            "capability": "servers:view", "scope": "resource",
+            "resource_type": "database", "risk": "critical", "effect": "write",
+            "operation": "admin", "oauth_scope": "mcp:admin",
+            "confirmation_required": True, "service": "fixture.service",
+        }
         source = SimpleNamespace(
             manifest=SimpleNamespace(name="fixture", permissions=("servers:view",),
-                resource_types=(), services=("fixture.service",), resource_relations=()),
+                resource_types=({"id": "database", "version": "1.0.0",
+                    "metadata": {"name": "string"}},),
+                services=("fixture.service",), resource_relations=()),
             assistant_action_catalog_enabled=False,
-            approved_assistant_actions=("fixture.create",))
+            approved_assistant_actions=("fixture.create", "fixture.associate"))
         manager = self.app.extensions["47flare.plugin_manager"]
         manager.sources, manager.states = {"fixture": source}, {"fixture": "enabled"}
         manager.permissions = {"servers:view"}
-        manager.assistant_actions = {action_id: metadata, read_action_id: read_metadata}
+        manager.assistant_actions = {action_id: metadata, read_action_id: read_metadata,
+                                     associate_action_id: associate_metadata}
         calls = []
+        plugin_receipts = {}
+
+        def associated_handler(**kwargs):
+            calls.append(kwargs)
+            result = {"associated": True}
+            plugin_receipts[kwargs["command_id"]] = (
+                kwargs["binding_digest"], result)
+            return result
+
+        def association_receipt(*, command_id, binding_digest):
+            row = plugin_receipts.get(command_id)
+            if row is None:
+                return {"status": "pending", "binding_digest": binding_digest}
+            if row[0] != binding_digest:
+                return {"status": "conflict", "binding_digest": binding_digest}
+            return {"status": "completed", "binding_digest": binding_digest,
+                    "result": row[1]}
+
         manager.assistant_action_handlers = {
             action_id: lambda **kwargs: calls.append(kwargs) or {"created": True},
             read_action_id: lambda **_kwargs: {"found": True},
+            associate_action_id: associated_handler,
         }
+        manager.assistant_action_receipt_resolvers = {
+            associate_action_id: association_receipt}
         manager.services.authorization = self.local_authorization
         self.store.resource_service_id_for_key = lambda account, _key, _plugin: (
             "fixture-service-a" if account == "account-a" else None)
         self.store.resource_service_is_active = lambda account, service, _plugin: (
             account == "account-a" and service == "fixture-service-a")
 
-        policy = PluginResourceAuthorizationPolicy("fixture", "fixture.service", "account", {
+        account_policy = PluginResourceAuthorizationPolicy("fixture", "fixture.service", "account", {
             "create": ResourceOperationPolicy("servers:view", ("servers:view",),
                 ("POST",), max_ttl_seconds=300,
                 assistant_action_versions={action_id: "1.0.0"}),
             "read": ResourceOperationPolicy("servers:view", ("servers:view",),
                 ("GET",), max_ttl_seconds=300,
                 assistant_action_versions={read_action_id: "1.0.0"}),
+        })
+        database_policy = PluginResourceAuthorizationPolicy("fixture", "fixture.service", "database", {
+            "admin": ResourceOperationPolicy("servers:view", ("servers:view",),
+                ("POST",), max_ttl_seconds=300,
+                assistant_action_versions={associate_action_id: "1.0.0"},
+                assistant_action_target_slots={associate_action_id:
+                    ("source", "destination")},
+                assistant_action_policy_revisions={associate_action_id:
+                    "fixture-association-v1"},
+                assistant_action_target_bindings={associate_action_id:
+                    AssistantActionTargetPolicy(
+                        command_plugin_id="fixture",
+                        command_service_key="fixture.service",
+                        capability="servers:view", oauth_scope="mcp:admin",
+                        target_provider_id="fixture",
+                        target_resource_type="database",
+                        target_service_key="fixture.service",
+                        relation_type="servers-manager.account-association.v1",
+                        confirmation_class="privileged")}),
         })
 
         class ProviderIdentity:
@@ -868,19 +1232,25 @@ class CoreExternalOAuthTests(unittest.TestCase):
                         if session.get("standalone_session_version") == 7 else None)
 
         provider = SQLiteResourceAuthorizationProvider(
-            Path(self.root) / "resource-auth-test.sqlite3", policies={"fixture": policy},
+            Path(self.root) / "resource-auth-test.sqlite3", policies={
+                "fixture": (account_policy, database_policy)},
             identity=ProviderIdentity(),
-            account_context_resolver=lambda account: ClientContext(account, account, True),
+            account_context_resolver=lambda account: (ClientContext(account, account, True)
+                if account in {"account-a", "account-b"} else None),
             account_is_active=self.store.account_is_active,
-            services_for_account=lambda account: ([{"id": "fixture-service-a",
+            services_for_account=lambda account: ([{"id": "fixture-service-" + account[-1],
                 "plugin_id": "fixture", "service_key": "fixture.service",
                 "status": "active", "catalog_status": "active"}]
-                if account == "account-a" else []),
+                if account in {"account-a", "account-b"} else []),
             service_is_active=lambda account, service, plugin: (
-                account == "account-a" and service == "fixture-service-a"
+                account in {"account-a", "account-b"}
+                and service == "fixture-service-" + account[-1]
                 and plugin == "fixture"),
             plugin_is_active=lambda plugin: manager.states.get(plugin) == "enabled",
-            resource_is_active=lambda **_values: False,
+            resource_is_active=lambda **values: (
+                values["account_id"] == "account-a" and values["resource_id"] == "db-a"
+                and values["service_id"] == "fixture-service-a"
+                and values["resource_type"] == "database"),
             admin_authorize=lambda identity, context, _policy, _operation, _resource: (
                 self.local_authorization.authorize_admin_subject(
                     identity.subject_id, 7, type("Request", (), {
@@ -889,8 +1259,12 @@ class CoreExternalOAuthTests(unittest.TestCase):
             admin_authorization_is_live=lambda **_values: False,
             assistant_action_admin_authorization_is_live=lambda **values: (
                 values["actor_id"] == "admin-1" and values["session_version"] == 7
-                and values["account_id"] == "account-a"
+                and values["account_id"] in {"account-a", "account-b"}
                 and self.auth_store.get_active_admin("admin-1").get("session_version") == 7),
+            assistant_action_targets_are_live=lambda **values: (
+                values["targets"].for_slot("source").resource_id == "db-a"
+                and values["targets"].for_slot("source").account_id == "account-a"
+                and values["targets"].for_slot("destination").account_id == "account-b"),
             plugin_permission_is_declared=lambda plugin, permission: (
                 plugin == "fixture" and permission == "servers:view"),
             audit=lambda event, fields: self.audit.emit(event, fields),
@@ -900,6 +1274,16 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.adapter.oauth_store.assistant_action_family_revoker = (
             provider.revoke_assistant_action_family_internal)
         self.adapter.configure_action_runtime(self.root, b"s" * 32)
+        self.local_authorization.allowed_admin_accounts = {"account-a", "account-b"}
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Patricia Example"},
+            {"id": "account-b", "name": "Destination Example"}]
+        self.store.resource_service_id_for_key = lambda account, _key, _plugin: (
+            "fixture-service-" + account[-1]
+            if account in {"account-a", "account-b"} else None)
+        self.store.resource_service_is_active = lambda account, service, _plugin: (
+            account in {"account-a", "account-b"}
+            and service == "fixture-service-" + account[-1])
 
         def action_grant_count():
             db = provider._connect()
@@ -913,9 +1297,23 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
         verifier = "z" * 48
         client_id, code = self._authorize("http://127.0.0.1/callback",
-            self._challenge(verifier), account_ids=["account-a"],
-            scope="mcp:read mcp:write")
+            self._challenge(verifier), account_ids=["account-a", "account-b"],
+            scope="mcp:read mcp:write mcp:admin")
         tokens = self._token(client_id, code, verifier)
+        account_page = self.client.get("/dashboard/admin/core/mcp-account-context")
+        account_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                                  account_page.data).group(1).decode()
+        lookup = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": account_csrf, "lookup": "1", "account_name": "Patricia Example"})
+        self.assertEqual(lookup.status_code, 200)
+        account_selector_match = re.search(
+            rb'name="selector" value="([0-9a-f]{64})"', lookup.data)
+        self.assertIsNotNone(account_selector_match, lookup.get_data(as_text=True))
+        account_selector = account_selector_match.group(1).decode()
+        selected = self.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": account_csrf, "select": "1", "selector": account_selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(selected.status_code, 303)
         headers = {"Authorization": "Bearer " + tokens["access_token"]}
         catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
         self.assertEqual(catalog.status_code, 200, catalog.get_json())
@@ -943,10 +1341,45 @@ class CoreExternalOAuthTests(unittest.TestCase):
                                     data={"csrf": csrf})
         self.assertEqual(approved.status_code, 303)
         self.assertEqual(calls, [])
+        # A Superadmin's one-account consent cannot replace an explicit
+        # audited account binding after a confirmation has been approved.
+        family = next(row for row in self.adapter.oauth_store.active_families_for_subject(
+            "admin-1", "superadmin", 7) if row["client_id"] == client_id)
+        db = self.adapter.action_store._connect()
+        try:
+            db.execute("DELETE FROM assistant_action_account_contexts "
+                       "WHERE family_hash=? AND client_hash=?",
+                (self.adapter.action_store._mac("oauth-family", family["family_id"]),
+                 self.adapter.action_store._mac("oauth-client", client_id)))
+            db.commit()
+        finally:
+            db.close()
+        self.assertIsNone(self.adapter.action_store.selected_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7, require_audit=True))
+        unbound = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertIn(unbound.status_code, (401, 403), unbound.get_json())
+        self.assertEqual(calls, [])
+        self.assertTrue(self.adapter.action_store.select_oauth_account_context(
+            family_id=family["family_id"], client_id=client_id,
+            actor_id="admin-1", session_version=7, account_id="account-a",
+            expires_at=int(time.time()) + 300,
+            audit_correlation_id="d" * 32))
+        # The OAuth MCP routes drain the durable audit outbox before dispatch.
         executed = self.client.post("/oauth/mcp/v1/actions/execute-approved",
             headers=headers, json={"operation_id": operation_id})
         self.assertEqual(executed.status_code, 200, executed.get_json())
         self.assertEqual(executed.json["status"], "completed")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(action_grant_count(), 1)
+        # A declaration without the Core Registry command factory/receipt policy
+        # is deliberately hidden and cannot reach a plugin handler.
+        associate_request = self.client.post(
+            "/oauth/mcp/v1/actions/" + associate_action_id, headers=headers,
+            json={"resource_id": "db-a", "parameters": {"resource_ref": "db-a"},
+                  "idempotency_key": "target_association_request_01"})
+        self.assertIn(associate_request.status_code, (403, 503))
         self.assertEqual(len(calls), 1)
         self.assertEqual(action_grant_count(), 1)
         family = next(row for row in self.adapter.oauth_store.active_families_for_subject(
@@ -955,8 +1388,8 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertFalse(provider.revalidate_assistant_action_grant(
             principal=SimpleNamespace(identity=Identity("admin-1", None, "superadmin", True),
                 oauth_family_id=family["family_id"], client_id=client_id,
-            session_version=7, oauth_scopes=frozenset({"mcp:read", "mcp:write"}),
-            account_ids=("account-a",)),
+            session_version=7, oauth_scopes=frozenset({"mcp:read", "mcp:write", "mcp:admin"}),
+            account_ids=("account-a", "account-b")),
             action=type("Action", (), {"id": action_id, "version": "1.0.0",
                 "operation": "create", "capability": "servers:view",
                 "oauth_scope": "mcp:write", "scope": "account",
@@ -1004,12 +1437,11 @@ class CoreExternalOAuthTests(unittest.TestCase):
         tokens = self._token(client_id, code, verifier)
         accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
-        self.assertEqual({item["account_id"] for item in accounts.json},
-                         {"account-a", "account-b"})
+        self.assertEqual(accounts.json, [])
         account_b = self.client.post("/oauth/mcp/v1/tools/available_services",
             headers={"Authorization": "Bearer " + tokens["access_token"]},
             json={"account_id": "account-b"})
-        self.assertEqual(account_b.json, [])
+        self.assertEqual(account_b.status_code, 403)
         self.store.session_valid = False
         logged_out = self.client.post("/oauth/mcp/v1/tools/current_identity",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
@@ -1030,10 +1462,11 @@ class CoreExternalOAuthTests(unittest.TestCase):
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(identity.status_code, 200)
         self.assertEqual(identity.json["role"], "superadmin")
+        self.assertEqual(identity.json["account_selected"], False)
         accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(accounts.status_code, 200)
-        self.assertEqual(accounts.json, [{"account_id": "account-a", "name": "Account A"}])
+        self.assertEqual(accounts.json, [])
         self.local_authorization.allowed_admin_accounts.clear()
         revoked_accounts = self.client.post("/oauth/mcp/v1/tools/available_accounts",
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
@@ -1042,7 +1475,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         services = self.client.post("/oauth/mcp/v1/tools/available_services",
             headers={"Authorization": "Bearer " + tokens["access_token"]},
             json={"account_id": "account-a"})
-        self.assertEqual(services.status_code, 200)
+        self.assertEqual(services.status_code, 403)
         denied = self.client.post("/oauth/mcp/v1/tools/available_services",
             headers={"Authorization": "Bearer " + tokens["access_token"]},
             json={"account_id": "account-b"})
@@ -1580,8 +2013,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertFalse(result.is_error)
         self.assertFalse(action_result.is_error)
         self.assertIn('"found":true', action_result.content[0].text)
-        self.assertEqual(core_results[-1], {"subject_id": "user-1", "role": "client",
-                                            "account_ids": ["account-a"]})
+        self.assertEqual(core_results[-1], {"role": "client", "account_selected": True})
         self.assertTrue(any(event == "assistant_action_executed"
                             for event, _fields in self.audit.events))
 

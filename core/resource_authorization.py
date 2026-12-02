@@ -17,6 +17,7 @@ import re
 import secrets
 import sqlite3
 import stat
+from types import SimpleNamespace
 from types import MappingProxyType
 from typing import Callable, Mapping
 
@@ -29,6 +30,35 @@ _ID = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 _PERMISSION = re.compile(r"^[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*$")
 _UTC = timezone.utc
+
+
+@dataclass(frozen=True)
+class AssistantActionTargetPolicy:
+    """Host-owned binding between a command action and its target provider."""
+
+    command_plugin_id: str
+    command_service_key: str
+    capability: str
+    oauth_scope: str
+    target_provider_id: str
+    target_resource_type: str
+    target_service_key: str
+    relation_type: str
+    confirmation_class: str
+    slots: tuple[str, ...] = ("source", "destination")
+
+    def __post_init__(self):
+        if (any(not _valid_id(value) for value in (
+                    self.command_plugin_id, self.command_service_key,
+                    self.target_provider_id, self.target_resource_type,
+                    self.target_service_key, self.relation_type))
+                or not isinstance(self.capability, str)
+                or _PERMISSION.fullmatch(self.capability) is None
+                or self.oauth_scope not in {
+                    "mcp:read", "mcp:write", "mcp:execute", "mcp:delete", "mcp:admin"}
+                or self.confirmation_class != "privileged"
+                or self.slots != ("source", "destination")):
+            raise ValueError("assistant_action_target_policy_invalid")
 
 
 def _now():
@@ -56,6 +86,12 @@ class ResourceOperationPolicy:
     # Exact host allowlist for OAuth-bound assistant operations. A manifest
     # declaration alone never populates this mapping.
     assistant_action_versions: Mapping[str, str] = field(default_factory=dict)
+    # Exact, host-owned target shape for multi-target assistant actions. Values
+    # are ordered slots; plugin manifests cannot add or broaden these bindings.
+    assistant_action_target_slots: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    assistant_action_policy_revisions: Mapping[str, str] = field(default_factory=dict)
+    assistant_action_target_bindings: Mapping[str, AssistantActionTargetPolicy] = field(
+        default_factory=dict)
 
     def __post_init__(self):
         if (not isinstance(self.permission, str)
@@ -83,10 +119,99 @@ class ResourceOperationPolicy:
                                        action_id) is None
                        or not isinstance(version, str)
                        or re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", version) is None
-                       for action_id, version in self.assistant_action_versions.items())):
+                       for action_id, version in self.assistant_action_versions.items())
+                or not isinstance(self.assistant_action_target_slots, Mapping)
+                or set(self.assistant_action_target_slots) - set(self.assistant_action_versions)
+                or any(not isinstance(slots, tuple) or len(slots) != 2
+                       or slots != ("source", "destination")
+                       for slots in self.assistant_action_target_slots.values())
+                or not isinstance(self.assistant_action_policy_revisions, Mapping)
+                or set(self.assistant_action_policy_revisions)
+                   != set(self.assistant_action_target_slots)
+                or not isinstance(self.assistant_action_target_bindings, Mapping)
+                or set(self.assistant_action_target_bindings)
+                   != set(self.assistant_action_target_slots)
+                or any(not isinstance(value, AssistantActionTargetPolicy)
+                       for value in self.assistant_action_target_bindings.values())
+                or any(not isinstance(revision, str)
+                       or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", revision) is None
+                       for revision in self.assistant_action_policy_revisions.values())):
             raise ValueError("resource_authorization_policy_invalid")
         object.__setattr__(self, "assistant_action_versions",
                            MappingProxyType(dict(self.assistant_action_versions)))
+        object.__setattr__(self, "assistant_action_target_slots",
+                           MappingProxyType(dict(self.assistant_action_target_slots)))
+        object.__setattr__(self, "assistant_action_policy_revisions",
+                           MappingProxyType(dict(self.assistant_action_policy_revisions)))
+        object.__setattr__(self, "assistant_action_target_bindings",
+                           MappingProxyType(dict(self.assistant_action_target_bindings)))
+
+
+@dataclass(frozen=True)
+class AssistantActionTargetBinding:
+    """Canonical target resolved by Core, never supplied as authority by a plugin."""
+
+    slot: str
+    kind: str
+    resource_type: str
+    resource_id: str
+    account_id: str
+    service_id: str | None
+    revision: str
+
+    def __post_init__(self):
+        if (self.slot not in {"source", "destination"}
+                or self.kind not in {"resource", "account"}
+                or not _valid_id(self.resource_type)
+                or not isinstance(self.resource_id, str) or not self.resource_id
+                or len(self.resource_id) > 256
+                or not isinstance(self.account_id, str) or not self.account_id
+                or len(self.account_id) > 128
+                or (self.kind == "resource" and
+                    (not isinstance(self.service_id, str) or not self.service_id))
+                or (self.kind == "account" and
+                    (not isinstance(self.service_id, str) or not self.service_id))
+                or not isinstance(self.revision, str) or not self.revision
+                or len(self.revision) > 256):
+            raise ValueError("assistant_action_target_binding_invalid")
+        if self.kind == "account" and (
+                self.slot != "destination" or self.resource_type != "account"
+                or self.resource_id != self.account_id
+                or self.service_id is None):
+            raise ValueError("assistant_action_target_binding_invalid")
+
+
+@dataclass(frozen=True)
+class AuthorizedActionTargets:
+    """Read-only host-minted projection for an approved multi-target handler."""
+
+    bindings: tuple[AssistantActionTargetBinding, ...]
+
+    def __post_init__(self):
+        if (not isinstance(self.bindings, tuple) or len(self.bindings) != 2
+                or tuple(item.slot for item in self.bindings)
+                != ("source", "destination")
+                or any(not isinstance(item, AssistantActionTargetBinding)
+                       for item in self.bindings)):
+            raise ValueError("assistant_action_targets_invalid")
+
+    def for_slot(self, slot: str) -> AssistantActionTargetBinding:
+        for binding in self.bindings:
+            if binding.slot == slot:
+                return binding
+        raise KeyError(slot)
+
+    @property
+    def binding_digest(self) -> str:
+        canonical = [
+            {"slot": item.slot, "kind": item.kind,
+             "resource_type": item.resource_type, "resource_id": item.resource_id,
+             "account_id": item.account_id, "service_id": item.service_id,
+             "revision": item.revision}
+            for item in self.bindings
+        ]
+        return hashlib.sha256(json.dumps(
+            canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -175,8 +300,10 @@ class SQLiteResourceAuthorizationProvider:
                  resource_is_active: Callable, admin_authorize: Callable,
                  admin_authorization_is_live: Callable,
                  assistant_action_admin_authorization_is_live: Callable | None = None,
+                 assistant_action_targets_are_live: Callable | None = None,
                  plugin_permission_is_declared: Callable, audit: Callable,
                  oauth_family_is_active: Callable | None = None,
+                 authorization_coordinator=None,
                  clock: Callable = _now):
         self.path = Path(database_path)
         # A legacy value is one policy. New compositions may provide a tuple of
@@ -206,9 +333,11 @@ class SQLiteResourceAuthorizationProvider:
         self._admin_authorization_is_live = admin_authorization_is_live
         self._assistant_action_admin_authorization_is_live = (
             assistant_action_admin_authorization_is_live)
+        self._assistant_action_targets_are_live = assistant_action_targets_are_live
         self._plugin_permission_is_declared = plugin_permission_is_declared
         self._audit = audit
         self._oauth_family_is_active = oauth_family_is_active
+        self.authorization_coordinator = authorization_coordinator
         self.clock = clock
         if (not self.policies
                 or any(not callable(callback) for callback in (
@@ -229,7 +358,13 @@ class SQLiteResourceAuthorizationProvider:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         old_umask = os.umask(0o077)
         try:
-            db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+            if self.authorization_coordinator is not None:
+                from .authorization_coordinator import coordinated_sqlite_connect
+                db = coordinated_sqlite_connect(
+                    self.path, coordinator=self.authorization_coordinator,
+                    timeout=5, isolation_level=None)
+            else:
+                db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
         finally:
             os.umask(old_umask)
         db.row_factory = sqlite3.Row
@@ -269,6 +404,24 @@ class SQLiteResourceAuthorizationProvider:
                 CREATE INDEX IF NOT EXISTS assistant_action_resource_binding
                     ON assistant_action_resource_authorizations(
                         family_hash, client_hash, actor_id, revoked_at, expires_at);
+                CREATE TABLE IF NOT EXISTS assistant_action_target_authorizations (
+                    ref_hash TEXT PRIMARY KEY, actor_id TEXT NOT NULL,
+                    session_version INTEGER NOT NULL, plugin_id TEXT NOT NULL,
+                    action_id TEXT NOT NULL, action_version TEXT NOT NULL,
+                    capability TEXT NOT NULL, service_key TEXT NOT NULL,
+                    operation TEXT NOT NULL, client_hash TEXT NOT NULL,
+                    family_hash TEXT NOT NULL, oauth_scope TEXT NOT NULL,
+                    policy_revision TEXT NOT NULL, target_binding_hash TEXT NOT NULL,
+                    request_digest TEXT NOT NULL, idempotency_hash TEXT NOT NULL,
+                    issued_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL, revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS assistant_action_target_binding
+                    ON assistant_action_target_authorizations(
+                        family_hash, client_hash, actor_id, revoked_at, expires_at);
+                CREATE UNIQUE INDEX IF NOT EXISTS assistant_action_target_idempotency
+                    ON assistant_action_target_authorizations(
+                        actor_id, family_hash, client_hash, action_id, idempotency_hash);
                 CREATE TABLE IF NOT EXISTS resource_authorization_audit (
                     audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     occurred_at TEXT NOT NULL, actor_hash TEXT NOT NULL,
@@ -282,6 +435,9 @@ class SQLiteResourceAuthorizationProvider:
                        "WHERE revoked_at IS NOT NULL OR expires_at<=?",
                        (_iso(self.clock()),))
             db.execute("DELETE FROM assistant_action_resource_authorizations "
+                       "WHERE revoked_at IS NOT NULL OR expires_at<=?",
+                       (_iso(self.clock()),))
+            db.execute("DELETE FROM assistant_action_target_authorizations "
                        "WHERE revoked_at IS NOT NULL OR expires_at<=?",
                        (_iso(self.clock()),))
         finally:
@@ -321,6 +477,8 @@ class SQLiteResourceAuthorizationProvider:
                      if policy is not None else None)
         allowed_version = (operation.assistant_action_versions.get(action.id)
                            if operation is not None else None)
+        target_policy = (operation.assistant_action_target_bindings.get(action.id)
+                         if operation is not None else None)
         if (policy is None or operation is None
                 or allowed_version != getattr(action, "version", None)
                 or operation.permission != getattr(action, "capability", None)
@@ -329,7 +487,329 @@ class SQLiteResourceAuthorizationProvider:
                 or getattr(action, "scope", None) not in {"account", "resource"}
                 or not isinstance(service_key, str)):
             return None, None
+        if operation.assistant_action_target_slots.get(action.id) is not None:
+            if (target_policy is None
+                    or target_policy.command_plugin_id != plugin_id
+                    or target_policy.command_service_key != service_key
+                    or target_policy.capability != operation.permission
+                    or target_policy.oauth_scope != getattr(action, "oauth_scope", None)):
+                return None, None
         return policy, operation
+
+    @staticmethod
+    def _assistant_action_target_policy(action, operation):
+        slots = operation.assistant_action_target_slots.get(action.id)
+        return (slots if slots == ("source", "destination")
+                and action.id in operation.assistant_action_target_bindings
+                and getattr(action, "operation", None) == "admin"
+                and getattr(action, "scope", None) == "resource"
+                and getattr(action, "effect", None) == "write"
+                and getattr(action, "risk", None) == "critical"
+                and getattr(action, "confirmation_required", False) is True
+                else None)
+
+    def assistant_action_uses_targets(self, action) -> bool:
+        policy, operation = self._assistant_action_policy(action)
+        return bool(policy is not None and self._assistant_action_target_policy(
+            action, operation) is not None)
+
+    def assistant_action_policy_revision(self, action) -> str | None:
+        """Return the exact host-owned target-action policy revision, if approved."""
+        policy, operation = self._assistant_action_policy(action)
+        if (policy is None or self._assistant_action_target_policy(action, operation) is None):
+            return None
+        revision = operation.assistant_action_policy_revisions.get(action.id)
+        return revision if isinstance(revision, str) and revision else None
+
+    def assistant_action_confirmation_policy(self, action):
+        """Return host-owned confirmation class and revision for an exact edge action."""
+        policy, operation = self._assistant_action_policy(action)
+        if policy is None or operation is None:
+            configured = [(candidate, operation_policy)
+                for candidate in self.policies.values()
+                for operation_policy in candidate.operations.values()
+                if action.id in operation_policy.assistant_action_target_bindings]
+            return ("invalid", "invalid") if configured else None
+        if action.id not in operation.assistant_action_target_bindings:
+            return None
+        target_policy = operation.assistant_action_target_bindings.get(action.id)
+        revision = operation.assistant_action_policy_revisions.get(action.id)
+        if (self._assistant_action_target_policy(action, operation) is None
+                or target_policy is None or target_policy.confirmation_class != "privileged"
+                or not isinstance(revision, str) or not revision):
+            return ("invalid", "invalid")
+        return (target_policy.confirmation_class, revision)
+
+    def assistant_action_target_binding(self, action):
+        """Return the immutable host target tuple for one exact action, if approved."""
+        policy, operation = self._assistant_action_policy(action)
+        if (policy is None
+                or self._assistant_action_target_policy(action, operation) is None):
+            return None
+        return operation.assistant_action_target_bindings.get(action.id)
+
+    def _validate_assistant_action_targets(self, *, identity, action, policy,
+                                           operation_policy, targets, account_ids,
+                                           session_version):
+        """Revalidate the Core-canonical source and destination as one binding."""
+        slots = self._assistant_action_target_policy(action, operation_policy)
+        if (slots is None or self._assistant_action_targets_are_live is None
+                or not isinstance(targets, AuthorizedActionTargets)
+                or not isinstance(account_ids, (tuple, list, set, frozenset))):
+            raise ResourceAuthorizationDenied("assistant_action_targets_not_approved")
+        source, destination = targets.bindings
+        target_policy = operation_policy.assistant_action_target_bindings.get(action.id)
+        if (source.kind != "resource" or destination.kind != "account"
+                or target_policy is None
+                or source.resource_type != target_policy.target_resource_type
+                or source.service_id is None
+                or source.account_id not in account_ids
+                or destination.account_id not in account_ids
+                or destination.resource_id != destination.account_id):
+            raise ResourceAuthorizationDenied("assistant_action_target_binding_invalid")
+        if (self._plugin_is_active(policy.plugin_id) is not True
+                or self._plugin_is_active(target_policy.target_provider_id) is not True
+                or any(self._plugin_permission_is_declared(
+                    policy.plugin_id, permission) is not True
+                    for permission in operation_policy.required_permissions)):
+            raise ResourceAuthorizationDenied("assistant_action_policy_unavailable")
+        services = [row for row in self._services_for_account(source.account_id)
+                    if row.get("plugin_id") == target_policy.target_provider_id
+                    and row.get("service_key") == target_policy.target_service_key
+                    and row.get("status") == "active"
+                    and row.get("catalog_status") == "active"]
+        if len(services) != 1 or services[0].get("id") != source.service_id:
+            raise ResourceAuthorizationDenied("assistant_action_source_service_changed")
+        destination_services = [row for row in self._services_for_account(destination.account_id)
+                    if row.get("plugin_id") == target_policy.target_provider_id
+                    and row.get("service_key") == target_policy.target_service_key
+                    and row.get("status") == "active"
+                    and row.get("catalog_status") == "active"]
+        if (len(destination_services) != 1
+                or destination_services[0].get("id") != destination.service_id
+                or self._service_is_active(destination.account_id,
+                    destination.service_id, target_policy.target_provider_id) is not True):
+            raise ResourceAuthorizationDenied("assistant_action_destination_service_changed")
+        for target in targets.bindings:
+            if self._account_is_active(target.account_id) is not True:
+                raise ResourceAuthorizationDenied("assistant_action_target_account_inactive")
+            if target.kind == "resource":
+                if (self._service_is_active(target.account_id, target.service_id,
+                                             target_policy.target_provider_id) is not True
+                        or self._resource_is_active(
+                            account_id=target.account_id,
+                            plugin_id=target_policy.target_provider_id,
+                            service_id=target.service_id,
+                            resource_type=target.resource_type,
+                            resource_id=target.resource_id) is not True):
+                    raise ResourceAuthorizationDenied("assistant_action_source_unavailable")
+            if (self._assistant_action_admin_authorization_is_live is None
+                    or self._assistant_action_admin_authorization_is_live(
+                        actor_id=identity.subject_id,
+                        session_version=session_version,
+                        account_id=target.account_id,
+                        plugin_policy=policy,
+                        operation_policy=operation_policy,
+                        target_kind=target.kind,
+                        target_resource_type=target.resource_type,
+                        resource_id=target.resource_id) is not True):
+                raise ResourceAuthorizationDenied("assistant_action_target_permission_denied")
+        if self._assistant_action_targets_are_live(
+                action=action, policy=policy, operation_policy=operation_policy,
+                target_policy=target_policy, targets=targets) is not True:
+            raise ResourceAuthorizationDenied("assistant_action_target_relation_changed")
+        return targets.binding_digest
+
+    def preflight_assistant_action_targets(self, *, principal, action,
+                                           client_context, targets):
+        """Read-only preflight for a Core confirmation page; never issues authority."""
+        policy, operation_policy = self._assistant_action_policy(action)
+        if policy is None:
+            return False
+        identity = getattr(principal, "identity", None)
+        family_id = getattr(principal, "oauth_family_id", None)
+        client_id = getattr(principal, "client_id", None)
+        account_ids = getattr(principal, "account_ids", None)
+        session_version = getattr(principal, "session_version", None)
+        account_id = getattr(client_context, "access_account_id", None)
+        digest = (targets.binding_digest if isinstance(
+            targets, AuthorizedActionTargets) else "invalid")
+        allowed, reason = False, "authorization_state_unavailable"
+        try:
+            if (not isinstance(identity, Identity) or identity.authenticated is not True
+                    or identity.role != "superadmin" or type(session_version) is not int
+                    or not isinstance(family_id, str) or not isinstance(client_id, str)
+                    or not isinstance(account_ids, (tuple, list, set, frozenset))
+                    or account_id not in account_ids
+                    or not self._assistant_action_oauth_scopes(
+                        action, getattr(principal, "oauth_scopes", None))
+                    or self._oauth_family_is_active is None
+                    or self._oauth_family_is_active(family_id, client_id) is not True
+                    or not isinstance(client_context, ClientContext)):
+                raise ResourceAuthorizationDenied("oauth_context_invalid")
+            digest = self._validate_assistant_action_targets(
+                identity=identity, action=action, policy=policy,
+                operation_policy=operation_policy, targets=targets,
+                account_ids=account_ids, session_version=session_version)
+            allowed, reason = True, "assistant_action_targets_preflight_allowed"
+        except ResourceAuthorizationDenied as exc:
+            reason = str(exc)
+        except Exception:
+            reason = "authorization_state_unavailable"
+        try:
+            self._audit_assistant_action_decision(
+                identity.subject_id if isinstance(identity, Identity) else None,
+                account_id, policy, action, digest,
+                "allowed" if allowed else "denied", reason)
+        except Exception:
+            return False
+        return allowed
+
+    def issue_assistant_action_target_grant(self, *, action, targets, client_id,
+                                            family_id, account_ids, oauth_scopes,
+                                            session_version, request_digest,
+                                            idempotency_key, ttl_seconds=300):
+        """Issue one family-bound grant for the complete two-target binding."""
+        policy, operation_policy = self._assistant_action_policy(action)
+        if policy is None or self._assistant_action_target_policy(
+                action, operation_policy) is None:
+            raise ResourceAuthorizationDenied("assistant_action_targets_not_approved")
+        try:
+            identity = self._identity.current_identity()
+            binding = session.get("standalone_gateway_binding") if has_request_context() else None
+            live_version = session.get("standalone_session_version") if has_request_context() else None
+            if (not has_request_context() or request.method != "POST"
+                    or not isinstance(identity, Identity) or identity.authenticated is not True
+                    or identity.role != "superadmin" or type(live_version) is not int
+                    or session_version != live_version or not isinstance(binding, str)
+                    or not binding or type(ttl_seconds) is not int
+                    or not 1 <= ttl_seconds <= min(300, operation_policy.max_ttl_seconds)
+                    or not isinstance(request_digest, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", request_digest) is None
+                    or not isinstance(idempotency_key, str)
+                    or re.fullmatch(r"[A-Za-z0-9_-]{16,128}", idempotency_key) is None
+                    or not isinstance(client_id, str) or not isinstance(family_id, str)
+                    or self._oauth_family_is_active is None
+                    or self._oauth_family_is_active(family_id, client_id) is not True
+                    or not self._assistant_action_oauth_scopes(action, oauth_scopes)):
+                raise ResourceAuthorizationDenied("superadmin_session_required")
+            principal = SimpleNamespace(
+                identity=identity, oauth_family_id=family_id, client_id=client_id,
+                account_ids=tuple(account_ids), oauth_scopes=frozenset(oauth_scopes),
+                session_version=live_version)
+            client_context = ClientContext(targets.for_slot("source").account_id,
+                                           targets.for_slot("source").account_id, True)
+            if self.preflight_assistant_action_targets(
+                    principal=principal, action=action, client_context=client_context,
+                    targets=targets) is not True:
+                raise ResourceAuthorizationDenied("assistant_action_targets_denied")
+            digest = self._validate_assistant_action_targets(
+                identity=identity, action=action, policy=policy,
+                operation_policy=operation_policy, targets=targets,
+                account_ids=account_ids, session_version=live_version)
+            reference = secrets.token_urlsafe(40)
+            now = self.clock()
+            expires = now + timedelta(seconds=ttl_seconds)
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""INSERT INTO assistant_action_target_authorizations
+                    (ref_hash,actor_id,session_version,plugin_id,action_id,action_version,
+                     capability,service_key,operation,client_hash,family_hash,oauth_scope,
+                     policy_revision,target_binding_hash,request_digest,idempotency_hash,
+                     issued_at,expires_at,revoked_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                    (self._hash(reference), identity.subject_id, live_version,
+                     policy.plugin_id, action.id, action.version, action.capability,
+                     policy.service_key, action.operation, self._hash(client_id),
+                     self._hash(family_id), self._assistant_action_bound_scope(action),
+                     operation_policy.assistant_action_policy_revisions[action.id],
+                     digest, request_digest, self._hash(idempotency_key),
+                     _iso(now), _iso(expires)))
+                self._audit_db(db, identity.subject_id,
+                    targets.for_slot("source").account_id, policy.plugin_id,
+                    policy.service_key, policy.resource_type, digest,
+                    action.operation, action.capability, "allowed",
+                    "assistant_action_targets_grant_issued")
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+            return ResourceAuthorizationGrant(reference, _iso(expires),
+                                               action.operation, action.capability)
+        except ResourceAuthorizationDenied as exc:
+            try:
+                targets_digest = (targets.binding_digest if isinstance(
+                    targets, AuthorizedActionTargets) else "invalid")
+                self._audit_assistant_action_decision(
+                    getattr(locals().get("identity"), "subject_id", None),
+                    targets.for_slot("source").account_id
+                        if isinstance(targets, AuthorizedActionTargets) else None,
+                    policy, action, targets_digest, "denied", str(exc))
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            raise ResourceAuthorizationDenied("authorization_unavailable") from exc
+
+    def revalidate_assistant_action_target_grant(self, *, principal, action,
+                                                 client_context, targets,
+                                                 request_digest, idempotency_key):
+        """Recheck the whole target set, policy, family and durable grant per call."""
+        policy, operation_policy = self._assistant_action_policy(action)
+        if (policy is None or self._assistant_action_target_policy(
+                action, operation_policy) is None):
+            return False
+        identity = getattr(principal, "identity", None)
+        try:
+            digest = self._validate_assistant_action_targets(
+                identity=identity, action=action, policy=policy,
+                operation_policy=operation_policy, targets=targets,
+                account_ids=getattr(principal, "account_ids", ()),
+                session_version=getattr(principal, "session_version", None))
+            if (not isinstance(client_context, ClientContext)
+                    or client_context.access_account_id
+                       != targets.for_slot("source").account_id
+                    or not self._assistant_action_oauth_scopes(
+                        action, getattr(principal, "oauth_scopes", None))
+                    or self._oauth_family_is_active is None
+                    or self._oauth_family_is_active(
+                        getattr(principal, "oauth_family_id", None),
+                        getattr(principal, "client_id", None)) is not True):
+                return False
+            db = self._connect()
+            try:
+                row = db.execute("""SELECT 1 FROM assistant_action_target_authorizations
+                    WHERE actor_id=? AND session_version=? AND plugin_id=? AND action_id=?
+                      AND action_version=? AND capability=? AND service_key=?
+                      AND operation=? AND client_hash=? AND family_hash=? AND oauth_scope=?
+                      AND policy_revision=? AND target_binding_hash=? AND request_digest=?
+                      AND idempotency_hash=? AND revoked_at IS NULL AND expires_at>?
+                    LIMIT 1""", (identity.subject_id, principal.session_version, policy.plugin_id,
+                     action.id, action.version, action.capability, policy.service_key,
+                     action.operation, self._hash(principal.client_id),
+                     self._hash(principal.oauth_family_id),
+                     self._assistant_action_bound_scope(action),
+                     operation_policy.assistant_action_policy_revisions[action.id], digest,
+                     request_digest, self._hash(idempotency_key),
+                     _iso(self.clock()))).fetchone()
+            finally:
+                db.close()
+            allowed = row is not None
+            reason = "assistant_action_targets_revalidated" if allowed else "assistant_action_targets_grant_missing"
+        except Exception:
+            allowed, reason = False, "authorization_state_unavailable"
+            digest = "invalid"
+        try:
+            self._audit_assistant_action_decision(
+                getattr(identity, "subject_id", None),
+                getattr(client_context, "access_account_id", None),
+                policy, action, digest, "allowed" if allowed else "denied", reason)
+        except Exception:
+            return False
+        return allowed
 
     @staticmethod
     def _assistant_action_oauth_scopes(action, scopes):
@@ -474,6 +954,8 @@ class SQLiteResourceAuthorizationProvider:
                         actor_id=identity.subject_id, session_version=live_version,
                         account_id=account_id, plugin_policy=policy,
                         operation_policy=operation_policy,
+                        target_kind="resource",
+                        target_resource_type=policy.resource_type,
                         resource_id=resource_id or account_id) is not True):
                 raise ResourceAuthorizationDenied("account_context_invalid")
             if self._admin_authorize(identity, context, policy, operation_policy,
@@ -611,6 +1093,8 @@ class SQLiteResourceAuthorizationProvider:
                     actor_id=identity.subject_id, session_version=version,
                     account_id=account_id, plugin_policy=policy,
                     operation_policy=operation_policy,
+                    target_kind="resource",
+                    target_resource_type=policy.resource_type,
                     resource_id=target_resource) is not True):
                 raise ResourceAuthorizationDenied("admin_authorization_revoked")
             db = self._connect()
@@ -668,7 +1152,17 @@ class SQLiteResourceAuthorizationProvider:
                   AND revoked_at IS NULL""",
                 (actor_id, session_version, self._hash(client_id),
                  self._hash(family_id))).fetchall()
+            target_rows = db.execute("""SELECT * FROM assistant_action_target_authorizations
+                WHERE actor_id=? AND session_version=? AND client_hash=? AND family_hash=?
+                  AND revoked_at IS NULL""",
+                (actor_id, session_version, self._hash(client_id),
+                 self._hash(family_id))).fetchall()
             db.execute("""UPDATE assistant_action_resource_authorizations SET revoked_at=?
+                WHERE actor_id=? AND session_version=? AND client_hash=? AND family_hash=?
+                  AND revoked_at IS NULL""",
+                (now, actor_id, session_version, self._hash(client_id),
+                 self._hash(family_id)))
+            db.execute("""UPDATE assistant_action_target_authorizations SET revoked_at=?
                 WHERE actor_id=? AND session_version=? AND client_hash=? AND family_hash=?
                   AND revoked_at IS NULL""",
                 (now, actor_id, session_version, self._hash(client_id),
@@ -678,7 +1172,12 @@ class SQLiteResourceAuthorizationProvider:
                     row["service_key"], row["resource_type"], row["resource_id"],
                     row["operation"], row["capability"], "denied", "family_grants_revoked")
             db.commit()
-            return len(rows)
+            for row in target_rows:
+                self._audit_db(db, actor_id, "multi-target", row["plugin_id"],
+                    row["service_key"], "assistant_action_targets",
+                    row["target_binding_hash"], row["operation"], row["capability"],
+                    "denied", "family_grants_revoked")
+            return len(rows) + len(target_rows)
         except Exception:
             db.rollback()
             raise
@@ -696,15 +1195,26 @@ class SQLiteResourceAuthorizationProvider:
             rows = db.execute("""SELECT * FROM assistant_action_resource_authorizations
                 WHERE client_hash=? AND family_hash=? AND revoked_at IS NULL""",
                 (self._hash(client_id), self._hash(family_id))).fetchall()
+            target_rows = db.execute("""SELECT * FROM assistant_action_target_authorizations
+                WHERE client_hash=? AND family_hash=? AND revoked_at IS NULL""",
+                (self._hash(client_id), self._hash(family_id))).fetchall()
             db.execute("""UPDATE assistant_action_resource_authorizations SET revoked_at=?
+                WHERE client_hash=? AND family_hash=? AND revoked_at IS NULL""",
+                (now, self._hash(client_id), self._hash(family_id)))
+            db.execute("""UPDATE assistant_action_target_authorizations SET revoked_at=?
                 WHERE client_hash=? AND family_hash=? AND revoked_at IS NULL""",
                 (now, self._hash(client_id), self._hash(family_id)))
             for row in rows:
                 self._audit_db(db, row["actor_id"], row["account_id"], row["plugin_id"],
                     row["service_key"], row["resource_type"], row["resource_id"],
                     row["operation"], row["capability"], "denied", "family_revoked")
+            for row in target_rows:
+                self._audit_db(db, row["actor_id"], "multi-target", row["plugin_id"],
+                    row["service_key"], "assistant_action_targets",
+                    row["target_binding_hash"], row["operation"], row["capability"],
+                    "denied", "family_revoked")
             db.commit()
-            return len(rows)
+            return len(rows) + len(target_rows)
         except Exception:
             db.rollback()
             raise

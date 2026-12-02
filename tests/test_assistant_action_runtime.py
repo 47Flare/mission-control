@@ -4,16 +4,18 @@ import time
 import concurrent.futures
 import threading
 import unittest
+from contextvars import copy_context
 from dataclasses import replace
 from unittest.mock import patch
 
 from core.assistant_action_runtime import AssistantActionRuntime
-from core.assistant_actions import (AssistantActionError, AssistantActionBroker,
+from core.assistant_actions import (ActionDenied, ActionUnavailable, AssistantActionError, AssistantActionBroker,
                                     ConfirmationTicket, parse_assistant_action)
 from core.assistant_action_store import (ActionClaim, ActionOutcomeUncertain,
                                          ActionReceipt)
 from core.contracts import AuthorizationDecision, ClientContext, Identity
-from core.service_entitlements import AccountServiceEntitlements
+from core.service_entitlements import (AccountServiceEntitlements,
+                                       ServiceEntitlementsDenied)
 
 
 class Audit:
@@ -87,9 +89,86 @@ class AssistantActionRuntimeTests(unittest.TestCase):
         self.assertEqual(len(execution), 1)
         self.assertEqual(execution[0]["correlation_id"], result["correlation_id"])
 
+    def test_privileged_edge_action_requires_exact_host_class_and_factory(self):
+        def edge_action(risk="critical", confirmation=True):
+            return parse_assistant_action({
+                "id": "domain.associate_account",
+                "name": {"pt": "Associar", "en": "Associate"},
+                "description": {"pt": "Associa domínio", "en": "Associate domain"},
+                "result": {"pt": "Estado", "en": "Status"}, "version": "1.0.0",
+                "parameters": {"type": "object", "properties": {
+                    "domain_ref": {"type": "string", "format": "resource_ref",
+                        "resource_type": "domain", "minLength": 1, "maxLength": 64}},
+                    "required": ["domain_ref"], "additionalProperties": False},
+                "result_schema": {"type": "object", "properties": {
+                    "status": {"type": "string", "enum": ["associated"],
+                        "minLength": 1, "maxLength": 32}},
+                    "required": ["status"], "additionalProperties": False},
+                "capability": "fixture:admin", "scope": "resource",
+                "resource_type": "domain", "service": "fixture.domains",
+                "risk": risk, "effect": "write", "operation": "admin",
+                "oauth_scope": "mcp:admin", "confirmation_required": confirmation,
+            }, plugin_id="fixture", plugin_permissions=("fixture:admin",),
+                plugin_resource_types=("domain",))
+
+        def make(selected, confirmation_policy):
+            return AssistantActionBroker(
+                actions={selected.id: selected},
+                handlers={selected.id: lambda **_kwargs: {"status": "associated"}},
+                plugin_states={"fixture": "enabled"},
+                identity=lambda: Identity("synthetic-admin", None, "superadmin", True),
+                client_context=lambda: ClientContext("synthetic-account",
+                                                     "synthetic-account", True),
+                authorization=Authorization(True), audit=Audit(),
+                availability_check=lambda _action, _context: True,
+                confirmation_policy=confirmation_policy,
+                audit_reference=lambda value: "synthetic-ref-" + value,
+            )
+
+        approved = edge_action()
+        without_policy = make(approved, lambda _action: None)
+        self.assertEqual(AssistantActionRuntime(without_policy).list_actions()["actions"], [])
+        with self.assertRaises(ActionUnavailable):
+            without_policy.invoke(approved.id, {"domain_ref": "domain-a"}, resource_id="domain-a",
+                idempotency_key="edge_policy_request_0001")
+
+        underdeclared = edge_action(risk="low")
+        downgraded = make(underdeclared, lambda _action: ("invalid", "invalid"))
+        self.assertEqual(AssistantActionRuntime(downgraded).list_actions()["actions"], [])
+        with self.assertRaises(ActionUnavailable):
+            downgraded.invoke(underdeclared.id, {"domain_ref": "domain-a"}, resource_id="domain-a",
+                idempotency_key="edge_policy_request_0002")
+        with self.assertRaises(ValueError):
+            edge_action(confirmation=False)
+
+    def test_superadmin_single_account_consent_needs_explicit_selected_context(self):
+        selected = action()
+        broker = AssistantActionBroker(
+            actions={selected.id: selected},
+            handlers={selected.id: lambda **_kwargs: {"matches": ["synthetic"]}},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-admin", None, "superadmin", True),
+            client_context=lambda: None,
+            authorization=Authorization(True), audit=Audit(),
+            oauth_context=lambda: {
+                "client_id": "synthetic-client", "scopes": ["mcp:read"],
+                "session_version": 3, "account_ids": ["synthetic-account"],
+                "family_id": "synthetic-family"},
+            oauth_family_is_active=lambda _family, _client: True,
+            oauth_active_account=lambda _principal: None,
+            oauth_account_context=lambda _principal, account: ClientContext(account, account),
+            availability_check=lambda _action, _context: True,
+        )
+        runtime = AssistantActionRuntime(broker)
+        self.assertEqual(runtime.list_actions()["actions"], [])
+        with self.assertRaises(ActionDenied):
+            broker.invoke(selected.id, {"query": "synthetic"},
+                idempotency_key="superadmin_missing_binding_01")
+
     def test_oauth_action_handler_gets_only_host_bound_service_entitlements(self):
         selected = replace(action(), service="maily.email")
         calls = []
+        copied_contexts = []
 
         class LimitsStore:
             def service_limits_for_account(self, account_id, service_key):
@@ -108,6 +187,7 @@ class AssistantActionRuntimeTests(unittest.TestCase):
         view = entitlement_port.for_plugin("fixture", ("fixture:view",))
 
         def handler(**kwargs):
+            copied_contexts.append(copy_context())
             limits = view.limits_for_service(
                 "maily.email", permission="fixture:view", context=kwargs["client"])
             return {"mailboxes": limits["mailboxes"]["value"]}
@@ -137,6 +217,27 @@ class AssistantActionRuntimeTests(unittest.TestCase):
         })
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["result"], {"mailboxes": 3})
+        self.assertEqual(calls, [("synthetic-account", "maily.email")])
+        with self.assertRaises(ServiceEntitlementsDenied):
+            copied_contexts[-1].run(view.limits_for_service,
+                "maily.email", permission="fixture:view",
+                context=ClientContext("synthetic-account", "synthetic-account", True))
+        self.assertEqual(calls, [("synthetic-account", "maily.email")])
+
+        def failing_handler(**_kwargs):
+            copied_contexts.append(copy_context())
+            raise RuntimeError("synthetic handler failure")
+
+        broker.handlers[selected.id] = failing_handler
+        failed = AssistantActionRuntime(broker).call_action(selected.id, {
+            "parameters": {"query": "synthetic"},
+            "idempotency_key": "runtime_entitlements_exception_001",
+        })
+        self.assertEqual(failed["status"], "failed")
+        with self.assertRaises(ServiceEntitlementsDenied):
+            copied_contexts[-1].run(view.limits_for_service,
+                "maily.email", permission="fixture:view",
+                context=ClientContext("synthetic-account", "synthetic-account", True))
         self.assertEqual(calls, [("synthetic-account", "maily.email")])
 
     def test_oauth_action_entitlement_revalidates_permission_family_and_service(self):

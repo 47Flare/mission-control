@@ -12,6 +12,8 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import sqlite3
 import stat
 import time
@@ -91,19 +93,96 @@ class SQLiteActionStateStore:
         message = purpose.encode("ascii") + b"\0" + value.encode("utf-8", "strict")
         return hmac.new(self._key, message, hashlib.sha256).hexdigest()
 
+    def account_context_lookup_selector(self, *, family_id: str, client_id: str,
+                                        actor_id: str, session_version: int,
+                                        account_id: str, nonce: str,
+                                        expires_at: int) -> str | None:
+        """Mint an opaque, short-lived selector for a human account-context POST."""
+        values = (family_id, client_id, actor_id, account_id, nonce)
+        if (any(not isinstance(value, str) or not value or len(value) > 256
+                for value in values)
+                or type(session_version) is not int or session_version < 0
+                or type(expires_at) is not int or expires_at <= int(self._clock())
+                or expires_at > int(self._clock()) + 600):
+            return None
+        payload = json.dumps({
+            "family": family_id, "client": client_id, "actor": actor_id,
+            "session_version": session_version, "account": account_id,
+            "nonce": nonce, "expires_at": expires_at,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return self._mac("account-context-lookup-selector-v1", payload)
+
+    def issue_account_context_lookup_nonce(self, *, actor_id: str,
+                                           session_version: int,
+                                           ttl_seconds: int = 300) -> str:
+        if (not isinstance(actor_id, str) or not actor_id or len(actor_id) > 256
+                or type(session_version) is not int or session_version < 0
+                or type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 600):
+            raise ValueError("account_context_lookup_binding_invalid")
+        nonce = secrets.token_urlsafe(24)
+        now = int(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM assistant_action_context_lookup_nonces WHERE expires_at<=?",
+                       (now,))
+            db.execute("INSERT INTO assistant_action_context_lookup_nonces "
+                       "(nonce_hash,actor_hash,session_version,created_at,expires_at) "
+                       "VALUES(?,?,?,?,?)",
+                       (self._mac("account-context-lookup-nonce", nonce),
+                        self._mac("actor", actor_id), session_version,
+                        now, now + ttl_seconds))
+            db.commit()
+            return nonce
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def consume_account_context_lookup_nonce(self, *, nonce: str, actor_id: str,
+                                            session_version: int) -> bool:
+        if (not isinstance(nonce, str) or not nonce or len(nonce) > 128
+                or not isinstance(actor_id, str) or not actor_id or len(actor_id) > 256
+                or type(session_version) is not int or session_version < 0):
+            return False
+        now = int(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE assistant_action_context_lookup_nonces "
+                "SET consumed_at=? WHERE nonce_hash=? AND actor_hash=? "
+                "AND session_version=? AND consumed_at IS NULL AND expires_at>?",
+                (now, self._mac("account-context-lookup-nonce", nonce),
+                 self._mac("actor", actor_id), session_version, now)).rowcount
+            db.commit()
+            return changed == 1
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def select_oauth_account_context(self, *, family_id: str, client_id: str,
                                      actor_id: str, session_version: int,
-                                     account_id: str, expires_at: int) -> bool:
+                                     account_id: str, expires_at: int,
+                                     audit_correlation_id: str | None = None) -> bool:
         """Persist a human-selected account encrypted and bound to an OAuth family."""
         if (not all(isinstance(value, str) and value and len(value) <= 256
                     for value in (family_id, client_id, actor_id, account_id))
                 or type(session_version) is not int or session_version < 0
                 or type(expires_at) is not int or expires_at <= int(self._clock())
+                or (audit_correlation_id is not None
+                    and (not isinstance(audit_correlation_id, str)
+                         or re.fullmatch(r"[0-9a-f]{32}", audit_correlation_id) is None))
                 or expires_at > int(self._clock()) + 30 * 24 * 60 * 60):
             return False
         family_hash = self._mac("oauth-family", family_id)
         client_hash = self._mac("oauth-client", client_id)
         actor_hash = self._mac("actor", actor_id)
+        event_ref = (self._mac("account-context-lookup-event",
+            family_hash + ":" + client_hash + ":" + audit_correlation_id)
+            if audit_correlation_id is not None else None)
         aad = f"v1:{family_hash}:{client_hash}:{actor_hash}:{session_version}".encode("ascii")
         nonce = os.urandom(12)
         ciphertext = self._payload_cipher.encrypt(
@@ -114,15 +193,24 @@ class SQLiteActionStateStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""INSERT INTO assistant_action_account_contexts
                 (family_hash,client_hash,actor_hash,session_version,key_version,
-                 account_nonce,account_ciphertext,selected_at,expires_at)
-                VALUES(?,?,?,?, 'v1',?,?,?,?)
+                 account_nonce,account_ciphertext,selected_at,expires_at,audit_event_ref)
+                VALUES(?,?,?,?, 'v1',?,?,?,?,?)
                 ON CONFLICT(family_hash,client_hash) DO UPDATE SET
                     actor_hash=excluded.actor_hash,session_version=excluded.session_version,
                     key_version=excluded.key_version,account_nonce=excluded.account_nonce,
                     account_ciphertext=excluded.account_ciphertext,
-                    selected_at=excluded.selected_at,expires_at=excluded.expires_at""",
+                    selected_at=excluded.selected_at,expires_at=excluded.expires_at,
+                    audit_event_ref=excluded.audit_event_ref""",
                 (family_hash, client_hash, actor_hash, session_version, nonce,
-                 ciphertext, now, expires_at))
+                 ciphertext, now, expires_at, event_ref))
+            if audit_correlation_id is not None:
+                db.execute("""INSERT INTO assistant_action_context_lookup_events
+                    (event_ref,actor_ref,client_ref,family_ref,account_ref,
+                     outcome,correlation_id,created_at)
+                    VALUES(?,?,?,?,?,'selection_bound',?,?)""",
+                    (event_ref, actor_hash, client_hash, family_hash,
+                     self._mac("account-context-lookup-account", account_id),
+                     audit_correlation_id, now))
             db.commit()
             return True
         except Exception:
@@ -131,11 +219,48 @@ class SQLiteActionStateStore:
         finally:
             db.close()
 
+    def pending_oauth_account_context_audit(self, *, limit: int = 100):
+        if type(limit) is not int or not 1 <= limit <= 500:
+            return ()
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT event_ref,actor_ref,client_ref,family_ref,
+                account_ref,outcome,correlation_id FROM assistant_action_context_lookup_events
+                WHERE delivered_at IS NULL ORDER BY created_at,event_ref LIMIT ?""",
+                (limit,)).fetchall()
+            return tuple({
+                "event_ref": row["event_ref"], "actor_ref": row["actor_ref"],
+                "client_ref": row["client_ref"], "family_ref": row["family_ref"],
+                "account_ref": row["account_ref"], "outcome": row["outcome"],
+                "correlation_id": row["correlation_id"],
+            } for row in rows)
+        finally:
+            db.close()
+
+    def mark_oauth_account_context_audit_delivered(self, event_ref: str) -> bool:
+        if not isinstance(event_ref, str) or re.fullmatch(r"[0-9a-f]{64}", event_ref) is None:
+            return False
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE assistant_action_context_lookup_events
+                SET delivered_at=? WHERE event_ref=? AND delivered_at IS NULL""",
+                (int(self._clock()), event_ref)).rowcount
+            db.commit()
+            return changed == 1
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def selected_oauth_account_context(self, *, family_id: str, client_id: str,
-                                       actor_id: str, session_version: int) -> str | None:
+                                       actor_id: str, session_version: int,
+                                       require_audit: bool = True) -> str | None:
         if (not all(isinstance(value, str) and value and len(value) <= 256
                     for value in (family_id, client_id, actor_id))
-                or type(session_version) is not int or session_version < 0):
+                or type(session_version) is not int or session_version < 0
+                or type(require_audit) is not bool):
             return None
         family_hash = self._mac("oauth-family", family_id)
         client_hash = self._mac("oauth-client", client_id)
@@ -143,7 +268,7 @@ class SQLiteActionStateStore:
         db = self._connect()
         try:
             row = db.execute("""SELECT actor_hash,session_version,key_version,
-                account_nonce,account_ciphertext,expires_at
+                account_nonce,account_ciphertext,expires_at,audit_event_ref
                 FROM assistant_action_account_contexts
                 WHERE family_hash=? AND client_hash=?""",
                 (family_hash, client_hash)).fetchone()
@@ -152,6 +277,13 @@ class SQLiteActionStateStore:
                     or row["key_version"] != "v1"
                     or not hmac.compare_digest(row["actor_hash"], actor_hash)):
                 return None
+            if require_audit:
+                event_ref = row["audit_event_ref"]
+                event = (db.execute("""SELECT 1 FROM assistant_action_context_lookup_events
+                    WHERE event_ref=? AND outcome='selection_bound' LIMIT 1""",
+                    (event_ref,)).fetchone() if isinstance(event_ref, str) and event_ref else None)
+                if event is None:
+                    return None
             aad = f"v1:{family_hash}:{client_hash}:{actor_hash}:{session_version}".encode("ascii")
             try:
                 account_id = self._payload_cipher.decrypt(
@@ -214,7 +346,44 @@ class SQLiteActionStateStore:
                 account_ciphertext BLOB NOT NULL,
                 selected_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,
+                audit_event_ref TEXT,
                 PRIMARY KEY(family_hash,client_hash)
+            )""")
+            account_context_columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(assistant_action_account_contexts)")}
+            if "audit_event_ref" not in account_context_columns:
+                db.execute("ALTER TABLE assistant_action_account_contexts "
+                           "ADD COLUMN audit_event_ref TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS assistant_action_context_lookup_nonces(
+                nonce_hash TEXT PRIMARY KEY,
+                actor_hash TEXT NOT NULL,
+                session_version INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                consumed_at INTEGER
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS assistant_action_context_lookup_events(
+                event_ref TEXT PRIMARY KEY,
+                actor_ref TEXT NOT NULL,
+                client_ref TEXT NOT NULL,
+                family_ref TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                outcome TEXT NOT NULL CHECK(outcome='selection_bound'),
+                correlation_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                delivered_at INTEGER
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS assistant_action_target_audit_events(
+                event_ref TEXT PRIMARY KEY,
+                operation_ref TEXT NOT NULL,
+                actor_ref TEXT NOT NULL,
+                source_ref TEXT NOT NULL,
+                destination_ref TEXT NOT NULL,
+                target_binding_hash TEXT NOT NULL,
+                correlation_id TEXT NOT NULL,
+                outcome TEXT NOT NULL CHECK(outcome='selection_bound'),
+                created_at INTEGER NOT NULL,
+                delivered_at INTEGER
             )""")
             db.commit()
         except Exception:
@@ -258,6 +427,10 @@ class SQLiteActionStateStore:
             "parameters_hash": binding.parameters_hash,
             "resource": binding.resource_id,
             "resource_revision": getattr(binding, "resource_revision", None),
+            "target_binding_hash": getattr(binding, "target_binding_hash", None),
+            "confirmation_class": getattr(binding, "confirmation_class", None),
+            "confirmation_policy_revision": getattr(
+                binding, "confirmation_policy_revision", None),
             "idempotency_key": binding.idempotency_key,
         })
         return self._mac("idempotency", idempotency), self._mac("binding", exact_binding)
@@ -353,23 +526,176 @@ class SQLiteActionStateStore:
         finally:
             db.close()
 
+    @staticmethod
+    def _binding_from_payload(payload, *, target_binding_hash=None):
+        parameters = payload.get("parameters")
+        if not isinstance(parameters, dict):
+            raise ValueError("assistant_action_confirmation_payload_invalid")
+        canonical = SQLiteActionStateStore._canonical(parameters).encode("utf-8", "strict")
+        scopes = payload.get("oauth_scopes")
+        scope_hash = (hashlib.sha256(" ".join(sorted(scopes)).encode()).hexdigest()
+                      if isinstance(scopes, list) else None)
+        return ConfirmationBinding(
+            actor_id=payload["actor_id"], account_id=payload.get("account_id"),
+            action_id=payload["action_id"], action_version=payload["action_version"],
+            parameters_hash=hashlib.sha256(canonical).hexdigest(),
+            resource_id=payload.get("resource_id"),
+            idempotency_key=payload["idempotency_key"],
+            client_id=payload.get("client_id"),
+            session_version=payload.get("session_version"),
+            oauth_scope_hash=scope_hash,
+            resource_revision=payload.get("resource_revision"),
+            oauth_family_id=payload.get("family_id"),
+            target_binding_hash=target_binding_hash or payload.get("target_binding_hash"),
+            confirmation_class=payload.get("confirmation_class"),
+            confirmation_policy_revision=payload.get("confirmation_policy_revision"))
+
+    def bind_pending_action_targets(self, operation_id: str, *, actor_id: str,
+                                    session_version: int, targets: list[dict],
+                                    target_binding_hash: str,
+                                    destination_label: str) -> bool:
+        """Atomically bind host-resolved targets into the encrypted pending ticket."""
+        if (not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id)
+                or not isinstance(actor_id, str) or type(session_version) is not int
+                or not isinstance(targets, list) or len(targets) != 2
+                or not isinstance(target_binding_hash, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", target_binding_hash)
+                or not isinstance(destination_label, str) or not destination_label
+                or len(destination_label) > 160):
+            return False
+        now = int(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM assistant_action_invocations "
+                "WHERE operation_id=?", (operation_id,)).fetchone()
+            if (row is None or row["state"] != "awaiting_confirmation"
+                    or row["approved_at"] is not None or row["expires_at"] <= now
+                    or row["session_version"] != session_version
+                    or not hmac.compare_digest(row["actor_hash"], self._mac("actor", actor_id))
+                    or row["payload_nonce"] is None or row["payload_ciphertext"] is None):
+                db.rollback()
+                return False
+            try:
+                decoded = self._payload_cipher.decrypt(
+                    row["payload_nonce"], row["payload_ciphertext"],
+                    operation_id.encode("ascii"))
+                payload = json.loads(decoded.decode("utf-8", "strict"))
+            except Exception:
+                db.rollback()
+                return False
+            existing = payload.get("target_binding_hash")
+            if existing is not None:
+                db.rollback()
+                return hmac.compare_digest(existing, target_binding_hash)
+            payload["authorized_targets"] = targets
+            payload["target_binding_hash"] = target_binding_hash
+            payload["destination_label"] = destination_label
+            event_ref = self._mac("assistant-action-target-audit-event",
+                                  operation_id + ":" + target_binding_hash)
+            payload["target_audit_event_ref"] = event_ref
+            binding = self._binding_from_payload(payload)
+            _key_hash, binding_hash = self._hashes(binding)
+            payload_bytes = self._canonical(payload).encode("utf-8", "strict")
+            if len(payload_bytes) > 16_384:
+                db.rollback()
+                return False
+            nonce = os.urandom(12)
+            ciphertext = self._payload_cipher.encrypt(
+                nonce, payload_bytes, operation_id.encode("ascii"))
+            changed = db.execute("UPDATE assistant_action_invocations SET binding_hash=?,"
+                "payload_nonce=?,payload_ciphertext=?,updated_at=? WHERE operation_id=? "
+                "AND state='awaiting_confirmation' AND approved_at IS NULL",
+                (binding_hash, nonce, ciphertext, now, operation_id))
+            if changed.rowcount != 1:
+                db.rollback()
+                return False
+            if not isinstance(payload.get("correlation_id"), str):
+                db.rollback()
+                return False
+            source = next((row for row in targets if row.get("slot") == "source"), None)
+            destination = next((row for row in targets
+                                if row.get("slot") == "destination"), None)
+            if source is None or destination is None:
+                db.rollback()
+                return False
+            db.execute("""INSERT OR IGNORE INTO assistant_action_target_audit_events
+                (event_ref,operation_ref,actor_ref,source_ref,destination_ref,
+                 target_binding_hash,correlation_id,outcome,created_at)
+                VALUES(?,?,?,?,?,?,?,'selection_bound',?)""",
+                (event_ref,
+                 self._mac("assistant-action-target-operation", operation_id),
+                 self._mac("assistant-action-target-actor", actor_id),
+                 self._mac("assistant-action-target-ref", source["resource_id"]),
+                 self._mac("assistant-action-target-ref", destination["resource_id"]),
+                 self._mac("assistant-action-target-binding", target_binding_hash),
+                 payload["correlation_id"], now))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            return False
+        finally:
+            db.close()
+
+    def pending_assistant_action_target_audit(self, *, limit: int = 100):
+        if type(limit) is not int or not 1 <= limit <= 500:
+            return ()
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT event_ref,operation_ref,actor_ref,source_ref,
+                destination_ref,target_binding_hash,correlation_id,outcome
+                FROM assistant_action_target_audit_events WHERE delivered_at IS NULL
+                ORDER BY created_at,event_ref LIMIT ?""", (limit,)).fetchall()
+            return tuple(dict(row) for row in rows)
+        finally:
+            db.close()
+
+    def mark_assistant_action_target_audit_delivered(self, event_ref: str) -> bool:
+        if not isinstance(event_ref, str) or re.fullmatch(r"[0-9a-f]{64}", event_ref) is None:
+            return False
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""UPDATE assistant_action_target_audit_events
+                SET delivered_at=? WHERE event_ref=? AND delivered_at IS NULL""",
+                (int(self._clock()), event_ref)).rowcount
+            db.commit()
+            return changed == 1
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def approved_pending_for_execution(self, operation_id: str, *, actor_id: str,
                                        session_version: int) -> dict | None:
-        """Return the encrypted operation only to its actor after approval."""
+        """Load approved work for first execution or receipt-only reconciliation."""
         if (not re_full_operation_id(operation_id) or not isinstance(actor_id, str)
                 or type(session_version) is not int):
             return None
         db = self._connect()
         try:
-            row = db.execute("""SELECT action_id,action_version,state,expires_at,actor_hash,
-                session_version,approved_at,payload_nonce,payload_ciphertext
-                FROM assistant_action_invocations WHERE operation_id=?""",
-                (operation_id,)).fetchone()
-            if (row is None or row["state"] != "awaiting_confirmation"
-                    or row["approved_at"] is None or row["expires_at"] <= int(self._clock())
+            db.execute("BEGIN IMMEDIATE")
+            now = int(self._clock())
+            select_sql = """SELECT action_id,action_version,state,expires_at,actor_hash,
+                session_version,approved_at,updated_at,payload_nonce,payload_ciphertext
+                FROM assistant_action_invocations WHERE operation_id=?"""
+            row = db.execute(select_sql, (operation_id,)).fetchone()
+            if (row is not None and row["state"] == "executing"
+                    and row["updated_at"] <= now - EXECUTION_LEASE_SECONDS):
+                db.execute("""UPDATE assistant_action_invocations
+                    SET state='uncertain',updated_at=?,error_code='execution_lease_expired'
+                    WHERE operation_id=? AND state='executing' AND updated_at<=?""",
+                    (now, operation_id, now - EXECUTION_LEASE_SECONDS))
+                row = db.execute(select_sql, (operation_id,)).fetchone()
+            if (row is None or row["state"] not in {"awaiting_confirmation", "uncertain"}
+                    or row["approved_at"] is None
+                    or (row["state"] == "awaiting_confirmation" and row["expires_at"] <= now)
                     or row["session_version"] != session_version
                     or not hmac.compare_digest(row["actor_hash"], self._mac("actor", actor_id))
                     or row["payload_nonce"] is None or row["payload_ciphertext"] is None):
+                db.commit()
                 return None
             try:
                 decoded = self._payload_cipher.decrypt(
@@ -380,7 +706,11 @@ class SQLiteActionStateStore:
             if (not isinstance(payload, dict) or payload.get("action_id") != row["action_id"]
                     or payload.get("action_version") != row["action_version"]):
                 raise ActionLedgerError("approved operation payload is invalid")
+            db.commit()
             return {"operation_id": operation_id, **payload}
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 
@@ -449,25 +779,8 @@ class SQLiteActionStateStore:
                                             session_version=approver_session_version)
         if payload is None:
             return False
-        parameters = payload.get("parameters")
-        if not isinstance(parameters, dict):
-            return False
         try:
-            canonical = self._canonical(parameters).encode("utf-8", "strict")
-            scopes = payload.get("oauth_scopes")
-            scope_hash = (hashlib.sha256(" ".join(sorted(scopes)).encode()).hexdigest()
-                          if isinstance(scopes, list) else None)
-            binding = ConfirmationBinding(
-                actor_id=payload["actor_id"], account_id=payload.get("account_id"),
-                action_id=payload["action_id"], action_version=payload["action_version"],
-                parameters_hash=hashlib.sha256(canonical).hexdigest(),
-                resource_id=payload.get("resource_id"),
-                idempotency_key=payload["idempotency_key"],
-                client_id=payload.get("client_id"),
-                session_version=payload.get("session_version"),
-                oauth_scope_hash=scope_hash,
-                resource_revision=payload.get("resource_revision"),
-                oauth_family_id=payload.get("family_id"))
+            binding = self._binding_from_payload(payload)
         except (KeyError, TypeError, ValueError):
             return False
         return self.approve(operation_id, binding, approver_actor_id=approver_actor_id,
@@ -508,8 +821,7 @@ class SQLiteActionStateStore:
                     raise ActionLedgerError("confirmation expired")
                 if not confirmation_required or row["approved_at"] is None:
                     raise ActionLedgerError("human confirmation is required")
-                db.execute("UPDATE assistant_action_invocations SET state='executing',updated_at=?, "
-                           "payload_nonce=NULL,payload_ciphertext=NULL "
+                db.execute("UPDATE assistant_action_invocations SET state='executing',updated_at=? "
                            "WHERE operation_id=? AND state='awaiting_confirmation'",
                            (now, operation_id))
                 db.commit()
@@ -521,8 +833,7 @@ class SQLiteActionStateStore:
             if state == "executing":
                 if row["updated_at"] <= now - EXECUTION_LEASE_SECONDS:
                     changed = db.execute("""UPDATE assistant_action_invocations
-                        SET state='uncertain',updated_at=?,error_code='execution_lease_expired',
-                            payload_nonce=NULL,payload_ciphertext=NULL
+                        SET state='uncertain',updated_at=?,error_code='execution_lease_expired'
                         WHERE operation_id=? AND state='executing' AND updated_at<=?""",
                         (now, operation_id, now - EXECUTION_LEASE_SECONDS)).rowcount
                     db.commit()
@@ -557,8 +868,7 @@ class SQLiteActionStateStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             changed = db.execute("""UPDATE assistant_action_invocations
-                SET state='uncertain',updated_at=?,error_code='execution_lease_expired',
-                    payload_nonce=NULL,payload_ciphertext=NULL
+                SET state='uncertain',updated_at=?,error_code='execution_lease_expired'
                 WHERE state='executing' AND updated_at<=?""",
                 (now, cutoff)).rowcount
             db.commit()
@@ -611,6 +921,42 @@ class SQLiteActionStateStore:
             if changed != 1:
                 raise ActionLedgerError("operation is not executing")
             db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def complete_reconciled(self, operation_id: str, *, result_digest: str) -> bool:
+        """Complete an uncertain ledger row from a verified plugin receipt.
+
+        This transition never dispatches a handler. Repeated reconciliation is
+        idempotent only when the durable result digest is unchanged.
+        """
+        if (not isinstance(operation_id, str) or not re_full_operation_id(operation_id)
+                or not isinstance(result_digest, str) or len(result_digest) != 64
+                or any(c not in "0123456789abcdef" for c in result_digest)):
+            raise ValueError("assistant_action_reconciliation_invalid")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state,result_digest FROM assistant_action_invocations "
+                              "WHERE operation_id=?", (operation_id,)).fetchone()
+            if row is None:
+                raise ActionLedgerError("operation is unavailable for reconciliation")
+            if row["state"] == "completed":
+                if not hmac.compare_digest(row["result_digest"] or "", result_digest):
+                    raise IdempotencyConflict("reconciled result conflicts with receipt")
+                db.commit()
+                return True
+            if row["state"] != "uncertain":
+                raise ActionLedgerError("operation is not uncertain")
+            db.execute("UPDATE assistant_action_invocations SET state='completed',updated_at=?, "
+                "result_digest=?,error_code=NULL,payload_nonce=NULL,payload_ciphertext=NULL "
+                "WHERE operation_id=? AND state='uncertain'",
+                (int(self._clock()), result_digest, operation_id))
+            db.commit()
+            return True
         except Exception:
             db.rollback()
             raise
