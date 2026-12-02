@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+try:
+    import pwd
+except ImportError:
+    pwd = None
 
 from core.standalone import (
     StandaloneConfigurationError, _load_plugin_catalog,
     _resource_authorization_policies_for_specs,
 )
 from core.assistant_action_policy_config import (
-    EXPECTED_ACTIONS, POLICIES, PolicyConfigError, apply_config, fcntl,
-    prepare_candidate, rollback_config, sha256,
+    EXPECTED_ACTIONS, POLICIES, PolicyConfigError, _read_config, apply_config,
+    fcntl, host_config_owner_ids, prepare_candidate, rollback_config, sha256,
 )
 
 
@@ -42,13 +47,18 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
         self.raw = (json.dumps(self.original, ensure_ascii=False, indent=2) + "\n").encode()
 
     def _portable_writer_patches(self):
+        self._atomic_replace_calls = []
+        self._private_file_owner_calls = []
+
         def write_new(path, data, *, uid, gid):
+            self._private_file_owner_calls.append((uid, gid))
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as stream:
                 stream.write(data)
             path.chmod(0o600)
 
         def atomic_replace(path, data, mode, uid, gid):
+            self._atomic_replace_calls.append((mode, uid, gid))
             temporary = path.with_name(path.name + ".test-tmp")
             temporary.write_bytes(data)
             temporary.chmod(mode)
@@ -60,8 +70,10 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
                 stream.write(json.dumps(record, sort_keys=True).encode() + b"\n")
             path.chmod(0o600)
 
-        def read_config(path, *, expected_owner_uid=None):
-            return path.read_bytes(), SimpleNamespace(st_uid=0, st_gid=0,
+        def read_config(path, *, expected_owner_uid=None, expected_owner_gid=None):
+            return path.read_bytes(), SimpleNamespace(
+                st_uid=0 if expected_owner_uid is None else expected_owner_uid,
+                st_gid=0 if expected_owner_gid is None else expected_owner_gid,
                                                       st_mode=0o100600)
 
         def ensure_directory(path):
@@ -118,6 +130,95 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
             self.assertEqual(operation["assistant_action_versions"][action_id], "1.0.0")
             self.assertEqual(operation["assistant_action_policy_revisions"][action_id],
                              policy["revision"])
+
+    def test_host_config_owner_is_the_named_service_account(self):
+        fake_pwd = SimpleNamespace(getpwnam=lambda name: SimpleNamespace(
+            pw_name=name, pw_uid=995, pw_gid=994))
+        with mock.patch("core.assistant_action_policy_config.pwd", fake_pwd):
+            self.assertEqual(host_config_owner_ids(), (995, 994))
+
+        fake_pwd.getpwnam = lambda name: SimpleNamespace(
+            pw_name="unexpected", pw_uid=995, pw_gid=994)
+        with mock.patch("core.assistant_action_policy_config.pwd", fake_pwd):
+            with self.assertRaisesRegex(PolicyConfigError, "plugins_config_owner_invalid"):
+                host_config_owner_ids()
+
+    def test_read_config_rejects_unexpected_owner_group_and_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "plugins.json"
+            config.write_bytes(self.raw)
+
+            for uid, gid, mode, expected_error in (
+                (0, 994, 0o100600, "plugins_config_permissions_invalid"),
+                (995, 0, 0o100600, "plugins_config_permissions_invalid"),
+                (995, 994, 0o100640, "private_file_permissions_invalid"),
+            ):
+                info = SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=mode)
+                with mock.patch("core.assistant_action_policy_config.os.fstat",
+                                return_value=info):
+                    with self.assertRaisesRegex(PolicyConfigError, expected_error):
+                        _read_config(config, expected_owner_uid=995,
+                                     expected_owner_gid=994)
+
+    def test_apply_preserves_designated_service_owner_group_and_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "plugins.json"
+            config.write_bytes(self.raw)
+            config.chmod(0o600)
+            with contextlib.ExitStack() as stack:
+                for patcher in self._portable_writer_patches():
+                    stack.enter_context(patcher)
+                result = apply_config(
+                    config, root / "backups", root / "audit.jsonl",
+                    root / "deploy.lock", root / "operations.lock", sha256(self.raw),
+                    expected_owner_uid=995, expected_owner_gid=994)
+            self.assertEqual(result["status"], "applied")
+            self.assertTrue(self._atomic_replace_calls)
+            self.assertTrue(all(call == (0o600, 995, 994)
+                                for call in self._atomic_replace_calls))
+            self.assertTrue(self._private_file_owner_calls)
+            self.assertTrue(all(owner == (995, 994)
+                                for owner in self._private_file_owner_calls))
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0
+        and pwd is not None, "requires root on POSIX to exercise distinct real owners")
+    def test_apply_rollback_validates_root_backup_dir_and_service_owned_files(self):
+        try:
+            service = pwd.getpwnam("nobody")
+        except KeyError:
+            self.skipTest("no unprivileged nobody account available")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "plugins.json"
+            config.write_bytes(self.raw)
+            config.chmod(0o600)
+            os.chown(config, service.pw_uid, service.pw_gid)
+            candidate, _ = prepare_candidate(self.raw)
+            applied = apply_config(
+                config, root / "backups", root / "audit.jsonl",
+                root / "deploy.lock", root / "operations.lock", sha256(self.raw),
+                expected_owner_uid=service.pw_uid,
+                expected_owner_gid=service.pw_gid,
+                expected_candidate_sha256=sha256(candidate), locks_held=True)
+            backup_directory = root / "backups" / applied["backup_id"]
+            self.assertEqual((backup_directory.stat().st_uid,
+                              backup_directory.stat().st_gid), (0, 0))
+            self.assertEqual((backup_directory / "plugins.json").stat().st_uid,
+                             service.pw_uid)
+            self.assertEqual((backup_directory / "plugins.json").stat().st_gid,
+                             service.pw_gid)
+            rolled_back = rollback_config(
+                config, root / "backups", root / "audit.jsonl",
+                root / "deploy.lock", root / "operations.lock", applied["backup_id"],
+                applied["config_sha256"], applied["backup_sha256"],
+                expected_owner_uid=service.pw_uid,
+                expected_owner_gid=service.pw_gid,
+                expected_backup_directory_uid=0,
+                expected_backup_directory_gid=0, locks_held=True)
+            self.assertEqual(rolled_back["status"], "rolled_back")
+            self.assertEqual(config.read_bytes(), self.raw)
 
     def test_transform_is_idempotent_and_preserves_unrelated_plugin_config(self):
         first, _ = prepare_candidate(self.raw)
@@ -419,7 +520,8 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
                                        sha256(self.raw))
                 backup_name = next(backups.iterdir()).name
 
-                def portable_backup_manifest(backup_root, name, *, uid=None):
+                def portable_backup_manifest(backup_root, name, *, uid=None, gid=None,
+                                             directory_uid=None, directory_gid=None):
                     directory = backup_root / name
                     manifest = json.loads((directory / "manifest.json").read_text())
                     return manifest, (directory / "plugins.json").read_bytes()
