@@ -88,7 +88,7 @@ ACCOUNTING_MANAGER_010_APPROVALS = {
 PATRICIA_ASSOCIATION_WHEELS = {
     "servers-manager": {
         "previous_version": "1.5.15", "version": "1.5.16",
-        "sha256": "6f20297a3b5e2ebb2e0e4f8be7c5606055f4b8f91ab80b937442cccd671a75ab",
+        "sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
         "action_ids": {"hosting.associate_account", "site.associate_account",
                        "database.associate_account"},
         "permission_additions": {"servers-manager:inventory.associate"},
@@ -98,7 +98,7 @@ PATRICIA_ASSOCIATION_WHEELS = {
     },
     "sql-manager": {
         "previous_version": "0.7.24", "version": "0.7.27",
-        "sha256": "04b2d03e573b9828358d3a2cd7849c19b03e87c9d428cbf5af6a0f35cabf539b",
+        "sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
         "action_ids": {"database.associate", "database.create", "database.delete",
                        "database.detail", "database.inventory", "database.list",
                        "database.privileges.list", "database.privileges.revoke",
@@ -110,7 +110,7 @@ PATRICIA_ASSOCIATION_WHEELS = {
     },
     "domain-watcher": {
         "previous_version": "0.2.6", "version": "0.2.8",
-        "sha256": "6ad1e1b21aa3f7454f92974c9b213b704ba7768b41a6ad17b74d0387e75d56d7",
+        "sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
         "action_ids": {"domains.list", "domain.get", "domain.associate_account",
                        "monitors.list", "monitor.create"},
         "permission_additions": set(),
