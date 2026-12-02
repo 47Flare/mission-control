@@ -168,12 +168,8 @@ _APPLICATION_CREATE_RESULT = _object({
 }, ("resource", "effects", "replayed", "operation_state"))
 
 _ACCOUNT_EDGE_RESULT = _object({
-    "resource_id": _string(128, minimum=1),
-    "edge_id": _string(128, minimum=1),
-    "edge_revision": {"type": "integer", "minimum": 1},
-    "reason_code": _string(32, minimum=1,
-                            enum=("attached", "already_associated")),
-}, ("resource_id", "edge_id", "edge_revision", "reason_code"))
+    "status": _string(32, minimum=1, enum=("associated", "already_associated")),
+}, ("status",))
 
 
 def mutation_action_declarations():
@@ -288,35 +284,27 @@ def _all_associated_fields(kind, row, fields):
 
 def _handler(store, kind, verb, application=None):
     def run(*, parameters, principal, client, resource_id, idempotency_key,
-            command_id=None, binding_digest=None, authorized_targets=None):
+            resource_account_edge_command=None):
+        action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
+
+        if verb == "associate":
+            if (set(parameters) != {"resource_ref", "associated"}
+                    or parameters.get("associated") is not True
+                    or not isinstance(resource_id, str)
+                    or parameters.get("resource_ref") != resource_id):
+                raise InventoryActionDenied("authorized_resource_edge_context_required")
+            apply = getattr(resource_account_edge_command, "apply", None)
+            if not callable(apply):
+                raise InventoryActionDenied("resource_account_edge_command_unavailable")
+            # Core owns authorization, receipt persistence and reconciliation.
+            # This handler has no target/account selector and forwards no args.
+            return apply()
+
         account_id = _account(client)
         identity = getattr(principal, "identity", None)
         actor_id = getattr(identity, "subject_id", None)
         if not isinstance(actor_id, str) or not actor_id:
             raise InventoryActionDenied("authenticated_actor_required")
-        action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
-
-        if verb == "associate":
-            if application is None:
-                raise InventoryActionDenied("resource_account_edge_command_unavailable")
-            if (set(parameters) != {"resource_ref", "associated"}
-                    or parameters.get("associated") is not True
-                    or not isinstance(resource_id, str)
-                    or parameters.get("resource_ref") != resource_id
-                    or not isinstance(command_id, str)
-                    or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", command_id) is None
-                    or not isinstance(binding_digest, str)
-                    or re.fullmatch(r"[a-f0-9]{64}", binding_digest) is None
-                    or authorized_targets is None):
-                raise InventoryActionDenied("authorized_resource_edge_context_required")
-            try:
-                return application.associate_registry_account_edge(
-                    action_id=f"servers-manager.{action_id}",
-                    principal=principal, client=client, resource_id=resource_id,
-                    command_id=command_id, binding_digest=binding_digest,
-                    authorized_targets=authorized_targets)
-            except InventoryValidationError as exc:
-                raise InventoryActionDenied(str(exc)) from None
 
         if application is not None and kind == "server" and verb == "create":
             try:

@@ -35,24 +35,9 @@ class AuthorizedActionTargets:
     destination: Target
 
 
-@dataclass(frozen=True)
-class CoreEdgeReceipt:
-    command_id: str
-    binding_digest: str
-    status: str
-    resource_id: str
-    edge_id: str
-    edge_revision: int
-    replayed: bool
-    reason_code: str
-    action_id: str
-    action_version: str
-    policy_revision: str
-
-
-def targets_a_to_b():
+def targets_a_to_b(resource_ref="res_synthetic_a", kind="hosting"):
     return AuthorizedActionTargets(
-        source=Target("source", "resource", "hosting", "res_synthetic_a", "acct_a",
+        source=Target("source", "resource", kind, resource_ref, "acct_a",
                       "svc_hosting_a", 7, "service-rev-3", "edge_owner_a", 4),
         destination=Target("destination", "account", "account", "acct_b", "acct_b",
                            "svc_hosting_b", None, "service-rev-2", None, 0),
@@ -295,21 +280,21 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
                              "boolean")
             self.assertEqual(action["parameters"]["properties"]["associated"]["enum"],
                              [True])
+            self.assertEqual(action["result_schema"]["properties"], {
+                "status": {"type": "string", "minLength": 1,
+                           "maxLength": 32,
+                           "enum": ["associated", "already_associated"]},
+            })
+            self.assertEqual(action["result_schema"]["required"], ["status"])
 
     def test_association_uses_core_host_capability_without_local_inventory_write(self):
-        command_id = "synthetic-edge-command-000000000001"
-        action_id = "servers-manager.hosting.associate_account"
         resource_ref = "registry-hosting-synthetic-a"
         identity = SimpleNamespace(authenticated=True, role="superadmin",
                                    subject_id="synthetic-superadmin")
         client = SimpleNamespace(access_account_id="acct_b")
         calls = []
-        receipt = CoreEdgeReceipt(command_id, self.digest, "completed", resource_ref,
-            "edge_0123456789abcdef0123456789abcdef", 1, False, "attached", action_id,
-            "1.0.0", "policy-synthetic-v1")
-        replay_receipt = CoreEdgeReceipt(command_id, self.digest, "completed", resource_ref,
-            "edge_0123456789abcdef0123456789abcdef", 1, True, "attached", action_id,
-            "1.0.0", "policy-synthetic-v1")
+        receipt = {"status": "associated"}
+        replay_receipt = dict(receipt)
         receipts = iter((receipt, replay_receipt))
 
         class EdgeCommand:
@@ -317,18 +302,9 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
                 calls.append((args, kwargs))
                 return next(receipts)
 
-        action_context = SimpleNamespace(
-            plugin_id="servers-manager", action_id=action_id,
-            capability="servers-manager:inventory.associate", identity=identity,
-            client=client, service_key="servers-manager.inventory",
-            service_id="service-association-synthetic",
-            authorize_permission=lambda permission, service_id: (
-                permission == "servers-manager:inventory.associate"
-                and service_id == "service-association-synthetic"),
-            resource_account_edge_command=EdgeCommand())
         app = InventoryApplication(store=self.store, resources=None,
             account_directory=None, account_resolver=None, audit_sink=None,
-            action_context_provider=lambda: action_context)
+            action_context_provider=lambda: None)
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=app))
         result = handlers["hosting.associate_account"](
@@ -336,22 +312,16 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
             principal=SimpleNamespace(identity=identity), client=client,
             resource_id=resource_ref,
             idempotency_key="synthetic-edge-idempotency-0001",
-            command_id=command_id, binding_digest=self.digest,
-            authorized_targets=targets_a_to_b())
+            resource_account_edge_command=EdgeCommand())
         replay = handlers["hosting.associate_account"](
             parameters={"resource_ref": resource_ref, "associated": True},
             principal=SimpleNamespace(identity=identity), client=client,
             resource_id=resource_ref,
             idempotency_key="synthetic-edge-idempotency-0001",
-            command_id=command_id, binding_digest=self.digest,
-            authorized_targets=targets_a_to_b())
+            resource_account_edge_command=EdgeCommand())
 
         self.assertEqual(calls, [((), {}), ((), {})])
-        self.assertEqual(result, {
-            "resource_id": resource_ref,
-            "edge_id": "edge_0123456789abcdef0123456789abcdef",
-            "edge_revision": 1, "reason_code": "attached",
-        })
+        self.assertEqual(result, {"status": "associated"})
         self.assertEqual(replay, result)
         self.assertEqual(self._rows(), ([], []))
 
@@ -360,50 +330,33 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
                                    subject_id="synthetic-superadmin")
         client = SimpleNamespace(access_account_id="acct_b")
         calls = []
-        action_context = SimpleNamespace(
-            plugin_id="servers-manager", action_id=None,
-            capability="servers-manager:inventory.associate", identity=identity,
-            client=client, service_key="servers-manager.inventory",
-            service_id="service-association-synthetic",
-            authorize_permission=lambda *_: True,
-            resource_account_edge_command=None)
         app = InventoryApplication(store=self.store, resources=None,
             account_directory=None, account_resolver=None, audit_sink=None,
-            action_context_provider=lambda: action_context)
+            action_context_provider=lambda: None)
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=app))
 
         for index, kind in enumerate(("site", "database"), start=1):
-            action_id = f"servers-manager.{kind}.associate_account"
-            command_id = f"synthetic-edge-command-{index:016d}"
             resource_ref = f"registry-{kind}-synthetic-a"
-            receipt = CoreEdgeReceipt(command_id, self.digest, "completed", resource_ref,
-                f"edge_{index:032x}", 1, False, "attached", action_id,
-                "1.0.0", "policy-synthetic-v1")
+            receipt = {"status": "already_associated"}
 
             class EdgeCommand:
                 def apply(self, *args, **kwargs):
-                    calls.append((action_id.split(".")[1], args, kwargs))
+                    calls.append((kind, args, kwargs))
                     return receipt
 
-            action_context.action_id = action_id
-            action_context.resource_account_edge_command = EdgeCommand()
             result = handlers[f"{kind}.associate_account"](
                 parameters={"resource_ref": resource_ref, "associated": True},
                 principal=SimpleNamespace(identity=identity), client=client,
                 resource_id=resource_ref,
                 idempotency_key=f"synthetic-edge-idempotency-{index:04d}",
-                command_id=command_id, binding_digest=self.digest,
-                authorized_targets=targets_a_to_b())
-            self.assertEqual(result["resource_id"], resource_ref)
-            self.assertEqual(result["edge_id"], f"edge_{index:032x}")
+                resource_account_edge_command=EdgeCommand())
+            self.assertEqual(result, {"status": "already_associated"})
 
         self.assertEqual(calls, [("site", (), {}), ("database", (), {})])
         self.assertEqual(self._rows(), ([], []))
 
     def test_detach_input_and_missing_host_capability_fail_closed(self):
-        command_id = "synthetic-edge-command-000000000002"
-        action_id = "servers-manager.site.associate_account"
         resource_ref = "registry-site-synthetic-a"
         identity = SimpleNamespace(authenticated=True, role="superadmin",
                                    subject_id="synthetic-superadmin")
@@ -413,36 +366,25 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         class EdgeCommand:
             def apply(self, *args, **kwargs):
                 calls.append((args, kwargs))
-                return CoreEdgeReceipt(command_id, self_outer.digest, "completed",
-                    resource_ref, "edge_0123456789abcdef0123456789abcdef", 1, False,
-                    "attached", action_id, "1.0.0", "policy-synthetic-v1")
+                return {"status": "associated"}
 
-        self_outer = self
-        action_context = SimpleNamespace(
-            plugin_id="servers-manager", action_id=action_id,
-            capability="servers-manager:inventory.associate", identity=identity,
-            client=client, service_key="servers-manager.inventory",
-            service_id="service-association-synthetic",
-            authorize_permission=lambda *_: True,
-            resource_account_edge_command=EdgeCommand())
         app = InventoryApplication(store=self.store, resources=None,
             account_directory=None, account_resolver=None, audit_sink=None,
-            action_context_provider=lambda: action_context)
+            action_context_provider=lambda: None)
         handler = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=app))["site.associate_account"]
         call = dict(principal=SimpleNamespace(identity=identity), client=client,
             resource_id=resource_ref,
             idempotency_key="synthetic-edge-idempotency-0002",
-            command_id=command_id, binding_digest=self.digest,
-            authorized_targets=targets_a_to_b())
+            resource_account_edge_command=EdgeCommand())
         with self.assertRaisesRegex(InventoryActionDenied,
                                     "authorized_resource_edge_context_required"):
             handler(parameters={"resource_ref": resource_ref, "associated": False}, **call)
         self.assertEqual(calls, [])
 
-        action_context.resource_account_edge_command = None
         with self.assertRaisesRegex(InventoryActionDenied,
                                     "resource_account_edge_command_unavailable"):
+            call["resource_account_edge_command"] = None
             handler(parameters={"resource_ref": resource_ref, "associated": True}, **call)
         self.assertEqual(calls, [])
 
