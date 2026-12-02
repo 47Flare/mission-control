@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import email
 import hashlib
 import io
 import json
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zipfile
 from datetime import datetime, timezone
 from urllib.request import urlopen
 
@@ -49,6 +51,7 @@ MAX_OVERLAY_BYTES = 16 * 1024 * 1024
 SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{2,62}\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
+SAFE_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class DeployError(RuntimeError):
@@ -151,6 +154,114 @@ def package_overlay(repo: Path, commit: str, branch: str, release: str,
             info.mtime = 0
             archive.addfile(info, io.BytesIO(data))
     return manifest
+
+
+def _validate_source_ref(repo: Path, branch: str, commit: str) -> None:
+    try:
+        repo = repo.resolve(strict=True)
+    except (OSError, RuntimeError):
+        _fail("source_reference_invalid")
+    if not repo.is_dir() or not SAFE_BRANCH.fullmatch(branch) or not SAFE_COMMIT.fullmatch(commit):
+        _fail("source_reference_invalid")
+    current_branch = _git(repo, "branch", "--show-current").decode().strip()
+    if current_branch != branch:
+        _fail("source_branch_mismatch")
+    if _git(repo, "status", "--porcelain"):
+        _fail("source_worktree_dirty")
+    resolved = _git(repo, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+    if resolved != commit:
+        _fail("source_commit_missing")
+    remote_ref = f"refs/remotes/origin/{branch}"
+    _git(repo, "cat-file", "-e", f"{remote_ref}^{{commit}}")
+    try:
+        subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, remote_ref],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        _fail("source_commit_not_published")
+
+
+def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        _fail("artifact_manifest_invalid")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        _fail("artifact_manifest_invalid")
+    if not isinstance(raw, dict) or set(raw) != {"format", "artifacts"} or raw["format"] != 1:
+        _fail("artifact_manifest_invalid")
+    artifacts = raw["artifacts"]
+    if not isinstance(artifacts, list) or not 1 <= len(artifacts) <= 16:
+        _fail("artifact_manifest_invalid")
+    result = []
+    seen = set()
+    roles = set()
+    for item in artifacts:
+        fields = {"role", "name", "version", "path", "sha256", "repository", "branch", "commit"}
+        if not isinstance(item, dict) or set(item) != fields:
+            _fail("artifact_manifest_invalid")
+        role = item["role"]
+        name, version = item["name"], item["version"]
+        if (not isinstance(role, str) or role not in {"mcp", "servers", "sql", "domain"}
+                or role in roles
+                or not isinstance(item["path"], str) or not Path(item["path"]).is_absolute()
+                or not isinstance(item["repository"], str)
+                or not Path(item["repository"]).is_absolute()
+                or not isinstance(item["branch"], str)
+                or not isinstance(item["commit"], str)):
+            _fail("artifact_manifest_invalid")
+        roles.add(role)
+        artifact_path = Path(item["path"])
+        try:
+            resolved_artifact = artifact_path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            _fail("artifact_manifest_invalid")
+        if (resolved_artifact != artifact_path or artifact_path.is_symlink()
+                or not artifact_path.is_file() or artifact_path.stat().st_size > 512 * 1024 * 1024
+                or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
+                or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                or not isinstance(item["sha256"], str) or not SAFE_SHA256.fullmatch(item["sha256"])
+                or name.casefold() in seen):
+            _fail("artifact_manifest_invalid")
+        seen.add(name.casefold())
+        _validate_source_ref(Path(item["repository"]), item["branch"], item["commit"])
+        if _file_sha256(artifact_path) != item["sha256"]:
+            _fail("artifact_hash_mismatch")
+        try:
+            with zipfile.ZipFile(artifact_path) as archive:
+                if archive.testzip() is not None:
+                    _fail("artifact_archive_invalid")
+                metadata_names = [n for n in archive.namelist()
+                                  if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
+                if len(metadata_names) != 1:
+                    _fail("artifact_metadata_invalid")
+                metadata = email.message_from_bytes(archive.read(metadata_names[0]))
+                normalized = lambda value: re.sub(r"[-_.]+", "-", value).casefold()
+                if (normalized(metadata.get("Name", "")) != normalized(name)
+                        or metadata.get("Version") != version):
+                    _fail("artifact_metadata_mismatch")
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+            _fail("artifact_archive_invalid")
+        result.append({"role": role, "name": name, "version": version, "sha256": item["sha256"],
+                       "commit": item["commit"]})
+    if roles != {"mcp", "servers", "sql", "domain"}:
+        _fail("artifact_manifest_incomplete")
+    return sorted(result, key=lambda row: row["role"])
+
+
+def preflight_local(repository: Path, branch: str, commit: str, release: str,
+                    files: list[str], artifact_manifest: Path, output: Path) -> dict:
+    """Validate candidate provenance and exact package locally; never transfers it."""
+    _validate_source_ref(repository, branch, commit)
+    artifacts = _validate_artifact_manifest(artifact_manifest)
+    manifest = package_overlay(repository, commit, branch, release, files, output)
+    archive_sha = _file_sha256(output)
+    read_manifest, _ = _read_archive(output, archive_sha, release)
+    if read_manifest != manifest:
+        _fail("overlay_manifest_mismatch")
+    return {"status": "local_preflight_ok", "source_branch": branch,
+            "source_commit": commit, "release": release, "overlay_sha256": archive_sha,
+            "overlay_files": manifest["files"], "artifacts": artifacts,
+            "transfer_performed": False, "remote_staging_performed": False}
 
 
 @contextlib.contextmanager
@@ -343,6 +454,67 @@ def _plugin_snapshot() -> dict[str, object]:
     if len(composition_ids) != 1:
         _fail("plugin_composition_not_ready")
     return {"plugins": tuple(sorted(rows)), "composition": next(iter(composition_ids))}
+
+
+def preflight_host(expected_current: str, release_hint: str) -> dict:
+    """Read-only host checks; locks are opened without create and released on return."""
+    if os.geteuid() != 0 or not all(path.is_dir() and not path.is_symlink()
+                                    for path in (ROOT, INSTANCE, RELEASES, PRIVATE_BACKUPS, VENV)):
+        _fail("host_environment_invalid")
+    if (not SAFE_NAME.fullmatch(expected_current)
+            or not SAFE_NAME.fullmatch(release_hint)):
+        _fail("preflight_arguments_invalid")
+    current_link = ROOT / "current"
+    rollback_link = ROOT / f"current-rollback-{release_hint}"
+    candidate = RELEASES / release_hint
+    with _file_lock(DEPLOY_LOCK, create=False):
+        with _file_lock(OPERATIONS_LOCK, create=False):
+            if not current_link.is_symlink():
+                _fail("current_release_not_symlink")
+            current = current_link.resolve(strict=True)
+            if current.parent != RELEASES or current.name != expected_current or not current.is_dir():
+                _fail("active_release_changed")
+            if candidate.exists() or candidate.is_symlink() or rollback_link.exists() or rollback_link.is_symlink():
+                _fail("release_or_rollback_reference_exists")
+
+    backup_info = PRIVATE_BACKUPS.stat()
+    if backup_info.st_uid != 0 or backup_info.st_mode & 0o077:
+        _fail("backup_store_permissions_invalid")
+    sqlite_bytes = 0
+    for source in INSTANCE.iterdir():
+        if source.suffix not in {".sqlite", ".sqlite3", ".db"}:
+            continue
+        if source.is_symlink() or not source.is_file():
+            _fail("database_source_invalid")
+        sqlite_bytes += source.stat().st_size
+        wal = source.with_name(source.name + "-wal")
+        if wal.exists() or wal.is_symlink():
+            if wal.is_symlink() or not wal.is_file():
+                _fail("database_source_invalid")
+            sqlite_bytes += wal.stat().st_size
+    if sqlite_bytes <= 0:
+        _fail("database_backup_empty")
+    required_bytes = sqlite_bytes + max(8 * 1024 * 1024, sqlite_bytes // 4)
+    free_bytes = shutil.disk_usage(PRIVATE_BACKUPS).free
+    if free_bytes < required_bytes:
+        _fail("backup_capacity_insufficient")
+
+    services = {service: _run("systemctl", "is-active", service) == "active"
+                for service in REQUIRED_HEALTH_SERVICES}
+    if not all(services.values()):
+        _fail("managed_services_unhealthy")
+    if not _healthy(CORE_HEALTH) or not _healthy(GATEWAY_HEALTH):
+        _fail("core_or_gateway_health_failed")
+    composition = _plugin_snapshot()
+    return {"status": "host_preflight_ok", "current_release": current.name,
+            "rollback_target_available": True, "deploy_lock_available": True,
+            "operations_lock_available": True, "backup_capacity_available": True,
+            "backup_required_bytes_estimate": required_bytes,
+            "backup_free_bytes": free_bytes, "services_active": len(services),
+            "plugin_count": len(composition["plugins"]), "core_health": True,
+            "gateway_health": True, "writes_performed": False,
+            "backup_created": False, "staging_created": False,
+            "transfer_performed": False}
 
 
 def _same_plugin_set(left: dict[str, object], right: dict[str, object]) -> bool:
@@ -620,6 +792,17 @@ def main() -> int:
     pack.add_argument("--release", required=True)
     pack.add_argument("--file", action="append", required=True)
     pack.add_argument("--output", required=True, type=Path)
+    local_check = sub.add_parser("preflight-local")
+    local_check.add_argument("--repository", required=True, type=Path)
+    local_check.add_argument("--commit", required=True)
+    local_check.add_argument("--branch", required=True)
+    local_check.add_argument("--release", required=True)
+    local_check.add_argument("--file", action="append", required=True)
+    local_check.add_argument("--artifact-manifest", required=True, type=Path)
+    local_check.add_argument("--output", required=True, type=Path)
+    host_check = sub.add_parser("preflight")
+    host_check.add_argument("--expected-current", required=True)
+    host_check.add_argument("--release", required=True)
     deploy = sub.add_parser("promote")
     deploy.add_argument("--archive", required=True, type=Path)
     deploy.add_argument("--sha256", required=True)
@@ -636,6 +819,12 @@ def main() -> int:
             result = package_overlay(args.repository, args.commit, args.branch,
                                      args.release, args.file, args.output)
             print(json.dumps({"status": "packaged", **result}, sort_keys=True))
+        elif args.action == "preflight-local":
+            print(json.dumps(preflight_local(
+                args.repository, args.branch, args.commit, args.release,
+                args.file, args.artifact_manifest, args.output), sort_keys=True))
+        elif args.action == "preflight":
+            print(json.dumps(preflight_host(args.expected_current, args.release), sort_keys=True))
         elif args.action == "promote":
             print(json.dumps(promote(args.archive, args.sha256, args.expected_current),
                              sort_keys=True))

@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'publish', 'rollback', 'update-helper', 'rollback-helper')]
+    [ValidateSet('status', 'preflight', 'publish', 'rollback', 'update-helper', 'rollback-helper')]
     [string]$Action,
     [string]$Repository = (Get-Location).Path,
     [string]$Commit,
@@ -10,6 +10,7 @@ param(
     [string]$BackupId,
     [string]$HelperSha256,
     [string[]]$Files,
+    [string]$ArtifactManifest,
     [string]$Python = 'python'
 )
 
@@ -20,6 +21,78 @@ $pluginDev = Join-Path $PSScriptRoot 'plugin-dev.ps1'
 if ($Action -eq 'status') {
     & $pluginDev status
     if ($LASTEXITCODE -ne 0) { throw 'core_release_status_failed' }
+    exit 0
+}
+
+if ($Action -eq 'preflight') {
+    if ($Commit -notmatch '^[0-9a-f]{40}$' -or
+        $Branch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$' -or
+        $Branch -in @('main', 'develop') -or
+        $Release -notmatch '^[a-z0-9][a-z0-9-]{2,62}$' -or
+        $ExpectedCurrent -notmatch '^[a-z0-9][a-z0-9-]{2,62}$' -or
+        -not $Files -or $Files.Count -gt 50 -or
+        -not $ArtifactManifest -or -not (Test-Path -LiteralPath $ArtifactManifest -PathType Leaf)) {
+        throw 'core_release_preflight_arguments_invalid'
+    }
+    $repo = (Resolve-Path -LiteralPath $Repository).Path
+    $branchName = (& git -C $repo branch --show-current).Trim()
+    if ($LASTEXITCODE -ne 0 -or $branchName -ne $Branch) { throw 'core_release_source_branch_mismatch' }
+    $dirty = & git -C $repo status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'core_release_source_worktree_dirty' }
+    $resolvedCommit = (& git -C $repo rev-parse --verify ($Commit + '^{commit}')).Trim()
+    if ($LASTEXITCODE -ne 0 -or $resolvedCommit -ne $Commit) { throw 'core_release_source_commit_missing' }
+    $remoteRef = 'refs/remotes/origin/' + $Branch
+    & git -C $repo cat-file -e ($remoteRef + '^{commit}') 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'core_release_source_remote_ref_missing_refresh_git_first' }
+    & git -C $repo merge-base --is-ancestor $Commit $remoteRef
+    if ($LASTEXITCODE -ne 0) { throw 'core_release_source_commit_not_published' }
+
+    $manifestPath = (Resolve-Path -LiteralPath $ArtifactManifest).Path
+    $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('core-preflight-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tempRoot | Out-Null
+    try {
+        $archive = Join-Path $tempRoot 'overlay.tar.gz'
+        $packageArgs = @('preflight-local', '--repository', $repo, '--commit', $Commit,
+            '--branch', $Branch, '--release', $Release, '--artifact-manifest', $manifestPath,
+            '--output', $archive)
+        foreach ($file in $Files) { $packageArgs += @('--file', $file) }
+        $localJson = & $Python $scriptPath @packageArgs
+        if ($LASTEXITCODE -ne 0) { throw 'core_release_local_preflight_failed' }
+        $localResult = ConvertFrom-Json -InputObject ($localJson -join "`n")
+        if ($localResult.status -ne 'local_preflight_ok' -or
+            $localResult.transfer_performed -or $localResult.remote_staging_performed) {
+            throw 'core_release_local_preflight_invalid_result'
+        }
+
+        # The installed host helper performs only read-only checks. No SCP,
+        # upload, staging directory, backup, or deployment lock file creation.
+        $remote = '47flare-node1'
+        $remoteArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-core-release-promote.py preflight --expected-current $ExpectedCurrent --release $Release"
+        $hostJson = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $remote $remoteArgs
+        if ($LASTEXITCODE -ne 0) { throw 'core_release_host_preflight_unavailable_or_failed' }
+        $hostResult = ConvertFrom-Json -InputObject ($hostJson -join "`n")
+        if ($hostResult.status -ne 'host_preflight_ok' -or
+            $hostResult.current_release -ne $ExpectedCurrent -or
+            -not $hostResult.deploy_lock_available -or
+            -not $hostResult.operations_lock_available -or
+            -not $hostResult.rollback_target_available -or
+            -not $hostResult.backup_capacity_available -or
+            $hostResult.writes_performed -or $hostResult.backup_created -or
+            $hostResult.staging_created -or $hostResult.transfer_performed) {
+            throw 'core_release_host_preflight_invalid_result'
+        }
+        Write-Output (ConvertTo-Json -InputObject @{
+            status = 'preflight_ok'; local = $localResult; host = $hostResult
+            package_created_locally = $true; transfer_performed = $false
+            remote_staging_performed = $false; backup_created = $false
+        } -Compress -Depth 8)
+    } finally {
+        $tempFull = [IO.Path]::GetFullPath($tempRoot).TrimEnd('\') + '\'
+        $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+        if ($tempFull.StartsWith($tempBase, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     exit 0
 }
 
