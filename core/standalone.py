@@ -427,15 +427,27 @@ def _load_plugin_catalog(root: Path):
 
 def _resource_authorization_policies_for_specs(plugin_specs):
     """Combine fixed Core policies with policies explicitly supplied by host specs."""
-    from .resource_authorization import standalone_sql_manager_authorization_policy
+    from .resource_authorization import (
+        merge_sql_manager_assistant_action_extension,
+        standalone_sql_manager_authorization_policy,
+    )
     policies = {"sql-manager": standalone_sql_manager_authorization_policy()}
     for spec in plugin_specs:
         configured = getattr(spec, "resource_authorization_policies", ())
         if not configured:
             continue
         if spec.name in policies:
-            raise StandaloneConfigurationError(
-                "standalone resource authorization policy conflicts with a Core policy")
+            if spec.name != "sql-manager":
+                raise StandaloneConfigurationError(
+                    "standalone resource authorization policy conflicts with a Core policy")
+            try:
+                policies[spec.name] = merge_sql_manager_assistant_action_extension(
+                    policies[spec.name], configured)
+            except ValueError as exc:
+                raise StandaloneConfigurationError(
+                    "standalone resource authorization policy conflicts with a Core policy"
+                ) from exc
+            continue
         policies[spec.name] = configured
     return policies
 

@@ -278,6 +278,62 @@ def standalone_sql_manager_authorization_policy():
         resource_type="database", operations=sql_admin_operations)
 
 
+def merge_sql_manager_assistant_action_extension(base, extensions):
+    """Merge only the reviewed database edge action into the Core SQL policy.
+
+    SQL authorization remains Core-owned. Distribution configuration may add
+    this one exact assistant-action binding, but cannot replace or widen any
+    existing SQL operation.
+    """
+    action_id = "sql-manager.database.associate"
+    if (not isinstance(base, PluginResourceAuthorizationPolicy)
+            or base.plugin_id != "sql-manager"
+            or base.service_key != "sql-manager.sql"
+            or base.resource_type != "database"
+            or not isinstance(extensions, (tuple, list))
+            or len(extensions) != 1):
+        raise ValueError("sql_assistant_action_extension_invalid")
+    extension = extensions[0]
+    if (not isinstance(extension, PluginResourceAuthorizationPolicy)
+            or extension.plugin_id != "sql-manager"
+            or extension.service_key != "sql-manager.sql"
+            or extension.resource_type != "database"
+            or set(extension.operations) != {"admin"}):
+        raise ValueError("sql_assistant_action_extension_invalid")
+    operation = extension.operations["admin"]
+    target = operation.assistant_action_target_bindings.get(action_id)
+    if (operation.permission != "sql-manager:manage"
+            or operation.required_permissions != ("sql-manager:manage",)
+            or operation.methods != ("POST",)
+            or operation.max_ttl_seconds != 300
+            or operation.gateway_methods or operation.gateway_targets
+            or operation.assistant_action_versions != {action_id: "1.0.0"}
+            or operation.assistant_action_target_slots != {
+                action_id: ("source", "destination")}
+            or operation.assistant_action_policy_revisions != {
+                action_id: "patricia-sql-database-assoc-v1"}
+            or set(operation.assistant_action_target_bindings) != {action_id}
+            or target is None
+            or target.command_plugin_id != "sql-manager"
+            or target.command_service_key != "sql-manager.sql"
+            or target.capability != "sql-manager:manage"
+            or target.oauth_scope != "mcp:admin"
+            or target.target_provider_id != "sql-manager"
+            or target.target_resource_type != "database"
+            or target.target_service_key != "sql-manager.sql"
+            or target.relation_type != "sql-manager.database-account-association.v1"
+            or target.confirmation_class != "privileged"
+            or target.slots != ("source", "destination")):
+        raise ValueError("sql_assistant_action_extension_not_approved")
+    if "admin" in base.operations:
+        raise ValueError("sql_assistant_action_extension_conflicts")
+    operations = dict(base.operations)
+    operations["admin"] = operation
+    return PluginResourceAuthorizationPolicy(
+        plugin_id=base.plugin_id, service_key=base.service_key,
+        resource_type=base.resource_type, operations=operations)
+
+
 class ResourceAuthorizationDenied(PermissionError):
     """Sanitized fail-closed authorization error."""
 
