@@ -184,42 +184,50 @@ class TickerCoreActionConfirmationTests(unittest.TestCase):
                 browser_session["standalone_client_version"] = 1
                 browser_session["standalone_client_session_id"] = "synthetic-session-id"
 
-            verifier = "v" * 48
-            challenge = base64.urlsafe_b64encode(
-                sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
             redirect_uri = "http://127.0.0.1/callback"
-            registration = client.post("/oauth/register", json={
-                "client_name": "Synthetic Ticker QA",
-                "redirect_uris": [redirect_uri],
-                "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-            })
-            self.assertEqual(registration.status_code, 201)
-            client_id = registration.json["client_id"]
-            query = {
-                "response_type": "code", "client_id": client_id,
-                "redirect_uri": redirect_uri, "scope": "mcp:read mcp:write",
-                "state": "synthetic-state", "code_challenge": challenge,
-                "code_challenge_method": "S256", "resource": "https://core.test/mcp",
-            }
-            consent_page = client.get("/oauth/authorize", query_string=query)
-            self.assertEqual(consent_page.status_code, 200)
-            consent_csrf = re.search(rb'name=csrf value="([^"]+)"', consent_page.data).group(1).decode()
-            consent = client.post("/oauth/authorize", data=dict(
-                query, csrf=consent_csrf, decision="allow",
-                account_id=["synthetic-account-a"]))
-            self.assertEqual(consent.status_code, 302)
-            code = parse_qs(urlsplit(consent.headers["Location"]).query)["code"][0]
-            token = client.post("/oauth/token", data={
-                "grant_type": "authorization_code", "client_id": client_id,
-                "code": code, "redirect_uri": redirect_uri, "code_verifier": verifier,
-                "resource": "https://core.test/mcp",
-            })
-            self.assertEqual(token.status_code, 200, token.get_data(as_text=True))
-            headers = {"Authorization": "Bearer " + token.json["access_token"]}
+            def authorize_account(account_id, suffix):
+                verifier = (suffix * 48)[:48]
+                challenge = base64.urlsafe_b64encode(
+                    sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+                registration = client.post("/oauth/register", json={
+                    "client_name": "Synthetic Ticker QA " + account_id,
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                })
+                self.assertEqual(registration.status_code, 201)
+                client_id = registration.json["client_id"]
+                query = {
+                    "response_type": "code", "client_id": client_id,
+                    "redirect_uri": redirect_uri, "scope": "mcp:read mcp:write",
+                    "state": "synthetic-state-" + account_id,
+                    "code_challenge": challenge, "code_challenge_method": "S256",
+                    "resource": "https://core.test/mcp",
+                }
+                consent_page = client.get("/oauth/authorize", query_string=query)
+                self.assertEqual(consent_page.status_code, 200)
+                consent_csrf = re.search(
+                    rb'name=csrf value="([^\"]+)"', consent_page.data).group(1).decode()
+                consent = client.post("/oauth/authorize", data=dict(
+                    query, csrf=consent_csrf, decision="allow", account_id=[account_id]))
+                self.assertEqual(consent.status_code, 302)
+                code = parse_qs(urlsplit(consent.headers["Location"]).query)["code"][0]
+                token = client.post("/oauth/token", data={
+                    "grant_type": "authorization_code", "client_id": client_id,
+                    "code": code, "redirect_uri": redirect_uri,
+                    "code_verifier": verifier, "resource": "https://core.test/mcp",
+                })
+                self.assertEqual(token.status_code, 200, token.get_data(as_text=True))
+                return {"Authorization": "Bearer " + token.json["access_token"]}
+
+            headers_a = authorize_account("synthetic-account-a", "a")
+            catalog = client.get("/oauth/mcp/v1/actions", headers=headers_a)
+            self.assertEqual(catalog.status_code, 200, catalog.get_json())
+            self.assertEqual([row["id"] for row in catalog.json["actions"]],
+                             ["ticker.ticket.create", "ticker.ticket.list"])
             request = client.post("/oauth/mcp/v1/actions/ticker.ticket.create",
-                headers=headers, json={
+                headers=headers_a, json={
                     "parameters": {"title": "Synthetic confirmed ticket",
                                    "body": "Synthetic confirmation flow"},
                     "idempotency_key": "ticker_core_confirmation_0001",
@@ -233,12 +241,43 @@ class TickerCoreActionConfirmationTests(unittest.TestCase):
                                    data={"csrf": csrf})
             self.assertEqual(approved.status_code, 303)
             result = client.post("/oauth/mcp/v1/actions/execute-approved",
-                                 headers=headers, json={"operation_id": operation_id})
+                                 headers=headers_a, json={"operation_id": operation_id})
             self.assertEqual(result.status_code, 200, result.get_json())
             self.assertEqual(result.json["status"], "completed")
+            def list_titles(headers, key):
+                response = client.post("/oauth/mcp/v1/actions/ticker.ticket.list",
+                    headers=headers, json={"parameters": {"limit": 50},
+                        "idempotency_key": key})
+                self.assertEqual(response.status_code, 200, response.get_json())
+                return [row["title"] for row in response.json["result"]["tickets"]]
+
+            self.assertEqual(list_titles(headers_a, "ticker_list_account_a_001"),
+                             ["Synthetic confirmed ticket"])
+            headers_b = authorize_account("synthetic-account-b", "b")
+            request_b = client.post("/oauth/mcp/v1/actions/ticker.ticket.create",
+                headers=headers_b, json={
+                    "parameters": {"title": "Synthetic B ticket", "body": "Account B"},
+                    "idempotency_key": "ticker_core_account_b_create_01",
+                })
+            self.assertEqual(request_b.status_code, 202, request_b.get_json())
+            operation_b = request_b.json["operation_id"]
+            page_b = client.get("/dashboard/assistant-actions/" + operation_b + "/confirm")
+            self.assertEqual(page_b.status_code, 200)
+            csrf_b = re.search(rb'name="csrf" value="([^"]+)"', page_b.data).group(1).decode()
+            approved_b = client.post("/dashboard/assistant-actions/" + operation_b + "/confirm",
+                                     data={"csrf": csrf_b})
+            self.assertEqual(approved_b.status_code, 303)
+            result_b = client.post("/oauth/mcp/v1/actions/execute-approved",
+                headers=headers_b, json={"operation_id": operation_b})
+            self.assertEqual(result_b.status_code, 200, result_b.get_json())
+            self.assertEqual(result_b.json["status"], "completed")
+            self.assertEqual(list_titles(headers_a, "ticker_list_account_a_002"),
+                             ["Synthetic confirmed ticket"])
+            self.assertEqual(list_titles(headers_b, "ticker_list_account_b_001"),
+                             ["Synthetic B ticket"])
             db = repository._connect()
             try:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM ticker_tickets").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM ticker_tickets").fetchone()[0], 2)
             finally:
                 db.close()
 
