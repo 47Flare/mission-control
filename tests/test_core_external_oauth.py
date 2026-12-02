@@ -97,6 +97,12 @@ class _AuthStore:
                 if subject == "admin-1" and self.admin_version else None)
 
 
+class _AdminRowWithoutGet(dict):
+    """Match sqlite3.Row's indexed access and catch dict-only assumptions."""
+    def get(self, *_args, **_kwargs):
+        raise AssertionError("sqlite_admin_row_has_no_get")
+
+
 class _AdminCoreAuthorization:
     def __init__(self, auth_store): self.auth_store = auth_store
     def authorize(self, request_):
@@ -958,6 +964,18 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertNotIn(b"Contexto selecionado", stale_success.data)
         self.assertIn("Não foi possível confirmar um contexto MCP ativo",
                       stale_success.get_data(as_text=True))
+
+    def test_exact_account_lookup_accepts_sqlite_row_admin_record(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.adapter.configure_action_runtime(self.root, b"w" * 32)
+        row = _AdminRowWithoutGet({"admin_id": "admin-1", "role": "superadmin",
+                                   "session_version": 7})
+        with patch.object(self.auth_store, "get_active_admin", return_value=row):
+            response = self.client.get("/dashboard/admin/core/mcp-account-context")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Pesquisa apenas por nome exato", response.data)
 
     def test_exact_account_lookup_requires_live_superadmin_authority_and_csrf(self):
         client = self.client
