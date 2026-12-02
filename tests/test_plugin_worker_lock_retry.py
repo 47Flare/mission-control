@@ -40,6 +40,7 @@ class PluginWorkerLockRetryTests(unittest.TestCase):
             "acknowledge_plugin_state": False,
             "synchronize_resource_registry_lifecycle": False,
             "worker_mode": True,
+            "policy_snapshot_role": "worker",
         })
         self.assertIn("plugin_worker_startup_waiting_for_operation_lock", logs.output[0])
 

@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from flask import Blueprint, abort, session
 
+import core.application_gateway_signon_host as signon_host
+import core.standalone as standalone_module
 from core.contracts import AuthorizationDecision, ClientContext, CoreServices, Identity
 from core.csrf import SessionCSRF
 from core.plugin_registry import manifest_from_mapping
@@ -19,6 +21,7 @@ from core.standalone import (StandaloneConfigurationError,
                              _customer_storage_port_is_approved,
                              _load_plugin_catalog,
                              _resource_authorization_policies_for_specs,
+                             _write_assistant_action_policy_runtime_snapshot,
                              _validate_standalone_imports,
                              _standalone_client_context,
                              _sql_gateway_policy_is_ready,
@@ -156,6 +159,67 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_sql_signon_broker_composition_does_not_claim_worker_policy_snapshot(self):
+        captured = {}
+        manager = types.SimpleNamespace(shutdown=lambda: None)
+        server = types.SimpleNamespace(serve_forever=lambda: None)
+
+        def fake_compose(root, **kwargs):
+            captured.update(kwargs)
+            return object()
+
+        with patch.object(standalone_module, "create_standalone_app", fake_compose), \
+             patch.object(signon_host, "build_signon_broker",
+                          return_value=(object(), server, manager)):
+            standalone_module._serve_sql_manager_signon_broker(self.root)
+        self.assertTrue(captured["worker_mode"])
+        self.assertIsNone(captured["policy_snapshot_role"])
+
+    def test_runtime_policy_snapshot_is_role_and_config_bound_without_resource_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "plugins.json"
+            config.write_text('{"format":1,"plugins":[]}', encoding="utf-8")
+            config.chmod(0o600)
+            operation = types.SimpleNamespace(
+                assistant_action_versions={"sql-manager.database.associate": "1.0.0"},
+                assistant_action_policy_revisions={
+                    "sql-manager.database.associate": "policy-v2"},
+                assistant_action_target_bindings={
+                    "sql-manager.database.associate": object()})
+            policy = types.SimpleNamespace(operations={"admin": operation})
+            provider = types.SimpleNamespace(policies={("sql-manager", "sql-manager.sql", "database"): policy})
+
+            _write_assistant_action_policy_runtime_snapshot(root, "core", provider)
+            snapshot_path = root / "assistant-action-policy-status-core.json"
+            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["role"], "core")
+            self.assertGreater(snapshot["pid"], 1)
+            self.assertEqual(snapshot["config_sha256"], __import__("hashlib").sha256(
+                config.read_bytes()).hexdigest())
+            self.assertEqual(snapshot["actions"], [{
+                "action_id": "sql-manager.database.associate",
+                "version": "1.0.0", "revision": "policy-v2"}])
+            self.assertNotIn("account_id", snapshot)
+            self.assertNotIn("resource_ref", snapshot)
+            _write_assistant_action_policy_runtime_snapshot(root, "worker", provider)
+            self.assertTrue((root / "assistant-action-policy-status-worker.json").is_file())
+
+    def test_runtime_policy_snapshot_rejects_missing_revision_or_binding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "plugins.json"
+            config.write_text('{"format":1,"plugins":[]}', encoding="utf-8")
+            config.chmod(0o600)
+            operation = types.SimpleNamespace(
+                assistant_action_versions={"sql-manager.database.associate": "1.0.0"},
+                assistant_action_policy_revisions={}, assistant_action_target_bindings={})
+            provider = types.SimpleNamespace(policies={
+                "sql-manager": types.SimpleNamespace(operations={"admin": operation})})
+            with self.assertRaisesRegex(StandaloneConfigurationError,
+                                        "assistant_action_policy_snapshot_invalid"):
+                _write_assistant_action_policy_runtime_snapshot(root, "core", provider)
+
     def test_plugin_catalog_accepts_only_bounded_notification_audience_approval(self):
         initialize_standalone_instance(self.root)
         event = "synthetic.invoice.reminder"
