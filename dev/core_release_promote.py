@@ -196,7 +196,8 @@ def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
     seen = set()
     roles = set()
     for item in artifacts:
-        fields = {"role", "name", "version", "path", "sha256", "repository", "branch", "commit"}
+        fields = {"role", "name", "version", "path", "sha256", "repository", "branch",
+                  "commit", "payload_mappings"}
         if not isinstance(item, dict) or set(item) != fields:
             _fail("artifact_manifest_invalid")
         role = item["role"]
@@ -207,7 +208,9 @@ def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
                 or not isinstance(item["repository"], str)
                 or not Path(item["repository"]).is_absolute()
                 or not isinstance(item["branch"], str)
-                or not isinstance(item["commit"], str)):
+                or not isinstance(item["commit"], str)
+                or not isinstance(item["payload_mappings"], list)
+                or not 1 <= len(item["payload_mappings"]) <= 16):
             _fail("artifact_manifest_invalid")
         roles.add(role)
         artifact_path = Path(item["path"])
@@ -239,18 +242,78 @@ def _validate_artifact_manifest(path: Path) -> list[dict[str, str]]:
                 if (normalized(metadata.get("Name", "")) != normalized(name)
                         or metadata.get("Version") != version):
                     _fail("artifact_metadata_mismatch")
+                _verify_wheel_payload(Path(item["repository"]), item["commit"],
+                                      artifact_path, item["payload_mappings"])
         except (OSError, zipfile.BadZipFile, KeyError, ValueError):
             _fail("artifact_archive_invalid")
-        result.append({"role": role, "name": name, "version": version, "sha256": item["sha256"],
-                       "commit": item["commit"]})
+        result.append({"role": role, "name": name, "version": version,
+                       "sha256": item["sha256"], "commit": item["commit"],
+                       "payload_verified": True})
     if roles != {"mcp", "servers", "sql", "domain"}:
         _fail("artifact_manifest_incomplete")
     return sorted(result, key=lambda row: row["role"])
 
 
+def _verify_wheel_payload(repository: Path, commit: str, wheel_path: Path,
+                          mappings: list[dict[str, str]]) -> None:
+    """Prove each packaged file is the exact tracked file from the pinned source commit."""
+    expected: dict[str, bytes] = {}
+    for mapping in mappings:
+        if not isinstance(mapping, dict) or set(mapping) != {"source_prefix", "wheel_prefix"}:
+            _fail("artifact_payload_mapping_invalid")
+        source_prefix = _safe_relative(mapping["source_prefix"])
+        wheel_prefix = mapping["wheel_prefix"]
+        if (not isinstance(wheel_prefix, str) or "\\" in wheel_prefix
+                or (wheel_prefix and _safe_relative(wheel_prefix) != wheel_prefix)):
+            _fail("artifact_payload_mapping_invalid")
+        try:
+            entries = _git(repository, "ls-tree", "-r", "-z", commit, "--", source_prefix)
+        except DeployError:
+            _fail("artifact_payload_source_missing")
+        prefix = source_prefix.rstrip("/") + "/"
+        found = 0
+        for raw in entries.split(b"\0"):
+            if not raw:
+                continue
+            try:
+                metadata, raw_name = raw.split(b"\t", 1)
+                mode, kind, _ = metadata.decode("ascii").split()
+                source_name = raw_name.decode("utf-8", "strict")
+            except (ValueError, UnicodeError):
+                _fail("artifact_payload_source_invalid")
+            if not source_name.startswith(prefix) or mode != "100644" or kind != "blob":
+                _fail("artifact_payload_source_invalid")
+            suffix = source_name[len(prefix):]
+            wheel_name = "/".join(part for part in (wheel_prefix, suffix) if part)
+            if not wheel_name or wheel_name in expected:
+                _fail("artifact_payload_mapping_invalid")
+            expected[wheel_name] = _git(repository, "show", f"{commit}:{source_name}")
+            found += 1
+        if found == 0:
+            _fail("artifact_payload_source_missing")
+    try:
+        with zipfile.ZipFile(wheel_path) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)):
+                _fail("artifact_payload_invalid")
+            dist_info_roots = {name.split("/", 1)[0] for name in names
+                               if ".dist-info/" in name and name.count("/") >= 1}
+            if len(dist_info_roots) != 1 or not next(iter(dist_info_roots)).endswith(".dist-info"):
+                _fail("artifact_payload_invalid")
+            dist_info_root = next(iter(dist_info_roots)) + "/"
+            actual = {name: archive.read(name) for name in names
+                      if not name.startswith(dist_info_root)}
+    except (OSError, zipfile.BadZipFile, KeyError):
+        _fail("artifact_payload_invalid")
+    if actual != expected:
+        _fail("artifact_payload_source_mismatch")
+
+
 def preflight_local(repository: Path, branch: str, commit: str, release: str,
                     files: list[str], artifact_manifest: Path, output: Path) -> dict:
     """Validate candidate provenance and exact package locally; never transfers it."""
+    if not files or any(not isinstance(path, str) or not path.startswith("core/") for path in files):
+        _fail("core_preflight_overlay_scope_invalid")
     _validate_source_ref(repository, branch, commit)
     artifacts = _validate_artifact_manifest(artifact_manifest)
     manifest = package_overlay(repository, commit, branch, release, files, output)

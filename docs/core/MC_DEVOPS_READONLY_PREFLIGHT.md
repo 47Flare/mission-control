@@ -4,10 +4,12 @@
 Faz duas fases:
 
 1. Localmente, exige worktree limpa, branch indicada, commit publicado como
-   ancestral de `origin/<branch>`, lista exata de até 50 paths e manifesto de
-   artefactos. Empacota o overlay apenas numa pasta temporária local, valida o
-   tar e descarta-o no `finally`; verifica SHA-256, CRC/metadata das wheels e
-   a ref Git de origem indicada para cada artefacto.
+   ancestral de `origin/<branch>`, lista de até 50 paths limitada a `core/` e
+   manifesto dos quatro artefactos. Empacota o overlay apenas numa pasta
+   temporária local, valida o tar e descarta-o no `finally`; verifica SHA-256,
+   CRC/metadata das wheels, a ref Git de origem e o payload completo das
+   directorias de pacote indicadas contra os blobs desse commit. Não executa
+   scripts de build do plugin.
 2. No host DEV, invoca apenas o subcomando `preflight` do helper Core. Esse
    subcomando verifica release atual/candidata, serviços, health, composição,
    disponibilidade dos locks existentes e espaço estimado para o backup.
@@ -43,23 +45,31 @@ esses paths no resultado.
       "sha256": "<64 hex characters>",
       "repository": "C:/worktrees/servers-manager",
       "branch": "feature/servers-manager-assistant-actions",
-      "commit": "<40 hex characters>"
+      "commit": "<40 hex characters>",
+      "payload_mappings": [
+        { "source_prefix": "src/servers_manager", "wheel_prefix": "servers_manager" }
+      ]
     },
-    { "role": "mcp", "name": "<MCP wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>" },
-    { "role": "sql", "name": "<SQL wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>" },
-    { "role": "domain", "name": "<Domain wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>" }
+    { "role": "mcp", "name": "<MCP wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>", "payload_mappings": [{ "source_prefix": "src/<package>", "wheel_prefix": "<package>" }] },
+    { "role": "sql", "name": "<SQL wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>", "payload_mappings": [{ "source_prefix": "src/<package>", "wheel_prefix": "<package>" }] },
+    { "role": "domain", "name": "<Domain wheel name>", "version": "<version>", "path": "<absolute path>", "sha256": "<64 hex>", "repository": "<absolute repo>", "branch": "<branch>", "commit": "<40 hex>", "payload_mappings": [{ "source_prefix": "src/<package>", "wheel_prefix": "<package>" }] }
   ]
 }
 ```
 
 As quatro `role` têm de estar presentes exatamente uma vez: `mcp`, `servers`,
-`sql` e `domain`.
+`sql` e `domain`. Cada `payload_mappings` tem de cobrir os ficheiros regulares
+rastreados sob cada `source_prefix`; a união comparada tem de ser igual ao
+payload da wheel fora de `.dist-info`. Os prefixes são parte do manifesto a
+rever. Uma divergência falha fechado.
 
 Cada artefacto é validado por hash e metadata da wheel e a ref indicada tem de
-existir localmente, estar limpa e ser ancestral da tracking ref remota. Isto
-não reconstrói a wheel nem prova por si só que o seu payload deriva desse
-commit; a igualdade de payload construída a partir do commit continua a ser
-um gate independente anterior à promoção.
+existir localmente, estar limpa e ser ancestral da tracking ref remota. O
+preflight associa estaticamente cada ficheiro de payload aos blobs da ref
+indicada, sem executar build backends. Isto prova igualdade do conteúdo
+empacotado para os prefixes aprovados, mas não reproduz o processo de build;
+conserva-se a igualdade de payload do build isolado como evidência
+independente antes da promoção.
 
 Exemplo de invocação:
 

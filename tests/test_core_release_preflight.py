@@ -52,21 +52,25 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
             root = Path(raw)
             core_repo, core_commit = _repo(
                 root, "feature/core-candidate", {"core/action.py": b"candidate\n"})
-            wheel_repo, wheel_commit = _repo(
-                root, "feature/plugin-candidate", {"src/plugin.py": b"plugin\n"})
+            source_files = {f"src/{role}_candidate/__init__.py": f"{role} payload\n".encode()
+                            for role in ("mcp", "servers", "sql", "domain")}
+            wheel_repo, wheel_commit = _repo(root, "feature/plugin-candidate", source_files)
             artifacts = []
             for role in ("mcp", "servers", "sql", "domain"):
                 wheel = root / f"47flare_{role}_candidate-1.2.3-py3-none-any.whl"
                 with zipfile.ZipFile(wheel, "w") as archive:
                     archive.writestr(f"47flare_{role}_candidate-1.2.3.dist-info/METADATA",
                                      f"Metadata-Version: 2.1\nName: 47flare-{role}-candidate\nVersion: 1.2.3\n\n")
-                    archive.writestr(f"{role}_plugin.py", "value = 1\n")
+                    archive.writestr(f"{role}_candidate/__init__.py",
+                                     f"{role} payload\n")
                 digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
                 artifacts.append({
                     "role": role, "name": f"47flare-{role}-candidate", "version": "1.2.3",
                     "path": str(wheel), "sha256": digest,
                     "repository": str(wheel_repo), "branch": "feature/plugin-candidate",
-                    "commit": wheel_commit,
+                    "commit": wheel_commit, "payload_mappings": [{
+                        "source_prefix": f"src/{role}_candidate",
+                        "wheel_prefix": f"{role}_candidate"}],
                 })
             manifest = root / "artifacts.json"
             manifest.write_text(json.dumps({"format": 1, "artifacts": artifacts}), encoding="utf-8")
@@ -80,6 +84,7 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
             self.assertEqual({row["role"] for row in result["artifacts"]},
                              {"mcp", "servers", "sql", "domain"})
             self.assertTrue(all(row["commit"] == wheel_commit for row in result["artifacts"]))
+            self.assertTrue(all(row["payload_verified"] for row in result["artifacts"]))
             with tarfile.open(output, "r:gz") as archive:
                 self.assertEqual(set(archive.getnames()), {"overlay.json", "app/core/action.py"})
 
@@ -94,10 +99,33 @@ class CoreReleaseLocalPreflightTests(unittest.TestCase):
                 "role": "mcp", "name": "plugin", "version": "1.0.0", "path": str(wheel),
                 "sha256": "0" * 64, "repository": str(repo),
                 "branch": "feature/plugin", "commit": commit,
+                "payload_mappings": [{"source_prefix": "plugin.py", "wheel_prefix": ""}],
             }]}), encoding="utf-8")
             with self.assertRaises(PROMOTER.DeployError) as raised:
                 PROMOTER._validate_artifact_manifest(manifest)
             self.assertEqual(str(raised.exception), "artifact_hash_mismatch")
+
+    def test_rejects_wheel_payload_not_matching_pinned_source(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            repo, commit = _repo(root, "feature/payload", {
+                "src/demo/__init__.py": b"from-source\n"})
+            wheel = root / "demo-1.0.0-py3-none-any.whl"
+            with zipfile.ZipFile(wheel, "w") as archive:
+                archive.writestr("demo/__init__.py", "different-payload\n")
+                archive.writestr("demo-1.0.0.dist-info/RECORD", "")
+            with self.assertRaises(PROMOTER.DeployError) as raised:
+                PROMOTER._verify_wheel_payload(
+                    repo, commit, wheel,
+                    [{"source_prefix": "src/demo", "wheel_prefix": "demo"}])
+            self.assertEqual(str(raised.exception), "artifact_payload_source_mismatch")
+
+    def test_core_preflight_rejects_non_core_overlay_paths(self):
+        with self.assertRaises(PROMOTER.DeployError) as raised:
+            PROMOTER.preflight_local(
+                Path("unused"), "feature/core", "a" * 40, "atlas-core-test-1234567",
+                ["tests/test_x.py"], Path("unused.json"), Path("unused.tar.gz"))
+        self.assertEqual(str(raised.exception), "core_preflight_overlay_scope_invalid")
 
 
 class CoreReleaseHostPreflightTests(unittest.TestCase):
