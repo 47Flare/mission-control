@@ -457,6 +457,22 @@ class DomainWatcherCoreActionCandidateTests(unittest.TestCase):
             action_url, headers=headers, json=uncertain_payload)
         self.assertNotEqual(uncertain_retry.json.get("status"), "awaiting_confirmation")
         self.assertEqual(len(self.store.list_monitors()), 2)
+        uncertainty_principal = adapter._live_principal(
+            adapter.oauth_store.token(tokens["access_token"]))
+        from core.external_oauth import _OAUTH_PRINCIPAL
+        principal_token = _OAUTH_PRINCIPAL.set(uncertainty_principal)
+        try:
+            action_principal = broker._principal()
+            action = broker.actions[action_id]
+            action_client = broker._context_for_action(action, action_principal)
+            binding = broker._binding(action, action_principal,
+                uncertain_payload["parameters"], uncertain_payload["resource_id"],
+                uncertain_payload["idempotency_key"], action_client)
+            receipt = adapter.action_store.receipt(binding)
+        finally:
+            _OAUTH_PRINCIPAL.reset(principal_token)
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt.state, "uncertain")
         broker.handlers[action_id] = real_handler
 
         expired_payload = {"parameters": {"domain_ref": "ref-domain-a"},
@@ -496,6 +512,13 @@ class DomainWatcherCoreActionCandidateTests(unittest.TestCase):
             json={"operation_id": revoked_operation})
         self.assertEqual(revoked_execution.status_code, 401)
         self.assertEqual(len(self.store.list_monitors()), 2)
+        core_audit_events = [event for event, _fields in oauth_fixture.audit.events]
+        for expected in ("assistant_action_confirmation_requested",
+                         "assistant_action_started", "assistant_action_executed",
+                         "assistant_action_failed"):
+            self.assertIn(expected, core_audit_events)
+        plugin_audit_events = [event for event, _fields in self.audit.events]
+        self.assertIn("domain-watcher.configuration.changed", plugin_audit_events)
 
 
 if __name__ == "__main__":
