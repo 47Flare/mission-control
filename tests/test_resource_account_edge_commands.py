@@ -262,8 +262,7 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
 
     def test_account_association_declarations_are_resource_scoped_attach_only(self):
         declarations = {item["id"]: item for item in mutation_action_declarations()}
-        for kind in ("server", "virtual_machine", "container", "hosting", "site",
-                     "directory", "database_service", "database"):
+        for kind in ("hosting", "site", "database"):
             action = declarations[f"{kind}.associate_account"]
             self.assertEqual(action["scope"], "resource")
             self.assertEqual(action["resource_type"], kind)
@@ -271,15 +270,10 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
             self.assertEqual(action["operation"], "admin")
             self.assertEqual(action["oauth_scope"], "mcp:admin")
             self.assertTrue(action["confirmation_required"])
-            self.assertEqual(set(action["parameters"]["properties"]),
-                             {"resource_ref", "associated"})
+            self.assertEqual(set(action["parameters"]["properties"]), {"resource_ref"})
             reference = action["parameters"]["properties"]["resource_ref"]
             self.assertEqual(reference["format"], "resource_ref")
             self.assertEqual(reference["resource_type"], kind)
-            self.assertEqual(action["parameters"]["properties"]["associated"]["type"],
-                             "boolean")
-            self.assertEqual(action["parameters"]["properties"]["associated"]["enum"],
-                             [True])
             self.assertEqual(action["result_schema"]["properties"], {
                 "status": {"type": "string", "minLength": 1,
                            "maxLength": 32,
@@ -308,13 +302,13 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=app))
         result = handlers["hosting.associate_account"](
-            parameters={"resource_ref": resource_ref, "associated": True},
+            parameters={"resource_ref": resource_ref},
             principal=SimpleNamespace(identity=identity), client=client,
             resource_id=resource_ref,
             idempotency_key="synthetic-edge-idempotency-0001",
             resource_account_edge_command=EdgeCommand())
         replay = handlers["hosting.associate_account"](
-            parameters={"resource_ref": resource_ref, "associated": True},
+            parameters={"resource_ref": resource_ref},
             principal=SimpleNamespace(identity=identity), client=client,
             resource_id=resource_ref,
             idempotency_key="synthetic-edge-idempotency-0001",
@@ -346,7 +340,7 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
                     return receipt
 
             result = handlers[f"{kind}.associate_account"](
-                parameters={"resource_ref": resource_ref, "associated": True},
+                parameters={"resource_ref": resource_ref},
                 principal=SimpleNamespace(identity=identity), client=client,
                 resource_id=resource_ref,
                 idempotency_key=f"synthetic-edge-idempotency-{index:04d}",
@@ -356,7 +350,7 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         self.assertEqual(calls, [("site", (), {}), ("database", (), {})])
         self.assertEqual(self._rows(), ([], []))
 
-    def test_detach_input_and_missing_host_capability_fail_closed(self):
+    def test_target_override_and_missing_host_capability_fail_closed(self):
         resource_ref = "registry-site-synthetic-a"
         identity = SimpleNamespace(authenticated=True, role="superadmin",
                                    subject_id="synthetic-superadmin")
@@ -379,13 +373,13 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
             resource_account_edge_command=EdgeCommand())
         with self.assertRaisesRegex(InventoryActionDenied,
                                     "authorized_resource_edge_context_required"):
-            handler(parameters={"resource_ref": resource_ref, "associated": False}, **call)
+            handler(parameters={"resource_ref": resource_ref, "target_account_ref": "acct_b"}, **call)
         self.assertEqual(calls, [])
 
         with self.assertRaisesRegex(InventoryActionDenied,
                                     "resource_account_edge_command_unavailable"):
             call["resource_account_edge_command"] = None
-            handler(parameters={"resource_ref": resource_ref, "associated": True}, **call)
+            handler(parameters={"resource_ref": resource_ref}, **call)
         self.assertEqual(calls, [])
 
 

@@ -47,8 +47,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
                 pass
         self.addCleanup(restore_core_modules)
         from core.assistant_actions import AssistantActionBroker
-        from core.contracts import (AssistantActionPolicy, AuthorizationDecision,
-                                    ClientContext, Identity)
+        from core.contracts import (AuthorizationDecision, ClientContext, Identity)
         from core.plugin_registry import manifest_from_mapping
 
         self.AssistantActionBroker = AssistantActionBroker
@@ -57,7 +56,6 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         self.ClientContext = ClientContext
         self.Identity = Identity
         self.AuthorizationDecision = AuthorizationDecision
-        self.AssistantActionPolicy = AssistantActionPolicy
         self.manifest_from_mapping = manifest_from_mapping
         from core.plugins import PluginManager, PluginSource
         from core.contracts import CoreServices
@@ -85,6 +83,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         handlers = build_read_action_handlers(plugin)
         self.handlers = handlers
         declarations = action_declarations()
+        self.declarations = declarations
         self.manifest = self.manifest_from_mapping({
             "name": "servers-manager", "version": "1.5.15",
             "entrypoint": "servers_manager:create_plugin", "api_min": "1.1.0",
@@ -97,10 +96,6 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         })
         approved = tuple(row["id"] for row in declarations)
         self.approved = approved
-        self.confirmation_policies = {
-            action_id: self.AssistantActionPolicy("none", "a" * 64)
-            for action_id in approved
-        }
 
         class CandidateReadPlugin:
             def register(_self, context):
@@ -136,8 +131,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
             core_services, trusted_plugins={"servers-manager"},
             csrf_protector=self.SessionCSRF())
         manager.discover([self.PluginSource(self.manifest, CandidateReadPlugin,
-            assistant_action_catalog_enabled=True,
-            assistant_action_confirmation_policies=self.confirmation_policies)])
+            assistant_action_catalog_enabled=True)])
         manager.activate(["servers-manager"])
         self.manager = manager
         self.assertEqual(manager.states["servers-manager"], "enabled")
@@ -207,8 +201,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         manager = PluginManager(oauth_host.app, core_services,
             trusted_plugins={"servers-manager"}, csrf_protector=SessionCSRF())
         manager.discover([self.PluginSource(self.manifest, CandidatePlugin,
-            assistant_action_catalog_enabled=True,
-            assistant_action_confirmation_policies=self.confirmation_policies)])
+            assistant_action_catalog_enabled=True)])
         self.assertEqual(manager.activate(["servers-manager"])["servers-manager"], "enabled")
         oauth_host.app.extensions["47flare.plugin_manager"] = manager
         oauth_host.adapter.plugin_manager = manager
@@ -243,644 +236,435 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         self.assertNotIn("Synthetic A only", denied.get_data(as_text=True))
 
     def test_write_action_confirmation_execution_receipt_replay_and_revocation(self):
-        """Use a disposable server row through the full Core/MCP write journey."""
-        import sqlite3
+        self._run_edge_association_vertical("site")
 
+    def test_hosting_association_confirmation_receipt_replay_and_revocation(self):
+        self._run_edge_association_vertical("hosting")
+
+    def _run_edge_association_vertical(self, resource_type):
+        """Run one Servers Manager resource type through Core edge receipt."""
+        import time
+        from types import SimpleNamespace
         core_path = Path(os.environ["ATLAS_ASSISTANT_ACTIONS_CORE"])
         sys.path.insert(0, str(core_path / "tests"))
         from test_core_external_oauth import CoreExternalOAuthTests
-        from core.contracts import CoreServices, Identity, ClientContext
-        from core.resource_authorization import (
-            PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
-            SQLiteResourceAuthorizationProvider,
-        )
+        from core.contracts import CoreServices, Identity, ClientContext, AuthorizationDecision
         from core.csrf import SessionCSRF
         from core.plugins import PluginManager
-        from servers_manager.assistant_actions import action_declarations
+        from core.resource_authorization import (
+            AssistantActionTargetPolicy, PluginResourceAuthorizationPolicy,
+            ResourceOperationPolicy, SQLiteResourceAuthorizationProvider)
+        from core.resource_registry import SQLiteResourceRegistry
 
-        oauth_host = CoreExternalOAuthTests(
+        host = CoreExternalOAuthTests(
             "test_superadmin_action_preflight_confirmation_and_family_bound_execution")
-        oauth_host.setUp()
-        self.addCleanup(oauth_host.tearDown)
-        # This write journey gets an empty disposable plugin DB so audit flush
-        # cannot be blocked by unrelated seed accounts from the read fixture.
-        self.store = InventoryStore(str(Path(self.temp.name) / "write-inventory.sqlite3"))
-        oauth_host.identity_service.identity = Identity("admin-1", None, "superadmin", True)
-        oauth_host.auth_store.admin_version = 7
-        oauth_host.local_authorization.allow_admin = True
-        oauth_host.account_directory.accounts = [
-            {"id": "account-a", "name": "Account A"},
-            {"id": "account-b", "name": "Account B"},
-        ]
-        from core.contracts import AuthorizationDecision
-        oauth_host.local_authorization.authorize_admin_subject = (
-            lambda subject_id, version, request: AuthorizationDecision(
-                oauth_host.local_authorization.allow_admin
-                and subject_id == "admin-1" and version == 7
-                and request.permission in {"admin:accounts:view",
-                    "admin:resources:authorize", "servers-manager:inventory.read",
-                    "servers-manager:inventory.write"}
-                and (request.client is None
-                     or request.client.access_account_id in {"account-a", "account-b"}),
-                "synthetic_admin_permission"))
-        with oauth_host.client.session_transaction() as browser_session:
+        host.setUp()
+        self.addCleanup(host.tearDown)
+        host.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        host.auth_store.admin_version = 7
+        host.local_authorization.allow_admin = True
+        host.local_authorization.allowed_admin_accounts = {"account-a", "account-b"}
+        host.account_directory.accounts = [
+            {"id": "account-a", "name": "Patricia Example"},
+            {"id": "account-b", "name": "Destination Example"}]
+        with host.client.session_transaction() as browser_session:
             browser_session["standalone_session_version"] = 7
             browser_session["standalone_gateway_binding"] = "synthetic-admin-session"
-        oauth_host.store.has_permission = lambda _subject, account_id, permission, _resource=None: (
-            account_id in {"account-a", "account-b"} and permission in {
-                "servers-manager:inventory.read", "servers-manager:inventory.write"})
-        oauth_host.store.resource_service_id_for_key = lambda _account, _service, _plugin: "synthetic-service"
-        oauth_host.store.resource_service_is_active = lambda _account, _service_id, _plugin: True
+        permissions = ["servers-manager:inventory.associate"]
+        host.local_authorization.authorize_admin_subject = lambda subject, version, req: (
+            AuthorizationDecision(subject == "admin-1" and version == 7
+                and req.permission in {"admin:accounts:view", "admin:resources:authorize"}
+                and (req.client is None or req.client.access_account_id in {
+                    "account-a", "account-b"}), "synthetic_admin_permission"))
+        host.store.resource_service_id_for_key = lambda account, _key, _plugin: (
+            "service-" + account if account in {"account-a", "account-b"} else None)
+        host.store.resource_service_is_active = lambda account, service, plugin: (
+            account in {"account-a", "account-b"} and service == "service-" + account
+            and plugin == "servers-manager")
 
-        create_declaration = next(row for row in mutation_action_declarations()
-                                  if row["id"] == "server.create")
-        db_service_create_declaration = next(
-            row for row in mutation_action_declarations()
-            if row["id"] == "database_service.create")
-        read_declarations = action_declarations()
-        declarations = [create_declaration, db_service_create_declaration,
-                        *read_declarations]
-        permissions = ["servers-manager:inventory.read", "servers-manager:inventory.write"]
-        handler_failures = []
-        effect_failures = []
-        candidate_manifest = self.manifest_from_mapping({
-            "name": "servers-manager", "version": "1.5.15",
-            "entrypoint": "servers_manager:create_plugin", "api_min": "1.1.0",
-            "api_max": "1.1.0", "permissions": permissions,
-            "services": ["servers-manager.inventory"],
-            "resource_registry": json.loads((Path(__file__).parents[1] /
-                "servers_manager" / "manifest.json").read_text(encoding="utf-8")).get(
-                    "resource_registry", {}),
-            "assistant_actions": declarations,
-        })
-        class CandidateWritePlugin:
+        class RegistryAuthorization:
+            def authorize(_self, request):
+                return host.local_authorization.authorize_admin_subject(
+                    "admin-1", 7, request)
+
+        manifest_map = json.loads((Path(__file__).parents[1] / "servers_manager" /
+            "manifest.json").read_text(encoding="utf-8"))
+        manifest_map["navigation"] = []
+        action = next(row for row in mutation_action_declarations()
+                      if row["id"] == f"{resource_type}.associate_account")
+        manifest_map["assistant_actions"] = [action]
+        manifest = self.manifest_from_mapping(manifest_map)
+        registry = SQLiteResourceRegistry(Path(host.root) / "core-registry.sqlite3",
+            service_is_active=lambda account, service, plugin: (
+                account in {"account-a", "account-b"}
+                and service == "service-" + account and plugin == "servers-manager"),
+            services_for_account=lambda account: ([{
+                "id": "service-" + account, "plugin_id": "servers-manager",
+                "service_key": "servers-manager.inventory", "status": "active",
+                "catalog_status": "active"}] if account in {"account-a", "account-b"} else []),
+            authorization_coordinator=host.authorization_coordinator,
+            account_is_active=lambda account: account in {"account-a", "account-b"},
+            account_revision=lambda account: {"account-a": "account-rev-a",
+                "account-b": "account-rev-b"}.get(account),
+            service_revision=lambda account, _service, _plugin: "service-rev-" + account)
+        registry.initialize_schema()
+        registry.synchronize_lifecycle({"servers-manager": True})
+        seed_view = registry.for_plugin("servers-manager", manifest,
+            identity=host.identity_service, client_context=lambda: ClientContext(
+                "account-a", "account-a", True), authorization=RegistryAuthorization(),
+            active_plugin=lambda plugin: plugin == "servers-manager",
+            account_context_resolver=lambda account: ClientContext(account, account, True)
+                if account in {"account-a", "account-b"} else None)
+        source = seed_view.register("account-a", "service-account-a", resource_type,
+            f"synthetic-{resource_type}-a", {"name": f"Synthetic {resource_type.title()} A", "environment": "development",
+                                  "status": "active"})
+        self.assertEqual(source.account_id, "account-a")
+
+        class EdgePlugin:
             def register(_self, context):
-                from servers_manager.application import InventoryApplication
-                from types import SimpleNamespace
-
-                live_action = lambda: getattr(context.services,
-                                              "assistant_action_context", None)
-
-                class SyntheticRegistry:
-                    def resolve_service_id(self, service_key, *, context=None):
-                        if service_key != "servers-manager.inventory" or context is None:
-                            return None
-                        return "synthetic-service"
-
-                    def register(self, account_id, service_id, resource_type,
-                                 resource_id, metadata):
-                        if service_id != "synthetic-service" or resource_type not in {
-                                "server", "database_service"}:
-                            raise AssertionError("unexpected synthetic Registry request")
-                        return SimpleNamespace(
-                            id=f"registry-{account_id}-{resource_id}", revision=1)
-
-                    def invalidate(self, _resource_id, *, expected_revision):
-                        return SimpleNamespace(revision=expected_revision + 1)
-
-                def account_context(account_id):
-                    action = live_action()
-                    if (action is None or action.client is None
-                            or action.client.access_account_id != account_id):
-                        return None
-                    return action.client
-
-                app = InventoryApplication(store=self.store,
-                    resources=SyntheticRegistry(), account_directory=None,
-                    account_resolver=account_context, audit_sink=context.services.audit,
-                    action_context_provider=live_action,
-                    failure_reporter=lambda effect, exc: effect_failures.append(
-                        (effect, type(exc).__name__, str(exc))))
-                plugin = SimpleNamespace(_store=self.store, _application=app)
-                mutation_handlers = build_mutation_action_handlers(plugin)
-                handlers = {"server.create": mutation_handlers["server.create"],
-                            "database_service.create": mutation_handlers[
-                                "database_service.create"]}
-                handlers.update(build_read_action_handlers(plugin))
                 for permission in permissions:
                     context.add_permission(permission)
-                for action_id, handler in handlers.items():
-                    def guarded(target_handler=handler, **kwargs):
-                        try:
-                            return target_handler(**kwargs)
-                        except Exception as exc:
-                            handler_failures.append((type(exc).__name__, str(exc)))
-                            raise
-                    context.register_assistant_action(action_id, guarded)
+                handler = build_mutation_action_handlers(SimpleNamespace(
+                    _store=self.store, _application=object()))[f"{resource_type}.associate_account"]
+                def guarded(**kwargs):
+                    try:
+                        return handler(**kwargs)
+                    except Exception as exc:
+                        self.edge_handler_errors.append(type(exc).__name__ + ":" + str(exc))
+                        raise
+                context.register_assistant_action(f"{resource_type}.associate_account", guarded)
             def initialize(_self, _context): pass
             def shutdown(_self, _context): pass
 
-        core_services = CoreServices(
-            identity=oauth_host.adapter.identity_service,
-            authorization=oauth_host.adapter.authorization,
-            audit=oauth_host.audit,
-            client_context=oauth_host.adapter.client_context)
-        manager = PluginManager(oauth_host.app, core_services,
-            trusted_plugins={"servers-manager"}, csrf_protector=SessionCSRF())
-        write_policies = {
-            "server.create": self.AssistantActionPolicy("sensitive", "b" * 64),
-            "database_service.create": self.AssistantActionPolicy("sensitive", "d" * 64),
-            **{action["id"]: self.AssistantActionPolicy("none", "c" * 64)
-               for action in read_declarations},
-        }
-        manager.discover([self.PluginSource(candidate_manifest, CandidateWritePlugin,
-            assistant_action_catalog_enabled=True,
-            port_keys=("core.account_context",),
-            assistant_action_confirmation_policies=write_policies)])
-        self.assertEqual(manager.activate(["servers-manager"])["servers-manager"], "enabled")
-        self.assertIn("servers-manager.server.create", manager.assistant_actions)
-        self.assertIn("servers-manager.server.create", manager.assistant_action_handlers)
-        oauth_host.app.extensions["47flare.plugin_manager"] = manager
-        oauth_host.adapter.plugin_manager = manager
-        oauth_host.adapter.authorization.plugin_manager = manager
+        target_policy = AssistantActionTargetPolicy(
+            command_plugin_id="servers-manager", command_service_key="servers-manager.inventory",
+            capability="servers-manager:inventory.associate", oauth_scope="mcp:admin",
+            target_provider_id="servers-manager", target_resource_type=resource_type,
+            target_service_key="servers-manager.inventory",
+            relation_type="servers-manager.inventory-account-association.v1",
+            confirmation_class="privileged")
+        operation = ResourceOperationPolicy(
+            "servers-manager:inventory.associate", ("servers-manager:inventory.associate",),
+            ("POST",), max_ttl_seconds=300,
+            assistant_action_versions={f"servers-manager.{resource_type}.associate_account": "1.0.0"},
+            assistant_action_target_slots={f"servers-manager.{resource_type}.associate_account":
+                ("source", "destination")},
+            assistant_action_policy_revisions={f"servers-manager.{resource_type}.associate_account":
+                f"servers-manager-{resource_type}-edge-v1"},
+            assistant_action_target_bindings={f"servers-manager.{resource_type}.associate_account":
+                target_policy})
         policy = PluginResourceAuthorizationPolicy("servers-manager",
-            "servers-manager.inventory", "account", {
-                "read": ResourceOperationPolicy("servers-manager:inventory.read",
-                    ("servers-manager:inventory.read",), ("GET",),
-                    assistant_action_versions={
-                        "servers-manager." + action["id"]: action["version"]
-                        for action in read_declarations}),
-                "create": ResourceOperationPolicy("servers-manager:inventory.write",
-                    ("servers-manager:inventory.write",), ("POST",),
-                    max_ttl_seconds=300,
-                    assistant_action_versions={
-                        "servers-manager.server.create": "1.0.0",
-                        "servers-manager.database_service.create": "1.0.0"}),
-            })
+            "servers-manager.inventory", resource_type, {"admin": operation})
 
         class ProviderIdentity:
             @staticmethod
             def current_identity():
                 from flask import session
                 return (Identity("admin-1", None, "superadmin", True)
-                        if session.get("standalone_session_version") == 7 else None)
+                    if session.get("standalone_session_version") == 7 else None)
 
         provider = SQLiteResourceAuthorizationProvider(
-            Path(oauth_host.root) / "servers-manager-resource-auth.sqlite3",
-            policies={"servers-manager": policy}, identity=ProviderIdentity(),
-            account_context_resolver=lambda account: ClientContext(account, account, True),
+            Path(host.root) / "resource-auth.sqlite3", policies={"servers-manager": policy},
+            identity=ProviderIdentity(),
+            account_context_resolver=lambda account: ClientContext(account, account, True)
+                if account in {"account-a", "account-b"} else None,
             account_is_active=lambda account: account in {"account-a", "account-b"},
-            services_for_account=lambda account: ([{"id": "synthetic-service",
-                "plugin_id": "servers-manager", "service_key": "servers-manager.inventory",
-                "status": "active", "catalog_status": "active"}]
-                if account in {"account-a", "account-b"} else []),
+            services_for_account=lambda account: ([{
+                "id": "service-" + account, "plugin_id": "servers-manager",
+                "service_key": "servers-manager.inventory", "status": "active",
+                "catalog_status": "active"}] if account in {"account-a", "account-b"} else []),
             service_is_active=lambda account, service, plugin: (
-                account in {"account-a", "account-b"} and service == "synthetic-service"
+                account in {"account-a", "account-b"} and service == "service-" + account
                 and plugin == "servers-manager"),
             plugin_is_active=lambda plugin: manager.states.get(plugin) == "enabled",
-            resource_is_active=lambda **_values: False,
-            admin_authorize=lambda identity, context, _policy, _operation, _resource: (
-                oauth_host.local_authorization.authorize_admin_subject(
-                    identity.subject_id, 7, type("Request", (), {
-                        "permission": "admin:resources:authorize",
-                        "client": context})()).allowed),
+            resource_is_active=lambda **values: values.get("resource_id") == source.id
+                and values.get("resource_type") == resource_type
+                and values.get("account_id") == "account-a",
+            admin_authorize=lambda identity, client, _policy, _operation, _resource: (
+                host.local_authorization.authorize_admin_subject(identity.subject_id, 7,
+                    type("Request", (), {"permission": "admin:resources:authorize",
+                        "client": client})()).allowed),
             admin_authorization_is_live=lambda **_values: False,
-            assistant_action_admin_authorization_is_live=lambda **values: (
-                values["actor_id"] == "admin-1" and values["session_version"] == 7
-                and values["account_id"] in {"account-a", "account-b"}
-                and oauth_host.auth_store.get_active_admin("admin-1").get(
-                    "session_version") == 7),
+            assistant_action_admin_authorization_is_live=lambda **v: (
+                v.get("actor_id") == "admin-1" and v.get("session_version") == 7
+                and v.get("account_id") in {"account-a", "account-b"}),
+            assistant_action_targets_are_live=lambda **v: (
+                v["targets"].for_slot("source").resource_id == source.id
+                and v["targets"].for_slot("destination").account_id == "account-b"),
             plugin_permission_is_declared=lambda plugin, permission: (
                 plugin == "servers-manager" and permission in permissions),
-            audit=lambda event, fields: oauth_host.audit.emit(event, fields),
+            audit=lambda event, fields: host.audit.emit(event, fields),
             oauth_family_is_active=lambda family, client: (
-                oauth_host.adapter.oauth_store.family_is_active(family, client)))
-        oauth_host.adapter.resource_authorization = provider
-        oauth_host.adapter.oauth_store.assistant_action_family_revoker = (
+                host.adapter.oauth_store.family_is_active(family, client)))
+        host.adapter.resource_registry = registry
+        host.adapter.resource_authorization = provider
+        host.adapter.oauth_store.assistant_action_family_revoker = (
             provider.revoke_assistant_action_family_internal)
-        oauth_host.adapter.configure_action_runtime(oauth_host.root, b"w" * 32)
+        core_authorization = host.adapter.authorization
+        class ActionAuthorization:
+            def authorize(_self, request):
+                if request.permission == "servers-manager:inventory.associate":
+                    return host.local_authorization.authorize_admin_subject(
+                        "admin-1", 7, type("Request", (), {
+                            "permission": "admin:resources:authorize",
+                            "client": request.client})())
+                return core_authorization.authorize(request)
+        host.adapter.authorization = ActionAuthorization()
+        manager = PluginManager(host.app, CoreServices(
+            identity=host.adapter.identity_service, authorization=host.adapter.authorization,
+            audit=host.audit, client_context=host.adapter.client_context,
+            plugin_ports={"core.account_context": lambda account: ClientContext(
+                account, account, True) if account in {"account-a", "account-b"} else None}),
+            trusted_plugins={"servers-manager"}, csrf_protector=SessionCSRF())
+        self.edge_handler_errors = []
+        manager.discover([self.PluginSource(manifest, EdgePlugin,
+            approved_assistant_actions=(f"{resource_type}.associate_account",),
+            port_keys=("core.account_context",))])
+        self.assertEqual(manager.activate(["servers-manager"])["servers-manager"], "enabled")
+        host.app.extensions["47flare.plugin_manager"] = manager
+        host.adapter.plugin_manager = manager
+        host.adapter.authorization.plugin_manager = manager
+        host.adapter.configure_action_runtime(host.root, b"w" * 32)
+        candidate_broker = host.adapter.action_runtime.broker
+        edge_action_id = f"servers-manager.{resource_type}.associate_account"
+        edge_action = candidate_broker.actions[edge_action_id]
+        self.assertEqual(candidate_broker._confirmation_policy(edge_action),
+                         ("privileged", f"servers-manager-{resource_type}-edge-v1"))
+        # A manifest cannot lower the host-owned class or remove confirmation.
+        from dataclasses import replace
+        provider_policy_key = ("servers-manager", "servers-manager.inventory", resource_type)
+        original_policy = provider.policies[provider_policy_key]
+        original_operation = original_policy.operations["admin"]
+        no_target_operation = ResourceOperationPolicy(
+            original_operation.permission, original_operation.required_permissions,
+            original_operation.methods,
+            assistant_action_versions=original_operation.assistant_action_versions)
+        self.assertIn(edge_action_id, candidate_broker.actions)
+        self.assertIn(edge_action_id, candidate_broker.handlers)
+        self.assertEqual(candidate_broker.plugin_states.get("servers-manager"), "enabled")
+        self.assertTrue(candidate_broker._is_live(
+            candidate_broker.actions[edge_action_id]))
+        self.edge_factory_errors = []
+        edge_factory = candidate_broker.host_command_factories[
+            edge_action_id]
+        def guarded_factory(**kwargs):
+            try:
+                return edge_factory(**kwargs)
+            except Exception as exc:
+                self.edge_factory_errors.append(type(exc).__name__ + ":" + str(exc))
+                raise
+        candidate_broker.host_command_factories[
+            edge_action_id] = guarded_factory
 
-        issuer = "https://core.test"
-        sys.path.insert(0, str(core_path / "plugins" / "mission_control_mcp" / "src"))
-        from mission_control_mcp.server import CoreTokenVerifier, Settings, create_server
-        from mission_control_mcp.action_protocol import action_tool_name
-        import httpx2
-        from mcp import Client
-        from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
-        from mcp.client.streamable_http import streamable_http_client
-        from mcp.server.auth.provider import AccessToken
-        from mcp.server.transport_security import TransportSecuritySettings
-        from mcp.shared.auth import OAuthClientMetadata
-        from pydantic import AnyUrl
-        from starlette.middleware.wsgi import WSGIMiddleware
+        verifier = f"synthetic-{resource_type}-edge-verifier-0000000000000000000000"
+        client_id, code = host._authorize("http://127.0.0.1/callback",
+            host._challenge(verifier), account_ids=["account-a", "account-b"],
+            scope="mcp:read mcp:admin")
+        tokens = host._token(client_id, code, verifier)
+        bearer = {"Authorization": "Bearer " + tokens["access_token"]}
+        principal = host.adapter._live_principal(host.adapter.oauth_store.token(
+            tokens["access_token"], "access"))
+        self.assertIsNotNone(principal)
+        self.assertIn("account-a", principal.account_ids)
+        account_page = host.client.get("/dashboard/admin/core/mcp-account-context")
+        self.assertEqual(account_page.status_code, 200)
+        csrf = __import__("re").search(rb'name="csrf" value="([^"]+)"',
+            account_page.data).group(1).decode()
+        lookup = host.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "lookup": "1", "account_name": "Patricia Example"})
+        self.assertEqual(lookup.status_code, 200, lookup.get_data(as_text=True))
+        selector_match = __import__("re").search(
+            rb'name="selector" value="([0-9a-f]{64})"', lookup.data)
+        self.assertIsNotNone(selector_match, lookup.get_data(as_text=True))
+        selector = selector_match.group(1).decode()
+        selected = host.client.post("/dashboard/admin/core/mcp-account-context", data={
+            "csrf": csrf, "select": "1", "selector": selector,
+            "account_name": "Patricia Example"})
+        self.assertEqual(selected.status_code, 303)
+        provider.policies[provider_policy_key] = PluginResourceAuthorizationPolicy(
+            "servers-manager", "servers-manager.inventory", resource_type,
+            {**original_policy.operations, "admin": no_target_operation})
+        hidden = host.client.get("/oauth/mcp/v1/actions", headers=bearer)
+        self.assertEqual(hidden.status_code, 200)
+        self.assertNotIn(edge_action_id,
+                         {row["id"] for row in hidden.json["actions"]})
+        provider.policies[provider_policy_key] = original_policy
+        catalog = host.client.get("/oauth/mcp/v1/actions", headers=bearer)
+        self.assertEqual(catalog.status_code, 200, catalog.get_json())
+        # Manifest declarations cannot lower the host-owned confirmation
+        # class or remove confirmation, and a read declaration is incompatible.
+        for underdeclared in (
+                replace(edge_action, risk="low"),
+                replace(edge_action, confirmation_required=False),
+                replace(edge_action, effect="read")):
+            candidate_broker.actions[edge_action_id] = underdeclared
+            hidden = host.client.get("/oauth/mcp/v1/actions", headers=bearer)
+            self.assertEqual(hidden.status_code, 200)
+            self.assertNotIn(edge_action_id,
+                             {row["id"] for row in hidden.json["actions"]})
+        candidate_broker.actions[edge_action_id] = edge_action
+        self.assertEqual({row["id"] for row in catalog.json["actions"]},
+                         {edge_action_id}, repr(catalog.json))
+        request = host.client.post(f"/oauth/mcp/v1/actions/{edge_action_id}",
+            headers=bearer, json={"resource_id": source.id,
+                "parameters": {"resource_ref": source.id},
+                "idempotency_key": f"servers_{resource_type}_associate_account_a_b_0001"})
+        self.assertEqual(request.status_code, 202, request.get_json())
+        operation_id = request.json["operation_id"]
+        confirm_path = "/dashboard/assistant-actions/" + operation_id + "/confirm"
+        target_page = host.client.get(confirm_path)
+        self.assertEqual(target_page.status_code, 200, target_page.get_data(as_text=True))
+        self.assertIn(b"privilegiada", target_page.data.lower())
+        self.assertIn(b"critical", target_page.data.lower())
+        self.assertIn(b"concede", target_page.data.lower())
+        self.assertIn(b"acesso", target_page.data.lower())
+        from re import search
+        target_csrf = search(rb'name="csrf" value="([^"]+)"', target_page.data).group(1).decode()
+        bound = host.client.post(confirm_path, data={"csrf": target_csrf,
+            "destination_name": "Destination Example"})
+        self.assertEqual(bound.status_code, 303)
+        confirm_page = host.client.get(confirm_path)
+        self.assertEqual(confirm_page.status_code, 200)
+        self.assertIn(b"Destination Example", confirm_page.data)
+        csrf = search(rb'name="csrf" value="([^"]+)"', confirm_page.data).group(1).decode()
+        self.assertEqual(host.client.post(confirm_path, data={"csrf": csrf}).status_code, 303)
+        account_view_b = registry.for_plugin("servers-manager", manifest,
+            readable_types=(resource_type,), identity=host.identity_service,
+            client_context=lambda: ClientContext(
+                "account-b", "account-b", True), authorization=RegistryAuthorization(),
+            active_plugin=lambda plugin: plugin == "servers-manager",
+            account_context_resolver=lambda account: ClientContext(account, account, True)
+                if account in {"account-a", "account-b"} else None)
+        account_view_a = registry.for_plugin("servers-manager", manifest,
+            readable_types=(resource_type,), identity=host.identity_service,
+            client_context=lambda: ClientContext(
+                "account-a", "account-a", True), authorization=RegistryAuthorization(),
+            active_plugin=lambda plugin: plugin == "servers-manager",
+            account_context_resolver=lambda account: ClientContext(account, account, True)
+                if account in {"account-a", "account-b"} else None)
+        # Simulate the Core process losing the acknowledgement after the
+        # Registry transaction committed. Retry must resolve its host receipt,
+        # never dispatch a second edge mutation.
+        host_edge_command = registry.host_account_edge_command
+        edge_effects = {"apply": 0}
+        def lose_ack_after_commit(handoff, **kwargs):
+            command = host_edge_command(handoff, **kwargs)
+            class LoseFirstAcknowledgement:
+                def apply(_self):
+                    result = command.apply()
+                    edge_effects["apply"] += 1
+                    if edge_effects["apply"] == 1:
+                        raise RuntimeError("synthetic_crash_after_registry_commit")
+                    return result
+                def close(_self):
+                    command.close()
+            return LoseFirstAcknowledgement()
+        registry.host_account_edge_command = lose_ack_after_commit
+        interrupted = host.client.post("/oauth/mcp/v1/actions/execute-approved", headers=bearer,
+            json={"operation_id": operation_id})
+        self.assertEqual(interrupted.status_code, 503, interrupted.get_json())
+        account_b_sites_after_commit = account_view_b.discover(resource_type,
+            permission="servers-manager:inventory.associate",
+            context=ClientContext("account-b", "account-b", True))
+        account_a_sites_after_commit = account_view_a.discover(resource_type,
+            permission="servers-manager:inventory.associate",
+            context=ClientContext("account-a", "account-a", True))
+        self.assertEqual([row.id for row in account_b_sites_after_commit], [source.id])
+        self.assertEqual([row.id for row in account_a_sites_after_commit], [source.id])
+        result = host.client.post("/oauth/mcp/v1/actions/execute-approved", headers=bearer,
+            json={"operation_id": operation_id})
+        self.assertEqual(result.status_code, 200, {"response": result.get_json(),
+            "handler_errors": self.edge_handler_errors,
+            "factory_errors": self.edge_factory_errors,
+            "audit_events": [(e, fields) for e, fields in host.audit.events
+                             if e in {"assistant_action_started", "assistant_action_failed"}]})
+        self.assertEqual(result.json["status"], "completed")
+        self.assertEqual(result.json["result"]["status"], "completed")
+        self.assertTrue(result.json["result"]["replayed"])
+        self.assertRegex(result.json["result"]["result_digest"], r"^[0-9a-f]{64}$")
+        self.assertEqual(edge_effects["apply"], 1)
+        account_b_sites = account_view_b.discover(resource_type,
+            permission="servers-manager:inventory.associate",
+            context=ClientContext("account-b", "account-b", True))
+        self.assertEqual([row.id for row in account_b_sites], [source.id])
+        account_a_sites = account_view_a.discover(resource_type,
+            permission="servers-manager:inventory.associate",
+            context=ClientContext("account-a", "account-a", True))
+        self.assertEqual([row.id for row in account_a_sites], [source.id])
+        audit_names = [event for event, _fields in host.audit.events]
+        self.assertIn("assistant_action_confirmation_requested", audit_names)
+        self.assertIn("assistant_action_confirmation_approval_attempt", audit_names)
+        self.assertIn("assistant_action_failed", audit_names)
+        self.assertIn("assistant_action_receipt_reconciled", audit_names)
 
-        settings = Settings(public_url=issuer, core_url=issuer, issuer_url=issuer,
-                            introspection_secret="i" * 40)
+        # A host policy revision invalidates pending/approved tickets. Stage a
+        # ticket with destination bound under v1, then publish v2 in the test
+        # composition and rebuild the runtime so all endpoints use that policy.
+        def new_edge_request(key):
+            response = host.client.post(
+                f"/oauth/mcp/v1/actions/{edge_action_id}",
+                headers=bearer, json={"resource_id": source.id,
+                    "parameters": {"resource_ref": source.id},
+                    "idempotency_key": key})
+            self.assertEqual(response.status_code, 202, response.get_json())
+            return response.json["operation_id"]
 
-        class LiveCoreActions:
-            async def list_actions(_self):
-                access = get_access_token()
-                response = oauth_host.client.get("/oauth/mcp/v1/actions",
-                    headers={"Authorization": "Bearer " + access.token})
-                if response.status_code != 200:
-                    raise AssertionError("Core action catalog was unavailable")
-                actions = response.get_json()["actions"]
-                if not any(row.get("id") == "servers-manager.server.create"
-                           for row in actions):
-                    raise AssertionError("Core action catalog omitted server.create: " +
-                                         repr([row.get("id") for row in actions]))
-                return actions
-            async def call_action(_self, action_id, arguments):
-                access = get_access_token()
-                response = oauth_host.client.post("/oauth/mcp/v1/actions/" + action_id,
-                    headers={"Authorization": "Bearer " + access.token}, json=arguments)
-                return response.get_json()
-            async def execute_approved(_self, operation_id):
-                access = get_access_token()
-                response = oauth_host.client.post(
-                    "/oauth/mcp/v1/actions/execute-approved",
-                    headers={"Authorization": "Bearer " + access.token},
-                    json={"operation_id": operation_id})
-                return response.get_json()
+        def bind_destination(operation):
+            path = "/dashboard/assistant-actions/" + operation + "/confirm"
+            page = host.client.get(path)
+            self.assertEqual(page.status_code, 200, page.get_data(as_text=True))
+            token = search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+            response = host.client.post(path, data={
+                "csrf": token, "destination_name": "Destination Example"})
+            self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+            return path
 
-        server = create_server(settings, action_client=LiveCoreActions())
-        mcp_app = server.streamable_http_app(transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=["core.test"], allowed_origins=[issuer]))
-        flask_app = WSGIMiddleware(oauth_host.app)
-        async def combined(scope, receive, send):
-            if scope["type"] == "http" and scope.get("path") == "/mcp":
-                await mcp_app(scope, receive, send)
-            else:
-                await flask_app(scope, receive, send)
+        def publish_policy_revision(revision):
+            operation_policy = provider.policies[provider_policy_key].operations["admin"]
+            updated_operation = ResourceOperationPolicy(
+                operation_policy.permission, operation_policy.required_permissions,
+                operation_policy.methods, gateway_methods=operation_policy.gateway_methods,
+                max_ttl_seconds=operation_policy.max_ttl_seconds,
+                gateway_targets=operation_policy.gateway_targets,
+                assistant_action_versions=operation_policy.assistant_action_versions,
+                assistant_action_target_slots=operation_policy.assistant_action_target_slots,
+                assistant_action_policy_revisions={edge_action_id: revision},
+                assistant_action_target_bindings=operation_policy.assistant_action_target_bindings)
+            current_policy = provider.policies[provider_policy_key]
+            provider.policies[provider_policy_key] = PluginResourceAuthorizationPolicy(
+                current_policy.plugin_id, current_policy.service_key,
+                current_policy.resource_type,
+                {**current_policy.operations, "admin": updated_operation})
+            host.adapter.configure_action_runtime(host.root, b"w" * 32)
+            return host.adapter.action_runtime.broker
 
-        class MemoryClientStorage:
-            def __init__(_self):
-                _self.tokens, _self.client_info = None, None
-            async def get_tokens(_self): return _self.tokens
-            async def set_tokens(_self, value): _self.tokens = value
-            async def get_client_info(_self): return _self.client_info
-            async def set_client_info(_self, value): _self.client_info = value
+        pending_for_get = new_edge_request(f"servers_{resource_type}_associate_policy_get_0001")
+        get_path = bind_destination(pending_for_get)
+        revised_broker = publish_policy_revision(f"servers-manager-{resource_type}-edge-v2")
+        self.assertEqual(host.client.get(get_path).status_code, 404)
+        denied_post = host.client.post(get_path, data={"csrf": csrf})
+        self.assertIn(denied_post.status_code, {403, 404})
+        self.assertEqual(edge_effects["apply"], 1)
 
-        state, storage = {}, MemoryClientStorage()
+        pending_for_execute = new_edge_request(
+            f"servers_{resource_type}_associate_policy_execute_0001")
+        execute_path = bind_destination(pending_for_execute)
+        page = host.client.get(execute_path)
+        self.assertEqual(page.status_code, 200, page.get_data(as_text=True))
+        execute_csrf = search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        self.assertEqual(host.client.post(execute_path,
+            data={"csrf": execute_csrf}).status_code, 303)
+        revised_broker = publish_policy_revision(f"servers-manager-{resource_type}-edge-v3")
+        denied_execute = host.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=bearer, json={"operation_id": pending_for_execute})
+        self.assertIn(denied_execute.status_code, {403, 404})
+        self.assertEqual(edge_effects["apply"], 1)
 
-        async def verify_with_live_core(_verifier, token):
-            response = oauth_host.client.post("/oauth/introspect", data={"token": token},
-                headers={"Authorization": "Bearer " + "i" * 40})
-            data = response.get_json(silent=True) or {}
-            if response.status_code != 200 or data.get("active") is not True:
-                return None
-            return AccessToken(token=token, client_id=data["client_id"],
-                scopes=data["scope"].split(), expires_at=data["exp"],
-                resource=data["aud"], subject=data["sub"], claims=data)
-
-        def oauth_provider():
-            async def redirect_handler(url): state["authorize_url"] = url
-            async def callback_handler():
-                from urllib.parse import parse_qs, urlsplit
-                query = parse_qs(urlsplit(state["authorize_url"]).query)
-                params = {key: values[0] for key, values in query.items()}
-                page = oauth_host.client.get("/oauth/authorize", query_string=params)
-                self.assertEqual(page.status_code, 200)
-                import re
-                csrf = re.search(rb'name=csrf value="([^"]+)"', page.data).group(1).decode()
-                consent = oauth_host.client.post("/oauth/authorize", data=dict(
-                    params, csrf=csrf, decision="allow",
-                    account_id=["account-a", "account-b"]))
-                self.assertEqual(consent.status_code, 302)
-                code = parse_qs(urlsplit(consent.headers["Location"]).query)["code"][0]
-                return AuthorizationCodeResult(code=code, state=params["state"], iss=issuer)
-            return OAuthClientProvider(server_url=settings.resource_uri,
-                client_metadata=OAuthClientMetadata(client_name="Servers Manager write candidate",
-                    redirect_uris=[AnyUrl("http://127.0.0.1:3434/callback")],
-                    scope="mcp:read mcp:write"), storage=storage,
-                redirect_handler=redirect_handler, callback_handler=callback_handler)
-
-        create_parameters = {"fields": {
-            "name": "Disposable MCP server", "description": "synthetic write test",
-            "server_type": "physical", "status": "active",
-            "environment": "development", "ownership": "internal"}}
-        action_id = "servers-manager.server.create"
-        key = "servers_manager_create_confirm_0001"
-        from mcp.server.auth.middleware.auth_context import get_access_token
-        from unittest.mock import patch
-        import re
-
-        def select_active_account(account_id):
-            token_row = oauth_host.adapter.oauth_store.token(
-                storage.tokens.access_token, "access")
-            live_principal = oauth_host.adapter._live_principal(token_row)
-            if live_principal is None:
-                return False
-            return oauth_host.adapter.action_store.select_oauth_account_context(
-                family_id=live_principal.family_id,
-                client_id=live_principal.client_id,
-                actor_id=live_principal.identity.subject_id,
-                session_version=live_principal.session_version,
-                account_id=account_id,
-                expires_at=int(__import__("time").time()) + 600)
-
-        async def run_write_flow():
-            async with mcp_app.router.lifespan_context(mcp_app):
-                async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=combined),
-                    base_url=issuer, auth=oauth_provider(), follow_redirects=False) as http_client:
-                    transport = streamable_http_client(settings.resource_uri,
-                                                       http_client=http_client)
-                    async with Client(transport) as mcp_client:
-                        self.assertTrue(select_active_account("account-a"))
-                        tools = await mcp_client.list_tools()
-                        tool_names = {tool.name for tool in tools.tools}
-                        self.assertIn(action_tool_name(action_id), tool_names)
-                        self.assertIn(action_tool_name(
-                            "servers-manager.database_service.create"), tool_names)
-                        for read_action_id in ("inventory.summary", "server.list",
-                                               "hosting.list", "site.list", "inventory.search",
-                                               "resource.get", "resource.relationships"):
-                            self.assertIn(action_tool_name(
-                                "servers-manager." + read_action_id), tool_names)
-                        pending_result = await mcp_client.call_tool(action_tool_name(action_id), {
-                            "parameters": create_parameters, "idempotency_key": key})
-                        self.assertFalse(pending_result.is_error)
-                        pending = json.loads(pending_result.content[0].text)
-                        self.assertEqual(pending["status"], "awaiting_confirmation")
-                        operation_id = pending["operation_id"]
-
-                        confirm_path = "/dashboard/assistant-actions/" + operation_id + "/confirm"
-                        confirm_page = oauth_host.client.get(confirm_path)
-                        self.assertEqual(confirm_page.status_code, 200)
-                        self.assertIn(b"Disposable MCP server", confirm_page.data)
-                        csrf = re.search(rb'name="csrf" value="([^"]+)"',
-                                         confirm_page.data).group(1).decode()
-                        approved = oauth_host.client.post(confirm_path, data={"csrf": csrf})
-                        self.assertEqual(approved.status_code, 303)
-
-                        completed_result = await mcp_client.call_tool(
-                            "assistant_actions_execute_approved", {"operation_id": operation_id})
-                        self.assertFalse(completed_result.is_error,
-                            (completed_result.content[0].text if completed_result.content else "no result")
-                            + " handler=" + repr(handler_failures))
-                        completed = json.loads(completed_result.content[0].text)
-                        self.assertEqual(completed["status"], "completed")
-                        local_id = completed["result"]["resource"]["local_id"]
-                        self.assertEqual(completed["result"]["resource"]["name"],
-                                         "Disposable MCP server")
-                        self.assertEqual(completed["result"]["effects"],
-                                         {"audit": "synced", "registry": "synced"},
-                                         repr(effect_failures))
-                        self.assertEqual(completed["result"]["operation_state"], "completed")
-                        self.assertEqual(len([row for row in self.store.list_servers()
-                                              if "account-a" in row.get("accounts", ())]), 1)
-                        read_result = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.inventory.search"), {
-                                "parameters": {"query": "Disposable MCP server"},
-                                "idempotency_key": "servers_manager_read_after_create_0001"})
-                        self.assertFalse(read_result.is_error,
-                            (read_result.content[0].text if read_result.content else "no read result")
-                            + " handler=" + repr(handler_failures))
-                        read_payload = json.loads(read_result.content[0].text)
-                        self.assertEqual(read_payload["status"], "completed")
-                        self.assertEqual({row["name"] for row in
-                                          read_payload["result"]["items"]},
-                                         {"Disposable MCP server"})
-                        search_item = read_payload["result"]["items"][0]
-                        summary_result = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.inventory.summary"), {
-                                "parameters": {},
-                                "idempotency_key": "servers_manager_summary_action_0001"})
-                        self.assertFalse(summary_result.is_error,
-                            summary_result.content[0].text if summary_result.content else "no summary")
-                        summary_payload = json.loads(summary_result.content[0].text)
-                        self.assertEqual(summary_payload["status"], "completed")
-                        self.assertEqual(next(row["count"] for row in
-                            summary_payload["result"]["counts"]
-                            if row["resource_type"] == "server"), 1)
-                        detail_result = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.resource.get"), {
-                                "parameters": {"resource_type": "server",
-                                               "local_id": search_item["local_id"]},
-                                "idempotency_key": "servers_manager_get_action_0001"})
-                        self.assertFalse(detail_result.is_error,
-                            detail_result.content[0].text if detail_result.content else "no detail")
-                        detail_payload = json.loads(detail_result.content[0].text)
-                        self.assertEqual(detail_payload["result"]["resource"]["local_id"],
-                                         search_item["local_id"])
-                        relationships_result = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.resource.relationships"), {
-                                "parameters": {"resource_type": "server",
-                                               "local_id": search_item["local_id"]},
-                                "idempotency_key": "servers_manager_relationships_action_0001"})
-                        self.assertFalse(relationships_result.is_error,
-                            relationships_result.content[0].text if relationships_result.content
-                            else "no relationships")
-                        relationships_payload = json.loads(relationships_result.content[0].text)
-                        self.assertEqual(relationships_payload["status"], "completed")
-                        self.assertEqual(relationships_payload["result"]["resource"]["local_id"],
-                                         search_item["local_id"])
-
-                        self.assertTrue(select_active_account("account-b"))
-                        search_b_result = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.inventory.search"), {
-                                "parameters": {"query": "Disposable MCP server"},
-                                "idempotency_key": "servers_manager_search_account_b_0001"})
-                        self.assertFalse(search_b_result.is_error,
-                            search_b_result.content[0].text if search_b_result.content
-                            else "no account B search")
-                        search_b_payload = json.loads(search_b_result.content[0].text)
-                        self.assertEqual(search_b_payload["result"]["items"], [])
-                        cross_account_detail = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.resource.get"), {
-                                "parameters": {"resource_type": "server",
-                                               "local_id": search_item["local_id"]},
-                                "idempotency_key": "servers_manager_cross_account_get_0001"})
-                        self.assertTrue(cross_account_detail.is_error)
-                        self.assertTrue(select_active_account("account-a"))
-                        core_retry = await mcp_client.call_tool(action_tool_name(action_id), {
-                            "parameters": create_parameters, "idempotency_key": key})
-                        core_retry_data = json.loads(core_retry.content[0].text)
-                        self.assertFalse(core_retry.is_error)
-                        self.assertEqual(core_retry_data["status"], "completed")
-                        self.assertTrue(core_retry_data["replayed"])
-                        self.assertRegex(core_retry_data["result_digest"], r"^[0-9a-f]{64}$")
-                        self.assertEqual(len([row for row in self.store.list_servers()
-                                              if "account-a" in row.get("accounts", ())]), 1)
-                        db = sqlite3.connect(self.store.path)
-                        try:
-                            self.assertEqual(db.execute(
-                                "SELECT COUNT(*) FROM assistant_action_receipts").fetchone()[0], 1)
-                            self.assertEqual(db.execute(
-                                "SELECT COUNT(*) FROM registry_outbox WHERE account_id='account-a' "
-                                "AND server_id=?", (local_id,)).fetchone()[0], 0)
-                            self.assertEqual(db.execute(
-                                "SELECT COUNT(*) FROM registry_refs WHERE account_id='account-a' "
-                                "AND server_id=?", (local_id,)).fetchone()[0], 1)
-                            self.assertEqual(db.execute(
-                                "SELECT COUNT(*) FROM audit_outbox").fetchone()[0], 0)
-                        finally:
-                            db.close()
-                        audit_names = [event for event, _fields in oauth_host.audit.events]
-                        for expected in ("servers-manager.resource.created",
-                                         "assistant_action_confirmation_requested",
-                                         "assistant_action_confirmation_approval_attempt",
-                                         "assistant_action_started", "assistant_action_executed"):
-                            self.assertIn(expected, audit_names)
-
-                        db_service_parameters = {"fields": {
-                            "name": "Disposable database service",
-                            "engine": "mariadb", "engine_version": "10.11",
-                            "status": "active", "environment": "development",
-                            "ownership": "internal"}}
-                        db_service_action_id = "servers-manager.database_service.create"
-                        db_service_key = "servers_manager_db_service_create_0001"
-                        db_service_pending_result = await mcp_client.call_tool(
-                            action_tool_name(db_service_action_id), {
-                                "parameters": db_service_parameters,
-                                "idempotency_key": db_service_key})
-                        self.assertFalse(db_service_pending_result.is_error,
-                            db_service_pending_result.content[0].text
-                            if db_service_pending_result.content else "no pending result")
-                        db_service_pending = json.loads(
-                            db_service_pending_result.content[0].text)
-                        self.assertEqual(db_service_pending["status"], "awaiting_confirmation")
-                        db_service_operation = db_service_pending["operation_id"]
-                        db_service_confirm_path = (
-                            "/dashboard/assistant-actions/" + db_service_operation + "/confirm")
-                        db_service_confirm_page = oauth_host.client.get(db_service_confirm_path)
-                        self.assertEqual(db_service_confirm_page.status_code, 200)
-                        self.assertIn(b"Disposable database service", db_service_confirm_page.data)
-                        db_service_csrf = re.search(rb'name="csrf" value="([^"]+)"',
-                            db_service_confirm_page.data).group(1).decode()
-                        self.assertEqual(oauth_host.client.post(db_service_confirm_path,
-                            data={"csrf": db_service_csrf}).status_code, 303)
-                        db_service_completed_result = await mcp_client.call_tool(
-                            "assistant_actions_execute_approved",
-                            {"operation_id": db_service_operation})
-                        self.assertFalse(db_service_completed_result.is_error,
-                            db_service_completed_result.content[0].text
-                            if db_service_completed_result.content else "no db service result")
-                        db_service_completed = json.loads(
-                            db_service_completed_result.content[0].text)
-                        self.assertEqual(db_service_completed["status"], "completed")
-                        db_service_resource = db_service_completed["result"]["resource"]
-                        self.assertEqual(db_service_resource["resource_type"],
-                                         "database_service")
-                        self.assertEqual(db_service_resource["name"],
-                                         "Disposable database service")
-                        self.assertEqual(db_service_completed["result"]["effects"],
-                            {"audit": "synced", "registry": "synced"})
-                        db_service_row = self.store.get_database_service(
-                            db_service_resource["local_id"])
-                        self.assertEqual(db_service_row["accounts"], ["account-a"])
-                        self.assertEqual(db_service_row["registry_sync"], "synced")
-                        db_service_retry = await mcp_client.call_tool(
-                            action_tool_name(db_service_action_id), {
-                                "parameters": db_service_parameters,
-                                "idempotency_key": db_service_key})
-                        self.assertFalse(db_service_retry.is_error,
-                            db_service_retry.content[0].text
-                            if db_service_retry.content else "no retry result")
-                        db_service_retry_data = json.loads(
-                            db_service_retry.content[0].text)
-                        self.assertEqual(db_service_retry_data["status"], "completed")
-                        self.assertTrue(db_service_retry_data["replayed"])
-                        self.assertEqual(len([row for row in
-                            self.store.list_database_services()
-                            if row["name"] == "Disposable database service"]), 1)
-
-                        key_expired = "servers_manager_create_expired_0001"
-                        result = await mcp_client.call_tool(action_tool_name(action_id), {
-                            "parameters": {"fields": {**create_parameters["fields"],
-                                "name": "Expired candidate server"}},
-                            "idempotency_key": key_expired})
-                        expired_pending = json.loads(result.content[0].text)
-                        expired_op = expired_pending["operation_id"]
-                        db = sqlite3.connect(oauth_host.adapter.action_store.path)
-                        try:
-                            db.execute("UPDATE assistant_action_invocations SET expires_at=0 WHERE operation_id=?",
-                                       (expired_op,))
-                            db.commit()
-                        finally:
-                            db.close()
-                        self.assertEqual(oauth_host.client.get(
-                            "/dashboard/assistant-actions/" + expired_op + "/confirm").status_code, 404)
-                        expired_execute = await mcp_client.call_tool(
-                            "assistant_actions_execute_approved", {"operation_id": expired_op})
-                        expired_data = json.loads(expired_execute.content[0].text)
-                        self.assertEqual(expired_data["status"], "rejected")
-                        self.assertEqual(len([row for row in self.store.list_servers()
-                                              if "account-a" in row.get("accounts", ())]), 1)
-
-                        key_revoked = "servers_manager_create_revoked_0001"
-                        result = await mcp_client.call_tool(action_tool_name(action_id), {
-                            "parameters": {"fields": {**create_parameters["fields"],
-                                "name": "Revoked candidate server"}},
-                            "idempotency_key": key_revoked})
-                        revoked_pending = json.loads(result.content[0].text)
-                        # Account-scoped list actions cover synthetic hosting
-                        # and sites for A/B. They are inserted only after all
-                        # write flows so their pending audit rows cannot affect
-                        # any later mutation/outbox assertions.
-                        server_b = self.store.create({
-                            "name": "Synthetic B host", "description": "",
-                            "server_type": "physical", "status": "active",
-                            "environment": "development", "hostname": "",
-                            "ip_address": "", "management_port": "",
-                            "management_protocol": "", "operating_system": "",
-                            "ssh_fingerprint": "", "ownership": "unspecified",
-                        }, "account-b")
-                        hosting_a = self.store.create_hosting({
-                            "name": "Synthetic hosting A", "hosting_type": "shared",
-                            "status": "active", "environment": "development"},
-                            "server", local_id, "account-a")
-                        hosting_b = self.store.create_hosting({
-                            "name": "Synthetic hosting B", "hosting_type": "shared",
-                            "status": "active", "environment": "development"},
-                            "server", server_b["id"], "account-b")
-                        self.store.create_site({"name": "Synthetic site A", "status": "active",
-                            "environment": "development"}, hosting_a["id"], "account-a")
-                        self.store.create_site({"name": "Synthetic site B", "status": "active",
-                            "environment": "development"}, hosting_b["id"], "account-b")
-                        for read_action_id, expected_a, expected_b in (
-                                ("servers-manager.hosting.list", "Synthetic hosting A", "Synthetic hosting B"),
-                                ("servers-manager.site.list", "Synthetic site A", "Synthetic site B")):
-                            for account_id, own_name, foreign_name in (
-                                    ("account-a", expected_a, expected_b),
-                                    ("account-b", expected_b, expected_a)):
-                                self.assertTrue(select_active_account(account_id))
-                                listing = await mcp_client.call_tool(
-                                    action_tool_name(read_action_id), {
-                                        "parameters": {}, "idempotency_key":
-                                            "servers_manager_" + read_action_id.rsplit(".", 1)[-1]
-                                            + "_" + account_id + "_0001"})
-                                self.assertFalse(listing.is_error,
-                                    listing.content[0].text if listing.content else "no list result")
-                                listing_data = json.loads(listing.content[0].text)
-                                self.assertEqual({row["name"] for row in
-                                    listing_data["result"]["items"]}, {own_name})
-                                self.assertNotIn(foreign_name, listing.content[0].text)
-                        self.assertTrue(select_active_account("account-a"))
-                        server_listing = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.server.list"), {
-                                "parameters": {}, "idempotency_key":
-                                    "servers_manager_server_list_account_a_0001"})
-                        self.assertFalse(server_listing.is_error,
-                            server_listing.content[0].text if server_listing.content else "no server list")
-                        self.assertEqual({row["name"] for row in
-                            json.loads(server_listing.content[0].text)["result"]["items"]},
-                            {"Disposable MCP server"})
-                        self.assertTrue(select_active_account("account-b"))
-                        server_listing_b = await mcp_client.call_tool(
-                            action_tool_name("servers-manager.server.list"), {
-                                "parameters": {}, "idempotency_key":
-                                    "servers_manager_server_list_account_b_0001"})
-                        self.assertEqual({row["name"] for row in
-                            json.loads(server_listing_b.content[0].text)["result"]["items"]},
-                            {"Synthetic B host"})
-                        return revoked_pending["operation_id"], local_id
-
-        with patch.object(CoreTokenVerifier, "verify_token", new=verify_with_live_core):
-            revoked_op, local_id = __import__("asyncio").run(run_write_flow())
-        token_row = oauth_host.adapter.oauth_store.token(
-            storage.tokens.access_token, "access")
-        oauth_host.adapter.oauth_store.revoke_family(token_row.family_id)
-        self.assertEqual(oauth_host.client.get(
-            "/dashboard/assistant-actions/" + revoked_op + "/confirm").status_code, 404)
-        revoked_execute = oauth_host.client.post(
-            "/oauth/mcp/v1/actions/execute-approved",
-            headers={"Authorization": "Bearer " + storage.tokens.access_token},
-            json={"operation_id": revoked_op})
-        self.assertEqual(revoked_execute.status_code, 401)
-        self.assertEqual(len([row for row in self.store.list_servers()
-                              if "account-a" in row.get("accounts", ())]), 1)
+        token_row = host.adapter.oauth_store.token(tokens["access_token"], "access")
+        host.adapter.oauth_store.revoke_family(token_row.family_id)
+        revoked = host.client.post("/oauth/mcp/v1/actions/execute-approved", headers=bearer,
+            json={"operation_id": operation_id})
+        self.assertEqual(revoked.status_code, 401)
 
     def test_core_broker_dispatches_read_only_account_scoped_action(self):
         discovered = self.broker.discover()
@@ -923,17 +707,21 @@ class CoreCandidateReadActionTests(unittest.TestCase):
     def test_candidate_write_schemas_match_core_resource_reference_contract(self):
         from core.assistant_actions import parse_assistant_action
         declarations = mutation_action_declarations()
-        self.assertEqual(len(declarations), 32)
-        resource_types = tuple(item["id"] for item in
-            json.loads((Path(__file__).parents[1] / "servers_manager" /
-                        "manifest.json").read_text(encoding="utf-8"))["resource_registry"]["types"])
+        self.assertEqual(len(declarations), 27)
+        manifest = json.loads((Path(__file__).parents[1] / "servers_manager" /
+                               "manifest.json").read_text(encoding="utf-8"))
+        resource_types = tuple(item["id"] for item in manifest["resource_registry"]["types"])
         for declaration in declarations:
             parse_assistant_action(declaration, plugin_id="servers-manager",
                 plugin_permissions=("servers-manager:inventory.write",
                     "servers-manager:inventory.archive", "servers-manager:inventory.associate"),
                 plugin_resource_types=resource_types)
-        self.assertFalse(json.loads((Path(__file__).parents[1] / "servers_manager" /
-                                    "manifest.json").read_text(encoding="utf-8")).get("assistant_actions"))
+        association_ids = {item["id"] for item in declarations
+                           if item["id"].endswith(".associate_account")}
+        self.assertEqual(association_ids, {
+            "hosting.associate_account", "site.associate_account",
+            "database.associate_account"})
+        self.assertEqual({item["id"] for item in manifest["assistant_actions"]}, association_ids)
 
 
 if __name__ == "__main__":

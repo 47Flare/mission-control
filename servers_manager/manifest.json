@@ -1,6 +1,6 @@
 {
   "name": "servers-manager",
-  "version": "1.5.15",
+  "version": "1.5.16",
   "entrypoint": "servers_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -13,7 +13,9 @@
     "servers.directories",
     "servers.databases"
   ],
-  "permissions": [],
+  "permissions": [
+    "servers-manager:inventory.associate"
+  ],
   "services": [
     "servers-manager.inventory"
   ],
@@ -240,5 +242,184 @@
         "target_type": "database"
       }
     ]
-  }
+  },
+  "assistant_actions": [
+    {
+      "id": "hosting.associate_account",
+      "name": {
+        "pt": "Associar a conta selecionada a hosting",
+        "en": "Associate selected account with hosting"
+      },
+      "description": {
+        "pt": "Associar a conta selecionada a hosting; as associações existentes serão preservadas. A remoção não está disponível.",
+        "en": "Associate selected account with hosting in the inventory."
+      },
+      "result": {
+        "pt": "Resultado da operação no inventário.",
+        "en": "Inventory operation result."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "resource_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "format": "resource_ref",
+            "resource_type": "hosting"
+          }
+        },
+        "required": [
+          "resource_ref"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "servers-manager:inventory.associate",
+      "scope": "resource",
+      "resource_type": "hosting",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true,
+      "operation": "admin",
+      "oauth_scope": "mcp:admin",
+      "service": "servers-manager.inventory",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "enum": [
+              "associated",
+              "already_associated"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "site.associate_account",
+      "name": {
+        "pt": "Associar a conta selecionada a site",
+        "en": "Associate selected account with site"
+      },
+      "description": {
+        "pt": "Associar a conta selecionada a site; as associações existentes serão preservadas. A remoção não está disponível.",
+        "en": "Associate selected account with site in the inventory."
+      },
+      "result": {
+        "pt": "Resultado da operação no inventário.",
+        "en": "Inventory operation result."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "resource_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "format": "resource_ref",
+            "resource_type": "site"
+          }
+        },
+        "required": [
+          "resource_ref"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "servers-manager:inventory.associate",
+      "scope": "resource",
+      "resource_type": "site",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true,
+      "operation": "admin",
+      "oauth_scope": "mcp:admin",
+      "service": "servers-manager.inventory",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "enum": [
+              "associated",
+              "already_associated"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "database.associate_account",
+      "name": {
+        "pt": "Associar a conta selecionada a database",
+        "en": "Associate selected account with database"
+      },
+      "description": {
+        "pt": "Associar a conta selecionada a database; as associações existentes serão preservadas. A remoção não está disponível.",
+        "en": "Associate selected account with database in the inventory."
+      },
+      "result": {
+        "pt": "Resultado da operação no inventário.",
+        "en": "Inventory operation result."
+      },
+      "version": "1.0.0",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "resource_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "format": "resource_ref",
+            "resource_type": "database"
+          }
+        },
+        "required": [
+          "resource_ref"
+        ],
+        "additionalProperties": false
+      },
+      "capability": "servers-manager:inventory.associate",
+      "scope": "resource",
+      "resource_type": "database",
+      "risk": "critical",
+      "effect": "write",
+      "confirmation_required": true,
+      "operation": "admin",
+      "oauth_scope": "mcp:admin",
+      "service": "servers-manager.inventory",
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "enum": [
+              "associated",
+              "already_associated"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
 }

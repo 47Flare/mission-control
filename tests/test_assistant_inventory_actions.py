@@ -12,6 +12,7 @@ from servers_manager import create_plugin
 from servers_manager.store import InventoryStore, InventoryValidationError
 from servers_manager.application import InventoryApplication
 from servers_manager.assistant_action_mutations import build_mutation_action_handlers
+from servers_manager.assistant_action_mutations import mutation_action_declarations
 
 
 def server_form(name):
@@ -86,8 +87,10 @@ class AssistantInventoryActionTests(unittest.TestCase):
     def test_candidate_read_declarations_are_not_enabled_in_manifest(self):
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertNotIn("assistant_actions", manifest)
-        self.assertEqual(manifest["permissions"], [])
+        self.assertEqual({item["id"] for item in manifest["assistant_actions"]}, {
+            "hosting.associate_account", "site.associate_account",
+            "database.associate_account"})
+        self.assertEqual(manifest["permissions"], ["servers-manager:inventory.associate"])
         self.assertEqual(set(self.handlers), {item["id"] for item in action_declarations()})
         for action in action_declarations():
             self.assertEqual(action["scope"], "account")
@@ -126,17 +129,20 @@ class AssistantInventoryActionTests(unittest.TestCase):
         self.assertEqual(context.actions, {})
         self.assertEqual(context.permissions, [])
 
-    def test_association_candidates_are_host_backed_and_manifest_stays_disabled(self):
+    def test_association_candidates_are_host_backed_without_host_allowlist(self):
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=object()))
         association_handlers = {f"{kind}.associate_account" for kind in (
-            "server", "virtual_machine", "container", "hosting", "site",
-            "directory", "database_service", "database")}
+            "hosting", "site", "database")}
         self.assertEqual(set(handlers), {
             "server.create", "database_service.create", *association_handlers})
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertNotIn("assistant_actions", manifest)
+        declared = {item["id"]: item for item in manifest["assistant_actions"]}
+        for action in mutation_action_declarations():
+            if action["id"].endswith(".associate_account"):
+                self.assertEqual(declared[action["id"]], action)
+        self.assertIn("servers-manager:inventory.associate", manifest["permissions"])
 
     def test_action_context_rejects_association_target_outside_selected_account(self):
         client = SimpleNamespace(access_account_id="acct_a")

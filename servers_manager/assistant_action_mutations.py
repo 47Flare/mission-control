@@ -212,13 +212,13 @@ def mutation_action_declarations():
         actions.append(_action(f"{kind}.archive", f"Arquivar {kind} e pedir revogação Registry.",
             _object({"resource_ref": target}, ("resource_ref",)), _MUTATION_RESULT,
             capability="servers-manager:inventory.archive", operation="admin", risk="critical"))
-        actions.append(_action(f"{kind}.associate_account",
-            f"Associar a conta selecionada a {kind}; as associações existentes serão preservadas. A remoção não está disponível.",
-            _object({"resource_ref": target,
-                     "associated": {"type": "boolean", "enum": [True]}},
-                    ("resource_ref", "associated")), _ACCOUNT_EDGE_RESULT,
-            capability="servers-manager:inventory.associate", operation="admin", risk="critical",
-            scope="resource", resource_type=kind))
+        if kind in {"hosting", "site", "database"}:
+            actions.append(_action(f"{kind}.associate_account",
+                f"Associar a conta selecionada a {kind}; as associações existentes serão preservadas. A remoção não está disponível.",
+                _object({"resource_ref": target}, ("resource_ref",)),
+                _ACCOUNT_EDGE_RESULT,
+                capability="servers-manager:inventory.associate", operation="admin", risk="critical",
+                scope="resource", resource_type=kind))
     return actions
 
 
@@ -288,8 +288,7 @@ def _handler(store, kind, verb, application=None):
         action_id = f"{kind}.{verb if verb != 'associate' else 'associate_account'}"
 
         if verb == "associate":
-            if (set(parameters) != {"resource_ref", "associated"}
-                    or parameters.get("associated") is not True
+            if (set(parameters) != {"resource_ref"}
                     or not isinstance(resource_id, str)
                     or parameters.get("resource_ref") != resource_id):
                 raise InventoryActionDenied("authorized_resource_edge_context_required")
@@ -458,7 +457,7 @@ def build_mutation_action_handlers(plugin):
             plugin._store, "database_service", "create", application)
         # Additive account associations are delegated only to the host-owned
         # Resource Registry command capability. Detach is not declared.
-        for kind in _FIELDS:
+        for kind in ("hosting", "site", "database"):
             result[f"{kind}.associate_account"] = _handler(
                 plugin._store, kind, "associate", application)
         return result
