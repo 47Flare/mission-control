@@ -9,8 +9,9 @@ from servers_manager.assistant_actions import (
     InventoryActionDenied, action_declarations, build_read_action_handlers,
 )
 from servers_manager import create_plugin
-from servers_manager.store import InventoryStore
+from servers_manager.store import InventoryStore, InventoryValidationError
 from servers_manager.application import InventoryApplication
+from servers_manager.assistant_action_mutations import build_mutation_action_handlers
 
 
 def server_form(name):
@@ -124,6 +125,22 @@ class AssistantInventoryActionTests(unittest.TestCase):
         plugin.register(context)
         self.assertEqual(context.actions, {})
         self.assertEqual(context.permissions, [])
+
+    def test_account_association_actions_remain_uncomposed_without_multi_account_authority(self):
+        handlers = build_mutation_action_handlers(SimpleNamespace(
+            _store=self.store, _application=object()))
+        self.assertEqual(set(handlers), {"server.create", "database_service.create"})
+        self.assertFalse(any(action.endswith(".associate_account") for action in handlers))
+
+    def test_action_context_rejects_association_target_outside_selected_account(self):
+        client = SimpleNamespace(access_account_id="acct_a")
+        action_context = SimpleNamespace(client=client)
+        app = InventoryApplication(
+            store=self.store, resources=None, account_directory=None,
+            account_resolver=lambda account_id: client if account_id == "acct_a" else None,
+            audit_sink=None, action_context_provider=lambda: action_context)
+        with self.assertRaisesRegex(InventoryValidationError, "action_account_context_mismatch"):
+            app.validate_accounts("acct_b", action_context=action_context)
 
     def test_summary_search_and_relationships_are_account_scoped(self):
         summary_a = invoke(self.handlers, "inventory.summary", "acct_a", {})
