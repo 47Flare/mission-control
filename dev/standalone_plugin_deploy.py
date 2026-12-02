@@ -59,6 +59,40 @@ SFTP_030_REQUIRED_RESOURCE_RELATIONS = {
 BACKUP_MANAGER_133_WHEEL_SHA256 = (
     "42077c252a505728a00898a8dd615afab2dff37dccb112e3204c25b79ac282f9"
 )
+PATRICIA_ASSOCIATION_WHEELS = {
+    "servers-manager": {
+        "previous_version": "1.5.15", "version": "1.5.16",
+        "sha256": "6f20297a3b5e2ebb2e0e4f8be7c5606055f4b8f91ab80b937442cccd671a75ab",
+        "action_ids": {"hosting.associate_account", "site.associate_account",
+                       "database.associate_account"},
+        "permission_additions": {"servers-manager:inventory.associate"},
+        "association": ("servers-manager:inventory.associate",
+                        "servers-manager.inventory", "resource", "write",
+                        "critical", "mcp:admin"),
+    },
+    "sql-manager": {
+        "previous_version": "0.7.24", "version": "0.7.27",
+        "sha256": "04b2d03e573b9828358d3a2cd7849c19b03e87c9d428cbf5af6a0f35cabf539b",
+        "action_ids": {"database.associate", "database.create", "database.delete",
+                       "database.detail", "database.inventory", "database.list",
+                       "database.privileges.list", "database.privileges.revoke",
+                       "database.privileges.set", "user.delete", "user.list"},
+        "permission_additions": set(),
+        "association": ("sql-manager:manage", "sql-manager.sql", "resource",
+                        "write", "critical", "mcp:admin"),
+        "association_id": "database.associate",
+    },
+    "domain-watcher": {
+        "previous_version": "0.2.6", "version": "0.2.8",
+        "sha256": "6ad1e1b21aa3f7454f92974c9b213b704ba7768b41a6ad17b74d0387e75d56d7",
+        "action_ids": {"domains.list", "domain.get", "domain.associate_account",
+                       "monitors.list", "monitor.create"},
+        "permission_additions": set(),
+        "association": ("domain-watcher:admin", "domain-watcher.domains",
+                        "resource", "write", "critical", "mcp:admin"),
+        "association_id": "domain.associate_account",
+    },
+}
 
 
 def fail(code: str) -> None:
@@ -145,6 +179,83 @@ def _approved_backup_manager_133_contract_update(
             and "core.customer_storage" in set(spec.get("port_keys", ())))
 
 
+def _approved_patricia_association_contract_update(
+        plugin: str, version: str, sha256: str, previous: dict,
+        candidate: dict) -> bool:
+    """Pin the three reviewed association wheels and their narrow manifest deltas.
+
+    This approves installation of exact candidate bytes only. It does not
+    enable assistant actions; Core's separate host-owned catalog and target
+    policies remain the activation gate.
+    """
+    approved = PATRICIA_ASSOCIATION_WHEELS.get(plugin)
+    if (approved is None or version != approved["version"]
+            or sha256 != approved["sha256"]
+            or previous.get("name") != plugin
+            or previous.get("version") != approved["previous_version"]
+            or candidate.get("name") != plugin
+            or candidate.get("version") != version
+            or previous.get("assistant_actions", []) not in ([], None)):
+        return False
+    prior_permissions = set(previous.get("permissions", ()))
+    next_permissions = set(candidate.get("permissions", ()))
+    if (len(prior_permissions) != len(previous.get("permissions", ()))
+            or len(next_permissions) != len(candidate.get("permissions", ()))
+            or next_permissions - prior_permissions != approved["permission_additions"]
+            or prior_permissions - next_permissions):
+        return False
+    expected_ids = approved["action_ids"]
+    actions = candidate.get("assistant_actions")
+    if not isinstance(actions, list) or {
+            item.get("id") for item in actions if isinstance(item, dict)
+    } != expected_ids or len(actions) != len(expected_ids):
+        return False
+    action_id = approved.get("association_id")
+    if action_id is None:
+        association = [item for item in actions if item.get("effect") == "write"]
+        if len(association) != 3:
+            return False
+        expected = approved["association"]
+        resource_types = {
+            "hosting.associate_account": "hosting",
+            "site.associate_account": "site",
+            "database.associate_account": "database",
+        }
+        for item in association:
+            resource_type = resource_types.get(item.get("id"))
+            if (item.get("capability"), item.get("service"), item.get("scope"),
+                    item.get("effect"), item.get("risk"), item.get("oauth_scope")) != expected:
+                return False
+            if (resource_type is None or item.get("resource_type") != resource_type
+                    or item.get("version") != "1.0.0"
+                    or item["capability"] not in next_permissions
+                    or item["service"] not in candidate.get("services", ())
+                    or item.get("confirmation_required") is not True
+                    or item.get("operation") != "admin"):
+                return False
+    else:
+        association = [item for item in actions if item.get("id") == action_id]
+        if len(association) != 1:
+            return False
+        item = association[0]
+        resource_type = "database" if plugin == "sql-manager" else "domain"
+        if (item.get("capability"), item.get("service"), item.get("scope"),
+                item.get("effect"), item.get("risk"), item.get("oauth_scope")) != approved["association"]:
+            return False
+        if (item.get("resource_type") != resource_type
+                or item.get("version") != "1.0.0"
+                or item["capability"] not in next_permissions
+                or item["service"] not in candidate.get("services", ())
+                or item.get("confirmation_required") is not True
+                or item.get("operation") != "admin"):
+            return False
+    allowed_fields = {"version", "assistant_actions", "permissions"}
+    if any(previous.get(key) != candidate.get(key)
+           for key in (set(previous) | set(candidate)) - allowed_fields):
+        return False
+    return True
+
+
 def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
     if (wheel.parent != STAGING or wheel.is_symlink() or not wheel.is_file()
             or wheel.stat().st_size > MAX_WHEEL or digest(wheel) != sha256):
@@ -198,7 +309,8 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
     installed = importlib.metadata.distribution(spec["distribution_name"])
     previous_manifest = json.loads(installed.locate_file(spec["manifest_path"]).read_text(encoding="utf-8"))
     contract_fields = ("permissions", "services", "resource_registry", "dependencies",
-                       "configuration", "configuration_schema", "entrypoint", "api_min", "api_max")
+                       "configuration", "configuration_schema", "entrypoint", "api_min", "api_max",
+                       "assistant_actions")
     contract_changed = any(
         previous_manifest.get(field) != manifest.get(field)
         for field in contract_fields)
@@ -207,6 +319,8 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
             plugin, version, sha256, spec, previous_manifest, manifest)
         or _approved_backup_manager_133_contract_update(
             plugin, version, sha256, spec, previous_manifest, manifest)
+        or _approved_patricia_association_contract_update(
+            plugin, version, sha256, previous_manifest, manifest)
     )
     if contract_changed and not approved_contract_update:
         fail("wheel_contract_change_requires_host_approval")
