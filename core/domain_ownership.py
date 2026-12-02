@@ -130,13 +130,15 @@ class DomainOwnershipError(ValueError):
 class DomainOwnershipStore:
     """Private, account-unique domain map with bounded verification and history."""
 
-    def __init__(self, path, *, account_is_active, clock=_now):
+    def __init__(self, path, *, account_is_active, clock=_now,
+                 authorization_coordinator=None):
         self.path = Path(path)
         self.root = self.path.parent.resolve(strict=False)
         if not callable(account_is_active) or not callable(clock):
             raise ValueError("domain_ownership_configuration_invalid")
         self._account_is_active = account_is_active
         self._clock = clock
+        self.authorization_coordinator = authorization_coordinator
 
     def _connect(self, *, create=False):
         if self.path.is_symlink():
@@ -164,7 +166,13 @@ class DomainOwnershipStore:
             if os.name != "nt" and (stat.S_IMODE(metadata.st_mode) & 0o077
                     or hasattr(os, "geteuid") and metadata.st_uid != os.geteuid()):
                 raise DomainOwnershipError("domain_store_permissions_invalid")
-            db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+            if self.authorization_coordinator is not None:
+                from .authorization_coordinator import coordinated_sqlite_connect
+                db = coordinated_sqlite_connect(
+                    self.path, coordinator=self.authorization_coordinator,
+                    timeout=5, isolation_level=None)
+            else:
+                db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
         except DomainOwnershipError:
             raise
         except (OSError, sqlite3.Error):

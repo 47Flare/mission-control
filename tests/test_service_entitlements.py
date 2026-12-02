@@ -13,6 +13,8 @@ from core.plugins import PluginManager, PluginSource
 from core.csrf import SessionCSRF
 from core.service_entitlements import (AccountServiceEntitlements,
                                       ServiceEntitlementsDenied,
+                                      _AssistantActionEntitlementContext,
+                                      _assistant_action_entitlement_scope,
                                       normalize_service_limits)
 
 
@@ -122,6 +124,72 @@ class ServiceEntitlementsTests(unittest.TestCase):
         with self.assertRaisesRegex(ServiceEntitlementsDenied, "service_not_active"):
             no_service.for_plugin("maily", ("maily:read",)).limits_for_service(
                 "maily.email", permission="maily:read", context=context)
+
+    def test_oauth_action_context_reads_limits_without_browser_session(self):
+        account = self.account
+        service_key = "maily.email"
+        package = self.store.create_package(self.actor, "OAuth limits", "", [],
+            service_limits={service_key: {
+                "mailboxes": {"value": 4, "unit": "count"},
+                "storage": {"value": 2048, "unit": "bytes"},
+            }})
+        self.store.assign_package(self.actor, account, package)
+        audit = _Audit()
+        checks = []
+        host = AccountServiceEntitlements(
+            self.store, identity=type("NoBrowserIdentity", (), {
+                "current_identity": lambda _self: None})(),
+            authorization=_Authorization(False), client_context=lambda: None,
+            account_context_resolver=lambda _account: None,
+            service_id_resolver=lambda account_id, key, plugin_id: (
+                "svc-oauth-test" if account_id == account and key == service_key
+                and plugin_id == "maily" else None), audit=audit)
+        view = host.for_plugin("maily", ("maily:read", "maily:write"))
+        context = ClientContext(account, account, True)
+        action_context = _AssistantActionEntitlementContext(
+            plugin_id="maily", action_id="maily.mailboxes.list",
+            service_key=service_key, permission="maily:read", client=context,
+            authorize_permission=lambda permission, service_id: (
+                checks.append((permission, service_id)) or permission == "maily:read"
+                and service_id == "svc-oauth-test"))
+
+        with _assistant_action_entitlement_scope(action_context):
+            limits = view.limits_for_service(
+                service_key, permission="maily:read", context=context)
+        self.assertEqual(limits["mailboxes"]["value"], 4)
+        self.assertEqual(limits["storage"]["value"], 2048)
+        self.assertEqual(checks, [("maily:read", "svc-oauth-test")])
+        self.assertEqual(audit.events[-1][1]["source"], "oauth_assistant_action")
+
+        with _assistant_action_entitlement_scope(action_context):
+            with self.assertRaisesRegex(ServiceEntitlementsDenied, "action_context_mismatch"):
+                view.limits_for_service(
+                    "other-service.mailbox", permission="maily:read", context=context)
+            with self.assertRaisesRegex(ServiceEntitlementsDenied, "authorization_unavailable"):
+                view.limits_for_service(
+                    service_key, permission="maily:write", context=context)
+            other_account = ClientContext("synthetic-account-b", "synthetic-account-b", True)
+            with self.assertRaisesRegex(ServiceEntitlementsDenied, "action_context_mismatch"):
+                view.limits_for_service(
+                    service_key, permission="maily:read", context=other_account)
+
+    def test_oauth_action_entitlement_rejects_revoked_or_unavailable_authority(self):
+        context = ClientContext(self.account, self.account, True)
+        host = AccountServiceEntitlements(
+            self.store, identity=type("NoBrowserIdentity", (), {
+                "current_identity": lambda _self: None})(),
+            authorization=_Authorization(False), client_context=lambda: None,
+            account_context_resolver=lambda _account: None,
+            service_id_resolver=lambda *_args: "svc-oauth-test")
+        view = host.for_plugin("maily", ("maily:read",))
+        action_context = _AssistantActionEntitlementContext(
+            plugin_id="maily", action_id="maily.mailboxes.list",
+            service_key="maily.email", permission="maily:read", client=context,
+            authorize_permission=lambda _permission, _service_id: False)
+        with _assistant_action_entitlement_scope(action_context):
+            with self.assertRaisesRegex(ServiceEntitlementsDenied, "authorization_unavailable"):
+                view.limits_for_service(
+                    "maily.email", permission="maily:read", context=context)
 
     def test_plugin_manager_scopes_port_to_manifest_permissions(self):
         from flask import Flask

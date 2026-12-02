@@ -13,6 +13,7 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent, Tool as MCPTool
 
 logger = logging.getLogger("47flare.mcp")
 
@@ -70,6 +71,10 @@ class Settings:
     @property
     def core_tool_endpoint(self):
         return self.core_url + "/oauth/mcp/v1/tools/"
+
+    @property
+    def core_action_endpoint(self):
+        return self.core_url + "/oauth/mcp/v1/actions"
 
 
 class CoreTokenVerifier(TokenVerifier):
@@ -143,13 +148,121 @@ class CoreReadClient:
             raise RuntimeError("Core MCP read is temporarily unavailable") from None
 
 
-def create_server(settings: Settings | None = None) -> MCPServer:
+class CoreActionClient:
+    """Protocol adapter to the Core's provider-neutral assistant_actions API."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+
+    @staticmethod
+    def _access_token():
+        access = get_access_token()
+        if access is None or "mcp:read" not in access.scopes:
+            raise PermissionError("Core action authorization required")
+        return access.token
+
+    async def _request(self, method: str, url: str, *, payload: dict | None = None):
+        token = self._access_token()
+        try:
+            timeout = httpx2.Timeout(15.0, connect=5.0)
+            async with httpx2.AsyncClient(timeout=timeout, verify=True,
+                                          follow_redirects=False) as client:
+                response = await client.request(method, url, json=payload,
+                    headers={"Authorization": "Bearer " + token,
+                             "Content-Type": "application/json"})
+            if response.status_code in (401, 403):
+                raise PermissionError("Core denied the current action request")
+            if response.status_code not in (200, 202):
+                logger.warning("Core action endpoint returned HTTP %d", response.status_code)
+                raise RuntimeError("Core action endpoint is temporarily unavailable")
+            result = response.json()
+            if not isinstance(result, dict):
+                raise RuntimeError("Core action response is invalid")
+            return result
+        except (PermissionError, RuntimeError):
+            raise
+        except Exception as exc:
+            logger.warning("Core action adapter unavailable (%s)", type(exc).__name__)
+            raise RuntimeError("Core action endpoint is temporarily unavailable") from None
+
+    async def list_actions(self) -> list[dict]:
+        from .action_protocol import validate_catalog
+        result = await self._request("GET", self.settings.core_action_endpoint)
+        if result.get("status") != "ok":
+            raise RuntimeError("Core action catalog is unavailable")
+        return validate_catalog(result.get("actions"))
+
+    async def call_action(self, action_id: str, arguments: dict) -> dict:
+        from urllib.parse import quote
+        return await self._request("POST", self.settings.core_action_endpoint + "/" +
+            quote(action_id, safe="."), payload=arguments)
+
+    async def execute_approved(self, operation_id: str) -> dict:
+        return await self._request("POST", self.settings.core_action_endpoint +
+            "/execute-approved", payload={"operation_id": operation_id})
+
+
+class ActionMCPServer(MCPServer):
+    """MCP SDK server that projects the live, caller-authorized Core catalog."""
+
+    def __init__(self, *args, action_client: CoreActionClient, **kwargs):
+        self._action_client = action_client
+        super().__init__(*args, **kwargs)
+
+    async def list_tools(self):
+        from .action_protocol import action_to_mcp_tool
+        static_tools = await super().list_tools()
+        actions = await self._action_client.list_actions()
+        dynamic = [MCPTool(**action_to_mcp_tool(action)) for action in actions]
+        tools = [*static_tools, *dynamic]
+        if any(action.get("confirmation_required") is True for action in actions):
+            tools.append(MCPTool(
+            name="assistant_actions_execute_approved",
+            title="Concluir operação confirmada",
+            description=("Executa uma operação pendente apenas depois da confirmação "
+                         "server-side no Mission Control."),
+            inputSchema={"type": "object", "properties": {
+                "operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+                "required": ["operation_id"], "additionalProperties": False},
+            annotations={"readOnlyHint": False, "destructiveHint": True,
+                         "openWorldHint": True}))
+        return tools
+
+    async def call_tool(self, name, arguments, context=None):
+        from .action_protocol import action_id_for_tool, normalized_result_text
+        if name == "assistant_actions_execute_approved":
+            result = await self._action_client.execute_approved(
+                arguments.get("operation_id") if isinstance(arguments, dict) else None)
+            return CallToolResult(content=[TextContent(type="text",
+                text=normalized_result_text(result))], structured_content=result,
+                is_error=result.get("status") != "completed")
+        actions = await self._action_client.list_actions()
+        action_id = action_id_for_tool(name, actions)
+        if action_id is not None:
+            if not isinstance(arguments, dict):
+                result = {"status": "invalid_request", "reason_code": "request_shape_invalid"}
+            else:
+                result = await self._action_client.call_action(action_id, arguments)
+                if result.get("status") == "awaiting_confirmation":
+                    operation_id = result.get("operation_id")
+                    result["confirmation_path"] = (
+                        "/dashboard/assistant-actions/" + operation_id + "/confirm"
+                        if isinstance(operation_id, str) else None)
+            return CallToolResult(content=[TextContent(type="text",
+                text=normalized_result_text(result))], structured_content=result,
+                is_error=result.get("status") not in {"completed", "awaiting_confirmation"})
+        return await super().call_tool(name, arguments, context)
+
+
+def create_server(settings: Settings | None = None, *, action_client=None) -> MCPServer:
     settings = settings or Settings.from_environment()
     verifier = CoreTokenVerifier(settings)
     core = CoreReadClient(settings)
-    server = MCPServer(name="47Flare Mission Control", version="0.2.0",
-        instructions=("Consulta informação read-only autorizada pelo Core 47Flare. "
-                      "Indica sempre a conta quando a ferramenta pede account_id."),
+    server = ActionMCPServer(name="47Flare Mission Control", version="0.2.0",
+        instructions=("Consulta e executa apenas as ações expostas pelo catálogo ativo do "
+                      "Core 47Flare. O Core aplica permissões e âmbito OAuth atuais. "
+                      "Operações sensíveis aguardam confirmação no Mission Control."),
+        action_client=action_client or CoreActionClient(settings),
         token_verifier=verifier,
         auth=AuthSettings(issuer_url=settings.issuer_url,
             resource_server_url=settings.resource_uri,
@@ -157,31 +270,29 @@ def create_server(settings: Settings | None = None) -> MCPServer:
 
     @server.tool()
     async def current_identity() -> dict:
-        """Devolve a identidade autenticada e as contas consentidas para esta integração."""
+        """Devolve o papel autenticado e se existe um contexto de conta selecionado."""
         return await core.call("current_identity", {})
 
     @server.tool()
     async def available_accounts() -> list[dict]:
-        """Lista as contas Core disponíveis neste consentimento MCP."""
+        """Indica apenas se existe uma conta selecionada no Core; não enumera contas."""
         return await core.call("available_accounts", {})
 
     @server.tool()
-    async def available_services(account_id: str) -> list[dict]:
-        """Lista serviços ativos acessíveis na conta indicada."""
-        return await core.call("available_services", {"account_id": account_id})
+    async def available_services() -> list[dict]:
+        """Lista serviços ativos da conta atualmente selecionada no Core."""
+        return await core.call("available_services", {})
 
     @server.tool()
-    async def effective_permissions(account_id: str) -> list[dict]:
-        """Lista as permissões efetivas atuais na conta indicada."""
-        return await core.call("effective_permissions", {"account_id": account_id})
+    async def effective_permissions() -> list[dict]:
+        """Lista permissões efetivas apenas da conta atualmente selecionada no Core."""
+        return await core.call("effective_permissions", {})
 
     @server.tool()
-    async def authorized_resources(account_id: str, resource_type: str,
-                                   permission: str) -> list[dict]:
-        """Descobre recursos autorizados por tipo e permissão Core declarados."""
+    async def authorized_resources(resource_type: str, permission: str) -> list[dict]:
+        """Descobre recursos da conta selecionada, por tipo e permissão Core declarados."""
         return await core.call("authorized_resources", {
-            "account_id": account_id, "resource_type": resource_type,
-            "permission": permission})
+            "resource_type": resource_type, "permission": permission})
 
     return server
 

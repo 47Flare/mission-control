@@ -118,6 +118,8 @@ class PluginSource:
     initialize_on_startup: bool = True
     # Host-owned approval per action. Manifest declarations alone are not approval.
     approved_assistant_actions: tuple[str, ...] = ()
+    # Dynamic catalog mode is host-only and remains off for optional distributions.
+    assistant_action_catalog_enabled: bool = False
     # Host-owned list of resource and relation IDs this plugin may discover.
     resource_read_types: tuple[str, ...] = ()
     resource_read_relations: tuple[str, ...] = ()
@@ -142,6 +144,7 @@ class _Staged:
     menus: list[dict] = field(default_factory=list)
     permissions: list[str] = field(default_factory=list)
     assistant_actions: dict[str, object] = field(default_factory=dict)
+    assistant_action_receipt_resolvers: dict[str, object] = field(default_factory=dict)
     periodic_tasks: dict[str, object] = field(default_factory=dict)
     notification_delivery_guards: dict[str, object] = field(default_factory=dict)
 
@@ -149,7 +152,8 @@ class _Staged:
 class PluginContext:
     """Restricted plugin-facing registration context; registration is staged."""
     def __init__(self, name, services, config, stage, *, manifest=None,
-                 approved_assistant_actions=(), notification_event_approvals=None):
+                 approved_assistant_actions=(), notification_event_approvals=None,
+                 assistant_action_catalog_enabled=False):
         self.name = name
         self.services = services
         self.config = config.for_plugin(name)
@@ -161,6 +165,7 @@ class PluginContext:
         self._assistant_action_ids = frozenset(
             item.get("id") for item in getattr(manifest, "assistant_actions", ()))
         self._approved_assistant_actions = frozenset(approved_assistant_actions)
+        self._assistant_action_catalog_enabled = assistant_action_catalog_enabled
         self._periodic_task_declarations = {
             item.get("id"): item for item in getattr(manifest, "periodic_tasks", ())}
         self._notification_declarations = {
@@ -227,15 +232,20 @@ class PluginContext:
             raise ValueError("permission must use canonical module:action syntax")
         self._stage.permissions.append(permission)
 
-    def register_assistant_action(self, action_id, handler):
-        """Stage an explicitly host-approved manifest action; never exposes arbitrary tools."""
+    def register_assistant_action(self, action_id, handler, *, receipt_resolver=None):
+        """Stage a declared action only when host approved its exact catalog mode."""
         if action_id not in self._assistant_action_ids:
             raise ValueError("assistant action is not declared in the plugin manifest")
-        if action_id not in self._approved_assistant_actions:
+        if (not self._assistant_action_catalog_enabled
+                and action_id not in self._approved_assistant_actions):
             return False
         if not callable(handler) or action_id in self._stage.assistant_actions:
             raise ValueError("assistant action handler is invalid or duplicated")
+        if receipt_resolver is not None and not callable(receipt_resolver):
+            raise ValueError("assistant action receipt resolver is invalid")
         self._stage.assistant_actions[action_id] = handler
+        if receipt_resolver is not None:
+            self._stage.assistant_action_receipt_resolvers[action_id] = receipt_resolver
         return True
 
     def register_periodic_task(self, task_id, handler):
@@ -279,6 +289,7 @@ class PluginManager:
         self.permission_owners = {}
         self._instances = {}
         self.assistant_action_handlers = {}
+        self.assistant_action_receipt_resolvers = {}
         self.assistant_actions = {}
         self.periodic_tasks = {}
         self.notification_delivery_guards = {}
@@ -406,7 +417,9 @@ class PluginManager:
         try:
             for item in manifest.assistant_actions:
                 parsed = parse_assistant_action(
-                    item, plugin_id=manifest.name, plugin_permissions=manifest.permissions)
+                    item, plugin_id=manifest.name, plugin_permissions=manifest.permissions,
+                    plugin_resource_types=tuple(
+                        resource.get("id") for resource in manifest.resource_types))
                 local_id = parsed.id.split(".", 1)[1]
                 if local_id in seen_action_ids:
                     raise ValueError("duplicate assistant action")
@@ -447,9 +460,16 @@ class PluginManager:
                 raise PluginFatalError(f"menu endpoint is outside plugin blueprints for {name}")
         source = self.sources[name]
         self._validate_assistant_action_allowlist(source)
-        if set(stage.assistant_actions) != set(source.approved_assistant_actions):
+        declared_actions = {item.get("id") for item in source.manifest.assistant_actions}
+        expected_actions = (declared_actions if source.assistant_action_catalog_enabled
+                            else set(source.approved_assistant_actions))
+        if set(stage.assistant_actions) != expected_actions:
             raise PluginFatalError(
                 f"approved assistant actions were not fully registered by plugin {name}")
+        if not set(stage.assistant_action_receipt_resolvers).issubset(
+                stage.assistant_actions):
+            raise PluginFatalError(
+                f"receipt resolver is not bound to a registered action in plugin {name}")
         declared_tasks = {item["id"] for item in source.manifest.periodic_tasks}
         if set(stage.periodic_tasks) != declared_tasks:
             raise PluginFatalError(
@@ -670,7 +690,8 @@ class PluginManager:
                 name, self._scoped_services(source), self.config, stage,
                 manifest=manifest,
                 approved_assistant_actions=source.approved_assistant_actions,
-                notification_event_approvals=source.notification_event_approvals)
+                notification_event_approvals=source.notification_event_approvals,
+                assistant_action_catalog_enabled=source.assistant_action_catalog_enabled)
             plugin = None
             phase = "loader"
             try:
@@ -819,6 +840,9 @@ class PluginManager:
                 qualified_id = f"{name}.{local_id}"
                 self.assistant_actions[qualified_id] = declared_actions[local_id]
                 self.assistant_action_handlers[qualified_id] = handler
+                receipt_resolver = stage.assistant_action_receipt_resolvers.get(local_id)
+                if receipt_resolver is not None:
+                    self.assistant_action_receipt_resolvers[qualified_id] = receipt_resolver
             for task_id, handler in stage.periodic_tasks.items():
                 self.periodic_tasks[f"{name}:{task_id}"] = handler
             self.notification_delivery_guards.update(stage.notification_delivery_guards)

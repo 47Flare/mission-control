@@ -1,16 +1,24 @@
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
+import hashlib
+import json
+import sqlite3
 import shutil
 import tempfile
 from pathlib import Path
 import unittest
+from uuid import uuid4
 
 from core.contracts import (AuthorizationDecision, AuthorizationRequest,
                             ClientContext, CoreServices, Identity)
 from core.plugin_registry import (PluginManifestError, manifest_from_mapping)
 from core.plugins import PluginContext, PluginManager, PluginSource
-from core.resource_registry import (ResourceRegistryConflict,
+from core.resource_registry import (ResourceRegistryConflict, ResourceRegistryError,
                                     ResourceRegistryDenied,
+                                    ResourceAccountEdgeHandoff,
+                                    ResourceAccountEdgeTarget,
                                     SQLiteResourceRegistry)
+from core.authorization_coordinator import CoreAuthorizationCoordinator
 from core.application_gateway_resource_resolver import (
     HostResourceMetadataResolver, ResourceMetadataScope)
 from core.csrf import SessionCSRF
@@ -63,7 +71,8 @@ class ResourceRegistryTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="resource-registry-test-", dir=test_data))
         self.identity = IdentityStub()
         self.auth = AuthorizationStub()
-        self.active = {name: True for name in ("core", "filer", "domainer", "sql-eler", "maily")}
+        self.active = {name: True for name in ("core", "filer", "domainer", "sql-eler", "maily",
+                                               "servers-manager")}
         self.active_accounts = {"acct_a", "acct_b"}
         self.service_map = {}
         self.account_context_resolver = self.resolve_admin_context
@@ -99,6 +108,11 @@ class ResourceRegistryTests(unittest.TestCase):
                              "metadata": {"label": "string"}},))
         self.maily_manifest = manifest("maily", permissions=("maily:read",),
                                        services=("maily.inventory", "maily.archive"))
+        self.servers_manifest = manifest("servers-manager", permissions=("servers-manager:view",),
+            services=("servers-manager.inventory",), resource_types=(
+                {"id": "hosting", "version": "1.0.0", "metadata": {"label": "string"}},
+                {"id": "site", "version": "1.0.0", "metadata": {"label": "string"}},
+                {"id": "database", "version": "1.0.0", "metadata": {"label": "string"}}))
         self.views = {
             "filer": self.view("filer", self.filer_manifest,
                                readable=("hosting", "server", "domain"),
@@ -110,9 +124,11 @@ class ResourceRegistryTests(unittest.TestCase):
                                    readable=("database", "server")),
             "maily": self.view("maily", self.maily_manifest,
                                readable=("domain",)),
+            "servers-manager": self.view("servers-manager", self.servers_manifest,
+                readable=("hosting", "site", "database")),
         }
         for account in ("acct_a", "acct_b"):
-            for plugin in ("filer", "domainer", "sql-eler", "maily"):
+            for plugin in ("filer", "domainer", "sql-eler", "maily", "servers-manager"):
                 service = f"{plugin}-{account}"
                 self.service_map[(account, service)] = plugin
                 self.services[account].append({
@@ -135,7 +151,12 @@ class ResourceRegistryTests(unittest.TestCase):
 
     def register(self, plugin, account, type_, ref, metadata):
         service = f"{plugin}-{account}"
-        return self.views[plugin].register(account, service, type_, ref, metadata)
+        previous = self.identity.account
+        self.identity.account = account
+        try:
+            return self.views[plugin].register(account, service, type_, ref, metadata)
+        finally:
+            self.identity.account = previous
 
     def allow(self, account, permission, *resources):
         for resource in resources or ("*",):
@@ -191,8 +212,10 @@ class ResourceRegistryTests(unittest.TestCase):
                                   {"label": "hosting-b"})
         relation_a = self.views["domainer"].relate(
             domain_a.id, "domainer.domain.hosted_on", hosting_a.id)
+        self.identity.account = "acct_b"
         self.views["domainer"].relate(
             domain_b.id, "domainer.domain.hosted_on", hosting_b.id)
+        self.identity.account = "acct_a"
         self.identity.role = "superadmin"
         self.allow("acct_a", "admin:accounts:view")
         self.allow("acct_b", "admin:accounts:view")
@@ -357,6 +380,463 @@ class ResourceRegistryTests(unittest.TestCase):
         self.assertEqual(rel_host.account_id, "acct_a")
         self.assertEqual(rel_domain.provider_id, "domainer")
         self.assertEqual(len(self.registry.audit_rows()), 21, self.registry.audit_rows())
+
+    def test_account_edge_is_additive_read_scoped_and_does_not_grant_owner_writes(self):
+        resource = self.register("filer", "acct_a", "hosting", "hosting-edge-a",
+                                 {"label": "synthetic-hosting"})
+        self.views["filer"].relate(resource.id, "filer.hosting.runs_on", "srv_a")
+        edge_id = "edge_" + ("a" * 32)
+        db = self.registry._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""INSERT INTO core_resource_account_edges
+                (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                 revision,provenance,command_id,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,'active',1,'resource_owner',?,?,?)""",
+                (edge_id, resource.id, "acct_b", "filer", "filer-acct_b",
+                 "servers-manager.inventory-account-association.v1", "synthetic-command", "now", "now"))
+            db.commit()
+        finally:
+            db.close()
+        self.allow("acct_a", "filer:read", resource.id)
+        self.allow("acct_b", "filer:read", resource.id)
+        self.identity.account = "acct_b"
+        rows = self.views["filer"].discover("hosting", permission="filer:read",
+                                            limit=10, service_id="filer-acct_b")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].id, resource.id)
+        self.assertEqual(rows[0].account_id, "acct_b")
+        self.assertEqual(rows[0].service_id, "filer-acct_b")
+        self.assertEqual(rows[0].account_edge_id, edge_id)
+        admin_resources = self.registry.admin_account_snapshot("acct_b")["resources"]
+        self.assertIn(resource.id, {item["id"] for item in admin_resources})
+        admin_edge = next(item for item in admin_resources if item["id"] == resource.id)
+        self.assertEqual(admin_edge["account_edge_id"], edge_id)
+        self.assertEqual(self.views["filer"].get(
+            resource.id, permission="filer:read").account_id, "acct_b")
+        self.assertTrue(self.registry.is_active_resource(
+            account_id="acct_b", plugin_id="filer", service_id="filer-acct_b",
+            resource_type="hosting", resource_id=resource.id,
+            active_plugin=lambda plugin: self.active.get(plugin) is True))
+        self.assertEqual(self.views["filer"].related(
+            resource.id, "filer.hosting.runs_on", permission="filer:read"), ())
+        server_edge_id = "edge_" + ("b" * 32)
+        db = self.registry._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""INSERT INTO core_resource_account_edges
+                (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                 revision,provenance,command_id,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,'active',1,'resource_owner',?,?,?)""",
+                (server_edge_id, "srv_a", "acct_b", "core", "core.server_inventory",
+                 "servers-manager.inventory-account-association.v1", "synthetic-server-command", "now", "now"))
+            db.commit()
+        finally:
+            db.close()
+        self.allow("acct_b", "filer:read", "srv_a")
+        related = self.views["filer"].related(
+            resource.id, "filer.hosting.runs_on", permission="filer:read")
+        self.assertEqual([item.id for item in related], ["srv_a"])
+        self.assertEqual(related[0].account_edge_id, server_edge_id)
+        with self.assertRaisesRegex(ResourceRegistryDenied, "resource_owner_account_required"):
+            self.views["filer"].update(resource.id, expected_revision=resource.revision,
+                                       metadata={"label": "destination-write"})
+        with self.assertRaisesRegex(ResourceRegistryDenied, "resource_owner_account_required"):
+            self.views["filer"].register("acct_a", "filer-acct_a", "hosting",
+                                         "hosting-edge-a", {"label": "overwrite"})
+        self.identity.account = "acct_a"
+        updated = self.views["filer"].update(resource.id,
+            expected_revision=resource.revision, metadata={"label": "owner-updated"})
+        self.assertEqual(updated.metadata["label"], "owner-updated")
+
+    def test_account_edge_handoff_requires_live_dispatched_claim_and_is_idempotent(self):
+        resource = self.register("servers-manager", "acct_a", "hosting", "hosting-edge-command",
+                                 {"label": "synthetic-hosting"})
+        coordinator = CoreAuthorizationCoordinator(self.tmp / "authorization-coordinator.sqlite3")
+        edge_registry = SQLiteResourceRegistry(
+            self.tmp / "resource-registry.sqlite3",
+            service_is_active=lambda account, service, plugin:
+                self.service_map.get((account, service)) == plugin,
+            services_for_account=lambda account: tuple(self.services.get(account, ())),
+            authorization_coordinator=coordinator,
+            account_is_active=lambda account: account in self.active_accounts,
+            service_revision=lambda account, service, plugin:
+                f"service-revision-1:{service}"
+                if self.service_map.get((account, service)) == plugin else None,
+            account_edge_authorizer=lambda handoff:
+                handoff.action_id == "servers-manager.hosting.associate_account",
+            account_edge_relation_is_allowed=lambda handoff:
+                handoff.relation_type == "servers-manager.inventory-account-association.v1")
+        edge_registry.initialize_schema()
+        db = edge_registry._connect()
+        try:
+            owner_edge = db.execute("SELECT * FROM core_resource_account_edges "
+                "WHERE resource_id=? AND account_id='acct_a'", (resource.id,)).fetchone()
+        finally:
+            db.close()
+
+        target_binding = [
+            {"slot": "source", "kind": "resource", "resource_type": "hosting",
+             "resource_id": resource.id, "account_id": "acct_a", "service_id": "servers-manager-acct_a",
+             "revision": str(resource.revision)},
+            {"slot": "destination", "kind": "account", "resource_type": "account",
+             "resource_id": "acct_b", "account_id": "acct_b", "service_id": "servers-manager-acct_b",
+             "revision": "account-revision-acct_b"},
+        ]
+        target_digest = hashlib.sha256(json.dumps(
+            target_binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        claim_binding = {
+            "actor_ref": "a" * 64, "client_ref": "b" * 64,
+            "family_ref": "c" * 64, "account_ref": "e" * 64,
+            "action_id": "servers-manager.hosting.associate_account",
+            "action_version": "1.0.0", "policy_target_digest": target_digest,
+            "policy_revision": "edge-policy-v1", "operation": "admin",
+            "payload_digest": "1" * 64, "idempotency_key_ref": "9" * 64,
+            "resource_revision": "7" * 64, "scope_digest": "8" * 64,
+        }
+        claim = coordinator.claim("synthetic-request-ref", claim_binding, lambda: True)
+        coordinator.mark_dispatched(claim.command_id, claim.binding_digest)
+        handoff = ResourceAccountEdgeHandoff(
+            command_id=claim.command_id, binding_digest=claim.binding_digest,
+            command_plugin_id="servers-manager",
+            action_id="servers-manager.hosting.associate_account", action_version="1.0.0",
+            policy_revision="edge-policy-v1", confirmation_resource_revision="7" * 64,
+            payload_digest="1" * 64,
+            idempotency_key_ref="9" * 64, scope_digest="8" * 64,
+            operation="admin", resource_revision=resource.revision,
+            authorization_ref="T" * 48, actor_ref="a" * 64, client_ref="b" * 64,
+            family_ref="c" * 64, correlation_id="d" * 32,
+            source_account_ref="e" * 64, destination_account_ref="f" * 64,
+            resource_ref="0" * 64, relation_type="servers-manager.inventory-account-association.v1",
+            source=ResourceAccountEdgeTarget(
+                slot="source", kind="resource", resource_type="hosting",
+                resource_id=resource.id, account_id="acct_a", service_id="servers-manager-acct_a",
+                resource_revision=resource.revision, service_revision="service-revision-1:servers-manager-acct_a",
+                account_revision=None, edge_id=owner_edge["id"],
+                edge_revision=owner_edge["revision"]),
+            destination=ResourceAccountEdgeTarget(
+                slot="destination", kind="account", resource_type="account",
+                resource_id="acct_b", account_id="acct_b", service_id="servers-manager-acct_b",
+                resource_revision=None, service_revision="service-revision-1:servers-manager-acct_b",
+                account_revision="account-revision-acct_b", edge_id=None, edge_revision=0))
+        altered_payload = dataclasses.replace(handoff, payload_digest="2" * 64)
+        with self.assertRaisesRegex(ResourceRegistryDenied, "claim_binding_mismatch"):
+            edge_registry.apply_resource_account_edge_handoff(altered_payload)
+        altered_target = dataclasses.replace(handoff, destination=dataclasses.replace(
+            handoff.destination, service_id="servers-manager-acct_a"))
+        with self.assertRaisesRegex(ResourceRegistryDenied, "claim_binding_mismatch"):
+            edge_registry.apply_resource_account_edge_handoff(altered_target)
+        result = edge_registry.apply_resource_account_edge_handoff(handoff)
+        self.assertEqual(result.status, "completed")
+        self.assertFalse(result.replayed)
+        replay = edge_registry.apply_resource_account_edge_handoff(handoff)
+        self.assertTrue(replay.replayed)
+        self.assertEqual(replay.edge_id, result.edge_id)
+        coordinator.mark_completed(claim.command_id, claim.binding_digest, "2" * 64)
+        with self.assertRaisesRegex(ResourceRegistryDenied, "claim_unavailable"):
+            edge_registry.apply_resource_account_edge_handoff(handoff)
+        self.assertEqual(edge_registry.resource_account_edge_receipt(
+            claim.command_id).edge_id, result.edge_id)
+        db = edge_registry._connect()
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_resource_account_edges "
+                "WHERE resource_id=? AND account_id='acct_b'", (resource.id,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_resource_account_edge_audit "
+                "WHERE authorization_ref=?", (handoff.authorization_ref,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT account_id FROM core_resources WHERE id=?",
+                (resource.id,)).fetchone()[0], "acct_a")
+            edge = db.execute("SELECT provenance,provider_id,relation_type "
+                "FROM core_resource_account_edges WHERE resource_id=? AND account_id='acct_b'",
+                (resource.id,)).fetchone()
+            self.assertEqual(edge["provenance"], handoff.action_id)
+            self.assertEqual(edge["provider_id"], "servers-manager")
+            self.assertEqual(edge["relation_type"], "servers-manager.inventory-account-association.v1")
+        finally:
+            db.close()
+
+
+    def test_account_edge_provenance_migration_requires_exact_durable_action_receipt(self):
+        def make_legacy_registry(filename, *, with_receipt, receipt_override=None,
+                                 legacy_command_schema=False,
+                                 edge_provider_override=None):
+            path = self.tmp / filename
+            registry = SQLiteResourceRegistry(path,
+                service_is_active=lambda *_args: True,
+                services_for_account=lambda _account: ())
+            registry.initialize_schema()
+            now = "2026-01-01T00:00:00+00:00"
+            edge_id = "edge_" + ("a" * 32)
+            db = sqlite3.connect(path)
+            try:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("DROP INDEX core_resource_account_edges_lookup")
+                db.execute("DROP INDEX core_resource_account_edges_resource")
+                db.execute("DROP TABLE core_resource_account_edges")
+                if legacy_command_schema:
+                    db.execute("DROP TABLE core_resource_account_edge_commands")
+                    db.execute("""CREATE TABLE core_resource_account_edge_commands (
+                        command_id TEXT PRIMARY KEY,payload_digest TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status='completed'),resource_id TEXT NOT NULL,
+                        edge_id TEXT NOT NULL,edge_revision INTEGER NOT NULL,
+                        reason_code TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
+                db.execute("""CREATE TABLE core_resource_account_edges (
+                    id TEXT PRIMARY KEY,
+                    resource_id TEXT NOT NULL REFERENCES core_resources(id),
+                    account_id TEXT NOT NULL, provider_id TEXT NOT NULL, service_id TEXT NOT NULL,
+                    relation_type TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('active','revoked','unavailable')),
+                    revision INTEGER NOT NULL CHECK(revision > 0),
+                    provenance TEXT NOT NULL CHECK(provenance IN
+                        ('resource_owner','servers_manager.resource_account_edge.v1')),
+                    command_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    UNIQUE(resource_id,account_id))""")
+                resource_id = "res_" + ("a" * 32)
+                db.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                    (resource_id, "hosting", "acct_a", "servers-manager",
+                     "servers-manager-acct_a", 1, "legacy-host", 1, "active",
+                     '{"label":"synthetic"}', now, now, now))
+                command_id = "A" * 40 if with_receipt else None
+                db.execute("""INSERT INTO core_resource_account_edges
+                    VALUES(?,?,?,?,?,?,'active',1,'servers_manager.resource_account_edge.v1',?,?,?)""",
+                    (edge_id, resource_id, "acct_b", "servers-manager",
+                     "servers-manager-acct_b", "servers-manager.inventory-account-association.v1",
+                     command_id, now, now))
+                if edge_provider_override is not None:
+                    db.execute("UPDATE core_resource_account_edges SET provider_id=? WHERE id=?",
+                               (edge_provider_override, edge_id))
+                if with_receipt:
+                    receipt_values = dict(command_id=command_id,
+                        payload_digest="1" * 64, binding_digest="2" * 64,
+                        action_id="servers-manager.hosting.associate_account",
+                        action_version="1.0.0", policy_revision="legacy-policy",
+                        status="completed", resource_id=resource_id, edge_id=edge_id,
+                        edge_revision=1, reason_code="attached", created_at=now,
+                        updated_at=now)
+                    receipt_values.update(receipt_override or {})
+                    if receipt_values["status"] != "completed":
+                        db.execute("PRAGMA ignore_check_constraints=ON")
+                    db.execute("""INSERT INTO core_resource_account_edge_commands
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        tuple(receipt_values[key] for key in (
+                            "command_id", "payload_digest", "binding_digest", "action_id",
+                            "action_version", "policy_revision", "status", "resource_id",
+                            "edge_id", "edge_revision", "reason_code", "created_at", "updated_at")))
+                db.execute("UPDATE resource_account_edge_schema SET version=1")
+                db.commit()
+            finally:
+                db.close()
+            return registry, path, edge_id
+
+        registry, path, edge_id = make_legacy_registry("edge-provenance-legacy.sqlite3",
+                                                        with_receipt=True)
+        registry.initialize_schema()
+        db = sqlite3.connect(path)
+        try:
+            row = db.execute("SELECT provenance,provider_id FROM core_resource_account_edges "
+                             "WHERE id=?", (edge_id,)).fetchone()
+            self.assertEqual(row, ("servers-manager.hosting.associate_account",
+                                   "servers-manager"))
+            self.assertEqual(db.execute("SELECT version FROM resource_account_edge_schema")
+                             .fetchone(), (2,))
+        finally:
+            db.close()
+
+        invalid_receipts = (
+            ("missing", False, None, False),
+            ("resource", True, {"resource_id": "res_" + ("b" * 32)}, False),
+            ("edge", True, {"edge_id": "edge_" + ("b" * 32)}, False),
+            ("version", True, {"action_version": "2.0.0"}, False),
+            ("status", True, {"status": "failed"}, False),
+            ("provider", True, None, False),
+            ("legacy_columns", False, None, True),
+        )
+        for label, with_receipt, override, legacy_columns in invalid_receipts:
+            with self.subTest(receipt=label):
+                unsafe, unsafe_path, unsafe_edge = make_legacy_registry(
+                    f"edge-provenance-ambiguous-{label}.sqlite3",
+                    with_receipt=with_receipt, receipt_override=override,
+                    legacy_command_schema=legacy_columns,
+                    edge_provider_override="sql-manager" if label == "provider" else None)
+                if label == "status":
+                    db = sqlite3.connect(unsafe_path)
+                    try:
+                        db.execute("PRAGMA ignore_check_constraints=ON")
+                        db.execute("UPDATE core_resource_account_edge_commands SET status='failed'")
+                        db.commit()
+                    finally:
+                        db.close()
+                with self.assertRaisesRegex(ResourceRegistryError,
+                        "legacy_resource_account_edges_require_reconciliation"):
+                    unsafe.initialize_schema()
+                db = sqlite3.connect(unsafe_path)
+                try:
+                    row = db.execute("SELECT provenance FROM core_resource_account_edges WHERE id=?",
+                                     (unsafe_edge,)).fetchone()
+                    self.assertEqual(row, ("servers_manager.resource_account_edge.v1",))
+                    if legacy_columns:
+                        command_columns = {item[1] for item in db.execute(
+                            "PRAGMA table_info(core_resource_account_edge_commands)")}
+                        self.assertNotIn("action_id", command_columns)
+                finally:
+                    db.close()
+
+    def test_host_account_edge_capability_and_receipt_recover_after_registry_commit(self):
+        from types import SimpleNamespace
+        from core.resource_authorization import (
+            AssistantActionTargetBinding, AssistantActionTargetPolicy,
+            AuthorizedActionTargets)
+
+        resource = self.register("servers-manager", "acct_a", "hosting", "hosting-edge-host-command",
+                                 {"label": "synthetic-hosting"})
+        coordinator = CoreAuthorizationCoordinator(
+            self.tmp / "authorization-coordinator.sqlite3")
+        registry = SQLiteResourceRegistry(
+            self.tmp / "resource-registry.sqlite3",
+            service_is_active=lambda account, service, plugin:
+                self.service_map.get((account, service)) == plugin,
+            services_for_account=lambda account: tuple(self.services.get(account, ())),
+            authorization_coordinator=coordinator,
+            account_is_active=lambda account: account in self.active_accounts,
+            account_revision=lambda account: f"account-revision-{account}"
+                if account in self.active_accounts else None,
+            service_revision=lambda account, service, plugin:
+                f"service-revision-1:{service}"
+                if self.service_map.get((account, service)) == plugin else None)
+        registry.initialize_schema()
+        action = SimpleNamespace(
+            id="servers-manager.hosting.associate_account", version="1.0.0",
+            service="servers-manager.inventory", capability="servers-manager:view",
+            oauth_scope="mcp:admin", operation="admin", scope="resource",
+            resource_type="hosting", effect="write", confirmation_required=True)
+        target_policy = AssistantActionTargetPolicy(
+            command_plugin_id="servers-manager", command_service_key="servers-manager.inventory",
+            capability="servers-manager:view", oauth_scope="mcp:admin",
+            target_provider_id="servers-manager", target_resource_type="hosting",
+            target_service_key="servers-manager.inventory",
+            relation_type="servers-manager.inventory-account-association.v1",
+            confirmation_class="privileged")
+        targets = AuthorizedActionTargets((
+            AssistantActionTargetBinding(
+                "source", "resource", "hosting", resource.id, "acct_a",
+                "servers-manager-acct_a", str(resource.revision)),
+            AssistantActionTargetBinding(
+                "destination", "account", "account", "acct_b", "acct_b",
+                "servers-manager-acct_b", "account-revision-acct_b")))
+
+        def make_handoff(command_id, binding_digest):
+            return registry.build_host_account_edge_handoff(
+                action=action, parameters={"resource_ref": resource.id},
+                authorized_targets=targets, command_id=command_id,
+                binding_digest=binding_digest, policy_revision="edge-policy-v1",
+                confirmation_resource_revision="7" * 64,
+                target_policy=target_policy, payload_digest="1" * 64,
+                idempotency_key_ref="9" * 64, scope_digest="8" * 64,
+                resource_revision=str(resource.revision),
+                authorization_ref="T" * 48, actor_ref="a" * 64,
+                client_ref="b" * 64, family_ref="c" * 64,
+                correlation_id="d" * 32, source_account_ref="e" * 64,
+                destination_account_ref="f" * 64,
+                resource_ref="0" * 64)
+
+        provisional = make_handoff("A" * 40, "0" * 64)
+        target_binding = [
+            {"slot": "source", "kind": "resource", "resource_type": "hosting",
+             "resource_id": resource.id, "account_id": "acct_a",
+             "service_id": "servers-manager-acct_a", "revision": str(resource.revision)},
+            {"slot": "destination", "kind": "account", "resource_type": "account",
+             "resource_id": "acct_b", "account_id": "acct_b",
+             "service_id": "servers-manager-acct_b", "revision": "account-revision-acct_b"},
+        ]
+        target_digest = hashlib.sha256(json.dumps(
+            target_binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        claim_binding = {
+            "actor_ref": "a" * 64, "client_ref": "b" * 64,
+            "family_ref": "c" * 64, "account_ref": "e" * 64,
+            "action_id": action.id, "action_version": action.version,
+            "policy_target_digest": target_digest,
+            "policy_revision": "edge-policy-v1", "operation": "admin",
+            "payload_digest": "1" * 64, "idempotency_key_ref": "9" * 64,
+            "resource_revision": "7" * 64, "scope_digest": "8" * 64,
+        }
+        claim = coordinator.claim("synthetic-edge-request-ref", claim_binding,
+                                  lambda: True)
+        self.assertEqual(claim.binding_digest,
+                         registry._assistant_action_claim_binding_digest(provisional))
+        handoff = make_handoff(claim.command_id, claim.binding_digest)
+        coordinator.mark_dispatched(claim.command_id, claim.binding_digest)
+        command = registry.host_account_edge_command(
+            handoff, authorizer=lambda received: received == handoff,
+            relation_is_allowed=lambda received:
+                received.relation_type == target_policy.relation_type)
+        result = command.apply()
+        self.assertEqual(result, {"status": "associated"})
+        self.assertNotIn("acct_b", repr(result))
+        self.assertNotIn("edge_", repr(result))
+
+        # Simulate the Core process losing the acknowledgement after the Registry commit.
+        receipt = registry.resolve_host_account_edge_receipt(
+            command_id=claim.command_id, binding_digest=claim.binding_digest,
+            action_id=action.id, action_version=action.version,
+            policy_revision="edge-policy-v1")
+        self.assertEqual(receipt["status"], "completed")
+        self.assertEqual(receipt["result"], result)
+        self.assertEqual(set(receipt["result"]), {"status"})
+        command.close()
+        with self.assertRaisesRegex(Exception, "lease_expired"):
+            command.apply()
+        coordinator.mark_completed(claim.command_id, claim.binding_digest, "2" * 64)
+        with self.assertRaisesRegex(Exception, "claim_unavailable"):
+            registry.host_account_edge_command(
+                handoff, authorizer=lambda received: received == handoff,
+                relation_is_allowed=lambda _received: True).apply()
+        db = registry._connect()
+        try:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM core_resource_account_edges "
+                "WHERE resource_id=? AND account_id='acct_b'", (resource.id,)
+            ).fetchone()[0], 1)
+            self.assertEqual(db.execute(
+                "SELECT account_id FROM core_resources WHERE id=?", (resource.id,)
+            ).fetchone()[0], "acct_a")
+            edge = db.execute("SELECT provenance,provider_id,relation_type "
+                "FROM core_resource_account_edges WHERE resource_id=? AND account_id='acct_b'",
+                (resource.id,)).fetchone()
+            self.assertEqual(edge["provenance"], action.id)
+            self.assertEqual(edge["provider_id"], "servers-manager")
+            self.assertEqual(edge["relation_type"], target_policy.relation_type)
+        finally:
+            db.close()
+
+    def test_account_scoped_discovery_scans_past_unreadable_pages(self):
+        now = "2026-01-01T00:00:00+00:00"
+        db = self.registry._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for index in range(105):
+                resource_id = f"res_{index:032x}"
+                db.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                    (resource_id, "hosting", "acct_a", "filer", "filer-acct_a",
+                     1, "bulk-" + str(index), 1, "active",
+                     '{"label":"synthetic-hidden"}', now, now, now))
+                db.execute("""INSERT INTO core_resource_account_edges
+                    (id,resource_id,account_id,provider_id,service_id,relation_type,status,
+                     revision,provenance,command_id,created_at,updated_at)
+                    VALUES(?,?,?,?,?,'core.resource_owner','active',1,'resource_owner',NULL,?,?)""",
+                    ("edge_" + f"{index:032x}", resource_id, "acct_a", "filer",
+                     "filer-acct_a", now, now))
+            valid_id = "res_" + ("f" * 32)
+            db.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                (valid_id, "hosting", "acct_a", "filer", "filer-acct_a", 1,
+                 "bulk-visible", 1, "active", '{"label":"synthetic-visible"}',
+                 now, now, now))
+            self.registry._ensure_owner_edge(db,
+                db.execute("SELECT * FROM core_resources WHERE id=?", (valid_id,)).fetchone(), now)
+            db.commit()
+        finally:
+            db.close()
+        self.allow("acct_a", "filer:read", valid_id)
+        rows = self.views["filer"].discover("hosting", permission="filer:read", limit=1)
+        self.assertEqual([row.id for row in rows], [valid_id])
 
     def test_superadmin_projection_is_account_scoped_and_omits_plugin_private_fields(self):
         hosting_a = self.register("filer", "acct_a", "hosting", "private-path-ref",

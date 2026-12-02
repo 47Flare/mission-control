@@ -19,6 +19,70 @@ from starlette.routing import Mount, Route
 from mcp.server.transport_security import TransportSecuritySettings
 
 from mission_control_mcp.server import CoreTokenVerifier, Settings, create_server
+from mission_control_mcp.action_protocol import action_tool_name
+
+
+class _ActionClient:
+    def __init__(self, actions=(), result=None):
+        self.actions = list(actions)
+        self.result = result or {"status": "completed", "correlation_id": "a" * 32,
+                                 "result": {"synthetic": True}}
+        self.calls = []
+
+    async def list_actions(self):
+        return self.actions
+
+    async def call_action(self, action_id, arguments):
+        self.calls.append((action_id, arguments))
+        return self.result
+
+    async def execute_approved(self, operation_id):
+        self.calls.append(("approved", operation_id))
+        return self.result
+
+
+class _ActionHTTPResponse:
+    status_code = 200
+
+    def __init__(self, value):
+        self.value = value
+
+    def json(self):
+        return self.value
+
+
+class _ActionHTTPClient:
+    def __init__(self, response, captured):
+        self.response = response
+        self.captured = captured
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def request(self, method, url, *, json, headers):
+        self.captured.update(method=method, url=url, payload=json, headers=headers)
+        return self.response
+
+
+def _synthetic_action(scope="account"):
+    action = {
+        "id": "disposable-manager.inventory.summary",
+        "name": {"pt": "Resumo sintético", "en": "Synthetic summary"},
+        "description": {"pt": "Lê um resumo descartável", "en": "Reads a disposable summary"},
+        "result": {"pt": "Resumo", "en": "Summary"},
+        "version": "1.0.0", "scope": scope,
+        "resource_type": "disposable-manager.item" if scope == "resource" else None,
+        "risk": "low", "effect": "read", "operation": "read",
+        "service": "disposable-manager.inventory", "oauth_scope": "mcp:read",
+        "confirmation_required": False,
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 40}},
+            "required": ["query"]},
+    }
+    return action
 
 
 class _Response:
@@ -75,13 +139,68 @@ class MissionControlMCPTests(unittest.TestCase):
         )
 
     def test_sdk_server_registers_exactly_five_read_tools(self):
-        server = create_server(self.settings)
+        server = create_server(self.settings, action_client=_ActionClient())
         tools = asyncio.run(server.list_tools())
         self.assertEqual(
             {tool.name for tool in tools},
             {"current_identity", "available_accounts", "available_services",
              "effective_permissions", "authorized_resources"},
         )
+        by_name = {tool.name: tool for tool in tools}
+        for name in ("available_services", "effective_permissions", "authorized_resources"):
+            self.assertNotIn("account_id", by_name[name].input_schema["properties"])
+        self.assertIn("resource_type", by_name["authorized_resources"].input_schema["properties"])
+        self.assertIn("permission", by_name["authorized_resources"].input_schema["properties"])
+
+    def test_static_read_tools_never_send_model_selected_account_id(self):
+        server = create_server(self.settings, action_client=_ActionClient())
+        calls = []
+
+        async def fake_call(_core, tool, arguments):
+            calls.append((tool, arguments))
+            return []
+
+        with patch("mission_control_mcp.server.CoreReadClient.call", new=fake_call):
+            asyncio.run(server.call_tool("available_services", {}))
+            asyncio.run(server.call_tool("effective_permissions", {}))
+            asyncio.run(server.call_tool("authorized_resources", {
+                "resource_type": "database", "permission": "sql-manager:view"}))
+        self.assertEqual(calls, [
+            ("available_services", {}), ("effective_permissions", {}),
+            ("authorized_resources", {
+                "resource_type": "database", "permission": "sql-manager:view"}),
+        ])
+
+    def test_dynamic_catalog_call_uses_exact_authorized_action_and_envelope(self):
+        action = _synthetic_action()
+        action["parameters"]["properties"]["operator_note"] = {
+            "type": "string", "minLength": 1, "maxLength": 80, "writeOnly": True}
+        action_client = _ActionClient([action], result={
+            "status": "completed", "correlation_id": "a" * 32,
+            "result": {"created": True}})
+        server = create_server(self.settings, action_client=action_client)
+        tools = asyncio.run(server.list_tools())
+        dynamic = next(tool for tool in tools
+                       if tool.name == action_tool_name("disposable-manager.inventory.summary"))
+        self.assertNotIn("target_account_id", dynamic.input_schema["properties"])
+        self.assertIs(dynamic.input_schema["properties"]["parameters"]["properties"]
+                      ["operator_note"]["writeOnly"], True)
+        sentinel = "SYNTH_WRITEONLY_MCP_OUT_80ac"
+        payload = {"parameters": {"query": "synthetic", "operator_note": sentinel},
+                   "idempotency_key": "synthetic-key-0001"}
+        result = asyncio.run(server.call_tool(dynamic.name, payload))
+        self.assertFalse(result.is_error)
+        self.assertNotIn(sentinel, repr(result))
+        self.assertEqual(action_client.calls, [
+            ("disposable-manager.inventory.summary", payload)])
+
+    def test_completion_tool_is_visible_only_when_catalog_has_confirmable_action(self):
+        action = _synthetic_action()
+        action.update({"effect": "write", "operation": "create",
+                       "oauth_scope": "mcp:write", "confirmation_required": True})
+        server = create_server(self.settings, action_client=_ActionClient([action]))
+        tools = asyncio.run(server.list_tools())
+        self.assertIn("assistant_actions_execute_approved", {tool.name for tool in tools})
 
     def test_verifier_introspects_every_token_and_checks_issuer_audience_scope(self):
         payload = {
@@ -144,6 +263,26 @@ class MissionControlMCPTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "MCP_ALLOWED_ORIGINS_must_be_https_origins"):
                 Settings.from_environment()
 
+    def test_core_action_client_uses_current_bearer_and_normalized_core_envelopes(self):
+        from mission_control_mcp.server import CoreActionClient
+
+        captured = {}
+        client = CoreActionClient(self.settings)
+        access = AccessToken(token="synthetic-bearer", client_id="client",
+            scopes=["mcp:read", "mcp:write"], expires_at=int(time.time()) + 600,
+            resource=self.settings.resource_uri, subject="subject", claims={})
+        payload = {"status": "ok", "correlation_id": "c" * 32, "actions": []}
+        with patch("mission_control_mcp.server.get_access_token", return_value=access), \
+             patch("mission_control_mcp.server.httpx2.AsyncClient",
+                   side_effect=lambda **kwargs: _ActionHTTPClient(
+                       _ActionHTTPResponse(payload), captured)):
+            result = asyncio.run(client.list_actions())
+        self.assertEqual(result, [])
+        self.assertEqual(captured["method"], "GET")
+        self.assertEqual(captured["url"], self.settings.core_action_endpoint)
+        self.assertEqual(captured["headers"]["Authorization"], "Bearer synthetic-bearer")
+        self.assertEqual(captured["payload"], None)
+
     def test_independent_mcp_python_oauth_client_discovers_registers_and_retries(self):
         """Exercise the published MCP SDK OAuth client flow over its standard HTTP hooks."""
         issuer = self.settings.issuer_url
@@ -184,7 +323,10 @@ class MissionControlMCPTests(unittest.TestCase):
                 "refresh_token": "sdk-refresh-token", "token_type": "Bearer",
                 "expires_in": 600, "scope": "mcp:read"})
 
-        mcp_server = create_server(self.settings)
+        action_client = _ActionClient([_synthetic_action()],
+            result={"status": "completed", "correlation_id": "b" * 32,
+                    "result": {"synthetic": True}})
+        mcp_server = create_server(self.settings, action_client=action_client)
         mcp_app = mcp_server.streamable_http_app(transport_security=
             TransportSecuritySettings(enable_dns_rebinding_protection=True,
                 allowed_hosts=["mcp.example.test", "mcp.example.test:*"],
@@ -222,7 +364,11 @@ class MissionControlMCPTests(unittest.TestCase):
                     async with Client(transport) as client:
                         tools = await client.list_tools()
                         result = await client.call_tool("current_identity", {})
-                        return [tool.name for tool in tools.tools], result
+                        action_result = await client.call_tool(
+                            action_tool_name("disposable-manager.inventory.summary"), {
+                                "parameters": {"query": "synthetic"},
+                                "idempotency_key": "synthetic-key-0001"})
+                        return [tool.name for tool in tools.tools], result, action_result
 
         access_token = AccessToken(token="sdk-access-token", client_id="independent-sdk-client",
             scopes=["mcp:read"], expires_at=int(time.time()) + 600,
@@ -231,12 +377,18 @@ class MissionControlMCPTests(unittest.TestCase):
         with patch("mission_control_mcp.server.CoreTokenVerifier.verify_token",
                    new=AsyncMock(return_value=access_token)), \
              patch("mission_control_mcp.server.CoreReadClient.call",
-                   new=AsyncMock(return_value={"subject_id": "subject-1", "role": "client",
-                                              "account_ids": ["account-a"]})):
-            tool_names, result = asyncio.run(run_client())
+                   new=AsyncMock(return_value={"role": "client",
+                                              "account_selected": True})):
+            tool_names, result, action_result = asyncio.run(run_client())
         self.assertEqual(tool_names, ["current_identity", "available_accounts",
-            "available_services", "effective_permissions", "authorized_resources"])
+            "available_services", "effective_permissions", "authorized_resources",
+            action_tool_name("disposable-manager.inventory.summary")])
         self.assertFalse(result.is_error)
+        self.assertNotIn("subject_id", result.content[0].text)
+        self.assertNotIn("account_ids", result.content[0].text)
+        self.assertFalse(action_result.is_error)
+        self.assertIn('"synthetic":true', action_result.content[0].text)
+        self.assertEqual(action_client.calls[0][0], "disposable-manager.inventory.summary")
         self.assertEqual(client_storage.client_info.client_id, "independent-sdk-client")
         self.assertEqual(client_storage.tokens.access_token, "sdk-access-token")
         self.assertEqual(state["registration"].get("token_endpoint_auth_method", "none"), "none")

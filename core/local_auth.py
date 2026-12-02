@@ -116,7 +116,7 @@ class LocalAuthStore:
     SCHEMA_VERSION = 2
 
     def __init__(self, database_path: str | Path, *, rate_limit_key: bytes | str | None = None,
-                 clock=None):
+                 clock=None, authorization_coordinator=None):
         path = Path(database_path)
         if not path.is_absolute() or path.is_symlink():
             raise ValueError("standalone_database_path_must_be_absolute_non_symlink")
@@ -130,11 +130,18 @@ class LocalAuthStore:
         self.path = path
         self.rate_limit_key = rate_limit_key
         self.clock = clock or time.time
+        self.authorization_coordinator = authorization_coordinator
 
     def _connect(self):
         if not self.path.exists():
             raise RuntimeError("standalone_auth_store_not_initialized")
-        connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        if self.authorization_coordinator is not None:
+            from .authorization_coordinator import coordinated_sqlite_connect
+            connection = coordinated_sqlite_connect(
+                self.path, coordinator=self.authorization_coordinator,
+                timeout=5, isolation_level=None)
+        else:
+            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout=5000")
         connection.execute("PRAGMA foreign_keys=ON")
@@ -819,9 +826,11 @@ class LocalAuthComponents:
 
 def create_local_auth_components(database_path: str | Path, *, rate_limit_key: bytes | str,
                                  csrf: SessionCSRF | None = None,
-                                 administration_store=None) -> LocalAuthComponents:
+                                 administration_store=None,
+                                 authorization_coordinator=None) -> LocalAuthComponents:
     """Build trusted host ports. Does not create the schema or bootstrap an admin."""
-    store = LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
+    store = LocalAuthStore(database_path, rate_limit_key=rate_limit_key,
+                           authorization_coordinator=authorization_coordinator)
     # Match the shared Dashboard form contract while retaining the generic
     # Core header and login form field accepted by SessionCSRF.
     csrf = csrf or SessionCSRF(
@@ -831,7 +840,8 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
         raise ValueError("standalone_core_csrf_required")
     from .administration import AdministrationStore
     from .client_access import StandaloneClientAccess
-    admin_store = administration_store or AdministrationStore(database_path)
+    admin_store = administration_store or AdministrationStore(
+        database_path, authorization_coordinator=authorization_coordinator)
     client_access = StandaloneClientAccess(store=admin_store, auth_store=store,
                                            rate_limit_key=store.rate_limit_key)
     identity = _LocalIdentity(store, client_access)
