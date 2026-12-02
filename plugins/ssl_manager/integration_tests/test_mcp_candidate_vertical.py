@@ -9,6 +9,7 @@ Registry rows. It is not part of the SSL wheel or the default package suite.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -28,6 +29,8 @@ sys.path.insert(0, str(SSL_ROOT / "plugins" / "ssl_manager"))
 try:
     from core.assistant_actions import (ActionDenied, ActionUnavailable,
                                         AssistantActionBroker)
+    from core.assistant_action_runtime import AssistantActionRuntime
+    from core.assistant_action_store import SQLiteActionStateStore
     from core.contracts import (AssistantActionPolicy, AuthorizationDecision,
                                 ClientContext, CoreServices)
     from core.csrf import SessionCSRF
@@ -145,6 +148,7 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
         raw["assistant_actions"] = candidate["actions"]
         self.ssl_manifest = manifest_from_mapping(raw)
         self.action_calls = []
+        self.action_contexts = []
 
         def loader():
             plugin = create_plugin()
@@ -152,6 +156,8 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
 
             def counted(**kwargs):
                 self.action_calls.append(kwargs["resource_id"])
+                self.action_contexts.append(
+                    plugin.context.services.assistant_action_context)
                 return original(**kwargs)
 
             plugin.assistant_preflight = counted
@@ -189,6 +195,11 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
         state = self.manager.activate(("domain-watcher", "servers-manager", "ssl-manager"))
         self.assertEqual(state["ssl-manager"], "enabled")
         self.plugin_context = self.manager._instances["ssl-manager"][1]
+        ledger_path = self.fixture.tmp / "ssl-action-ledger.sqlite3"
+        sqlite3.connect(ledger_path).close()
+        self.action_store = SQLiteActionStateStore(
+            ledger_path, key=b"synthetic-ledger-key-" * 2)
+        self.action_store.initialize_schema()
         # Broker callbacks are host-side. Use a separate Registry view so a
         # resource recheck does not recurse through the plugin's action context.
         self.broker_resource_view = self.fixture.view(
@@ -232,6 +243,7 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
             client_context=self.fixture.client_context,
             authorization=self.fixture.auth,
             audit=self.audit,
+            confirmation_store=self.action_store,
             oauth_context=lambda: {
                 "client_id": "ssl-synthetic-client",
                 "scopes": ["mcp:read"],
@@ -251,7 +263,9 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
             service_id_resolver=resolve_service,
             resource_check=resource_check,
             audit_reference=lambda value: "synthetic-hmac-ref",
+            require_durable_ledger=True,
         )
+        self.runtime = AssistantActionRuntime(self.broker)
 
     def test_manager_registry_broker_a_b_and_live_revocation(self):
         self.fixture.identity.account = "acct_a"
@@ -270,13 +284,37 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
 
         # A executes its own Registry resource. DNS is absent, so the handler
         # returns a safe unavailable result while still proving Core context.
-        result = self.broker.invoke(
-            "ssl-manager.domain.preflight", {"include_records": False},
-            resource_id=self.domain_refs["acct_a"],
-            idempotency_key="ssl-preflight-acct-a-0001")
-        self.assertEqual(result["status"], "unavailable")
-        self.assertFalse(result["issuance_ready"])
+        result = self.runtime.call_action(
+            "ssl-manager.domain.preflight", {
+                "parameters": {"include_records": False},
+                "resource_id": self.domain_refs["acct_a"],
+                "idempotency_key": "ssl-preflight-acct-a-0001",
+            })
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["result"]["status"], "unavailable")
+        self.assertFalse(result["result"]["issuance_ready"])
         self.assertEqual(self.action_calls, [self.domain_refs["acct_a"]])
+        captured_context = self.action_contexts[-1]
+        self.assertIsNotNone(captured_context)
+        self.assertFalse(captured_context.authorize_permission(
+            "ssl-manager:diagnose", captured_context.service_id))
+
+        replay = self.runtime.call_action(
+            "ssl-manager.domain.preflight", {
+                "parameters": {"include_records": False},
+                "resource_id": self.domain_refs["acct_a"],
+                "idempotency_key": "ssl-preflight-acct-a-0001",
+            })
+        self.assertEqual(replay["status"], "completed")
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(self.action_calls, [self.domain_refs["acct_a"]])
+        self.assertEqual(sum(event == "assistant_action_started"
+                             for event, _fields in self.audit.events), 1)
+        self.assertEqual(sum(event == "assistant_action_executed"
+                             for event, _fields in self.audit.events), 1)
+        self.assertFalse(any(event == "assistant_action_replayed"
+                             for event, _fields in self.audit.events))
+        self.assertNotIn(self.domain_refs["acct_a"], json.dumps(self.audit.events))
 
         # OAuth family revocation is candidate-only and independent of the
         # published broker contract; no handler execution occurs after revoke.
