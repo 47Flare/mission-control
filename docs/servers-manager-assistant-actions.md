@@ -1,5 +1,7 @@
 # Servers Manager — contrato candidato de ações operacionais
 
+Proposta de command façade para associação de conta, handoff versionado, estado recuperável e gates Core: [`servers-manager-account-association-command-v1-proposal.md`](servers-manager-account-association-command-v1-proposal.md). Esta proposta não ativa nem declara uma ação.
+
 ## Estado e base
 
 Este documento prepara a integração do plugin com `assistant_actions`, protocolo-neutral e mediada pelo Core. Branch de trabalho do plugin: `feature/servers-manager-assistant-actions` (base `05777f5`, com alterações locais descritas abaixo). Contratos revistos: Plugin Contract v1.0, Core API 1.1.0 e `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`. A validação vertical desta tranche usou a worktree Core `feature/mcp-plugin-action-context` em `4cad3d3`; é código candidato em evolução, não uma release publicada.
