@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'verify', 'publish', 'preflight', 'deploy', 'install-helper', 'rollback-helper')]
+    [ValidateSet('status', 'verify', 'verify-installed', 'publish', 'preflight', 'deploy', 'install-helper', 'rollback-helper')]
     [string]$Action,
     [string]$Wheel,
     [string]$Sha256,
@@ -17,6 +17,79 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($Action -eq 'verify-installed') {
+    $approved = @{
+        'servers-manager' = @{
+            version = '1.5.16'
+            source_commit = '6a9a398fb90de8b069b56c9703f6bd63c090f0a4'
+            wheel_sha256 = '561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4'
+            payload_sha256 = '99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5'
+        }
+        'sql-manager' = @{
+            version = '0.7.27'
+            source_commit = '8d0af6616f51740b0f12dd5534e29253e6e922c3'
+            wheel_sha256 = '4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86'
+            payload_sha256 = '862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8'
+        }
+        'domain-watcher' = @{
+            version = '0.2.8'
+            source_commit = '121c907977f011c7a23e4267608b0396aedc41a9'
+            wheel_sha256 = 'dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674'
+            payload_sha256 = '279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b'
+        }
+    }
+    if ($Plugin -notin @($approved.Keys)) { throw 'plugin_dev_installed_plugin_not_allowlisted' }
+    if (-not (Test-Path -LiteralPath $Repository -PathType Container)) {
+        throw 'plugin_dev_repository_missing'
+    }
+    $repo = (Resolve-Path -LiteralPath $Repository).Path
+    $scriptRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    if (-not [string]::Equals($repo.TrimEnd('\'), $scriptRepo.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'plugin_dev_repository_mismatch'
+    }
+    $branch = (& git -C $repo branch --show-current).Trim()
+    $commit = (& git -C $repo rev-parse HEAD).Trim()
+    $dirty = & git -C $repo status --porcelain
+    if ($LASTEXITCODE -ne 0 -or -not $branch -or $branch -in @('main', 'develop') -or
+        $commit -notmatch '^[0-9a-f]{40}$' -or $dirty) {
+        throw 'plugin_dev_verifier_source_invalid'
+    }
+    $remoteCommit = (& git -C $repo ls-remote origin ("refs/heads/" + $branch)) -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $remoteCommit -ne $commit) {
+        throw 'plugin_dev_verifier_source_not_published'
+    }
+    $verifierScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
+    $committedBlob = (& git -C $repo rev-parse ($commit + ':dev/standalone_plugin_deploy.py')).Trim()
+    $worktreeBlob = (& git -C $repo hash-object $verifierScript).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $committedBlob -or $committedBlob -ne $worktreeBlob) {
+        throw 'plugin_dev_verifier_source_not_committed'
+    }
+    $expectedHelperSha = (Get-FileHash -LiteralPath $verifierScript -Algorithm SHA256).Hash.ToLowerInvariant()
+    $remoteHelperSha = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum /usr/local/sbin/47flare-plugin-deploy.py') -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $remoteHelperSha -ne $expectedHelperSha) {
+        throw 'plugin_dev_installed_verifier_not_current'
+    }
+    $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-deploy.py --verify-installed --plugin ' + $Plugin
+    $resultJson = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $remote
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_installed_artifact_verification_failed' }
+    try { $result = ConvertFrom-Json -InputObject ($resultJson -join "`n") }
+    catch { throw 'plugin_dev_installed_artifact_result_invalid' }
+    $pin = $approved[$Plugin]
+    if ($result.plugin -ne $Plugin -or $result.version -ne $pin.version -or
+        $result.verification_scope -ne 'pinned_package_and_dist_info_roots' -or
+        $result.generated_console_script_verification -ne 'presence_and_record_hash_only' -or
+        $result.source_commit -ne $pin.source_commit -or
+        $result.expected_wheel_sha256 -ne $pin.wheel_sha256 -or
+        $result.payload_sha256 -ne $pin.payload_sha256 -or
+        -not $result.payload_matches -or -not $result.record_files_verified -or
+        $result.status -notin @('payload_match_recorded_wheel_hash',
+            'payload_match_different_wheel', 'payload_match_wheel_hash_unavailable')) {
+        throw 'plugin_dev_installed_artifact_result_mismatch'
+    }
+    Write-Output (ConvertTo-Json -InputObject $result -Compress -Depth 4)
+    exit 0
+}
 
 if ($Action -notin @('preflight', 'deploy') -and $ProjectSubdirectory -ne '.') {
     throw 'plugin_dev_project_subdirectory_not_supported_for_action'

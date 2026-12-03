@@ -37,6 +37,42 @@ O lock impede intervenientes cooperantes de alterar o estado partilhado ao mesmo
 
 ## Instalação e rollback
 
+Para a tranche de associação, a proveniência é reportada em níveis distintos:
+
+1. **Payload revisto:** os ficheiros do pacote numa wheel local correspondem,
+   byte a byte, aos blobs do commit aprovado. Isto não prova o conteúdo instalado
+   no host.
+2. **Payload instalado:** o verificador read-only compara os hashes/tamanhos do
+   `RECORD` instalado e o digest dos ficheiros do pacote com o payload revisto.
+   O digest exclui `RECORD` e os ficheiros pip-gerados `INSTALLER`, `REQUESTED`
+   e `direct_url.json`.
+   O verificador também confirma ownership root e ausência de escrita group/world
+   desde cada ficheiro até à raiz do filesystem, incluindo os pais da venv.
+   Isto prova equivalência do payload, não a wheel ZIP exata nem o isolamento da
+   compilação.
+3. **Wheel exata instalada:** exige um recibo contemporâneo, host-owned, que
+   associe o SHA-256 do arquivo à instalação. `direct_url.json` é metadata pip
+   mutável; o verificador apresenta o seu hash apenas como declaração registada,
+   não como recibo ou atestação assinada. Wheels ZIP diferentes podem conter os
+   mesmos ficheiros de pacote.
+
+O comando `verify-installed` está a ser preparado para Servers Manager, SQL
+Manager e Domain Watcher. A operação compara apenas metadata da distribuição e
+ficheiros instalados no ambiente, sem ler dados de clientes, copiar artefactos,
+alterar runtime, planear policies ou ativar ações. A equivalência de payload,
+por si só, não aprova a ativação MCP. Até DevOps fornecer o verificador
+host-owned e confirmar a proveniência do payload instalado, `policy-plan`,
+aceitação do preflight de plugins e aplicação de policies mantêm-se suspensos.
+
+O âmbito do verificador é deliberadamente limitado às raízes fixadas do pacote
+e de `.dist-info`: não valida todos os ficheiros da virtualenv nem a equivalência
+dos bytes gerados para `console_scripts` (confirma a presença do wrapper e o seu
+hash conforme o `RECORD`). A instalação temporária das três wheels foi exercitada
+localmente em Windows com `--no-compile`; falta repetir numa virtualenv Linux
+temporária, incluindo ownership/modes e o wrapper em `venv/bin`. Até essa prova,
+este resultado não valida a instalação Linux completa nem permite integrar ou
+atualizar o helper no host.
+
 `dev/plugin-dev.ps1 deploy` verifica o SHA-256 local, o commit fonte publicado no branch indicado e a igualdade de conteúdo da wheel reconstruída numa árvore limpa. Depois confirma a versão predecessor, a allowlist host-owned e o manifesto, transfere a wheel por SSH com verificação de hash no node1 e no CT, e invoca `/usr/local/sbin/47flare-plugin-deploy.py` **exclusivamente no CT 47000**. A execução é offline e não corre no processo web. O executor serializa deployments, cria backups consistentes das SQLite, instala numa cópia da venv, troca a venv com Core/worker parados, confirma health e restaura a venv anterior automaticamente em falha. Não modifica `plugins.json`, permissões ou configuração de outros serviços.
 
 Exemplo real, na worktree Core, executado com elevação aprovada para o helper GitHub quando necessário:
