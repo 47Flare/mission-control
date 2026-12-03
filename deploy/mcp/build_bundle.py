@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -31,6 +32,27 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _lock_bytes(lock_file: Path | None) -> bytes:
+    candidate = LOCK if lock_file is None else lock_file
+    try:
+        candidate = candidate if candidate.is_absolute() else ROOT / candidate
+        candidate = Path(os.path.abspath(candidate))
+        base = Path(os.path.abspath(ROOT / "deploy/mcp"))
+        relative = candidate.relative_to(base)
+    except (OSError, ValueError):
+        raise BundleError("lockfile_path_invalid") from None
+    current = base
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise BundleError("lockfile_symlink_invalid")
+    if not current.is_file():
+        raise BundleError("lockfile_invalid")
+    if not re.fullmatch(r"requirements-linux-cp311(?:-[a-z0-9-]+)?\.lock", current.name):
+        raise BundleError("lockfile_name_invalid")
+    return current.read_bytes()
+
+
 def _git(*args: str) -> str:
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -38,7 +60,8 @@ def _git(*args: str) -> str:
 
 
 def build(wheel_dir: Path, output: Path, release: str,
-          source_commit: str, source_branch: str) -> dict:
+          source_commit: str, source_branch: str,
+          lock_file: Path | None = None) -> dict:
     if not SAFE_RELEASE.fullmatch(release) or not SAFE_COMMIT.fullmatch(source_commit):
         raise BundleError("release_or_commit_invalid")
     if _git("rev-parse", "HEAD") != source_commit or _git("branch", "--show-current") != source_branch:
@@ -48,7 +71,8 @@ def build(wheel_dir: Path, output: Path, release: str,
     if not wheel_dir.is_dir() or wheel_dir.is_symlink():
         raise BundleError("wheelhouse_invalid")
     expected = {}
-    for line in LOCK.read_text(encoding="utf-8").splitlines():
+    lock_data = _lock_bytes(lock_file)
+    for line in lock_data.decode("utf-8", "strict").splitlines():
         if not line or line.startswith("#"):
             continue
         match = REQ_LINE.fullmatch(line)
@@ -60,7 +84,7 @@ def build(wheel_dir: Path, output: Path, release: str,
             raise BundleError("lockfile_duplicate_requirement")
         expected[key] = sha
     files = {
-        "requirements.lock": LOCK.read_bytes(),
+        "requirements.lock": lock_data,
         "47flare-mission-control-mcp.service": SERVICE.read_bytes(),
     }
     found = {}
@@ -117,9 +141,12 @@ def main() -> int:
     parser.add_argument("--release", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--branch", required=True)
+    parser.add_argument("--lockfile", type=Path, default=LOCK,
+                        help="lock hash path under deploy/mcp (default: read-only M2 lock)")
     args = parser.parse_args()
     try:
-        manifest = build(args.wheelhouse, args.output, args.release, args.commit, args.branch)
+        manifest = build(args.wheelhouse, args.output, args.release,
+                         args.commit, args.branch, args.lockfile)
     except (BundleError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
         print("MCP_BUNDLE_BUILD_FAILED")
         return 1

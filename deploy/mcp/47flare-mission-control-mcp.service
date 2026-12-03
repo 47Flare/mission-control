@@ -1,5 +1,5 @@
 [Unit]
-Description=47Flare Mission Control MCP (read-only)
+Description=47Flare Mission Control MCP (versioned release)
 Documentation=https://mc.47flare.com
 After=network-online.target 47flare-core-standalone.service
 Wants=network-online.target

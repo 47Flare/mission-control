@@ -2323,10 +2323,15 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(names, ["current_identity", "available_accounts", "available_services",
             "effective_permissions", "authorized_resources", action_tool_name("fixture.fixture.lookup")])
         self.assertTrue(all(not result.is_error for result in results.values()))
-        self.assertEqual(core_results[0], {"subject_id": "user-1", "role": "client", "account_ids": ["account-a"]})
+        # The public identity tool intentionally returns presence/role only;
+        # subject and consented account IDs remain private to Core.
+        self.assertEqual(core_results[0], {"account_selected": True, "role": "client"})
         self.assertEqual(core_results[1], [{"selected": True}])
         self.assertEqual([item["id"] for item in core_results[2]], ["service-a"])
-        self.assertTrue(denied_b.is_error)
+        # A model-supplied foreign account selector is ignored; the selected
+        # OAuth context remains account-a rather than enumerating account-b.
+        self.assertFalse(denied_b.is_error)
+        self.assertEqual([item["id"] for item in core_results[5]], ["service-a"])
         self.assertTrue(revoked.is_error)
         self.assertFalse(action_result.is_error)
         self.assertIn('"found":true', action_result.content[0].text)

@@ -141,6 +141,111 @@ class AssistantActionRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             edge_action(confirmation=False)
 
+    def test_privileged_edge_catalog_requires_read_and_admin_scopes(self):
+        selected = parse_assistant_action({
+            "id": "domain.associate_account",
+            "name": {"pt": "Associar", "en": "Associate"},
+            "description": {"pt": "Associa domínio", "en": "Associate domain"},
+            "result": {"pt": "Estado", "en": "Status"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "domain_ref": {"type": "string", "format": "resource_ref",
+                    "resource_type": "domain", "minLength": 1, "maxLength": 64}},
+                "required": ["domain_ref"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "status": {"type": "string", "enum": ["associated"],
+                    "minLength": 1, "maxLength": 32}},
+                "required": ["status"], "additionalProperties": False},
+            "capability": "fixture:admin", "scope": "resource",
+            "resource_type": "domain", "service": "fixture.domains",
+            "risk": "critical", "effect": "write", "operation": "admin",
+            "oauth_scope": "mcp:admin", "confirmation_required": True,
+        }, plugin_id="fixture", plugin_permissions=("fixture:admin",),
+            plugin_resource_types=("domain",))
+
+        calls = []
+
+        def broker_for(scopes):
+            return AssistantActionBroker(
+                actions={selected.id: selected},
+                handlers={selected.id: lambda **_kwargs: calls.append("called") or {
+                    "status": "associated"}},
+                plugin_states={"fixture": "enabled"},
+                identity=lambda: Identity("synthetic-admin", None, "superadmin", True),
+                client_context=lambda: None,
+                authorization=Authorization(True), audit=Audit(),
+                availability_check=lambda _action, _context: True,
+                oauth_context=lambda: {
+                    "client_id": "synthetic-client", "scopes": list(scopes),
+                    "session_version": 3, "account_ids": ["synthetic-account"],
+                    "family_id": "synthetic-family"},
+                oauth_family_is_active=lambda _family, _client: True,
+                oauth_active_account=lambda _principal: "synthetic-account",
+                oauth_account_context=lambda _principal, account: ClientContext(
+                    account, account, True),
+                superadmin_action_preflight=lambda *_values: True,
+                confirmation_policy=lambda _action: ("privileged", "policy-v1"),
+                host_command_factories={selected.id: lambda **_kwargs: None},
+                host_receipt_resolvers={selected.id: lambda **_kwargs: None},
+            )
+
+        read_only = broker_for(("mcp:read",))
+        self.assertEqual(AssistantActionRuntime(read_only).list_actions()["actions"], [])
+        with self.assertRaises(ActionDenied):
+            read_only.invoke(selected.id, {"domain_ref": "domain-a"},
+                resource_id="domain-a", idempotency_key="edge_scope_read_only_01")
+        for unrelated_scope in ("mcp:write", "mcp:delete", "mcp:execute"):
+            broker = broker_for(("mcp:read", unrelated_scope))
+            self.assertEqual(AssistantActionRuntime(broker).list_actions()["actions"], [])
+            with self.assertRaises(ActionDenied):
+                broker.invoke(selected.id, {"domain_ref": "domain-a"},
+                    resource_id="domain-a",
+                    idempotency_key="edge_scope_unrelated_" + unrelated_scope.rsplit(":", 1)[-1])
+        visible = AssistantActionRuntime(
+            broker_for(("mcp:read", "mcp:admin"))).list_actions()["actions"]
+        self.assertEqual([item["id"] for item in visible], [selected.id])
+        self.assertEqual(calls, [])
+
+    def test_explicit_foreign_resource_is_denied_under_selected_account(self):
+        selected = parse_assistant_action({
+            "id": "database.inspect",
+            "name": {"pt": "Consultar base", "en": "Inspect database"},
+            "description": {"pt": "Consulta metadata", "en": "Read metadata"},
+            "result": {"pt": "Resultado", "en": "Result"}, "version": "1.0.0",
+            "parameters": {"type": "object", "properties": {
+                "database_ref": {"type": "string", "format": "resource_ref",
+                    "resource_type": "database", "minLength": 1, "maxLength": 64}},
+                "required": ["database_ref"], "additionalProperties": False},
+            "result_schema": {"type": "object", "properties": {
+                "found": {"type": "boolean"}}, "required": ["found"],
+                "additionalProperties": False},
+            "capability": "fixture:view", "scope": "resource",
+            "resource_type": "database", "service": "fixture.sql",
+            "risk": "low", "effect": "read", "operation": "read",
+            "oauth_scope": "mcp:read", "confirmation_required": False,
+        }, plugin_id="fixture", plugin_permissions=("fixture:view",),
+            plugin_resource_types=("database",))
+        calls = []
+        broker = AssistantActionBroker(
+            actions={selected.id: selected},
+            handlers={selected.id: lambda **_kwargs: calls.append("called") or {"found": True}},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-client", "account-a", "client"),
+            client_context=lambda: ClientContext("account-a", "account-a"),
+            authorization=Authorization(True), audit=Audit(),
+            availability_check=lambda _action, context: (
+                context is not None and context.access_account_id == "account-a"),
+            audit_reference=lambda _value: "synthetic-ref",
+            resource_check=lambda _action, resource_type, resource_id, context: (
+                resource_type == "database" and resource_id == "db-a"
+                and context is not None and context.access_account_id == "account-a"),
+        )
+        self.assertEqual(broker.invoke(selected.id, {"database_ref": "db-a"},
+            resource_id="db-a", idempotency_key="db_a_read_request_0001"), {"found": True})
+        with self.assertRaises(ActionDenied):
+            broker.invoke(selected.id, {"database_ref": "db-b"}, resource_id="db-b",
+                idempotency_key="db_b_cross_account_request_01")
+        self.assertEqual(calls, ["called"])
+
     def test_superadmin_single_account_consent_needs_explicit_selected_context(self):
         selected = action()
         broker = AssistantActionBroker(

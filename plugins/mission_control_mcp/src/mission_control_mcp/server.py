@@ -15,6 +15,8 @@ from mcp.server.mcpserver.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, Tool as MCPTool
 
+from . import __version__
+
 logger = logging.getLogger("47flare.mcp")
 
 
@@ -258,7 +260,7 @@ def create_server(settings: Settings | None = None, *, action_client=None) -> MC
     settings = settings or Settings.from_environment()
     verifier = CoreTokenVerifier(settings)
     core = CoreReadClient(settings)
-    server = ActionMCPServer(name="47Flare Mission Control", version="0.2.0",
+    server = ActionMCPServer(name="47Flare Mission Control", version=__version__,
         instructions=("Consulta e executa apenas as ações expostas pelo catálogo ativo do "
                       "Core 47Flare. O Core aplica permissões e âmbito OAuth atuais. "
                       "Operações sensíveis aguardam confirmação no Mission Control."),

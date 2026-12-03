@@ -1,10 +1,10 @@
 # 47Flare Mission Control MCP
 
-Servidor MCP baseado no SDK Python oficial, separado do Core. Mantém as ferramentas base de consulta e prepara tools dinâmicas a partir do catálogo `assistant_actions` autorizado pelo Core; não duplica handlers ou regras de negócio.
+Servidor MCP baseado no SDK Python oficial, separado do Core. O adapter 0.3.0 suporta ferramentas dinâmicas vindas do catálogo `assistant_actions` autorizado pelo Core; não duplica handlers nem regras de negócio.
 
 ## Estado
 
-O adapter dinâmico e o bridge `assistant_actions` estão commitados na branch candidata `feature/mission-control-mcp-operations` em `4830fa9`, mas **não estão aprovados para deployment DEV nem publicados no runtime**. O endpoint DEV existente é `https://mc.47flare.com/mcp`; este candidato não altera o runtime. Consultar o estado operacional M2 no runbook [M2 DEV deployment/rollback](../../docs/core/MCP_M2_DEV_DEPLOYMENT_RUNBOOK.md).
+O runtime DEV publicado 0.2.0 continua a ser a release **read-only**, com cinco ferramentas base. A versão 0.3.0 é a candidata separada para o adapter de ações e **não está aprovada nem publicada**. Não substituir nem descrever a 0.2.0 como write-capable. Consultar o [runbook M2 read-only](../../docs/core/MCP_M2_DEV_DEPLOYMENT_RUNBOOK.md) para a release atual e o [runbook M3 de ações](../../docs/core/MCP_M3_ACTION_RUNTIME_DEV_RUNBOOK.md) para gates do candidato.
 
 ## Ligar um cliente MCP
 
@@ -12,10 +12,10 @@ Num cliente MCP que suporte Streamable HTTP e OAuth 2.1 com descoberta de metada
 
 1. Adicionar um servidor remoto Streamable HTTP no endpoint `https://mc.47flare.com/mcp`.
 2. Iniciar a ligação e deixar o cliente descobrir RFC 9728 Protected Resource Metadata e RFC 8414 Authorization Server Metadata; completar DCR RFC 7591.
-3. Na janela do browser aberta pelo cliente, autenticar pelo percurso normal do Mission Control e aprovar o consentimento `mcp:read` para as contas pretendidas.
+3. Na janela do browser aberta pelo cliente, autenticar pelo percurso normal do Mission Control. Para a release publicada 0.2.0, aprovar apenas `mcp:read`.
 4. No runtime publicado atual, confirmar as cinco ferramentas base: `current_identity`, `available_accounts`, `available_services`, `effective_permissions` e `authorized_resources`.
 
-No candidato da branch, ações qualificadas surgem dinamicamente como `assistant_action__...` quando o Core as declara, o plugin está ativo e a autorização/scopes OAuth atuais permitem a ação. O catálogo não expõe IDs de contas ou recursos. Em tokens com várias contas, a conta ativa é selecionada na página Core autenticada+CSRF e persiste vinculada à família OAuth; o modelo não pode escolher outra conta. Operações de escrita exigem scope adicional, confirmação persistente do cliente na sessão Core e revalidação pelo broker antes da execução. A ferramenta de conclusão só aparece quando o catálogo atual inclui uma ação confirmável. Ações Superadmin por conta/recurso permanecem bloqueadas até a extensão OAuth-bound de Resource Authorization ser implementada e revista por Atlas. Este fluxo ainda não está ativado em DEV.
+No candidato 0.3.0, ações só aparecem quando o Core publica a declaração, o plugin está ativo, a allowlist host-owned exata e a target policy estão aprovadas e as autorizações/scopes atuais passam. Para as quatro associações privilegiadas propostas, o cliente deve pedir apenas `mcp:read mcp:admin`; não pedir `mcp:write`, `mcp:delete` ou `mcp:execute`. A metadata do Authorization Server pode anunciar esses scopes globais para compatibilidade com outras integrações, mas não lhes concede qualquer ação destas quatro: o Core exige `mcp:admin`, capability, contexto de conta/recurso, policy revision e confirmação `privileged` em cada operação. A conta de destino é escolhida apenas pela UI Core autenticada+CSRF entre contas já consentidas; o modelo não recebe seletor de conta. A confirmação mostra origem e destino e não executa a ação no POST de aprovação. Este fluxo continua candidato e desligado em DEV.
 
 Não configurar secrets no cliente. O OAuth client é público e usa Authorization Code + PKCE S256; a credencial privada de introspection existe apenas entre os serviços Core e MCP. O Core mantém a decisão de autorização e os scopes por operação.
 
