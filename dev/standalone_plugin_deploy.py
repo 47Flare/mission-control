@@ -216,6 +216,14 @@ def _expected_console_script_records(base: Path, venv_root: Path,
         present = [path for path in matches if path.is_file()]
         if len(present) != 1:
             fail("installed_console_script_missing")
+        try:
+            script_info = present[0].lstat()
+        except OSError:
+            fail("installed_console_script_missing")
+        if stat.S_ISLNK(script_info.st_mode) or not stat.S_ISREG(script_info.st_mode):
+            fail("installed_console_script_path_invalid")
+        if os.name == "posix" and not (script_info.st_mode & 0o111):
+            fail("installed_console_script_not_executable")
         script_path = present[0].resolve(strict=True)
         if not script_path.is_relative_to(venv_root.resolve(strict=True)):
             fail("installed_console_script_path_invalid")
