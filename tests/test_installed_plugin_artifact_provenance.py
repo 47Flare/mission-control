@@ -116,6 +116,39 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
         return FakeDistribution(root, "1.0.0", "47flare-test-plugin",
                                 [*all_files, record_path])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX console-script mode check")
+    def test_console_script_requires_execute_bit(self):
+        venv = self.root / "venv"
+        base = venv / "lib" / "python3.12" / "site-packages"
+        scripts = venv / "bin"
+        scripts.mkdir(parents=True)
+        base.mkdir(parents=True)
+        wrapper = scripts / "domain-watcher-worker"
+        wrapper.write_text("#!/usr/bin/python3\n", encoding="utf-8")
+        wrapper.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, "installed_console_script_not_executable"):
+            EXECUTOR._expected_console_script_records(
+                base, venv, {"domain-watcher-worker": "domain_watcher.worker:main"})
+        wrapper.chmod(0o755)
+        records = EXECUTOR._expected_console_script_records(
+            base, venv, {"domain-watcher-worker": "domain_watcher.worker:main"})
+        self.assertIn("bin/domain-watcher-worker", records)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX console-script symlink check")
+    def test_console_script_symlink_is_rejected(self):
+        venv = self.root / "venv"
+        base = venv / "lib" / "python3.12" / "site-packages"
+        scripts = venv / "bin"
+        scripts.mkdir(parents=True)
+        base.mkdir(parents=True)
+        target = scripts / "real-worker"
+        target.write_text("#!/usr/bin/python3\n", encoding="utf-8")
+        target.chmod(0o755)
+        (scripts / "domain-watcher-worker").symlink_to(target)
+        with self.assertRaisesRegex(RuntimeError, "installed_console_script_path_invalid"):
+            EXECUTOR._expected_console_script_records(
+                base, venv, {"domain-watcher-worker": "domain_watcher.worker:main"})
+
     def test_exact_recorded_wheel_and_installed_payload_match(self):
         result = EXECUTOR.verify_installed_distribution_payload(
             self.distribution, self.expectation, allowed_root=self.distribution.root, require_secure_ownership=False)
