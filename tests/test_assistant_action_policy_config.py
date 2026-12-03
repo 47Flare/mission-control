@@ -186,9 +186,10 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
         and pwd is not None, "requires root on POSIX to exercise distinct real owners")
     def test_apply_rollback_validates_root_backup_dir_and_service_owned_files(self):
         try:
-            service = pwd.getpwnam("nobody")
+            service = pwd.getpwnam("flarecore")
         except KeyError:
-            self.skipTest("no unprivileged nobody account available")
+            self.skipTest("flarecore service account must exist on the Linux runner")
+        self.assertEqual(host_config_owner_ids(), (service.pw_uid, service.pw_gid))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / "plugins.json"
@@ -409,7 +410,7 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
 
             with mock.patch("core.assistant_action_policy_config._append_audit",
                             side_effect=failing_second_audit):
-                with self.assertRaisesRegex(OSError, "synthetic audit sink failure"):
+                with self.assertRaisesRegex(PolicyConfigError, "configuration_apply_failed"):
                     apply_config(config, backups, audit, deploy_lock, operations_lock,
                                  sha256(self.raw))
             self.assertEqual(config.read_bytes(), self.raw)
