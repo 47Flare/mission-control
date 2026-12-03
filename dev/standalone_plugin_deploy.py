@@ -7,13 +7,17 @@ code path. The web process does not call this module.
 from __future__ import annotations
 
 import argparse
+import base64
 import configparser
 import contextlib
+import csv
 import fcntl
 import hashlib
 import importlib.metadata
+import io
 import json
 import os
+import posixpath
 import shutil
 import sqlite3
 import stat
@@ -25,6 +29,7 @@ import urllib.request
 import zipfile
 from email.parser import Parser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 ROOT = Path("/opt/47flare-core-standalone")
@@ -59,6 +64,49 @@ SFTP_030_REQUIRED_RESOURCE_RELATIONS = {
 BACKUP_MANAGER_133_WHEEL_SHA256 = (
     "42077c252a505728a00898a8dd615afab2dff37dccb112e3204c25b79ac282f9"
 )
+MAX_INSTALLED_RECORD_BYTES = 8 * 1024 * 1024
+MAX_INSTALLED_METADATA_BYTES = 1024 * 1024
+MAX_INSTALLED_DIRECT_URL_BYTES = 64 * 1024
+MAX_INSTALLED_FILE_BYTES = 64 * 1024 * 1024
+MAX_INSTALLED_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_INSTALLED_RECORD_ENTRIES = 10000
+
+# Reviewed candidate artifacts for the Patricia account-association tranche.
+# payload_sha256 is SHA-256 over sorted [wheel-member path, member SHA-256]
+# pairs, excluding RECORD plus pip-generated INSTALLER/REQUESTED/direct_url.json.
+# These pins identify the source-reviewed candidates; they do not activate them.
+PATRICIA_ASSOCIATION_ARTIFACTS = {
+    "servers-manager": {
+        "distribution": "47flare-servers-manager-plugin",
+        "version": "1.5.16",
+        "source_commit": "6a9a398fb90de8b069b56c9703f6bd63c090f0a4",
+        "wheel_sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
+        "payload_sha256": "99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5",
+        "scan_roots": ["47flare_servers_manager_plugin-1.5.16.dist-info", "servers_manager"],
+        "members_sha256": "ff099e14fc95211bf3dc22f3b64314c351ae30f73546bf5e10c4d8b209fa8df5",
+        "console_scripts": {},
+    },
+    "sql-manager": {
+        "distribution": "47flare-sql-manager-plugin",
+        "version": "0.7.27",
+        "source_commit": "8d0af6616f51740b0f12dd5534e29253e6e922c3",
+        "wheel_sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
+        "payload_sha256": "862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8",
+        "scan_roots": ["47flare_sql_manager_plugin-0.7.27.dist-info", "flare_sql_manager"],
+        "members_sha256": "2fc3135cd2b730b29c60fef7377af8ec3f4c1162dc647d0caa87570e0627865c",
+        "console_scripts": {},
+    },
+    "domain-watcher": {
+        "distribution": "47flare-domain-watcher",
+        "version": "0.2.8",
+        "source_commit": "121c907977f011c7a23e4267608b0396aedc41a9",
+        "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
+        "payload_sha256": "279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b",
+        "scan_roots": ["47flare_domain_watcher-0.2.8.dist-info", "domain_watcher"],
+        "members_sha256": "2ddfbb01357745d83fe4d7c76cc6b9c0c91a9e933ddd38ff6864b262736429ce",
+        "console_scripts": {"domain-watcher-worker": "domain_watcher.worker:main"},
+    },
+}
 
 
 def fail(code: str) -> None:
@@ -79,6 +127,412 @@ def digest(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _safe_package_path(value: str) -> str:
+    if (not isinstance(value, str) or not value or "\\" in value
+            or value.startswith("/") or posixpath.normpath(value) != value
+            or any(part in {"", ".", ".."} for part in value.split("/"))):
+        fail("installed_record_path_invalid")
+    return value
+
+
+def _payload_digest(rows: list[tuple[str, str]]) -> str:
+    encoded = json.dumps(sorted(rows), separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def _member_names_digest(names: list[str] | set[str]) -> str:
+    encoded = json.dumps(sorted(names), separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def _scan_installed_roots(base: Path, roots: list[str]) -> tuple[set[str], set[str]]:
+    """List all files below pinned package roots without following symlinks."""
+    found: set[str] = set()
+    directories_found: set[str] = set()
+
+    def onerror(_error):
+        fail("installed_package_tree_unreadable")
+
+    for root_name in roots:
+        _safe_package_path(root_name)
+        root_path = base / root_name
+        try:
+            root_info = root_path.lstat()
+        except OSError:
+            fail("installed_package_tree_missing")
+        if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+            fail("installed_package_tree_invalid")
+        for directory, subdirectories, files in os.walk(
+                root_path, topdown=True, followlinks=False, onerror=onerror):
+            directory_path = Path(directory)
+            directories_found.add(directory_path.relative_to(base).as_posix())
+            for name in subdirectories:
+                child = directory_path / name
+                try:
+                    info = child.lstat()
+                except OSError:
+                    fail("installed_package_tree_unreadable")
+                if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                    fail("installed_package_tree_invalid")
+            for name in files:
+                child = directory_path / name
+                try:
+                    info = child.lstat()
+                except OSError:
+                    fail("installed_package_tree_unreadable")
+                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                    fail("installed_package_tree_invalid")
+                relative = child.relative_to(base).as_posix()
+                if relative in found:
+                    fail("installed_package_tree_duplicate")
+                found.add(relative)
+                if len(found) > MAX_INSTALLED_RECORD_ENTRIES:
+                    fail("installed_package_tree_size_limit_exceeded")
+    return found, directories_found
+
+
+def _expected_console_script_records(base: Path, venv_root: Path,
+                                    scripts: dict[str, str]) -> dict[str, Path]:
+    if not isinstance(scripts, dict) or len(scripts) > 16:
+        fail("installed_console_scripts_invalid")
+    if not scripts:
+        return {}
+    if os.name == "posix":
+        scripts_dir = venv_root / "bin"
+        suffixes = ("",)
+    elif os.name == "nt":
+        scripts_dir = venv_root / "Scripts"
+        suffixes = (".exe",)
+    else:
+        fail("installed_console_scripts_platform_invalid")
+    result: dict[str, Path] = {}
+    for name, target in scripts.items():
+        if (not isinstance(name, str) or not name or "/" in name or "\\" in name
+                or not isinstance(target, str) or ":" not in target):
+            fail("installed_console_scripts_invalid")
+        matches = [scripts_dir / f"{name}{suffix}" for suffix in suffixes]
+        present = [path for path in matches if path.is_file()]
+        if len(present) != 1:
+            fail("installed_console_script_missing")
+        script_path = present[0].resolve(strict=True)
+        if not script_path.is_relative_to(venv_root.resolve(strict=True)):
+            fail("installed_console_script_path_invalid")
+        record_name = Path(os.path.relpath(script_path, base)).as_posix()
+        if record_name in result:
+            fail("installed_console_scripts_invalid")
+        result[record_name] = script_path
+    return result
+
+
+def _read_bounded_regular_file(path: Path, *, max_bytes: int, code: str) -> bytes:
+    try:
+        info = path.lstat()
+    except OSError:
+        fail(code)
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
+            or info.st_size < 0 or info.st_size > max_bytes):
+        fail(code)
+    try:
+        with path.open("rb") as stream:
+            content = stream.read(max_bytes + 1)
+    except OSError:
+        fail(code)
+    if len(content) != info.st_size or len(content) > max_bytes:
+        fail(code)
+    return content
+
+
+def _assert_installed_path_is_root_owned(path: Path, *, allowed_root: Path,
+                                         expected_uid: int = 0,
+                                         trusted_root: Path | None = None) -> None:
+    """Reject writable-by-service paths up to the trusted filesystem root."""
+    allowed_root = allowed_root.resolve(strict=True)
+    trusted_root = (trusted_root or Path("/")).resolve(strict=True)
+    if not path.resolve(strict=True).is_relative_to(allowed_root):
+        fail("installed_path_permissions_invalid")
+    current = path
+    while True:
+        try:
+            info = current.lstat()
+        except OSError:
+            fail("installed_path_permissions_invalid")
+        is_leaf = current == path
+        if (stat.S_ISLNK(info.st_mode)
+                or (is_leaf and not stat.S_ISREG(info.st_mode))
+                or (not is_leaf and not stat.S_ISDIR(info.st_mode))
+                or info.st_uid != expected_uid
+                or stat.S_IMODE(info.st_mode) & 0o022):
+            fail("installed_path_permissions_invalid")
+        if current == trusted_root:
+            return
+        parent = current.parent
+        if not parent.is_relative_to(trusted_root):
+            fail("installed_path_permissions_invalid")
+        current = parent
+
+
+def _direct_url_wheel_hash(distribution) -> tuple[str, str | None]:
+    info_path = getattr(distribution, "_path", None)
+    if not isinstance(info_path, Path):
+        return "not_recorded", None
+    direct_url_path = info_path / "direct_url.json"
+    if not direct_url_path.exists():
+        return "not_recorded", None
+    try:
+        raw = _read_bounded_regular_file(
+            direct_url_path, max_bytes=MAX_INSTALLED_DIRECT_URL_BYTES,
+            code="installed_direct_url_invalid")
+        value = json.loads(raw)
+        if not isinstance(value, dict) or urlsplit(value.get("url", "")).scheme != "file":
+            return "invalid", None
+        archive = value.get("archive_info")
+        if not isinstance(archive, dict):
+            return "invalid", None
+        hashes = archive.get("hashes", {})
+        if not isinstance(hashes, dict):
+            return "invalid", None
+        modern = hashes.get("sha256")
+        legacy = archive.get("hash")
+        if legacy is not None:
+            if not isinstance(legacy, str) or not legacy.startswith("sha256="):
+                return "invalid", None
+            legacy = legacy[7:]
+        if modern is not None and legacy is not None and modern != legacy:
+            return "invalid", None
+        observed = modern or legacy
+        if (not isinstance(observed, str) or len(observed) != 64
+                or any(char not in "0123456789abcdef" for char in observed)):
+            return "invalid", None
+        return "recorded", observed
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return "invalid", None
+
+
+def verify_installed_distribution_payload(distribution, expectation: dict,
+                                          *, allowed_root: Path,
+                                          require_secure_ownership: bool = True) -> dict:
+    """Verify installed package files against an exact reviewed wheel payload.
+
+    This read-only check distinguishes payload equivalence from the pip-recorded
+    archive hash. It never imports plugin code or reads application databases.
+    """
+    root = allowed_root.resolve(strict=True)
+    info_path = getattr(distribution, "_path", None)
+    if not isinstance(info_path, Path):
+        fail("installed_distribution_metadata_invalid")
+    try:
+        info_dir = info_path.resolve(strict=True)
+        base = Path(distribution.locate_file("")).resolve(strict=True)
+    except OSError:
+        fail("installed_distribution_metadata_invalid")
+    if (info_dir.parent != base or not info_dir.name.endswith(".dist-info")
+            or not info_dir.is_relative_to(root) or not base.is_relative_to(root)):
+        fail("installed_distribution_root_invalid")
+    if require_secure_ownership:
+        _assert_installed_path_is_root_owned(info_dir / "METADATA", allowed_root=root)
+    metadata_bytes = _read_bounded_regular_file(
+        info_dir / "METADATA", max_bytes=MAX_INSTALLED_METADATA_BYTES,
+        code="installed_distribution_metadata_invalid")
+    try:
+        parsed_metadata = Parser().parsestr(metadata_bytes.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        fail("installed_distribution_metadata_invalid")
+    expected_name = expectation["distribution"]
+    actual_name = str(parsed_metadata.get("Name", ""))
+    normalize = lambda value: value.lower().replace("_", "-")
+    if (normalize(actual_name) != normalize(expected_name)
+            or parsed_metadata.get("Version") != expectation["version"]):
+        fail("installed_distribution_identity_mismatch")
+
+    entry_points_path = info_dir / "entry_points.txt"
+    entry_points_bytes = _read_bounded_regular_file(
+        entry_points_path, max_bytes=MAX_INSTALLED_METADATA_BYTES,
+        code="installed_entry_points_invalid")
+    entry_points = configparser.ConfigParser(interpolation=None, strict=True)
+    try:
+        entry_points.read_string(entry_points_bytes.decode("utf-8"))
+        actual_console_scripts = dict(entry_points.items("console_scripts")) \
+            if entry_points.has_section("console_scripts") else {}
+    except (UnicodeError, configparser.Error):
+        fail("installed_entry_points_invalid")
+    expected_console_scripts = expectation.get("console_scripts")
+    if actual_console_scripts != expected_console_scripts:
+        fail("installed_console_scripts_mismatch")
+    console_script_records = _expected_console_script_records(
+        base, root, expected_console_scripts)
+
+    record_file = info_dir / "RECORD"
+    if require_secure_ownership:
+        _assert_installed_path_is_root_owned(record_file, allowed_root=root)
+    record_bytes = _read_bounded_regular_file(
+        record_file, max_bytes=MAX_INSTALLED_RECORD_BYTES,
+        code="installed_record_invalid")
+    try:
+        rows = list(csv.reader(io.StringIO(record_bytes.decode("utf-8"))))
+    except (OSError, UnicodeError, csv.Error):
+        fail("installed_record_unreadable")
+    if not rows or len(rows) > MAX_INSTALLED_RECORD_ENTRIES:
+        fail("installed_record_invalid")
+    record: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        if len(row) != 3:
+            fail("installed_record_invalid")
+        name = row[0] if row[0] in console_script_records else _safe_package_path(row[0])
+        if name in record:
+            fail("installed_record_duplicate_path")
+        record[name] = (row[1], row[2])
+    expected_record_name = f"{info_dir.name}/RECORD"
+    if (expected_record_name not in record
+            or sum(name.endswith(".dist-info/RECORD") for name in record) != 1):
+        fail("installed_record_ambiguous")
+    if set(record) & set(console_script_records) != set(console_script_records):
+        fail("installed_console_script_record_missing")
+    payload_rows: list[tuple[str, str]] = []
+    record_verified = 0
+    total_bytes = 0
+    generated_paths = {
+        f"{info_dir.name}/{name}"
+        for name in ("INSTALLER", "REQUESTED", "direct_url.json")
+    }
+    installed_paths, installed_directories = _scan_installed_roots(
+        base, expectation["scan_roots"])
+    generated_paths_present = installed_paths & generated_paths
+    installed_payload_paths = installed_paths - generated_paths_present - {expected_record_name}
+    record_payload_paths = (set(record) - generated_paths - {expected_record_name}
+                            - set(console_script_records))
+    expected_directories: set[str] = set()
+    for name in set(record) - set(console_script_records):
+        parent = posixpath.dirname(name)
+        while parent:
+            expected_directories.add(parent)
+            parent = posixpath.dirname(parent)
+    if (installed_payload_paths != record_payload_paths
+            or installed_directories != expected_directories
+            or _member_names_digest(installed_payload_paths) != expectation["members_sha256"]):
+        fail("installed_package_tree_mismatch")
+    for name in record:
+        candidate = (console_script_records[name] if name in console_script_records
+                     else base.joinpath(*name.split("/")))
+        try:
+            resolved = candidate.resolve(strict=True)
+            info = candidate.lstat()
+        except OSError:
+            fail("installed_record_file_missing")
+        expected_parent = root if name in console_script_records else base
+        if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
+                or not resolved.is_relative_to(expected_parent)
+                or not resolved.is_relative_to(root)):
+            fail("installed_record_file_invalid")
+        if require_secure_ownership:
+            _assert_installed_path_is_root_owned(candidate, allowed_root=root)
+        hash_field, size_field = record[name]
+        if name == expected_record_name:
+            if hash_field or size_field:
+                fail("installed_record_self_hash_invalid")
+            continue
+        if (not hash_field.startswith("sha256=") or not size_field.isdigit()):
+            fail("installed_record_hash_missing")
+        declared_size = int(size_field)
+        total_bytes += declared_size
+        if declared_size > MAX_INSTALLED_FILE_BYTES or total_bytes > MAX_INSTALLED_TOTAL_BYTES:
+            fail("installed_payload_size_limit_exceeded")
+        if info.st_size != declared_size:
+            fail("installed_record_hash_mismatch")
+        try:
+            with candidate.open("rb") as stream:
+                content = stream.read(MAX_INSTALLED_FILE_BYTES + 1)
+        except OSError:
+            fail("installed_record_file_missing")
+        if len(content) != declared_size:
+            fail("installed_record_hash_mismatch")
+        expected_hash = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode("ascii").rstrip("=")
+        if (hash_field[7:] != expected_hash or int(size_field) != len(content)):
+            fail("installed_record_hash_mismatch")
+        record_verified += 1
+        if name not in generated_paths and name not in console_script_records:
+            payload_rows.append((name, hashlib.sha256(content).hexdigest()))
+
+    payload_sha256 = _payload_digest(payload_rows)
+    payload_matches = payload_sha256 == expectation["payload_sha256"]
+    archive_hash_status, observed_wheel_sha256 = _direct_url_wheel_hash(distribution)
+    wheel_hash_matches = (observed_wheel_sha256 == expectation["wheel_sha256"]
+                          if archive_hash_status == "recorded" else None)
+    if not payload_matches:
+        status_value = "payload_mismatch"
+    elif archive_hash_status == "invalid":
+        status_value = "payload_match_archive_record_invalid"
+    elif wheel_hash_matches is True:
+        # direct_url.json is writable installation metadata, not a signed
+        # receipt. Report the recorded claim without upgrading it to proof of
+        # the exact archive used by the installer.
+        status_value = "payload_match_recorded_wheel_hash"
+    elif wheel_hash_matches is False:
+        status_value = "payload_match_different_wheel"
+    else:
+        status_value = "payload_match_wheel_hash_unavailable"
+    return {
+        "status": status_value,
+        "verification_scope": "pinned_package_and_dist_info_roots",
+        "generated_console_script_verification": "presence_and_record_hash_only",
+        "plugin": expectation["plugin"],
+        "version": expectation["version"],
+        "source_commit": expectation["source_commit"],
+        "expected_wheel_sha256": expectation["wheel_sha256"],
+        "recorded_wheel_sha256": observed_wheel_sha256,
+        "wheel_hash_status": archive_hash_status,
+        "wheel_hash_matches": wheel_hash_matches,
+        "payload_sha256": payload_sha256,
+        "payload_matches": payload_matches,
+        "record_files_verified": record_verified,
+    }
+
+
+@contextlib.contextmanager
+def shared_existing_deploy_lock(path: Path):
+    """Take a non-blocking shared lock without creating or changing the file."""
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        fail("safe_lock_open_unavailable")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | nofollow
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        fail("deploy_lock_unavailable")
+    locked = False
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o077):
+            fail("deploy_lock_permissions_invalid")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except (BlockingIOError, OSError, AttributeError):
+            fail("deployment_busy_or_lock_unavailable")
+        locked = True
+        yield
+    finally:
+        if locked:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def verify_installed_plugin_artifact(plugin: str) -> dict:
+    expectation = PATRICIA_ASSOCIATION_ARTIFACTS.get(plugin)
+    if expectation is None:
+        fail("plugin_not_in_verifier_allowlist")
+    try:
+        distribution = importlib.metadata.distribution(expectation["distribution"])
+        return verify_installed_distribution_payload(
+            distribution, {"plugin": plugin, **expectation}, allowed_root=VENV)
+    except RuntimeError:
+        raise
+    except importlib.metadata.PackageNotFoundError:
+        fail("installed_distribution_missing")
+    except Exception:
+        # Never leak host paths, metadata, or parser details in a diagnostic.
+        fail("installed_distribution_metadata_invalid")
 
 
 def _approved_sftp_030_contract_update(plugin: str, version: str, sha256: str,
@@ -287,15 +741,33 @@ def lock(path: Path, *, create: bool = True):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--plugin", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--sha256", required=True)
-    parser.add_argument("--wheel", required=True)
-    parser.add_argument("--predecessor", required=True)
+    parser.add_argument("--plugin")
+    parser.add_argument("--version")
+    parser.add_argument("--sha256")
+    parser.add_argument("--wheel")
+    parser.add_argument("--predecessor")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--verify-installed", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0 or not all(path.is_dir() for path in (ROOT, INSTANCE, VENV, STAGING)):
         fail("host_environment_invalid")
+    if args.verify_installed:
+        if (args.check_only or args.version or args.sha256 or args.wheel
+                or args.predecessor or not args.plugin):
+            fail("installed_verifier_arguments_invalid")
+        if VENV.is_symlink():
+            fail("installed_venv_invalid")
+        try:
+            with shared_existing_deploy_lock(Path("/run/lock/47flare-plugin-deploy.lock")):
+                result = verify_installed_plugin_artifact(args.plugin)
+        except RuntimeError as exc:
+            print(json.dumps({"status": "verification_failed",
+                              "reason_code": str(exc)}, sort_keys=True))
+            return 2
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["payload_matches"] else 2
+    if not all((args.plugin, args.version, args.sha256, args.wheel, args.predecessor)):
+        fail("deploy_arguments_missing")
     if not (len(args.sha256) == 64 and all(c in "0123456789abcdef" for c in args.sha256)):
         fail("sha256_invalid")
     wheel = Path(args.wheel)
