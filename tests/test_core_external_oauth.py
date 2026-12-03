@@ -1290,7 +1290,9 @@ class CoreExternalOAuthTests(unittest.TestCase):
                                   "maxLength": 256}},
                 "required": ["resource_ref"], "additionalProperties": False},
             "result_schema": {"type": "object", "properties": {
-                "associated": {"type": "boolean"}}, "required": ["associated"],
+                "status": {"type": "string", "enum": ["associated",
+                    "already_associated"], "minLength": 1, "maxLength": 32}},
+                "required": ["status"],
                 "additionalProperties": False},
             "capability": "servers:view", "scope": "resource",
             "resource_type": "database", "risk": "critical", "effect": "write",
@@ -1310,31 +1312,13 @@ class CoreExternalOAuthTests(unittest.TestCase):
         manager.assistant_actions = {action_id: metadata, read_action_id: read_metadata,
                                      associate_action_id: associate_metadata}
         calls = []
-        plugin_receipts = {}
-
-        def associated_handler(**kwargs):
-            calls.append(kwargs)
-            result = {"associated": True}
-            plugin_receipts[kwargs["command_id"]] = (
-                kwargs["binding_digest"], result)
-            return result
-
-        def association_receipt(*, command_id, binding_digest):
-            row = plugin_receipts.get(command_id)
-            if row is None:
-                return {"status": "pending", "binding_digest": binding_digest}
-            if row[0] != binding_digest:
-                return {"status": "conflict", "binding_digest": binding_digest}
-            return {"status": "completed", "binding_digest": binding_digest,
-                    "result": row[1]}
 
         manager.assistant_action_handlers = {
             action_id: lambda **kwargs: calls.append(kwargs) or {"created": True},
             read_action_id: lambda **_kwargs: {"found": True},
-            associate_action_id: associated_handler,
+            associate_action_id: lambda **kwargs: (
+                calls.append(kwargs) or kwargs["resource_account_edge_command"].apply()),
         }
-        manager.assistant_action_receipt_resolvers = {
-            associate_action_id: association_receipt}
         manager.services.authorization = self.local_authorization
         self.store.resource_service_id_for_key = lambda account, _key, _plugin: (
             "fixture-service-a" if account == "account-a" else None)
@@ -1365,7 +1349,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
                         target_provider_id="fixture",
                         target_resource_type="database",
                         target_service_key="fixture.service",
-                        relation_type="servers-manager.account-association.v1",
+                        relation_type="servers-manager.inventory-account-association.v1",
                         confirmation_class="privileged")}),
         })
 
@@ -1416,6 +1400,66 @@ class CoreExternalOAuthTests(unittest.TestCase):
             oauth_family_is_active=lambda family, client: (
                 self.adapter.oauth_store.family_is_active(family, client)))
         self.adapter.resource_authorization = provider
+        backing_registry = self.adapter.resource_registry
+
+        class HostEdgeRegistry:
+            def __init__(self):
+                self.receipts = {}
+                self.apply_count = 0
+
+            def for_plugin(self, *args, **kwargs):
+                return backing_registry.for_plugin(*args, **kwargs)
+
+            def resolve_active_resource_metadata(self, **values):
+                if (values.get("resource_id") == "db-a"
+                        and values.get("resource_type") == "database"
+                        and values.get("account_id") == "account-a"
+                        and values.get("plugin_id") == "fixture"
+                        and values.get("allowed_metadata_keys") ==
+                            ("database_name", "name", "display_name", "label")):
+                    return {"name": "patricia-db-synthetic"}
+                return None
+
+            def build_host_account_edge_handoff(self, **values):
+                return SimpleNamespace(**values)
+
+            def host_account_edge_command(self, handoff, *, authorizer,
+                                          relation_is_allowed):
+                registry = self
+
+                class Capability:
+                    active = True
+
+                    def apply(self):
+                        if not self.active:
+                            raise PermissionError("edge_capability_closed")
+                        if not authorizer(handoff) or not relation_is_allowed(handoff):
+                            raise PermissionError("edge_command_denied")
+                        registry.apply_count += 1
+                        result = {"status": "associated"}
+                        registry.receipts[handoff.command_id] = (
+                            handoff.binding_digest, handoff.action_id,
+                            handoff.action_version, handoff.policy_revision, result)
+                        return result
+
+                    def close(self):
+                        self.active = False
+
+                return Capability()
+
+            def resolve_host_account_edge_receipt(self, *, command_id,
+                    binding_digest, action_id, action_version, policy_revision):
+                row = self.receipts.get(command_id)
+                if row is None:
+                    return {"status": "pending", "binding_digest": binding_digest}
+                if (row[0] != binding_digest or row[1] != action_id
+                        or row[2] != action_version or row[3] != policy_revision):
+                    return {"status": "conflict", "binding_digest": binding_digest}
+                return {"status": "completed", "binding_digest": binding_digest,
+                        "result": row[4]}
+
+        host_registry = HostEdgeRegistry()
+        self.adapter.resource_registry = host_registry
         self.adapter.oauth_store.assistant_action_family_revoker = (
             provider.revoke_assistant_action_family_internal)
         self.adapter.configure_action_runtime(self.root, b"s" * 32)
@@ -1463,7 +1507,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
         self.assertEqual(catalog.status_code, 200, catalog.get_json())
         self.assertEqual({row["id"] for row in catalog.json["actions"]},
-                         {action_id, read_action_id})
+                         {action_id, read_action_id, associate_action_id})
         read_result = self.client.post("/oauth/mcp/v1/actions/" + read_action_id,
             headers=headers, json={"parameters": {"include": True},
                 "idempotency_key": "superadmin_read_request_0001"})
@@ -1524,7 +1568,61 @@ class CoreExternalOAuthTests(unittest.TestCase):
             "/oauth/mcp/v1/actions/" + associate_action_id, headers=headers,
             json={"resource_id": "db-a", "parameters": {"resource_ref": "db-a"},
                   "idempotency_key": "target_association_request_01"})
-        self.assertIn(associate_request.status_code, (403, 503))
+        self.assertEqual(associate_request.status_code, 202, associate_request.get_json())
+        association_operation_id = associate_request.json["operation_id"]
+        association_page = self.client.get(
+            "/dashboard/assistant-actions/" + association_operation_id + "/confirm")
+        self.assertEqual(association_page.status_code, 200)
+        destination_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                                     association_page.data).group(1).decode()
+        selected_destination = self.client.post(
+            "/dashboard/assistant-actions/" + association_operation_id + "/confirm",
+            data={"csrf": destination_csrf, "destination_name": "Destination Example"})
+        self.assertEqual(selected_destination.status_code, 303)
+        association_page = self.client.get(
+            "/dashboard/assistant-actions/" + association_operation_id + "/confirm")
+        self.assertEqual(association_page.status_code, 200)
+        self.assertIn(b"patricia-db-synthetic", association_page.data)
+        self.assertIn(b"fixture.fixture.associate", association_page.data)
+        self.assertIn(b"action_version", association_page.data)
+        self.assertIn(b"1.0.0", association_page.data)
+        self.assertIn(b"database", association_page.data)
+        self.assertIn(b"db-a", association_page.data)
+        self.assertIn(b"Patricia Example", association_page.data)
+        self.assertIn(b"account-a", association_page.data)
+        self.assertIn(b"Destination Example", association_page.data)
+        self.assertIn(b"account-b", association_page.data)
+        # This is a presentation/CSRF regression with a synthetic fixture policy;
+        # the relation identifier matches the reviewed host-owned contract.
+        self.assertIn(b"servers-manager.inventory-account-association.v1",
+                      association_page.data)
+        self.assertIn(b"acesso ao recurso", association_page.data)
+        association_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                                     association_page.data).group(1).decode()
+        approved_association = self.client.post(
+            "/dashboard/assistant-actions/" + association_operation_id + "/confirm",
+            data={"csrf": association_csrf,
+                  # Once the target is bound, a second destination selector is ignored.
+                  "destination_name": "Patricia Example"})
+        self.assertEqual(approved_association.status_code, 303)
+        approved_page = self.client.get(
+            "/dashboard/assistant-actions/" + association_operation_id +
+            "/confirm?confirmed=1")
+        self.assertEqual(approved_page.status_code, 200)
+        self.assertIn("Confirmação registada".encode(), approved_page.data)
+        self.assertNotIn(b"account-b", approved_page.data)
+        self.assertNotIn(b"db-a", approved_page.data)
+        replay_approval = self.client.post(
+            "/dashboard/assistant-actions/" + association_operation_id + "/confirm",
+            data={"csrf": association_csrf, "destination_name": "Patricia Example"})
+        self.assertEqual(replay_approval.status_code, 404)
+        approved_payload = self.adapter.action_store.approved_pending_for_execution(
+            association_operation_id, actor_id="admin-1", session_version=7)
+        self.assertIsNotNone(approved_payload)
+        self.assertEqual(approved_payload["destination_label"], "Destination Example")
+        self.assertEqual(approved_payload["authorized_targets"][1]["account_id"],
+                         "account-b")
+        self.assertEqual(host_registry.apply_count, 0)
         self.assertEqual(len(calls), 1)
         self.assertEqual(action_grant_count(), 1)
         family = next(row for row in self.adapter.oauth_store.active_families_for_subject(

@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 import re
-from contextvars import ContextVar
-from contextlib import contextmanager
-from dataclasses import dataclass
 from types import MappingProxyType
 
 from .contracts import AuthorizationRequest, ClientContext
@@ -16,35 +13,6 @@ _UNIT = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 
 class ServiceEntitlementsDenied(PermissionError):
     pass
-
-
-@dataclass(frozen=True)
-class _AssistantActionEntitlementContext:
-    """Host-minted, request-local authority for an OAuth action handler."""
-
-    plugin_id: str
-    action_id: str
-    service_key: str | None
-    permission: str
-    client: ClientContext
-    authorize_permission: object
-
-
-_ASSISTANT_ACTION_ENTITLEMENT: ContextVar[
-    _AssistantActionEntitlementContext | None
-] = ContextVar("47flare_assistant_action_entitlement", default=None)
-
-
-@contextmanager
-def _assistant_action_entitlement_scope(context: _AssistantActionEntitlementContext):
-    """Install authority only while Core invokes a registered OAuth action handler."""
-    if not isinstance(context, _AssistantActionEntitlementContext):
-        raise TypeError("assistant_action_entitlement_context_required")
-    token = _ASSISTANT_ACTION_ENTITLEMENT.set(context)
-    try:
-        yield
-    finally:
-        _ASSISTANT_ACTION_ENTITLEMENT.reset(token)
 
 
 def normalize_service_limits(value):
@@ -104,10 +72,6 @@ class _PluginServiceEntitlements:
         if (not isinstance(service_key, str) or _SERVICE_KEY.fullmatch(service_key) is None
                 or not isinstance(permission, str) or permission not in self._permissions):
             raise ServiceEntitlementsDenied("service_entitlement_not_declared")
-        action_context = _ASSISTANT_ACTION_ENTITLEMENT.get()
-        if action_context is not None:
-            return self._limits_for_oauth_action(
-                action_context, service_key, permission, context)
         identity = host._identity.current_identity()
         if identity is None or identity.authenticated is not True:
             raise ServiceEntitlementsDenied("authentication_required")
@@ -146,39 +110,3 @@ class _PluginServiceEntitlements:
                 })
         return MappingProxyType({key: MappingProxyType(dict(value))
                                  for key, value in values.items()})
-
-    def _limits_for_oauth_action(self, action_context, service_key, permission, context):
-        """Use the host's live OAuth action authorization, never caller identity data."""
-        host = self._host
-        if (action_context.plugin_id != self._plugin_id
-                or not action_context.action_id.startswith(self._plugin_id + ".")
-                or action_context.service_key != service_key
-                or not isinstance(action_context.client, ClientContext)
-                or (context is not None and context != action_context.client)
-                or not callable(action_context.authorize_permission)):
-            raise ServiceEntitlementsDenied("action_context_mismatch")
-        client = action_context.client
-        service_id = host._service_id_resolver(
-            client.access_account_id, service_key, self._plugin_id)
-        if not service_id:
-            raise ServiceEntitlementsDenied("service_not_active")
-        try:
-            live = action_context.authorize_permission(permission, service_id)
-        except Exception:
-            live = False
-        if live is not True:
-            raise ServiceEntitlementsDenied("authorization_unavailable")
-        values = host._store.service_limits_for_account(
-            client.access_account_id, service_key)
-        if host._audit is not None:
-            host._audit.emit("plugin.service_entitlements.read", {
-                "plugin_id": self._plugin_id,
-                "account_id": client.access_account_id,
-                "service_key": service_key,
-                "permission": permission,
-                "result_count": len(values),
-                "source": "oauth_assistant_action",
-            })
-        return MappingProxyType({key: MappingProxyType(dict(value))
-                                 for key, value in values.items()})
-

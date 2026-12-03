@@ -526,6 +526,25 @@ class SQLiteActionStateStore:
         finally:
             db.close()
 
+    def confirmation_was_recorded(self, operation_id: str, *, actor_id: str,
+                                  session_version: int) -> bool:
+        """Return only whether this actor's confirmation was durably recorded."""
+        if (not re_full_operation_id(operation_id) or not isinstance(actor_id, str)
+                or type(session_version) is not int):
+            return False
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT state,approved_at,actor_hash,session_version
+                FROM assistant_action_invocations WHERE operation_id=?""",
+                (operation_id,)).fetchone()
+            return bool(row is not None and row["approved_at"] is not None
+                and row["state"] in {"awaiting_confirmation", "executing", "completed",
+                                     "uncertain", "failed"}
+                and row["session_version"] == session_version
+                and hmac.compare_digest(row["actor_hash"], self._mac("actor", actor_id)))
+        finally:
+            db.close()
+
     @staticmethod
     def _binding_from_payload(payload, *, target_binding_hash=None):
         parameters = payload.get("parameters")

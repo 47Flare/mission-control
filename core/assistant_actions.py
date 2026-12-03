@@ -1100,44 +1100,6 @@ class AssistantActionBroker:
             heartbeat_thread = threading.Thread(target=renew_lease_while_running,
                                                 name="assistant-action-lease", daemon=True)
             heartbeat_thread.start()
-        action_scope = None
-        entitlement_lease = {"active": True}
-        if (principal.oauth_scopes is not None and client is not None
-                and action.service is not None):
-            from .service_entitlements import (
-                _AssistantActionEntitlementContext,
-                _assistant_action_entitlement_scope,
-            )
-
-            def authorize_entitlement_permission(entitlement_permission, service_id):
-                # This scope also serves direct broker compositions that do not
-                # use the external OAuth adapter. The mutable lease prevents a
-                # copied Context from retaining entitlement authority later.
-                if entitlement_lease["active"] is not True:
-                    return False
-                current = self._principal()
-                current_client = self._context_for_action(action, current)
-                if current_client != client:
-                    return False
-                self._authorize(action, current, resource_id, current_client)
-                entitlement_identity = current.identity
-                if entitlement_identity.role == "client":
-                    entitlement_identity = Identity(
-                        entitlement_identity.subject_id,
-                        current_client.access_account_id, "client", True)
-                decision = self.authorization.authorize(AuthorizationRequest(
-                    identity=entitlement_identity, permission=entitlement_permission,
-                    client=current_client, resource_id=service_id,
-                    resource_type="service"))
-                return (isinstance(decision, AuthorizationDecision)
-                        and decision.allowed is True)
-
-            action_scope = _assistant_action_entitlement_scope(
-                _AssistantActionEntitlementContext(
-                    plugin_id=action.id.split(".", 1)[0], action_id=action.id,
-                    service_key=action.service, permission=action.capability,
-                    client=client,
-                    authorize_permission=authorize_entitlement_permission))
         edge_command = None
         try:
             is_host_edge_action = (
@@ -1172,8 +1134,6 @@ class AssistantActionBroker:
                 target_command["resource_account_edge_command"] = edge_command
             from contextlib import ExitStack
             with ExitStack() as scopes:
-                if action_scope is not None:
-                    scopes.enter_context(action_scope)
                 if callable(self.handler_context_scope):
                     scopes.enter_context(self.handler_context_scope(
                         action, principal, client))
@@ -1227,7 +1187,6 @@ class AssistantActionBroker:
                     "action outcome requires reconciliation") from None
             raise
         finally:
-            entitlement_lease["active"] = False
             if edge_command is not None:
                 try:
                     edge_command.close()

@@ -2071,6 +2071,55 @@ oauth_account_resolver=oauth_account_resolver,
             return None
         return targets
 
+    def _confirmed_source_projection(action, targets):
+        """Resolve only a safe Registry label for the already-authorized source."""
+        if targets is None or adapter.resource_authorization is None:
+            return None
+        try:
+            source = targets.for_slot("source")
+            target_policy = adapter.resource_authorization.assistant_action_target_binding(
+                action)
+            if (source.kind != "resource" or target_policy is None
+                    or source.resource_type != target_policy.target_resource_type):
+                return None
+            label_keys = {
+                "domain": ("fqdn", "domain", "name", "display_name", "label"),
+                "database": ("database_name", "name", "display_name", "label"),
+                "site": ("domain", "fqdn", "name", "display_name", "label"),
+                "hosting": ("domain", "fqdn", "name", "display_name", "label"),
+            }.get(source.resource_type, ())
+            metadata = adapter.resource_registry.resolve_active_resource_metadata(
+                account_id=source.account_id,
+                plugin_id=target_policy.target_provider_id,
+                service_id=source.service_id,
+                resource_type=source.resource_type,
+                resource_id=source.resource_id,
+                active_plugin=lambda plugin_id: (
+                    plugin_manager.states.get(plugin_id) == "enabled"),
+                allowed_metadata_keys=label_keys)
+            label = None
+            if isinstance(metadata, dict):
+                for key in label_keys:
+                    value = metadata.get(key)
+                    if (isinstance(value, str) and value.strip()
+                            and len(value.strip()) <= 160
+                            and not any(ord(char) < 32 for char in value)
+                            and "://" not in value and "/" not in value
+                            and "\\" not in value
+                            and re.search(
+                                r"(?i)(password|passwd|secret|token|credential|private.?key)",
+                                value) is None):
+                        label = value.strip()
+                        break
+            return {
+                "type": source.resource_type,
+                "label": label,
+                "reference": source.resource_id,
+                "label_status": "registry_metadata" if label else "id_only",
+            }
+        except Exception:
+            return None
+
     def bind_assistant_action_destination(identity, version, action, pending,
                                           destination_name):
         """Resolve a human-entered exact destination and encrypt its target binding."""
@@ -3192,6 +3241,20 @@ oauth_account_resolver=oauth_account_resolver,
         if (identity is None or identity.authenticated is not True
                 or not isinstance(version, int)):
             abort(401)
+        if request.args.get("confirmed") == "1":
+            if not adapter.action_store.confirmation_was_recorded(
+                    operation_id, actor_id=identity.subject_id,
+                    session_version=version):
+                abort(404)
+            response = current_app.make_response(render_template_string("""<!doctype html>
+<html lang="pt-PT"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Confirmação registada</title><main><h1>Confirmação registada</h1>
+<p role="status">A confirmação foi guardada. Podes regressar ao cliente MCP.</p>
+</main></html>"""))
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
         pending = adapter.action_store.pending_for_approval(
             operation_id, actor_id=identity.subject_id, session_version=version)
         if pending is None:
@@ -3213,16 +3276,38 @@ oauth_account_resolver=oauth_account_resolver,
             # never render its encrypted parameter payload after authority loss.
             abort(404)
         details = {
-            "action": action.id, "operation": action.operation,
+            "action": action.id, "action_version": action.version,
+            "operation": action.operation,
             "parameters": redact_write_only_parameters(
                 action.parameters, pending.get("parameters") or {}),
             "expires_at": pending.get("expires_at"),
         }
         if target_action:
-            details["source"] = "Recurso de origem validado no Core"
-            details["parameters"] = "Parâmetros exatos vinculados ao pedido MCP; não são apresentados como seletores de autorização."
+            source = _confirmed_source_projection(action, targets)
+            details["source"] = source or {
+                "type": action.resource_type,
+                "label": None,
+                "reference": pending.get("resource_id"),
+                "label_status": "id_only",
+            }
             if targets is not None:
-                details["destination"] = pending.get("destination_label")
+                source_target = targets.for_slot("source")
+                destination_target = targets.for_slot("destination")
+                source_account = store.active_account_target_summary(
+                    source_target.account_id)
+                target_policy = provider.assistant_action_target_binding(action)
+                details["source_account"] = {
+                    "label": (source_account.get("name")
+                              if isinstance(source_account, dict) else None),
+                    "reference": source_target.account_id,
+                }
+                details["destination"] = {
+                    "label": pending.get("destination_label"),
+                    "reference": destination_target.account_id,
+                }
+                details["relation"] = (target_policy.relation_type
+                                       if target_policy is not None else None)
+            details["parameters"] = "Parâmetros exatos vinculados ao pedido MCP; não são apresentados como seletores de autorização."
         if pending.get("confirmation_class") == "privileged":
             details["impact"] = (
                 "Esta associação concede à conta de destino acesso ao recurso. "

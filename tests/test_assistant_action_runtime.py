@@ -165,7 +165,7 @@ class AssistantActionRuntimeTests(unittest.TestCase):
             broker.invoke(selected.id, {"query": "synthetic"},
                 idempotency_key="superadmin_missing_binding_01")
 
-    def test_oauth_action_handler_gets_only_host_bound_service_entitlements(self):
+    def test_oauth_action_cannot_use_browser_entitlement_port_with_supplied_context(self):
         selected = replace(action(), service="maily.email")
         calls = []
         copied_contexts = []
@@ -215,14 +215,13 @@ class AssistantActionRuntimeTests(unittest.TestCase):
             "parameters": {"query": "synthetic"},
             "idempotency_key": "runtime_entitlements_request_001",
         })
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["result"], {"mailboxes": 3})
-        self.assertEqual(calls, [("synthetic-account", "maily.email")])
+        self.assertNotEqual(result["status"], "completed")
+        self.assertEqual(calls, [])
         with self.assertRaises(ServiceEntitlementsDenied):
             copied_contexts[-1].run(view.limits_for_service,
                 "maily.email", permission="fixture:view",
                 context=ClientContext("synthetic-account", "synthetic-account", True))
-        self.assertEqual(calls, [("synthetic-account", "maily.email")])
+        self.assertEqual(calls, [])
 
         def failing_handler(**_kwargs):
             copied_contexts.append(copy_context())
@@ -238,9 +237,9 @@ class AssistantActionRuntimeTests(unittest.TestCase):
             copied_contexts[-1].run(view.limits_for_service,
                 "maily.email", permission="fixture:view",
                 context=ClientContext("synthetic-account", "synthetic-account", True))
-        self.assertEqual(calls, [("synthetic-account", "maily.email")])
+        self.assertEqual(calls, [])
 
-    def test_oauth_action_entitlement_revalidates_permission_family_and_service(self):
+    def test_oauth_action_handler_deny_does_not_read_limits_after_revocation(self):
         selected = replace(action(), service="maily.email", capability="fixture:manage")
         state = {"family": True, "permissions": {"fixture:manage", "fixture:view"},
                  "service": True, "revoke": None}
