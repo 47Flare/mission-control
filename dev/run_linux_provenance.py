@@ -24,7 +24,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def wheel_payload_sha256(path: Path) -> str:
+def wheel_payload_manifest(path: Path) -> dict[str, str]:
     """Fingerprint wheel members excluding RECORD and ZIP container metadata."""
     try:
         with zipfile.ZipFile(path) as archive:
@@ -34,11 +34,16 @@ def wheel_payload_sha256(path: Path) -> str:
             record_names = [name for name in names if name.endswith(".dist-info/RECORD")]
             if len(record_names) != 1:
                 fail("linux_provenance_wheel_record_invalid")
-            rows = sorted((name, hashlib.sha256(archive.read(name)).hexdigest())
-                          for name in names if name != record_names[0] and not name.endswith("/"))
+            rows = {name: hashlib.sha256(archive.read(name)).hexdigest()
+                    for name in names if name != record_names[0] and not name.endswith("/")}
     except (OSError, zipfile.BadZipFile, RuntimeError):
         fail("linux_provenance_wheel_unreadable")
-    return hashlib.sha256(json.dumps(rows, separators=(",", ":"), ensure_ascii=True)
+    return dict(sorted(rows.items()))
+
+
+def wheel_payload_sha256(path: Path) -> str:
+    rows = wheel_payload_manifest(path)
+    return hashlib.sha256(json.dumps(sorted(rows.items()), separators=(",", ":"), ensure_ascii=True)
                           .encode("ascii")).hexdigest()
 
 
@@ -122,11 +127,17 @@ def main() -> int:
             actual_payload_sha = wheel_payload_sha256(wheels[0])
             expected_payload_sha = target.get("payload_sha256", "")
             payload_status = "match" if actual_payload_sha == expected_payload_sha else "mismatch"
+            actual_members = wheel_payload_manifest(wheels[0])
+            expected_members = target.get("payload_members", {})
+            differing_members = sorted(
+                name for name in set(actual_members) | set(expected_members)
+                if actual_members.get(name) != expected_members.get(name))
             fail("linux_provenance_wheel_sha256_mismatch:" + name
                  + ":actual=" + actual_wheel_sha
                  + ":expected=" + target["wheel_sha256"]
                  + ":payload=" + payload_status
-                 + ":payload_sha256=" + actual_payload_sha)
+                 + ":payload_sha256=" + actual_payload_sha
+                 + ":differing_members=" + ",".join(differing_members[:16]))
         install_root = args.output_root / f"venv-{name}"
         command = [sys.executable, str(args.verifier), "--wheel", str(wheels[0]),
                    "--expected-wheel-sha256", target["wheel_sha256"],

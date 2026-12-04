@@ -1,53 +1,63 @@
 {
+  "core_policy_test": "tests.test_assistant_action_policy_config.AssistantActionPolicyConfigTests.test_apply_rollback_validates_root_backup_dir_and_service_owned_files",
+  "core_policy_test_commit": "f546c1dda7f5b52bd73d69a1874f35ee7ce4149a",
   "format": 1,
   "targets": [
     {
-      "name": "mission-control-mcp",
-      "source_commit": "55151ca52dc20393e21422bb0315d2726bc9e91b",
-      "project_dir": "plugins/mission_control_mcp",
-      "distribution": "47flare-mission-control-mcp",
-      "version": "0.3.0",
-      "wheel_sha256": "d04d740b874ea73660f395da897b5229877d799b116aba50db01c74661cc82e5",
       "console_scripts": [
         "mission-control-mcp",
         "mission-control-mcp-check",
         "mission-control-mcp-healthcheck"
       ],
-      "payload_sha256": "fbae5b1bad7bab0569c030ce7870487db94f95475ae8493d48b41f8d3ab6391c"
+      "distribution": "47flare-mission-control-mcp",
+      "name": "mission-control-mcp",
+      "payload_members": {
+        "47flare_mission_control_mcp-0.3.0.dist-info/METADATA": "583b80052babfdea60c1a552a68094273557404f911da81fc5d512583570aeb1",
+        "47flare_mission_control_mcp-0.3.0.dist-info/WHEEL": "98e75747d0b7c0c568bfb71263c3d8f970b3a374a6996087bc642be5cb09a1aa",
+        "47flare_mission_control_mcp-0.3.0.dist-info/entry_points.txt": "852675c00e981be2639f2b8a22cf4fc9bbfd5aaf3e12432b3c18706ec0f6bc97",
+        "47flare_mission_control_mcp-0.3.0.dist-info/top_level.txt": "6ef2f127ff5d93b782552e6ab50fd94c55fe0465a161bef5e64dda63509500a1",
+        "mission_control_mcp/__init__.py": "76724d2758e3ae581fb319eab2a817ae0aa41acbd2be0475542096baf0e43bdc",
+        "mission_control_mcp/action_protocol.py": "0381a541fc382aadc751d4a2f6b69aa65876f26dba4b6c625fa3870aa7f0b346",
+        "mission_control_mcp/healthcheck.py": "35207986db37de4245c85f0034efbfb8d5bbe12cd655ad2691f2260169cb397c",
+        "mission_control_mcp/server.py": "07c8c41ec53bce52a593b49d321d9f142314f64b6822071bd1f7b7c2fb372196"
+      },
+      "payload_sha256": "fbae5b1bad7bab0569c030ce7870487db94f95475ae8493d48b41f8d3ab6391c",
+      "project_dir": "plugins/mission_control_mcp",
+      "source_commit": "55151ca52dc20393e21422bb0315d2726bc9e91b",
+      "version": "0.3.0",
+      "wheel_sha256": "d04d740b874ea73660f395da897b5229877d799b116aba50db01c74661cc82e5"
     },
     {
-      "name": "servers-manager",
-      "source_commit": "6a9a398fb90de8b069b56c9703f6bd63c090f0a4",
-      "project_dir": ".",
+      "console_scripts": [],
       "distribution": "47flare-servers-manager-plugin",
+      "name": "servers-manager",
+      "payload_sha256": "99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5",
+      "project_dir": ".",
+      "source_commit": "6a9a398fb90de8b069b56c9703f6bd63c090f0a4",
       "version": "1.5.16",
-      "wheel_sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
-      "console_scripts": [],
-      "payload_sha256": "99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5"
+      "wheel_sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4"
     },
     {
-      "name": "sql-manager",
-      "source_commit": "8d0af6616f51740b0f12dd5534e29253e6e922c3",
-      "project_dir": ".",
+      "console_scripts": [],
       "distribution": "47flare-sql-manager-plugin",
+      "name": "sql-manager",
+      "payload_sha256": "862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8",
+      "project_dir": ".",
+      "source_commit": "8d0af6616f51740b0f12dd5534e29253e6e922c3",
       "version": "0.7.27",
-      "wheel_sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
-      "console_scripts": [],
-      "payload_sha256": "862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8"
+      "wheel_sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86"
     },
     {
-      "name": "domain-watcher",
-      "source_commit": "121c907977f011c7a23e4267608b0396aedc41a9",
-      "project_dir": ".",
-      "distribution": "47flare-domain-watcher",
-      "version": "0.2.8",
-      "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
       "console_scripts": [
         "domain-watcher-worker"
       ],
-      "payload_sha256": "279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b"
+      "distribution": "47flare-domain-watcher",
+      "name": "domain-watcher",
+      "payload_sha256": "279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b",
+      "project_dir": ".",
+      "source_commit": "121c907977f011c7a23e4267608b0396aedc41a9",
+      "version": "0.2.8",
+      "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674"
     }
-  ],
-  "core_policy_test_commit": "f546c1dda7f5b52bd73d69a1874f35ee7ce4149a",
-  "core_policy_test": "tests.test_assistant_action_policy_config.AssistantActionPolicyConfigTests.test_apply_rollback_validates_root_backup_dir_and_service_owned_files"
+  ]
 }
