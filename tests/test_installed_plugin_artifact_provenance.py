@@ -284,6 +284,122 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
         self.assertEqual(set(EXECUTOR.PATRICIA_ASSOCIATION_ARTIFACTS), {
             "servers-manager", "sql-manager", "domain-watcher"})
 
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
+                         and os.geteuid() == 0 and hasattr(os, "fchown"),
+                         "requires root on POSIX for host-owned receipt checks")
+    def test_receipt_is_root_owned_private_and_does_not_attest_archive(self):
+        root = self.root / "host-root"
+        root.mkdir(mode=0o755)
+        root.chmod(0o755)
+        receipt_dir = root / "private-artifact-receipts"
+        with mock.patch.object(EXECUTOR, "ROOT", root), \
+                mock.patch.object(EXECUTOR, "ARTIFACT_RECEIPT_DIR", receipt_dir), \
+                mock.patch.object(EXECUTOR, "verify_installed_plugin_artifact",
+                                  return_value={
+                                      "payload_matches": True,
+                                      "payload_sha256": "c" * 64,
+                                      "recorded_wheel_sha256": "d" * 64,
+                                      "wheel_hash_status": "recorded",
+                                      "verification_scope": "pinned_package_and_dist_info_roots",
+                                      "generated_console_script_verification": "presence_and_record_hash_only",
+                                  }), \
+                mock.patch.object(EXECUTOR, "PATRICIA_ASSOCIATION_ARTIFACTS", {
+                    "test-plugin": {"version": "1.0.0", "source_commit": "a" * 40,
+                                    "wheel_sha256": "b" * 64}}):
+            result = EXECUTOR.write_installed_plugin_receipt("test-plugin")
+        self.assertEqual(result["status"], "receipt_recorded")
+        self.assertFalse(result["archive_hash_attested"])
+        files = list(receipt_dir.iterdir())
+        self.assertEqual(len(files), 1)
+        self.assertEqual(stat.S_IMODE(receipt_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(files[0].stat().st_mode), 0o600)
+        self.assertEqual(files[0].stat().st_uid, 0)
+        saved = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertFalse(saved["archive_hash_attested"])
+        self.assertEqual(saved["recorded_wheel_hash_status"], "recorded")
+        checked = EXECUTOR.verify_installed_plugin_receipts("test-plugin")
+        self.assertEqual(checked["status"], "receipts_verified")
+        saved["observed_payload_sha256"] = "e" * 64
+        files[0].write_text(json.dumps(saved), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "installed_receipt_integrity_mismatch"):
+            EXECUTOR.verify_installed_plugin_receipts("test-plugin")
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
+                         and os.geteuid() == 0 and hasattr(os, "fchown"),
+                         "requires root on POSIX for host-owned receipt checks")
+    def test_receipt_is_not_written_for_mismatched_payload(self):
+        root = self.root / "host-root"
+        root.mkdir(mode=0o755)
+        with mock.patch.object(EXECUTOR, "ROOT", root), \
+                mock.patch.object(EXECUTOR, "ARTIFACT_RECEIPT_DIR",
+                                  root / "private-artifact-receipts"), \
+                mock.patch.object(EXECUTOR, "verify_installed_plugin_artifact",
+                                  return_value={"payload_matches": False}), \
+                mock.patch.object(EXECUTOR, "PATRICIA_ASSOCIATION_ARTIFACTS", {
+                    "test-plugin": {"version": "1.0.0", "source_commit": "a" * 40,
+                                    "wheel_sha256": "b" * 64}}):
+            with self.assertRaisesRegex(RuntimeError, "installed_payload_not_eligible_for_receipt"):
+                EXECUTOR.write_installed_plugin_receipt("test-plugin")
+        self.assertFalse((root / "private-artifact-receipts").exists())
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
+                         and os.geteuid() == 0 and hasattr(os, "fchown"),
+                         "requires root on POSIX for host-owned receipt checks")
+    def test_receipt_write_failure_leaves_no_partial_receipt(self):
+        root = self.root / "host-root"
+        root.mkdir(mode=0o755)
+        receipt_dir = root / "private-artifact-receipts"
+        success = {
+            "payload_matches": True,
+            "payload_sha256": "c" * 64,
+            "recorded_wheel_sha256": None,
+            "wheel_hash_status": "not_recorded",
+            "verification_scope": "pinned_package_and_dist_info_roots",
+            "generated_console_script_verification": "presence_and_record_hash_only",
+        }
+        with mock.patch.object(EXECUTOR, "ROOT", root), \
+                mock.patch.object(EXECUTOR, "ARTIFACT_RECEIPT_DIR", receipt_dir), \
+                mock.patch.object(EXECUTOR, "verify_installed_plugin_artifact",
+                                  return_value=success), \
+                mock.patch.object(EXECUTOR, "PATRICIA_ASSOCIATION_ARTIFACTS", {
+                    "test-plugin": {"version": "1.0.0", "source_commit": "a" * 40,
+                                    "wheel_sha256": "b" * 64}}), \
+                mock.patch.object(EXECUTOR.os, "fsync", side_effect=OSError("synthetic")):
+            with self.assertRaisesRegex(RuntimeError, "installed_receipt_write_failed"):
+                EXECUTOR.write_installed_plugin_receipt("test-plugin")
+        self.assertEqual(list(receipt_dir.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
+                         and os.geteuid() == 0 and hasattr(os, "fchown"),
+                         "requires root on POSIX for host-owned receipt checks")
+    def test_receipt_filename_collision_never_overwrites_existing_receipt(self):
+        root = self.root / "host-root"
+        root.mkdir(mode=0o755)
+        receipt_dir = root / "private-artifact-receipts"
+        receipt_dir.mkdir(mode=0o700)
+        existing = receipt_dir / ("test-plugin-1700000000-" + "ab" * 8 + ".json")
+        existing.write_text("sentinel", encoding="utf-8")
+        existing.chmod(0o600)
+        with mock.patch.object(EXECUTOR, "ROOT", root), \
+                mock.patch.object(EXECUTOR, "ARTIFACT_RECEIPT_DIR", receipt_dir), \
+                mock.patch.object(EXECUTOR, "verify_installed_plugin_artifact",
+                                  return_value={"payload_matches": True,
+                                                "payload_sha256": "c" * 64,
+                                                "recorded_wheel_sha256": None,
+                                                "wheel_hash_status": "not_recorded",
+                                                "verification_scope": "pinned_package_and_dist_info_roots",
+                                                "generated_console_script_verification": "presence_and_record_hash_only"}), \
+                mock.patch.object(EXECUTOR, "PATRICIA_ASSOCIATION_ARTIFACTS", {
+                    "test-plugin": {"version": "1.0.0", "source_commit": "a" * 40,
+                                    "wheel_sha256": "b" * 64}}), \
+                mock.patch.object(EXECUTOR, "time") as time_mock, \
+                mock.patch.object(EXECUTOR.os, "urandom", return_value=bytes.fromhex("ab" * 8)):
+            time_mock.time.return_value = 1700000000
+            with self.assertRaisesRegex(RuntimeError, "installed_receipt_write_failed"):
+                EXECUTOR.write_installed_plugin_receipt("test-plugin")
+        self.assertEqual(existing.read_text(encoding="utf-8"), "sentinel")
+        self.assertEqual(len(list(receipt_dir.iterdir())), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

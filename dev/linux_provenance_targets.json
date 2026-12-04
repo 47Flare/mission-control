@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "targets": [
+    {
+      "name": "mission-control-mcp",
+      "source_commit": "55151ca52dc20393e21422bb0315d2726bc9e91b",
+      "project_dir": "plugins/mission_control_mcp",
+      "distribution": "47flare-mission-control-mcp",
+      "version": "0.3.0",
+      "wheel_sha256": "d04d740b874ea73660f395da897b5229877d799b116aba50db01c74661cc82e5",
+      "console_scripts": [
+        "mission-control-mcp",
+        "mission-control-mcp-check",
+        "mission-control-mcp-healthcheck"
+      ]
+    },
+    {
+      "name": "servers-manager",
+      "source_commit": "6a9a398fb90de8b069b56c9703f6bd63c090f0a4",
+      "project_dir": ".",
+      "distribution": "47flare-servers-manager-plugin",
+      "version": "1.5.16",
+      "wheel_sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
+      "console_scripts": []
+    },
+    {
+      "name": "sql-manager",
+      "source_commit": "8d0af6616f51740b0f12dd5534e29253e6e922c3",
+      "project_dir": ".",
+      "distribution": "47flare-sql-manager-plugin",
+      "version": "0.7.27",
+      "wheel_sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
+      "console_scripts": []
+    },
+    {
+      "name": "domain-watcher",
+      "source_commit": "121c907977f011c7a23e4267608b0396aedc41a9",
+      "project_dir": ".",
+      "distribution": "47flare-domain-watcher",
+      "version": "0.2.8",
+      "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
+      "console_scripts": ["domain-watcher-worker"]
+    }
+  ],
+  "core_policy_test_commit": "f546c1dda7f5b52bd73d69a1874f35ee7ce4149a",
+  "core_policy_test": "tests.test_assistant_action_policy_config.AssistantActionPolicyConfigTests.test_apply_rollback_validates_root_backup_dir_and_service_owned_files"
+}

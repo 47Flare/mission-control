@@ -109,3 +109,17 @@ O Sol concluiu um deploy real do Maily 1.7.0 e um rollback/redeploy pelo comando
 O runtime usa a venv partilhada `/opt/47flare-core-standalone/venv`, cujo conteúdo é executado pelo Core e pelo worker. A identidade SSH atual `codex-audit` consegue executar comandos gerais no CT 47000 através de `codex-ct exec`; não constitui uma identidade restrita ao Ticker ou a outro plugin. Todos os agentes desta estação usam o mesmo utilizador Windows, keyring e acesso SSH. Um script local que aceite um nome de plugin não estabelece um limite de segurança, porque o agente poderia invocar diretamente os mesmos privilégios remotos.
 
 O proprietário esclareceu que, neste DEV, os prompts dos agentes delimitam o plugin de cada um; não exige uma identidade SSH por plugin. A identidade partilhada continua a ter acesso administrativo geral, portanto o comando operacional não deve ser descrito como um limite de segurança por agente. O novo executor é host-owned, valida catálogo e proveniência e só toca na venv partilhada e no CT 47000. O G62 continua laboratorial e não foi ativado no DEV.
+
+## Verificação Linux de proveniência instalada
+
+O workflow reutilizável `.github/workflows/patricia-linux-provenance.yml` executa numa VM GitHub-hosted `ubuntu-24.04` efémera, com `contents: read`, sem secrets, cache ou artifacts persistentes. As Actions estão fixadas por SHA completo; os commits e wheels alvo têm allowlist e hash pinados em `dev/linux_provenance_targets.json`, cujo próprio hash é validado pelo workflow. O job reconstrói as quatro wheels com backend PEP 517 dentro de uma venv descartável alimentada pelo lock hash-pinned `dev/linux-build-requirements.lock`, define `SOURCE_DATE_EPOCH`, instala-as em venvs temporárias com `--no-compile`, valida `RECORD`, compara os bytes instalados aos membros da wheel e verifica os wrappers. O teste host-owned apply/rollback e os testes do recibo executam como root com ficheiros temporários e ownership distinto de `flarecore`. Isto valida os artefactos candidatos, não prova o estado atualmente instalado no DEV.
+
+No DEV, `verify-installed` é read-only: verifica os membros instalados e `RECORD` contra pins host-owned; distingue `payload_match_*` de verificação do archive. A leitura de `direct_url.json` é apenas uma declaração gravável pelo instalador, não atesta a wheel original. `record-installed-receipt` é uma ação separada, sob lock exclusivo, que grava uma observação root:root em `private-artifact-receipts` (diretório 0700, ficheiro 0600) apenas quando o payload passa. O recibo inclui hash próprio para detetar alteração do documento, o payload observado e `archive_hash_attested=false`; não declara prova criptográfica do archive. `verify-installed-receipts` valida esses documentos root-owned e é read-only. Exemplo:
+
+```powershell
+.\dev\plugin-dev.ps1 verify-installed -Plugin servers-manager
+.\dev\plugin-dev.ps1 record-installed-receipt -Plugin servers-manager
+.\dev\plugin-dev.ps1 verify-installed-receipts -Plugin servers-manager
+```
+
+O receipt é uma trilha de observação host-local, não uma assinatura contra um ator root. Para provar o SHA do arquivo wheel efetivamente entregue é necessário um install receipt do deployer criado no ato da instalação com o wheel arquivado/verificado; esta alteração apenas regista o SHA esperado e eventual hash declarado por `direct_url.json` separadamente.

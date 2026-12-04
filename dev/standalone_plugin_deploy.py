@@ -36,6 +36,7 @@ ROOT = Path("/opt/47flare-core-standalone")
 INSTANCE = ROOT / "instance"
 VENV = ROOT / "venv"
 STAGING = ROOT / "staging"
+ARTIFACT_RECEIPT_DIR = ROOT / "private-artifact-receipts"
 EXECUTOR_REVISION = "mc-devops-executor-update-02"
 SERVICES = (
     "47flare-core-standalone.service",
@@ -543,6 +544,151 @@ def verify_installed_plugin_artifact(plugin: str) -> dict:
         fail("installed_distribution_metadata_invalid")
 
 
+def _receipt_hash(receipt: dict) -> str:
+    value = dict(receipt)
+    value.pop("receipt_sha256", None)
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_installed_plugin_receipts(plugin: str) -> dict:
+    if plugin not in PATRICIA_ASSOCIATION_ARTIFACTS:
+        fail("plugin_not_in_verifier_allowlist")
+    directory = ARTIFACT_RECEIPT_DIR
+    try:
+        root_info = ROOT.lstat()
+        if not directory.exists() and not directory.is_symlink():
+            return {"status": "no_receipts", "plugin": plugin, "receipts": []}
+        directory_info = directory.lstat()
+    except OSError:
+        fail("installed_receipt_directory_invalid")
+    if (stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode)
+            or root_info.st_uid != 0 or stat.S_IMODE(root_info.st_mode) & 0o022
+            or stat.S_ISLNK(directory_info.st_mode) or not stat.S_ISDIR(directory_info.st_mode)
+            or directory_info.st_uid != 0 or stat.S_IMODE(directory_info.st_mode) != 0o700):
+        fail("installed_receipt_directory_invalid")
+    try:
+        paths = sorted(directory.glob(f"{plugin}-*.json"))
+    except OSError:
+        fail("installed_receipt_list_failed")
+    if len(paths) > 1000:
+        fail("installed_receipt_count_limit_exceeded")
+    verified = []
+    for path in paths:
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_size > 16 * 1024):
+            fail("installed_receipt_file_invalid")
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags)
+            with os.fdopen(fd, "rb") as stream:
+                raw = stream.read(16 * 1024 + 1)
+        except OSError:
+            fail("installed_receipt_read_failed")
+        if len(raw) > 16 * 1024:
+            fail("installed_receipt_too_large")
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            fail("installed_receipt_invalid")
+        if (not isinstance(value, dict) or value.get("format") != 1
+                or value.get("receipt_type") != "host_observed_installed_payload"
+                or value.get("plugin") != plugin
+                or value.get("payload_matches") is not True
+                or value.get("archive_hash_attested") is not False
+                or value.get("version") != PATRICIA_ASSOCIATION_ARTIFACTS[plugin]["version"]
+                or value.get("source_commit") != PATRICIA_ASSOCIATION_ARTIFACTS[plugin]["source_commit"]
+                or value.get("expected_wheel_sha256") != PATRICIA_ASSOCIATION_ARTIFACTS[plugin]["wheel_sha256"]
+                or value.get("receipt_sha256") != _receipt_hash(value)):
+            fail("installed_receipt_integrity_mismatch")
+        verified.append({"recorded_at_utc_epoch": value["recorded_at_utc_epoch"],
+                         "receipt_sha256": value["receipt_sha256"],
+                         "observed_payload_sha256": value["observed_payload_sha256"],
+                         "recorded_wheel_hash_status": value["recorded_wheel_hash_status"],
+                         "archive_hash_attested": False})
+    return {"status": "receipts_verified" if verified else "no_receipts",
+            "plugin": plugin, "receipts": verified}
+
+
+def write_installed_plugin_receipt(plugin: str) -> dict:
+    """Record a root-owned observation, separate from read-only verification.
+
+    The receipt attests only that the host helper observed a pinned installed
+    payload at a timestamp. It deliberately does not attest the wheel archive:
+    pip's direct_url.json is writable installation metadata, not trusted proof.
+    """
+    result = verify_installed_plugin_artifact(plugin)
+    if not result.get("payload_matches"):
+        fail("installed_payload_not_eligible_for_receipt")
+    expectation = PATRICIA_ASSOCIATION_ARTIFACTS[plugin]
+    now = int(time.time())
+    receipt = {
+        "format": 1,
+        "receipt_type": "host_observed_installed_payload",
+        "recorded_at_utc_epoch": now,
+        "plugin": plugin,
+        "version": expectation["version"],
+        "source_commit": expectation["source_commit"],
+        "expected_wheel_sha256": expectation["wheel_sha256"],
+        "observed_payload_sha256": result["payload_sha256"],
+        "payload_matches": True,
+        "recorded_wheel_sha256": result["recorded_wheel_sha256"],
+        "recorded_wheel_hash_status": result["wheel_hash_status"],
+        "archive_hash_attested": False,
+        "verification_scope": result["verification_scope"],
+        "generated_console_script_verification": result[
+            "generated_console_script_verification"],
+    }
+    receipt["receipt_sha256"] = _receipt_hash(receipt)
+    try:
+        root_info = ROOT.lstat()
+        if (stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode)
+                or root_info.st_uid != 0 or stat.S_IMODE(root_info.st_mode) & 0o022):
+            fail("installed_receipt_root_invalid")
+        directory = ARTIFACT_RECEIPT_DIR
+        if directory.exists() or directory.is_symlink():
+            info = directory.lstat()
+            if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700):
+                fail("installed_receipt_directory_invalid")
+        else:
+            directory.mkdir(mode=0o700)
+            os.chown(directory, 0, 0)
+        encoded = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+        filename = f"{plugin}-{now}-{os.urandom(8).hex()}.json"
+        target = directory / filename
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
+        created = False
+        fd = os.open(target, flags, 0o600)
+        created = True
+        try:
+            os.fchown(fd, 0, 0)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except Exception as exc:
+        if locals().get("created", False):
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if isinstance(exc, RuntimeError):
+            raise
+        fail("installed_receipt_write_failed")
+    return {"status": "receipt_recorded", **receipt}
+
+
 def _approved_sftp_030_contract_update(plugin: str, version: str, sha256: str,
                                        spec: dict, previous: dict,
                                        candidate: dict) -> bool:
@@ -756,24 +902,40 @@ def main() -> int:
     parser.add_argument("--predecessor")
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--verify-installed", action="store_true")
+    parser.add_argument("--record-installed-receipt", action="store_true")
+    parser.add_argument("--verify-installed-receipts", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0 or not all(path.is_dir() for path in (ROOT, INSTANCE, VENV, STAGING)):
         fail("host_environment_invalid")
-    if args.verify_installed:
-        if (args.check_only or args.version or args.sha256 or args.wheel
+    if args.verify_installed or args.record_installed_receipt or args.verify_installed_receipts:
+        if (sum((args.verify_installed, args.record_installed_receipt,
+                 args.verify_installed_receipts)) != 1
+                or args.check_only or args.version or args.sha256 or args.wheel
                 or args.predecessor or not args.plugin):
             fail("installed_verifier_arguments_invalid")
         if VENV.is_symlink():
             fail("installed_venv_invalid")
         try:
-            with shared_existing_deploy_lock(Path("/run/lock/47flare-plugin-deploy.lock")):
-                result = verify_installed_plugin_artifact(args.plugin)
+            if args.record_installed_receipt:
+                with lock(Path("/run/lock/47flare-plugin-deploy.lock"), create=False):
+                    result = write_installed_plugin_receipt(args.plugin)
+            elif args.verify_installed_receipts:
+                with shared_existing_deploy_lock(Path("/run/lock/47flare-plugin-deploy.lock")):
+                    result = verify_installed_plugin_receipts(args.plugin)
+            else:
+                with shared_existing_deploy_lock(Path("/run/lock/47flare-plugin-deploy.lock")):
+                    result = verify_installed_plugin_artifact(args.plugin)
         except RuntimeError as exc:
             print(json.dumps({"status": "verification_failed",
                               "reason_code": str(exc)}, sort_keys=True))
             return 2
+        except Exception:
+            print(json.dumps({"status": "verification_failed",
+                              "reason_code": "installed_artifact_verification_internal_error"},
+                             sort_keys=True))
+            return 2
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["payload_matches"] else 2
+        return 0 if result.get("payload_matches") else 2
     if not all((args.plugin, args.version, args.sha256, args.wheel, args.predecessor)):
         fail("deploy_arguments_missing")
     if not (len(args.sha256) == 64 and all(c in "0123456789abcdef" for c in args.sha256)):

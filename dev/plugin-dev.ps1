@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'verify', 'verify-installed', 'publish', 'preflight', 'deploy', 'install-helper', 'rollback-helper')]
+    [ValidateSet('status', 'verify', 'verify-installed', 'record-installed-receipt', 'verify-installed-receipts', 'publish', 'preflight', 'deploy', 'install-helper', 'rollback-helper')]
     [string]$Action,
     [string]$Wheel,
     [string]$Sha256,
@@ -18,7 +18,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if ($Action -eq 'verify-installed') {
+if ($Action -in @('verify-installed', 'record-installed-receipt', 'verify-installed-receipts')) {
     $approved = @{
         'servers-manager' = @{
             version = '1.5.16'
@@ -70,21 +70,52 @@ if ($Action -eq 'verify-installed') {
     if ($LASTEXITCODE -ne 0 -or $remoteHelperSha -ne $expectedHelperSha) {
         throw 'plugin_dev_installed_verifier_not_current'
     }
-    $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-deploy.py --verify-installed --plugin ' + $Plugin
+    $receiptOption = switch ($Action) {
+        'record-installed-receipt' { '--record-installed-receipt' }
+        'verify-installed-receipts' { '--verify-installed-receipts' }
+        default { '--verify-installed' }
+    }
+    $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-deploy.py ' + $receiptOption + ' --plugin ' + $Plugin
     $resultJson = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $remote
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_installed_artifact_verification_failed' }
     try { $result = ConvertFrom-Json -InputObject ($resultJson -join "`n") }
     catch { throw 'plugin_dev_installed_artifact_result_invalid' }
     $pin = $approved[$Plugin]
-    if ($result.plugin -ne $Plugin -or $result.version -ne $pin.version -or
-        $result.verification_scope -ne 'pinned_package_and_dist_info_roots' -or
-        $result.generated_console_script_verification -ne 'presence_and_record_hash_only' -or
-        $result.source_commit -ne $pin.source_commit -or
-        $result.expected_wheel_sha256 -ne $pin.wheel_sha256 -or
-        $result.payload_sha256 -ne $pin.payload_sha256 -or
-        -not $result.payload_matches -or -not $result.record_files_verified -or
-        $result.status -notin @('payload_match_recorded_wheel_hash',
-            'payload_match_different_wheel', 'payload_match_wheel_hash_unavailable')) {
+    $resultMismatch = ($result.plugin -ne $Plugin)
+    if ($Action -eq 'verify-installed-receipts') {
+        $resultMismatch = $resultMismatch -or
+            $result.status -notin @('receipts_verified', 'no_receipts')
+        $receipts = @($result.receipts)
+        if (($result.status -eq 'receipts_verified' -and $receipts.Count -eq 0) -or
+            ($result.status -eq 'no_receipts' -and $receipts.Count -ne 0)) {
+            $resultMismatch = $true
+        }
+        foreach ($receipt in $receipts) {
+            $resultMismatch = $resultMismatch -or
+                $receipt.observed_payload_sha256 -ne $pin.payload_sha256 -or
+                $receipt.archive_hash_attested -ne $false -or
+                $receipt.receipt_sha256 -notmatch '^[0-9a-f]{64}$'
+        }
+    } else {
+        $resultMismatch = $resultMismatch -or $result.version -ne $pin.version -or
+            $result.verification_scope -ne 'pinned_package_and_dist_info_roots' -or
+            $result.generated_console_script_verification -ne 'presence_and_record_hash_only' -or
+            $result.source_commit -ne $pin.source_commit -or
+            $result.expected_wheel_sha256 -ne $pin.wheel_sha256
+    }
+    if ($Action -eq 'record-installed-receipt') {
+        $resultMismatch = $resultMismatch -or
+            $result.observed_payload_sha256 -ne $pin.payload_sha256 -or
+            -not $result.payload_matches -or $result.archive_hash_attested -ne $false -or
+            $result.status -ne 'receipt_recorded'
+    } elseif ($Action -eq 'verify-installed') {
+        $resultMismatch = $resultMismatch -or
+            $result.payload_sha256 -ne $pin.payload_sha256 -or
+            -not $result.payload_matches -or -not $result.record_files_verified -or
+            $result.status -notin @('payload_match_recorded_wheel_hash',
+                'payload_match_different_wheel', 'payload_match_wheel_hash_unavailable')
+    }
+    if ($resultMismatch) {
         throw 'plugin_dev_installed_artifact_result_mismatch'
     }
     Write-Output (ConvertTo-Json -InputObject $result -Compress -Depth 4)
