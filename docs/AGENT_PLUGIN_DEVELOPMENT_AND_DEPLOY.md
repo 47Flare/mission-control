@@ -56,22 +56,26 @@ Para a tranche de associação, a proveniência é reportada em níveis distinto
    não como recibo ou atestação assinada. Wheels ZIP diferentes podem conter os
    mesmos ficheiros de pacote.
 
-O comando `verify-installed` está a ser preparado para Servers Manager, SQL
-Manager e Domain Watcher. A operação compara apenas metadata da distribuição e
-ficheiros instalados no ambiente, sem ler dados de clientes, copiar artefactos,
-alterar runtime, planear policies ou ativar ações. A equivalência de payload,
-por si só, não aprova a ativação MCP. Até DevOps fornecer o verificador
-host-owned e confirmar a proveniência do payload instalado, `policy-plan`,
-aceitação do preflight de plugins e aplicação de policies mantêm-se suspensos.
+O comando `verify-installed` para Servers Manager, SQL Manager e Domain Watcher
+está implementado no candidate `fix/patricia-installed-payload-verifier`, mas
+continua condicionado à publicação do source, à revisão do hash do helper e à
+instalação pelo procedimento `install-helper`. A operação compara o payload
+instalado com os pins aprovados, verifica cada entrada do `RECORD`, confere
+identidade/entry points, rejeita hooks `.pth`, `.egg-link`, `sitecustomize.py` e
+`usercustomize.py` no topo de `site-packages`, e não lê dados de clientes. Só
+normaliza line endings em `.dist-info/METADATA`; todos os outros bytes continuam
+a exigir igualdade exata. `direct_url.json` continua a ser uma declaração
+mutável, nunca um recibo de wheel.
 
-O âmbito do verificador é deliberadamente limitado às raízes fixadas do pacote
-e de `.dist-info`: não valida todos os ficheiros da virtualenv nem a equivalência
-dos bytes gerados para `console_scripts` (confirma a presença do wrapper e o seu
-hash conforme o `RECORD`). A instalação temporária das três wheels foi exercitada
-localmente em Windows com `--no-compile`; falta repetir numa virtualenv Linux
-temporária, incluindo ownership/modes e o wrapper em `venv/bin`. Até essa prova,
-este resultado não valida a instalação Linux completa nem permite integrar ou
-atualizar o helper no host.
+Para wrappers `console_scripts`, o verificador valida path, presença, modo,
+owner e entry point allowlisted. Se o `RECORD` trouxer hash/tamanho, ambos são
+verificados; o par vazio/vazio é aceite como formato gerado pelo instalador e
+reportado separadamente como hash indisponível. Campos parciais são recusados.
+Uma nova workflow Linux `ubuntu-24.04`, sem secrets e acionada apenas por push
+na branch candidata, cobre estes cenários POSIX. Até o run Linux passar e o
+helper host-owned ser atualizado com backup através de `install-helper`, não
+existe prova do payload realmente instalado no DEV e `policy-plan`, preflight
+de ativação e aplicação de policies permanecem suspensos.
 
 `dev/plugin-dev.ps1 deploy` verifica o SHA-256 local, o commit fonte publicado no branch indicado e a igualdade de conteúdo da wheel reconstruída numa árvore limpa. Depois confirma a versão predecessor, a allowlist host-owned e o manifesto, transfere a wheel por SSH com verificação de hash no node1 e no CT, e invoca `/usr/local/sbin/47flare-plugin-deploy.py` **exclusivamente no CT 47000**. A execução é offline e não corre no processo web. O executor serializa deployments, cria backups consistentes das SQLite, instala numa cópia da venv, troca a venv com Core/worker parados, confirma health e restaura a venv anterior automaticamente em falha. Não modifica `plugins.json`, permissões ou configuração de outros serviços.
 

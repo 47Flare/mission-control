@@ -1,0 +1,39 @@
+name: Patricia installed plugin verifier (Linux)
+
+on:
+  push:
+    branches:
+      - fix/patricia-installed-payload-verifier
+
+permissions:
+  contents: read
+
+jobs:
+  verify-installed-plugin-payload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - name: Set up Python
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+
+      - name: Run verifier and updater regression suite as runner
+        run: python -m unittest tests.test_installed_plugin_artifact_provenance tests.test_plugin_executor_update -v
+
+      - name: Re-run Linux filesystem checks as root
+        shell: bash
+        run: |
+          python_bin="$(command -v python)"
+          sudo -n install -d -m 0700 /root/47flare-plugin-verifier-tmp
+          sudo -n env TMPDIR=/root/47flare-plugin-verifier-tmp PYTHONDONTWRITEBYTECODE=1 \
+            "$python_bin" -m unittest \
+            tests.test_installed_plugin_artifact_provenance \
+            tests.test_plugin_executor_update -v

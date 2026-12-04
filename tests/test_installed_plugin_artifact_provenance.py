@@ -116,6 +116,62 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
         return FakeDistribution(root, "1.0.0", "47flare-test-plugin",
                                 [*all_files, record_path])
 
+    def _write_console_script_distribution(self, wrapper_record_fields: tuple[str, str]):
+        self.install_count += 1
+        venv = self.root / f"console-venv-{self.install_count}"
+        base = venv / "lib" / "python3.12" / "site-packages"
+        scripts = venv / "bin"
+        base.mkdir(parents=True)
+        scripts.mkdir(parents=True)
+        wrapper = scripts / "test-script"
+        wrapper.write_bytes(b"#!/usr/bin/python3\nfrom example_plugin import main\nmain()\n")
+        wrapper.chmod(0o755)
+        files = dict(self.package_files)
+        files["47flare_test_plugin-1.0.0.dist-info/entry_points.txt"] += (
+            b"\n[console_scripts]\ntest-script = example_plugin:main\n")
+        all_files = dict(files)
+        direct_url = {
+            "url": "file:///private/staging/candidate.whl",
+            "archive_info": {"hash": "sha256=" + self.expected_wheel_sha},
+        }
+        dist_info = "47flare_test_plugin-1.0.0.dist-info"
+        all_files[f"{dist_info}/direct_url.json"] = json.dumps(
+            direct_url, separators=(",", ":")).encode("utf-8")
+        all_files[f"{dist_info}/INSTALLER"] = b"pip\n"
+        all_files[f"{dist_info}/REQUESTED"] = b""
+        for name, content in all_files.items():
+            path = base.joinpath(*name.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        rows = []
+        for name, content in all_files.items():
+            encoded = base64.urlsafe_b64encode(
+                hashlib.sha256(content).digest()).decode().rstrip("=")
+            rows.append((name, "sha256=" + encoded, str(len(content))))
+        wrapper_record_path = "../../../bin/test-script"
+        if wrapper_record_fields == ("<valid-sha256>", "<valid-size>"):
+            wrapper_record_fields = (
+                "sha256=" + base64.urlsafe_b64encode(
+                    hashlib.sha256(wrapper.read_bytes()).digest()).decode().rstrip("="),
+                str(wrapper.stat().st_size),
+            )
+        rows.append((wrapper_record_path, *wrapper_record_fields))
+        record_path = f"{dist_info}/RECORD"
+        rows.append((record_path, "", ""))
+        buffer = io.StringIO(newline="")
+        csv.writer(buffer, lineterminator="\n").writerows(rows)
+        (base / dist_info / "RECORD").write_text(buffer.getvalue(), encoding="utf-8")
+        expectation = dict(self.expectation)
+        expectation["scan_roots"] = [dist_info, "example_plugin"]
+        expectation["console_scripts"] = {"test-script": "example_plugin:main"}
+        expectation["payload_sha256"] = EXECUTOR._payload_digest([
+            (name, EXECUTOR._payload_member_sha256(name, content))
+            for name, content in files.items()
+        ])
+        expectation["members_sha256"] = EXECUTOR._member_names_digest(list(files))
+        return FakeDistribution(base, "1.0.0", "47flare-test-plugin",
+                                [*all_files, wrapper_record_path, record_path]), expectation, venv
+
     @unittest.skipUnless(os.name == "posix", "POSIX console-script mode check")
     def test_console_script_requires_execute_bit(self):
         venv = self.root / "venv"
@@ -153,15 +209,37 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
         result = EXECUTOR.verify_installed_distribution_payload(
             self.distribution, self.expectation, allowed_root=self.distribution.root, require_secure_ownership=False)
         self.assertEqual(result["status"], "payload_match_recorded_wheel_hash")
-        self.assertEqual(result["verification_scope"], "pinned_package_and_dist_info_roots")
+        self.assertEqual(result["verification_scope"],
+                         "pinned_package_and_dist_info_roots_plus_site_package_hook_scan")
         self.assertEqual(result["generated_console_script_verification"],
-                         "presence_and_record_hash_only")
+                         "presence_and_record_hash_if_available")
         self.assertTrue(result["payload_matches"])
         self.assertTrue(result["wheel_hash_matches"])
         self.assertEqual(result["recorded_wheel_sha256"], self.expected_wheel_sha)
         self.assertEqual(result["record_files_verified"], 8)
         self.assertNotIn("url", json.dumps(result))
         self.assertNotIn("candidate.whl", json.dumps(result))
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
+                         and os.geteuid() == 0, "requires Linux root-owned fixture")
+    def test_root_owned_installed_payload_passes_secure_path_validation(self):
+        result = EXECUTOR.verify_installed_distribution_payload(
+            self.distribution, self.expectation,
+            allowed_root=self.distribution.root, require_secure_ownership=True)
+        self.assertTrue(result["payload_matches"])
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
+                         and os.geteuid() == 0, "requires Linux root-owned fixture")
+    def test_service_writable_package_directory_fails_secure_path_validation(self):
+        package_dir = self.distribution.root / "example_plugin"
+        package_dir.chmod(0o777)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "installed_path_permissions_invalid"):
+                EXECUTOR.verify_installed_distribution_payload(
+                    self.distribution, self.expectation,
+                    allowed_root=self.distribution.root, require_secure_ownership=True)
+        finally:
+            package_dir.chmod(0o755)
 
     def test_same_payload_from_different_wheel_is_reported_as_payload_only(self):
         other_hash = "c" * 64
@@ -171,6 +249,63 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
         self.assertEqual(result["status"], "payload_match_different_wheel")
         self.assertTrue(result["payload_matches"])
         self.assertFalse(result["wheel_hash_matches"])
+
+    def test_metadata_line_endings_are_normalized_only_for_payload_digest(self):
+        lf = b"Metadata-Version: 2.1\nName: example\nVersion: 1.0\n"
+        crlf = lf.replace(b"\n", b"\r\n")
+        self.assertNotEqual(hashlib.sha256(lf).hexdigest(), hashlib.sha256(crlf).hexdigest())
+        self.assertEqual(EXECUTOR._payload_member_sha256("pkg.dist-info/METADATA", lf),
+                         EXECUTOR._payload_member_sha256("pkg.dist-info/METADATA", crlf))
+        self.assertNotEqual(EXECUTOR._payload_member_sha256("pkg/module.py", lf),
+                            EXECUTOR._payload_member_sha256("pkg/module.py", crlf))
+
+    def test_unapproved_site_package_path_hooks_are_rejected(self):
+        for filename in ("inject.pth", "inject.egg-link", "sitecustomize.py", "usercustomize.py"):
+            with self.subTest(filename=filename):
+                path = self.distribution.root / filename
+                path.write_text("/tmp/untrusted\n", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "installed_site_package_path_hook_detected"):
+                    EXECUTOR.verify_installed_distribution_payload(
+                        self.distribution, self.expectation,
+                        allowed_root=self.distribution.root, require_secure_ownership=False)
+                path.unlink()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX generated console-script validation")
+    def test_generated_console_script_accepts_blank_or_valid_record_hash(self):
+        for record_fields, expected_verified, expected_missing in (
+                (("", ""), 0, 1),
+                (("<valid-sha256>", "<valid-size>"), 1, 0),):
+            with self.subTest(record_fields=record_fields):
+                distribution, expectation, venv = self._write_console_script_distribution(record_fields)
+                result = EXECUTOR.verify_installed_distribution_payload(
+                    distribution, expectation, allowed_root=venv,
+                    require_secure_ownership=False)
+                self.assertTrue(result["payload_matches"])
+                self.assertEqual(result["generated_console_script_verification"],
+                                 "presence_and_record_hash_if_available")
+                self.assertEqual(result["generated_console_script_record_hashes_verified"],
+                                 expected_verified)
+                self.assertEqual(result["generated_console_script_record_hashes_missing"],
+                                 expected_missing)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX generated console-script validation")
+    def test_generated_console_script_rejects_partial_record_hash(self):
+        distribution, expectation, venv = self._write_console_script_distribution(("", "12"))
+        with self.assertRaisesRegex(RuntimeError, "installed_record_hash_missing"):
+            EXECUTOR.verify_installed_distribution_payload(
+                distribution, expectation, allowed_root=venv,
+                require_secure_ownership=False)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX generated console-script validation")
+    def test_generated_console_script_validates_record_hash_when_present(self):
+        distribution, expectation, venv = self._write_console_script_distribution(
+            ("<valid-sha256>", "<valid-size>"))
+        result = EXECUTOR.verify_installed_distribution_payload(
+            distribution, expectation, allowed_root=venv,
+            require_secure_ownership=False)
+        self.assertTrue(result["payload_matches"])
+        self.assertEqual(result["generated_console_script_record_hashes_verified"], 1)
+        self.assertEqual(result["generated_console_script_record_hashes_missing"], 0)
 
     def test_absent_archive_hash_does_not_claim_exact_wheel_provenance(self):
         distribution = self._write_distribution(self.package_files, None)

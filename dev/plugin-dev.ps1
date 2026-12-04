@@ -28,19 +28,22 @@ if ($Action -eq 'verify-installed') {
             version = '1.5.16'
             source_commit = '6a9a398fb90de8b069b56c9703f6bd63c090f0a4'
             wheel_sha256 = '561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4'
-            payload_sha256 = '99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5'
+            payload_sha256 = 'c47e0d6ed935fc4bd50d6cb35a5ad3ba32d81a88d93a2878723aec45820cc726'
+            console_script_count = 0
         }
         'sql-manager' = @{
             version = '0.7.27'
             source_commit = '8d0af6616f51740b0f12dd5534e29253e6e922c3'
             wheel_sha256 = '4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86'
-            payload_sha256 = '862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8'
+            payload_sha256 = '1c474d290c3896a41a793051ea808dcb6f2669cc7ceaf15ce834bf5499941c75'
+            console_script_count = 0
         }
         'domain-watcher' = @{
             version = '0.2.8'
             source_commit = '121c907977f011c7a23e4267608b0396aedc41a9'
             wheel_sha256 = 'dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674'
-            payload_sha256 = '279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b'
+            payload_sha256 = '5caaf9c10ca48370f19f5e6c848626670a80b8c4c33b0d2e68053d582046eff0'
+            console_script_count = 1
         }
     }
     if ($Plugin -notin @($approved.Keys)) { throw 'plugin_dev_installed_plugin_not_allowlisted' }
@@ -81,8 +84,11 @@ if ($Action -eq 'verify-installed') {
     catch { throw 'plugin_dev_installed_artifact_result_invalid' }
     $pin = $approved[$Plugin]
     if ($result.plugin -ne $Plugin -or $result.version -ne $pin.version -or
-        $result.verification_scope -ne 'pinned_package_and_dist_info_roots' -or
-        $result.generated_console_script_verification -ne 'presence_and_record_hash_only' -or
+        $result.verification_scope -ne 'pinned_package_and_dist_info_roots_plus_site_package_hook_scan' -or
+        $result.generated_console_script_verification -ne 'presence_and_record_hash_if_available' -or
+        $result.generated_console_script_count -ne $pin.console_script_count -or
+        ($result.generated_console_script_record_hashes_verified +
+            $result.generated_console_script_record_hashes_missing) -ne $pin.console_script_count -or
         $result.source_commit -ne $pin.source_commit -or
         $result.expected_wheel_sha256 -ne $pin.wheel_sha256 -or
         $result.payload_sha256 -ne $pin.payload_sha256 -or
@@ -280,7 +286,7 @@ if ($Action -in @('install-helper', 'rollback-helper')) {
     $candidateScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
     $updaterScript = Join-Path $PSScriptRoot 'plugin_executor_update.py'
     $candidateSha = (Get-FileHash -LiteralPath $candidateScript -Algorithm SHA256).Hash.ToLowerInvariant()
-    $expectedCandidate = '0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b'
+    $expectedCandidate = '1c97d5a5f77f5e84bc29ead8251289508e6f08f92043dd75899671355a8f1c43'
     if ($Action -eq 'install-helper') {
         if ($remoteHash -ne $expectedOld) { throw 'plugin_dev_host_executor_predecessor_mismatch' }
         if ($candidateSha -ne $expectedCandidate) { throw 'plugin_dev_executor_candidate_hash_mismatch' }

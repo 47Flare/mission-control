@@ -73,7 +73,8 @@ MAX_INSTALLED_RECORD_ENTRIES = 10000
 
 # Reviewed candidate artifacts for the Patricia account-association tranche.
 # payload_sha256 is SHA-256 over sorted [wheel-member path, member SHA-256]
-# pairs, excluding RECORD plus pip-generated INSTALLER/REQUESTED/direct_url.json.
+# pairs, normalizing line endings only in dist-info/METADATA, and excluding
+# RECORD plus pip-generated INSTALLER/REQUESTED/direct_url.json.
 # These pins identify the source-reviewed candidates; they do not activate them.
 PATRICIA_ASSOCIATION_ARTIFACTS = {
     "servers-manager": {
@@ -81,7 +82,7 @@ PATRICIA_ASSOCIATION_ARTIFACTS = {
         "version": "1.5.16",
         "source_commit": "6a9a398fb90de8b069b56c9703f6bd63c090f0a4",
         "wheel_sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
-        "payload_sha256": "99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5",
+        "payload_sha256": "c47e0d6ed935fc4bd50d6cb35a5ad3ba32d81a88d93a2878723aec45820cc726",
         "scan_roots": ["47flare_servers_manager_plugin-1.5.16.dist-info", "servers_manager"],
         "members_sha256": "ff099e14fc95211bf3dc22f3b64314c351ae30f73546bf5e10c4d8b209fa8df5",
         "console_scripts": {},
@@ -91,7 +92,7 @@ PATRICIA_ASSOCIATION_ARTIFACTS = {
         "version": "0.7.27",
         "source_commit": "8d0af6616f51740b0f12dd5534e29253e6e922c3",
         "wheel_sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
-        "payload_sha256": "862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8",
+        "payload_sha256": "1c474d290c3896a41a793051ea808dcb6f2669cc7ceaf15ce834bf5499941c75",
         "scan_roots": ["47flare_sql_manager_plugin-0.7.27.dist-info", "flare_sql_manager"],
         "members_sha256": "2fc3135cd2b730b29c60fef7377af8ec3f4c1162dc647d0caa87570e0627865c",
         "console_scripts": {},
@@ -101,7 +102,7 @@ PATRICIA_ASSOCIATION_ARTIFACTS = {
         "version": "0.2.8",
         "source_commit": "121c907977f011c7a23e4267608b0396aedc41a9",
         "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
-        "payload_sha256": "279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b",
+        "payload_sha256": "5caaf9c10ca48370f19f5e6c848626670a80b8c4c33b0d2e68053d582046eff0",
         "scan_roots": ["47flare_domain_watcher-0.2.8.dist-info", "domain_watcher"],
         "members_sha256": "2ddfbb01357745d83fe4d7c76cc6b9c0c91a9e933ddd38ff6864b262736429ce",
         "console_scripts": {"domain-watcher-worker": "domain_watcher.worker:main"},
@@ -145,6 +146,30 @@ def _payload_digest(rows: list[tuple[str, str]]) -> str:
 def _member_names_digest(names: list[str] | set[str]) -> str:
     encoded = json.dumps(sorted(names), separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def _payload_member_sha256(name: str, content: bytes) -> str:
+    """Normalize only wheel METADATA line endings before semantic comparison."""
+    if name.endswith(".dist-info/METADATA"):
+        content = content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(content).hexdigest()
+
+
+def _reject_site_package_path_hooks(base: Path) -> None:
+    """Reject top-level Python path hooks that can inject imports at startup."""
+    try:
+        with os.scandir(base) as entries:
+            for index, entry in enumerate(entries):
+                if index >= MAX_INSTALLED_RECORD_ENTRIES:
+                    fail("installed_site_package_entry_limit_exceeded")
+                name = entry.name.casefold()
+                if (name.endswith((".pth", ".egg-link"))
+                        or name in {"sitecustomize.py", "usercustomize.py"}):
+                    fail("installed_site_package_path_hook_detected")
+    except RuntimeError:
+        raise
+    except OSError:
+        fail("installed_site_package_tree_unreadable")
 
 
 def _scan_installed_roots(base: Path, roots: list[str]) -> tuple[set[str], set[str]]:
@@ -399,11 +424,14 @@ def verify_installed_distribution_payload(distribution, expectation: dict,
         fail("installed_console_script_record_missing")
     payload_rows: list[tuple[str, str]] = []
     record_verified = 0
+    console_script_record_hashes_verified = 0
+    console_script_record_hashes_missing = 0
     total_bytes = 0
     generated_paths = {
         f"{info_dir.name}/{name}"
         for name in ("INSTALLER", "REQUESTED", "direct_url.json")
     }
+    _reject_site_package_path_hooks(base)
     installed_paths, installed_directories = _scan_installed_roots(
         base, expectation["scan_roots"])
     generated_paths_present = installed_paths & generated_paths
@@ -440,6 +468,12 @@ def verify_installed_distribution_payload(distribution, expectation: dict,
             if hash_field or size_field:
                 fail("installed_record_self_hash_invalid")
             continue
+        if name in console_script_records and not hash_field and not size_field:
+            # pip-generated wrappers are not wheel members. Some installers
+            # leave their RECORD hash/size empty; exact presence, mode, owner,
+            # path containment and the allowlisted entry point are still checked.
+            console_script_record_hashes_missing += 1
+            continue
         if (not hash_field.startswith("sha256=") or not size_field.isdigit()):
             fail("installed_record_hash_missing")
         declared_size = int(size_field)
@@ -459,8 +493,10 @@ def verify_installed_distribution_payload(distribution, expectation: dict,
         if (hash_field[7:] != expected_hash or int(size_field) != len(content)):
             fail("installed_record_hash_mismatch")
         record_verified += 1
+        if name in console_script_records:
+            console_script_record_hashes_verified += 1
         if name not in generated_paths and name not in console_script_records:
-            payload_rows.append((name, hashlib.sha256(content).hexdigest()))
+            payload_rows.append((name, _payload_member_sha256(name, content)))
 
     payload_sha256 = _payload_digest(payload_rows)
     payload_matches = payload_sha256 == expectation["payload_sha256"]
@@ -482,8 +518,11 @@ def verify_installed_distribution_payload(distribution, expectation: dict,
         status_value = "payload_match_wheel_hash_unavailable"
     return {
         "status": status_value,
-        "verification_scope": "pinned_package_and_dist_info_roots",
-        "generated_console_script_verification": "presence_and_record_hash_only",
+        "verification_scope": "pinned_package_and_dist_info_roots_plus_site_package_hook_scan",
+        "generated_console_script_verification": "presence_and_record_hash_if_available",
+        "generated_console_script_count": len(expected_console_scripts),
+        "generated_console_script_record_hashes_verified": console_script_record_hashes_verified,
+        "generated_console_script_record_hashes_missing": console_script_record_hashes_missing,
         "plugin": expectation["plugin"],
         "version": expectation["version"],
         "source_commit": expectation["source_commit"],
