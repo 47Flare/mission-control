@@ -309,22 +309,22 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
                     "test-plugin": {"version": "1.0.0", "source_commit": "a" * 40,
                                     "wheel_sha256": "b" * 64}}):
             result = EXECUTOR.write_installed_plugin_receipt("test-plugin")
-        self.assertEqual(result["status"], "receipt_recorded")
-        self.assertFalse(result["archive_hash_attested"])
-        files = list(receipt_dir.iterdir())
-        self.assertEqual(len(files), 1)
-        self.assertEqual(stat.S_IMODE(receipt_dir.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(files[0].stat().st_mode), 0o600)
-        self.assertEqual(files[0].stat().st_uid, 0)
-        saved = json.loads(files[0].read_text(encoding="utf-8"))
-        self.assertFalse(saved["archive_hash_attested"])
-        self.assertEqual(saved["recorded_wheel_hash_status"], "recorded")
-        checked = EXECUTOR.verify_installed_plugin_receipts("test-plugin")
-        self.assertEqual(checked["status"], "receipts_verified")
-        saved["observed_payload_sha256"] = "e" * 64
-        files[0].write_text(json.dumps(saved), encoding="utf-8")
-        with self.assertRaisesRegex(RuntimeError, "installed_receipt_integrity_mismatch"):
-            EXECUTOR.verify_installed_plugin_receipts("test-plugin")
+            self.assertEqual(result["status"], "receipt_recorded")
+            self.assertFalse(result["archive_hash_attested"])
+            files = list(receipt_dir.iterdir())
+            self.assertEqual(len(files), 1)
+            self.assertEqual(stat.S_IMODE(receipt_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(files[0].stat().st_mode), 0o600)
+            self.assertEqual(files[0].stat().st_uid, 0)
+            saved = json.loads(files[0].read_text(encoding="utf-8"))
+            self.assertFalse(saved["archive_hash_attested"])
+            self.assertEqual(saved["recorded_wheel_hash_status"], "recorded")
+            checked = EXECUTOR.verify_installed_plugin_receipts("test-plugin")
+            self.assertEqual(checked["status"], "receipts_verified")
+            saved["observed_payload_sha256"] = "e" * 64
+            files[0].write_text(json.dumps(saved), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "installed_receipt_integrity_mismatch"):
+                EXECUTOR.verify_installed_plugin_receipts("test-plugin")
 
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid")
                          and os.geteuid() == 0 and hasattr(os, "fchown"),
