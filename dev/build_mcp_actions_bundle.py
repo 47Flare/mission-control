@@ -124,12 +124,15 @@ def build_twice(builder_checkout: Path, wheelhouse: Path, lockfile: Path,
     bundles = [output_dir / "mcp-actions-a.tar.gz", output_dir / "mcp-actions-b.tar.gz"]
     manifests = []
     for output in bundles:
-        subprocess.run([
-            python, str(builder), "--wheelhouse", str(wheelhouse),
-            "--output", str(output), "--release", release,
-            "--commit", commit, "--branch", branch, "--lockfile", str(lockfile),
-        ], check=True, cwd=builder_checkout, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True)
+        try:
+            subprocess.run([
+                python, str(builder), "--wheelhouse", str(wheelhouse),
+                "--output", str(output), "--release", release,
+                "--commit", commit, "--branch", branch, "--lockfile", str(lockfile),
+            ], check=True, cwd=builder_checkout, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True)
+        except subprocess.CalledProcessError:
+            fail("bundle_builder_failed")
         manifest_path = output.with_suffix(output.suffix + ".manifest.json")
         try:
             with tarfile.open(output, "r:gz") as archive:
@@ -159,7 +162,7 @@ def main() -> int:
     parser.add_argument("--builder-checkout", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--python", required=True)
-    parser.add_argument("--release", default="mcp-0.3.0")
+    parser.add_argument("--release", default="mcp-07b618f")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--branch", default="feature/patricia-linux-artifact-lock")
     args = parser.parse_args()
