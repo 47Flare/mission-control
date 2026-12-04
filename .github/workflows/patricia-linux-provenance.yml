@@ -36,10 +36,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Prepare hash-locked Linux validation environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/build-venv"
+          "$RUNNER_TEMP/build-venv/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r dev/linux-build-requirements.lock
+
       - name: Test installed artifact verifier
         shell: bash
         run: |
-          python -m unittest -v \
+          "$RUNNER_TEMP/build-venv/bin/python" -m unittest -v \
             tests.test_installed_plugin_artifact_provenance \
             tests.test_linux_provenance_runner
 
@@ -86,9 +93,6 @@ jobs:
           TZ: UTC
         shell: bash
         run: |
-          python -m venv "$RUNNER_TEMP/build-venv"
-          "$RUNNER_TEMP/build-venv/bin/python" -m pip install --disable-pip-version-check \
-            --require-hashes --only-binary=:all: -r dev/linux-build-requirements.lock
           "$RUNNER_TEMP/build-venv/bin/python" "$RUNNER_TEMP/run_linux_provenance.py" \
             --manifest "$RUNNER_TEMP/linux_provenance_targets.json" \
             --targets-root "$GITHUB_WORKSPACE/targets" \
