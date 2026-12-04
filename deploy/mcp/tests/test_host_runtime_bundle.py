@@ -42,41 +42,66 @@ class HostBundleValidationTests(unittest.TestCase):
         self.assertIn("ExecStartPost=/opt/47flare-core-standalone/mcp/current/venv/bin/mission-control-mcp-healthcheck", unit)
 
     def make_bundle(self, directory, name="requirements.lock", kind=tarfile.REGTYPE):
-        payload = b"locked==1.0 --hash=sha256:00\n"
+        files = {
+            "requirements.lock": b"locked==1.0 --hash=sha256:00\n",
+            "47flare-mission-control-mcp.service": b"[Service]\nUser=flarecore\n",
+            "wheelhouse/runtime-1-py3-none-any.whl": b"synthetic runtime wheel",
+            host_runtime.INSTALLER_LOCK_MEMBER: b"synthetic installer lock",
+            host_runtime.INSTALLER_WHEEL_MEMBER: b"synthetic installer wheel",
+        }
+        if name != "requirements.lock":
+            files[name] = b"path check"
         manifest = {"format": 1, "source_commit": "1" * 40, "release": "mcp-1234567",
-                    "files": {name: hashlib.sha256(payload).hexdigest()}}
+                    "files": {entry: hashlib.sha256(data).hexdigest()
+                              for entry, data in files.items()}}
         path = Path(directory) / "bundle.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
             raw = json.dumps(manifest).encode()
             item = tarfile.TarInfo("manifest.json")
             item.size = len(raw)
             archive.addfile(item, io.BytesIO(raw))
-            item = tarfile.TarInfo(name)
-            item.type = kind
-            item.size = len(payload)
-            archive.addfile(item, io.BytesIO(payload))
+            for entry, payload in files.items():
+                item = tarfile.TarInfo(entry)
+                if entry == name:
+                    item.type = kind
+                item.size = len(payload)
+                archive.addfile(item, io.BytesIO(payload))
         return path
+
+    def approved_bundle_context(self):
+        lock_data = b"synthetic installer lock"
+        wheel_data = b"synthetic installer wheel"
+        approved = {"mcp-1234567": {
+            "source_commit": "1" * 40,
+            "installer_lock_sha256": hashlib.sha256(lock_data).hexdigest(),
+            "installer_wheel_sha256": hashlib.sha256(wheel_data).hexdigest(),
+        }}
+        return patch.dict(host_runtime.APPROVED_MCP_RELEASES, approved, clear=True)
 
     def test_accepts_regular_allowlisted_bundle_with_matching_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             bundle = self.make_bundle(stage)
             with patch("deploy.mcp.host_runtime.STAGING", stage):
-                manifest, files = _manifest_and_files(bundle, hashlib.sha256(bundle.read_bytes()).hexdigest())
+                with self.approved_bundle_context():
+                    manifest, files = _manifest_and_files(bundle, hashlib.sha256(bundle.read_bytes()).hexdigest())
             self.assertEqual(manifest["release"], "mcp-1234567")
             self.assertEqual(files["requirements.lock"], b"locked==1.0 --hash=sha256:00\n")
+            self.assertIn(host_runtime.INSTALLER_WHEEL_MEMBER, files)
 
     def test_rejects_path_traversal_and_non_regular_tar_members(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             bad = self.make_bundle(stage, "../escape")
             with patch("deploy.mcp.host_runtime.STAGING", stage):
-                with self.assertRaises(OperationError):
-                    _manifest_and_files(bad, hashlib.sha256(bad.read_bytes()).hexdigest())
+                with self.approved_bundle_context():
+                    with self.assertRaises(OperationError):
+                        _manifest_and_files(bad, hashlib.sha256(bad.read_bytes()).hexdigest())
             link = self.make_bundle(stage, "requirements.lock", tarfile.SYMTYPE)
             with patch("deploy.mcp.host_runtime.STAGING", stage):
-                with self.assertRaises(OperationError):
-                    _manifest_and_files(link, hashlib.sha256(link.read_bytes()).hexdigest())
+                with self.approved_bundle_context():
+                    with self.assertRaises(OperationError):
+                        _manifest_and_files(link, hashlib.sha256(link.read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":
