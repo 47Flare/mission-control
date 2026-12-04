@@ -32,7 +32,7 @@ def run(argv: list[str], *, cwd: Path, output: Path | None = None) -> None:
         fail("linux_provenance_subprocess_failed")
 
 
-def verify_checkout(source: Path, expected_commit: str) -> None:
+def verify_checkout(source: Path, expected_commit: str) -> str:
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source,
                                 capture_output=True, text=True, check=True).stdout.strip()
@@ -58,10 +58,11 @@ def verify_checkout(source: Path, expected_commit: str) -> None:
             if not path.is_symlink() and info.st_size <= 1024 * 1024:
                 with path.open("rb") as stream:
                     header = stream.read(128)
-                if header.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
+                if header.startswith(b"version https://git-lfs.github.com/spec/v1"):
                     fail("linux_provenance_lfs_pointer_rejected")
         except OSError:
             fail("linux_provenance_checkout_path_invalid")
+    return commit
 
 
 def main() -> int:
@@ -85,7 +86,7 @@ def main() -> int:
         source = (args.targets_root / name).resolve(strict=True)
         if not source.is_relative_to(args.targets_root.resolve(strict=True)):
             fail("linux_provenance_target_path_invalid")
-        verify_checkout(source, target["source_commit"])
+        commit = verify_checkout(source, target["source_commit"])
         project = (source / target["project_dir"]).resolve(strict=True)
         if not project.is_relative_to(source) or not (project / "pyproject.toml").is_file():
             fail("linux_provenance_project_path_invalid")
@@ -115,7 +116,7 @@ def main() -> int:
         results.append({"name": name, "source_commit": commit, **result})
     core_test = (args.targets_root / "core-policy-test").resolve(strict=True)
     core_commit = manifest.get("core_policy_test_commit")
-    verify_checkout(core_test, core_commit)
+    core_commit = verify_checkout(core_test, core_commit)
     print(json.dumps({"status": "linux_artifact_targets_verified",
                       "targets": results,
                       "core_policy_test_commit": core_commit}, sort_keys=True))
