@@ -47,6 +47,20 @@ def wheel_payload_sha256(path: Path) -> str:
                           .encode("ascii")).hexdigest()
 
 
+def wheel_metadata_diagnostic(path: Path) -> tuple[str, str]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = [name for name in archive.namelist()
+                     if name.endswith(".dist-info/METADATA")]
+            if len(names) != 1:
+                fail("linux_provenance_wheel_metadata_invalid")
+            data = archive.read(names[0])
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        fail("linux_provenance_wheel_unreadable")
+    normalized = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(data).hexdigest(), hashlib.sha256(normalized).hexdigest()
+
+
 def run(argv: list[str], *, cwd: Path, output: Path | None = None) -> None:
     try:
         subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.PIPE,
@@ -130,14 +144,22 @@ def main() -> int:
             actual_members = wheel_payload_manifest(wheels[0])
             expected_members = target.get("payload_members", {})
             differing_members = sorted(
-                name for name in set(actual_members) | set(expected_members)
+                name + ":" + str(actual_members.get(name, "missing"))
+                for name in set(actual_members) | set(expected_members)
                 if actual_members.get(name) != expected_members.get(name))
+            metadata_raw_sha, metadata_normalized_sha = wheel_metadata_diagnostic(wheels[0])
+            expected_metadata_normalized_sha = target.get("metadata_normalized_sha256", "")
+            metadata_normalization = (
+                "match" if metadata_normalized_sha == expected_metadata_normalized_sha
+                else "mismatch")
             fail("linux_provenance_wheel_sha256_mismatch:" + name
                  + ":actual=" + actual_wheel_sha
                  + ":expected=" + target["wheel_sha256"]
                  + ":payload=" + payload_status
                  + ":payload_sha256=" + actual_payload_sha
-                 + ":differing_members=" + ",".join(differing_members[:16]))
+                 + ":differing_members=" + ",".join(differing_members[:16])
+                 + ":metadata_raw_sha256=" + metadata_raw_sha
+                 + ":metadata_normalized=" + metadata_normalization)
         install_root = args.output_root / f"venv-{name}"
         command = [sys.executable, str(args.verifier), "--wheel", str(wheels[0]),
                    "--expected-wheel-sha256", target["wheel_sha256"],
