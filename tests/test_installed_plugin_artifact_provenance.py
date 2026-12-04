@@ -132,7 +132,9 @@ class InstalledPluginArtifactProvenanceTests(unittest.TestCase):
         wrapper.chmod(0o755)
         records = EXECUTOR._expected_console_script_records(
             base, venv, {"domain-watcher-worker": "domain_watcher.worker:main"})
-        self.assertIn("bin/domain-watcher-worker", records)
+        # RECORD paths are relative to site-packages, so POSIX venv console
+        # scripts appear as ../../../bin/<name>, not as a top-level bin path.
+        self.assertIn(os.path.relpath(wrapper, base).replace(os.sep, "/"), records)
 
     @unittest.skipUnless(os.name == "posix", "POSIX console-script symlink check")
     def test_console_script_symlink_is_rejected(self):
