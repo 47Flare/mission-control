@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
+import hashlib
+import json
 
 
 MODULE = Path(__file__).parents[1] / "dev" / "run_linux_provenance.py"
@@ -48,6 +51,36 @@ class LinuxProvenanceRunnerTests(unittest.TestCase):
                                         capture_output=True, text=True, check=True).stdout.strip()
         with self.assertRaisesRegex(SystemExit, "linux_provenance_lfs_pointer_rejected"):
             RUNNER.verify_checkout(self.repo, pointer_commit)
+
+    def test_wheel_payload_digest_ignores_record_and_zip_container_metadata(self):
+        members = {
+            "example/__init__.py": b"VALUE = 1\\n",
+            "example-1.0.dist-info/METADATA": b"Name: example\\nVersion: 1.0\\n",
+            "example-1.0.dist-info/RECORD": b"RECORD is self-referential\\n",
+        }
+        paths = [self.root / "one.whl", self.root / "two.whl"]
+        for index, path in enumerate(paths):
+            with zipfile.ZipFile(path, "w") as archive:
+                for name, body in members.items():
+                    info = zipfile.ZipInfo(name, date_time=(2024 + index, 1, 1, 0, 0, 0))
+                    archive.writestr(info, body)
+        self.assertNotEqual(RUNNER.sha256(paths[0]), RUNNER.sha256(paths[1]))
+        expected_rows = sorted((name, hashlib.sha256(body).hexdigest())
+                               for name, body in members.items()
+                               if not name.endswith(".dist-info/RECORD"))
+        expected = hashlib.sha256(json.dumps(
+            expected_rows, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
+        self.assertEqual(RUNNER.wheel_payload_sha256(paths[0]), expected)
+        self.assertEqual(RUNNER.wheel_payload_sha256(paths[1]), expected)
+
+    def test_wheel_payload_digest_rejects_duplicate_members(self):
+        path = self.root / "duplicate.whl"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("example/__init__.py", b"one")
+            archive.writestr("example/__init__.py", b"two")
+            archive.writestr("example-1.0.dist-info/RECORD", b"")
+        with self.assertRaisesRegex(SystemExit, "linux_provenance_wheel_duplicate_members"):
+            RUNNER.wheel_payload_sha256(path)
 
 
 if __name__ == "__main__":

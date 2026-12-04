@@ -12,7 +12,8 @@
         "mission-control-mcp",
         "mission-control-mcp-check",
         "mission-control-mcp-healthcheck"
-      ]
+      ],
+      "payload_sha256": "fbae5b1bad7bab0569c030ce7870487db94f95475ae8493d48b41f8d3ab6391c"
     },
     {
       "name": "servers-manager",
@@ -21,7 +22,8 @@
       "distribution": "47flare-servers-manager-plugin",
       "version": "1.5.16",
       "wheel_sha256": "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
-      "console_scripts": []
+      "console_scripts": [],
+      "payload_sha256": "99672d5fdb6945b8344aae371b3d8e562936fd219e06b1d99a197bb1ef2151f5"
     },
     {
       "name": "sql-manager",
@@ -30,7 +32,8 @@
       "distribution": "47flare-sql-manager-plugin",
       "version": "0.7.27",
       "wheel_sha256": "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
-      "console_scripts": []
+      "console_scripts": [],
+      "payload_sha256": "862d6fc208f3087fabdae6327e5f6903110b11791f7ae8d6c206074bd0251da8"
     },
     {
       "name": "domain-watcher",
@@ -39,7 +42,10 @@
       "distribution": "47flare-domain-watcher",
       "version": "0.2.8",
       "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
-      "console_scripts": ["domain-watcher-worker"]
+      "console_scripts": [
+        "domain-watcher-worker"
+      ],
+      "payload_sha256": "279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b"
     }
   ],
   "core_policy_test_commit": "f546c1dda7f5b52bd73d69a1874f35ee7ce4149a",

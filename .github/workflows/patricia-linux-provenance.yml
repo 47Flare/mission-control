@@ -28,7 +28,7 @@ jobs:
           cp dev/linux_artifact_provenance_check.py "$RUNNER_TEMP/linux_artifact_provenance_check.py"
           cp dev/linux_provenance_targets.json "$RUNNER_TEMP/linux_provenance_targets.json"
           cp dev/run_linux_provenance.py "$RUNNER_TEMP/run_linux_provenance.py"
-          echo '603ae9c1d9d52afb4b6f898220a6564056cf7b59e9edfcce2e8a615144f130cf  dev/linux_provenance_targets.json' | sha256sum --check
+          echo 'ce139f37208163d58de07af586da18b9e90b969d4ca7438a743bf610552cb618  dev/linux_provenance_targets.json' | sha256sum --check
           echo '5c32d7c62638fcbe8250688658a7087664826aed909c2b1d80a4653970a5c4ac  dev/linux-build-requirements.lock' | sha256sum --check
 
       - name: Prepare Python

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 
 
 def fail(code: str) -> None:
@@ -21,6 +22,24 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def wheel_payload_sha256(path: Path) -> str:
+    """Fingerprint wheel members excluding RECORD and ZIP container metadata."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)):
+                fail("linux_provenance_wheel_duplicate_members")
+            record_names = [name for name in names if name.endswith(".dist-info/RECORD")]
+            if len(record_names) != 1:
+                fail("linux_provenance_wheel_record_invalid")
+            rows = sorted((name, hashlib.sha256(archive.read(name)).hexdigest())
+                          for name in names if name != record_names[0] and not name.endswith("/"))
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        fail("linux_provenance_wheel_unreadable")
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":"), ensure_ascii=True)
+                          .encode("ascii")).hexdigest()
 
 
 def run(argv: list[str], *, cwd: Path, output: Path | None = None) -> None:
@@ -100,9 +119,14 @@ def main() -> int:
             fail("linux_provenance_wheel_count_mismatch:" + name)
         actual_wheel_sha = sha256(wheels[0])
         if actual_wheel_sha != target["wheel_sha256"]:
+            actual_payload_sha = wheel_payload_sha256(wheels[0])
+            expected_payload_sha = target.get("payload_sha256", "")
+            payload_status = "match" if actual_payload_sha == expected_payload_sha else "mismatch"
             fail("linux_provenance_wheel_sha256_mismatch:" + name
                  + ":actual=" + actual_wheel_sha
-                 + ":expected=" + target["wheel_sha256"])
+                 + ":expected=" + target["wheel_sha256"]
+                 + ":payload=" + payload_status
+                 + ":payload_sha256=" + actual_payload_sha)
         install_root = args.output_root / f"venv-{name}"
         command = [sys.executable, str(args.verifier), "--wheel", str(wheels[0]),
                    "--expected-wheel-sha256", target["wheel_sha256"],
