@@ -1,6 +1,9 @@
 name: Patricia Linux provenance validation
 
 on:
+  push:
+    branches:
+      - feature/mcp-linux-provenance-runner-01
   workflow_call:
   workflow_dispatch:
 
