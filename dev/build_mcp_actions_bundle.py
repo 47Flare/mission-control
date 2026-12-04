@@ -289,7 +289,14 @@ def build_console_script_pins(python: str, wheelhouse: Path, runtime_lock: Path,
         except OSError:
             fail("console_script_bin_unreadable")
         if actual != allowed:
-            fail("console_script_bin_inventory_mismatch")
+            safe_name = lambda value: re.fullmatch(r"[A-Za-z0-9_.+-]{1,80}", value) is not None
+            extras = sorted(name for name in actual - allowed if safe_name(name))[:16]
+            missing = sorted(name for name in allowed - actual if safe_name(name))[:16]
+            fail("console_script_bin_inventory_mismatch"
+                 + " extra_count=" + str(len(actual - allowed))
+                 + " missing_count=" + str(len(allowed - actual))
+                 + " extra_names=" + ",".join(extras)
+                 + " missing_names=" + ",".join(missing))
         return {
             script: normalized_console_script_pin(bin_dir / script, venv_python, entry)
             for script, entry in expected.items()
