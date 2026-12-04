@@ -40,7 +40,7 @@ jobs:
           cp dev/linux_artifact_provenance_check.py "$RUNNER_TEMP/linux_artifact_provenance_check.py"
           cp dev/linux_provenance_targets.json "$RUNNER_TEMP/linux_provenance_targets.json"
           cp dev/run_linux_provenance.py "$RUNNER_TEMP/run_linux_provenance.py"
-          echo '533292f106fe8e08fab2c2d30dc5a6cd2bc0504d1cb645a044c5b166b33559c9  dev/linux_provenance_targets.json' | sha256sum --check
+          echo '102b80de0fb58e6eb592762b3ea404051c8b98bd3eab0240702584c87e63b75e  dev/linux_provenance_targets.json' | sha256sum --check
           echo '3e4addad117a758c1362b3baadf260885feacec05de1463cbc33c098c431e894  dev/linux-build-requirements.lock' | sha256sum --check
 
       - name: Prepare Python
@@ -65,7 +65,7 @@ jobs:
       - name: Checkout pinned project sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 55151ca52dc20393e21422bb0315d2726bc9e91b
+          ref: 07b618f7906622cc89cd8e084188eaa9c4c5c649
           path: targets/mission-control-mcp
           persist-credentials: false
           submodules: false

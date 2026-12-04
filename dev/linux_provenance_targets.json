@@ -29,7 +29,7 @@
       },
       "payload_sha256": "9b0eb7fe3e37ad9f11af11d49853353cd2e0bd52d76744848d560924e73a97fb",
       "project_dir": "plugins/mission_control_mcp",
-      "source_commit": "55151ca52dc20393e21422bb0315d2726bc9e91b",
+      "source_commit": "07b618f7906622cc89cd8e084188eaa9c4c5c649",
       "version": "0.3.0",
       "wheel_sha256": "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d",
       "source_members": {
