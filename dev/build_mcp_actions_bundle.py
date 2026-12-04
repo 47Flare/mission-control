@@ -239,6 +239,15 @@ def verify_installer_version(venv_python: Path, venv: Path) -> None:
         fail("console_script_installer_version_mismatch")
 
 
+def expected_venv_bin_entries(console_scripts: set[str]) -> set[str]:
+    # CPython 3.11 may include activate.nu depending on the distribution build.
+    # Keep the inventory exact while allowing only standard venv files.
+    return set(console_scripts) | {
+        "activate", "activate.csh", "activate.fish", "activate.nu",
+        "python", "python3", "python3.11",
+    }
+
+
 def build_console_script_pins(python: str, wheelhouse: Path, runtime_lock: Path,
                               installer_wheelhouse: Path, installer_lock: Path) -> dict[str, dict[str, str]]:
     """Install the exact locked wheels with pip 25.3 and pin generated wrappers."""
@@ -274,8 +283,7 @@ def build_console_script_pins(python: str, wheelhouse: Path, runtime_lock: Path,
                 verify_installer_version(venv_python, venv)
         _remove_installer_from_test_venv(venv)
         bin_dir = venv / "bin"
-        allowed = set(expected) | {"activate", "activate.csh", "activate.fish",
-                                   "python", "python3", "python3.11"}
+        allowed = expected_venv_bin_entries(set(expected))
         try:
             actual = {path.name for path in bin_dir.iterdir()}
         except OSError:

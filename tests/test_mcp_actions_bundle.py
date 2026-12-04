@@ -165,6 +165,14 @@ class MCPActionsBundleTests(unittest.TestCase):
                 "normalized_sha256": hashlib.sha256(normalized).hexdigest(),
             })
 
+    def test_venv_bin_inventory_allows_only_console_scripts_and_standard_files(self):
+        expected = BUNDLE.expected_venv_bin_entries({"mission-control-mcp"})
+        self.assertIn("activate.nu", expected)
+        self.assertIn("mission-control-mcp", expected)
+        self.assertNotIn("pip", expected)
+        self.assertNotIn("wheel", expected)
+        self.assertNotIn("unexpected", expected)
+
     def test_installer_version_is_bound_to_the_temporary_venv(self):
         with tempfile.TemporaryDirectory() as temp:
             venv = Path(temp) / "venv"
