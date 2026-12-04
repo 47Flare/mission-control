@@ -5,6 +5,7 @@ on:
     branches:
       - feature/mcp-linux-provenance-runner-01
       - feature/patricia-runner-member-provenance-02
+      - feature/patricia-mcp-bundle-runner-01
   workflow_call:
     inputs:
       bootstrap_payload_only:
@@ -99,9 +100,16 @@ jobs:
           submodules: false
           lfs: false
 
+      - name: Test bundle assembler
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/build-venv/bin/python" -m unittest -v tests.test_mcp_actions_bundle
+          PYTHONPATH="$GITHUB_WORKSPACE/targets/mission-control-mcp" \
+            "$RUNNER_TEMP/build-venv/bin/python" -m unittest -v deploy.mcp.tests.test_build_bundle
+
       - name: Build and verify pinned wheels on Linux
         env:
-          BOOTSTRAP_PAYLOAD_ONLY: ${{ inputs.bootstrap_payload_only || (github.event_name == 'push' && github.ref_name == 'feature/patricia-runner-member-provenance-02') }}
+          BOOTSTRAP_PAYLOAD_ONLY: ${{ inputs.bootstrap_payload_only || (github.event_name == 'push' && (github.ref_name == 'feature/patricia-runner-member-provenance-02' || github.ref_name == 'feature/patricia-mcp-bundle-runner-01')) }}
           SOURCE_DATE_EPOCH: '1704067200'
           TZ: UTC
         shell: bash
@@ -118,6 +126,38 @@ jobs:
             args+=(--bootstrap-payload-only)
           fi
           "$RUNNER_TEMP/build-venv/bin/python" "$RUNNER_TEMP/run_linux_provenance.py" "${args[@]}"
+
+      - name: Prepare CPython 3.11 locked wheelhouse tool
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.11'
+      - name: Pin wheelhouse download frontend
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/cp311-download-venv"
+          grep '^pip==' dev/linux-build-requirements.lock > "$RUNNER_TEMP/pip-frontend.lock"
+          "$RUNNER_TEMP/cp311-download-venv/bin/python" -m pip install \
+            --disable-pip-version-check --require-hashes --only-binary=:all: \
+            -r "$RUNNER_TEMP/pip-frontend.lock"
+
+      - name: Build complete locked MCP 0.3.0 offline bundle twice
+        shell: bash
+        run: |
+          echo 'db464efb6613f6bdf2c2760f0c9ab0bdc8ff3b4e1af9e73a34dcccdb927ef011  targets/mission-control-mcp/deploy/mcp/requirements-linux-cp311-actions.lock' | sha256sum --check
+          git -C targets/mission-control-mcp switch -c feature/patricia-linux-artifact-lock
+          test "$(git -C targets/mission-control-mcp rev-parse HEAD)" = "07b618f7906622cc89cd8e084188eaa9c4c5c649"
+          test -z "$(git -C targets/mission-control-mcp status --porcelain)"
+          mcp_wheel="$(find "$RUNNER_TEMP/linux-wheelhouse/wheelhouse-mission-control-mcp-a" -maxdepth 1 -type f -name '*.whl' -print -quit)"
+          test -n "$mcp_wheel"
+          "$RUNNER_TEMP/build-venv/bin/python" dev/build_mcp_actions_bundle.py \
+            --lockfile "$GITHUB_WORKSPACE/targets/mission-control-mcp/deploy/mcp/requirements-linux-cp311-actions.lock" \
+            --mcp-wheel "$mcp_wheel" \
+            --wheelhouse "$RUNNER_TEMP/mcp-bundle-wheelhouse" \
+            --builder-checkout "$GITHUB_WORKSPACE/targets/mission-control-mcp" \
+            --output-dir "$RUNNER_TEMP/mcp-actions-bundle" \
+            --python "$RUNNER_TEMP/cp311-download-venv/bin/python" \
+            --commit 07b618f7906622cc89cd8e084188eaa9c4c5c649 \
+            --branch feature/patricia-linux-artifact-lock
 
       - name: Exercise root and flarecore ownership apply rollback
         shell: bash
@@ -143,5 +183,8 @@ jobs:
           path: |
             ${{ runner.temp }}/linux-wheelhouse/wheelhouse-*/*.whl
             ${{ runner.temp }}/provenance.json
+            ${{ runner.temp }}/mcp-actions-bundle/mcp-actions-a.tar.gz
+            ${{ runner.temp }}/mcp-actions-bundle/mcp-actions-a.tar.gz.manifest.json
+            ${{ runner.temp }}/mcp-actions-bundle/provenance-bundle.json
           if-no-files-found: error
           retention-days: 1
