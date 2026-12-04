@@ -127,6 +127,15 @@ jobs:
           fi
           "$RUNNER_TEMP/build-venv/bin/python" "$RUNNER_TEMP/run_linux_provenance.py" "${args[@]}"
 
+      - name: Checkout clean MCP source for offline bundle
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 07b618f7906622cc89cd8e084188eaa9c4c5c649
+          path: targets/mission-control-mcp-bundle
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
       - name: Prepare CPython 3.11 locked wheelhouse tool
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
@@ -143,16 +152,16 @@ jobs:
       - name: Build complete locked MCP 0.3.0 offline bundle twice
         shell: bash
         run: |
-          echo 'db464efb6613f6bdf2c2760f0c9ab0bdc8ff3b4e1af9e73a34dcccdb927ef011  targets/mission-control-mcp/deploy/mcp/requirements-linux-cp311-actions.lock' | sha256sum --check
-          git -C targets/mission-control-mcp switch -c feature/patricia-linux-artifact-lock
-          actual_commit="$(git -C targets/mission-control-mcp rev-parse HEAD)"
+          echo 'db464efb6613f6bdf2c2760f0c9ab0bdc8ff3b4e1af9e73a34dcccdb927ef011  targets/mission-control-mcp-bundle/deploy/mcp/requirements-linux-cp311-actions.lock' | sha256sum --check
+          git -C targets/mission-control-mcp-bundle switch -c feature/patricia-linux-artifact-lock
+          actual_commit="$(git -C targets/mission-control-mcp-bundle rev-parse HEAD)"
           if [[ "$actual_commit" != "07b618f7906622cc89cd8e084188eaa9c4c5c649" ]]; then
             echo 'MCP_SOURCE_COMMIT_MISMATCH'
             exit 1
           fi
-          if [[ -n "$(git -C targets/mission-control-mcp status --porcelain)" ]]; then
-            echo 'MCP_SOURCE_CHECKOUT_DIRTY'
-            git -C targets/mission-control-mcp status --short
+          if [[ -n "$(git -C targets/mission-control-mcp-bundle status --porcelain)" ]]; then
+            echo 'MCP_BUNDLE_SOURCE_CHECKOUT_DIRTY'
+            git -C targets/mission-control-mcp-bundle status --short
             exit 1
           fi
           mcp_wheel="$(find "$RUNNER_TEMP/linux-wheelhouse/wheelhouse-mission-control-mcp-a" -maxdepth 1 -type f -name '*.whl' -print -quit)"
@@ -162,10 +171,10 @@ jobs:
           fi
           echo 'MCP_LINUX_WHEEL_PRESENT=true'
           "$RUNNER_TEMP/build-venv/bin/python" dev/build_mcp_actions_bundle.py \
-            --lockfile "$GITHUB_WORKSPACE/targets/mission-control-mcp/deploy/mcp/requirements-linux-cp311-actions.lock" \
+            --lockfile "$GITHUB_WORKSPACE/targets/mission-control-mcp-bundle/deploy/mcp/requirements-linux-cp311-actions.lock" \
             --mcp-wheel "$mcp_wheel" \
             --wheelhouse "$RUNNER_TEMP/mcp-bundle-wheelhouse" \
-            --builder-checkout "$GITHUB_WORKSPACE/targets/mission-control-mcp" \
+            --builder-checkout "$GITHUB_WORKSPACE/targets/mission-control-mcp-bundle" \
             --output-dir "$RUNNER_TEMP/mcp-actions-bundle" \
             --python "$RUNNER_TEMP/cp311-download-venv/bin/python" \
             --commit 07b618f7906622cc89cd8e084188eaa9c4c5c649 \
