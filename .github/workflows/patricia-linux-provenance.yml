@@ -104,7 +104,7 @@ jobs:
         shell: bash
         run: |
           "$RUNNER_TEMP/build-venv/bin/python" -m unittest -v tests.test_mcp_actions_bundle
-          PYTHONPATH="$GITHUB_WORKSPACE/targets/mission-control-mcp" \
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$GITHUB_WORKSPACE/targets/mission-control-mcp" \
             "$RUNNER_TEMP/build-venv/bin/python" -m unittest -v deploy.mcp.tests.test_build_bundle
 
       - name: Build and verify pinned wheels on Linux
@@ -145,10 +145,22 @@ jobs:
         run: |
           echo 'db464efb6613f6bdf2c2760f0c9ab0bdc8ff3b4e1af9e73a34dcccdb927ef011  targets/mission-control-mcp/deploy/mcp/requirements-linux-cp311-actions.lock' | sha256sum --check
           git -C targets/mission-control-mcp switch -c feature/patricia-linux-artifact-lock
-          test "$(git -C targets/mission-control-mcp rev-parse HEAD)" = "07b618f7906622cc89cd8e084188eaa9c4c5c649"
-          test -z "$(git -C targets/mission-control-mcp status --porcelain)"
+          actual_commit="$(git -C targets/mission-control-mcp rev-parse HEAD)"
+          if [[ "$actual_commit" != "07b618f7906622cc89cd8e084188eaa9c4c5c649" ]]; then
+            echo 'MCP_SOURCE_COMMIT_MISMATCH'
+            exit 1
+          fi
+          if [[ -n "$(git -C targets/mission-control-mcp status --porcelain)" ]]; then
+            echo 'MCP_SOURCE_CHECKOUT_DIRTY'
+            git -C targets/mission-control-mcp status --short
+            exit 1
+          fi
           mcp_wheel="$(find "$RUNNER_TEMP/linux-wheelhouse/wheelhouse-mission-control-mcp-a" -maxdepth 1 -type f -name '*.whl' -print -quit)"
-          test -n "$mcp_wheel"
+          if [[ -z "$mcp_wheel" ]]; then
+            echo 'MCP_LINUX_WHEEL_NOT_FOUND'
+            exit 1
+          fi
+          echo 'MCP_LINUX_WHEEL_PRESENT=true'
           "$RUNNER_TEMP/build-venv/bin/python" dev/build_mcp_actions_bundle.py \
             --lockfile "$GITHUB_WORKSPACE/targets/mission-control-mcp/deploy/mcp/requirements-linux-cp311-actions.lock" \
             --mcp-wheel "$mcp_wheel" \
