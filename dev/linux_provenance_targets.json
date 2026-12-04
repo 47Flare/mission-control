@@ -2,6 +2,11 @@
   "core_policy_test": "tests.test_assistant_action_policy_config.AssistantActionPolicyConfigTests.test_apply_rollback_validates_root_backup_dir_and_service_owned_files",
   "core_policy_test_commit": "f546c1dda7f5b52bd73d69a1874f35ee7ce4149a",
   "format": 1,
+  "build_tool_versions": {
+    "pip": "25.3",
+    "setuptools": "84.2.1",
+    "wheel": "0.48.0"
+  },
   "targets": [
     {
       "console_scripts": [
@@ -13,7 +18,7 @@
       "metadata_normalized_sha256": "7570029957515f8f5b466e81f0ab71d10e5bc7fc15168e08b8ef9f43492153ae",
       "name": "mission-control-mcp",
       "payload_members": {
-        "47flare_mission_control_mcp-0.3.0.dist-info/METADATA": "583b80052babfdea60c1a552a68094273557404f911da81fc5d512583570aeb1",
+        "47flare_mission_control_mcp-0.3.0.dist-info/METADATA": "7570029957515f8f5b466e81f0ab71d10e5bc7fc15168e08b8ef9f43492153ae",
         "47flare_mission_control_mcp-0.3.0.dist-info/WHEEL": "98e75747d0b7c0c568bfb71263c3d8f970b3a374a6996087bc642be5cb09a1aa",
         "47flare_mission_control_mcp-0.3.0.dist-info/entry_points.txt": "852675c00e981be2639f2b8a22cf4fc9bbfd5aaf3e12432b3c18706ec0f6bc97",
         "47flare_mission_control_mcp-0.3.0.dist-info/top_level.txt": "6ef2f127ff5d93b782552e6ab50fd94c55fe0465a161bef5e64dda63509500a1",
@@ -22,11 +27,11 @@
         "mission_control_mcp/healthcheck.py": "35207986db37de4245c85f0034efbfb8d5bbe12cd655ad2691f2260169cb397c",
         "mission_control_mcp/server.py": "07c8c41ec53bce52a593b49d321d9f142314f64b6822071bd1f7b7c2fb372196"
       },
-      "payload_sha256": "fbae5b1bad7bab0569c030ce7870487db94f95475ae8493d48b41f8d3ab6391c",
+      "payload_sha256": "9b0eb7fe3e37ad9f11af11d49853353cd2e0bd52d76744848d560924e73a97fb",
       "project_dir": "plugins/mission_control_mcp",
       "source_commit": "55151ca52dc20393e21422bb0315d2726bc9e91b",
       "version": "0.3.0",
-      "wheel_sha256": "d04d740b874ea73660f395da897b5229877d799b116aba50db01c74661cc82e5"
+      "wheel_sha256": "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d"
     },
     {
       "console_scripts": [],
@@ -55,7 +60,7 @@
       "distribution": "47flare-domain-watcher",
       "name": "domain-watcher",
       "payload_sha256": "279b12ef2d81317cbb4480c8c5fda15ba64e44abc0fa849bbbda4f89fa5f939b",
-      "project_dir": ".",
+      "project_dir": "domain_watcher",
       "source_commit": "121c907977f011c7a23e4267608b0396aedc41a9",
       "version": "0.2.8",
       "wheel_sha256": "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674"

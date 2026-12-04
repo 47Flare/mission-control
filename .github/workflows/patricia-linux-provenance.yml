@@ -28,8 +28,8 @@ jobs:
           cp dev/linux_artifact_provenance_check.py "$RUNNER_TEMP/linux_artifact_provenance_check.py"
           cp dev/linux_provenance_targets.json "$RUNNER_TEMP/linux_provenance_targets.json"
           cp dev/run_linux_provenance.py "$RUNNER_TEMP/run_linux_provenance.py"
-          echo 'ad66f0efabc37ba638a90e304165e8d038cbb919bcf9327d39ca28def5357061  dev/linux_provenance_targets.json' | sha256sum --check
-          echo '5c32d7c62638fcbe8250688658a7087664826aed909c2b1d80a4653970a5c4ac  dev/linux-build-requirements.lock' | sha256sum --check
+          echo '48f97d4daf33125cfbf0deef87f4d94acaabca0cb45a6c078da3c2c98b05e797  dev/linux_provenance_targets.json' | sha256sum --check
+          echo '3e4addad117a758c1362b3baadf260885feacec05de1463cbc33c098c431e894  dev/linux-build-requirements.lock' | sha256sum --check
 
       - name: Prepare Python
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
@@ -38,7 +38,10 @@ jobs:
 
       - name: Test installed artifact verifier
         shell: bash
-        run: python -m unittest -v tests.test_installed_plugin_artifact_provenance
+        run: |
+          python -m unittest -v \
+            tests.test_installed_plugin_artifact_provenance \
+            tests.test_linux_provenance_runner
 
       - name: Checkout pinned project sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -91,7 +94,8 @@ jobs:
             --targets-root "$GITHUB_WORKSPACE/targets" \
             --verifier "$RUNNER_TEMP/linux_artifact_provenance_check.py" \
             --build-python "$RUNNER_TEMP/build-venv/bin/python" \
-            --output-root "$RUNNER_TEMP/linux-wheelhouse"
+            --output-root "$RUNNER_TEMP/linux-wheelhouse" \
+            --output-json "$RUNNER_TEMP/provenance.json"
 
       - name: Exercise root and flarecore ownership apply rollback
         shell: bash
@@ -109,3 +113,13 @@ jobs:
             PYTHON_BIN="$RUNNER_TEMP/build-venv/bin/python" \
             bash -c 'cd "$CORE_TEST_DIR" && exec "$PYTHON_BIN" -m unittest -v \
               tests.test_assistant_action_policy_config.AssistantActionPolicyConfigTests.test_apply_rollback_validates_root_backup_dir_and_service_owned_files'
+
+      - name: Preserve exact verified MCP wheel and sanitized report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mcp-0.3.0-linux-verified-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/linux-wheelhouse/wheelhouse-mission-control-mcp-a/*.whl
+            ${{ runner.temp }}/provenance.json
+          if-no-files-found: error
+          retention-days: 1

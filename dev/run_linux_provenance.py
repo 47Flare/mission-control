@@ -9,7 +9,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 import zipfile
+
+from importlib import metadata
+from packaging.requirements import Requirement
 
 
 def fail(code: str) -> None:
@@ -103,6 +107,29 @@ def verify_checkout(source: Path, expected_commit: str) -> str:
     return commit
 
 
+def verify_build_environment(project: Path, locked_tools: dict[str, str],
+                             installed_tools: dict[str, str] | None = None) -> None:
+    try:
+        build_system = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))[
+            "build-system"]
+        requirements = [Requirement(value) for value in build_system["requires"]]
+    except (OSError, UnicodeError, KeyError, TypeError, tomllib.TOMLDecodeError, ValueError):
+        fail("linux_provenance_build_system_invalid")
+    versions = installed_tools or {}
+    if installed_tools is None:
+        try:
+            versions = {name: metadata.version(name) for name in locked_tools}
+        except metadata.PackageNotFoundError:
+            fail("linux_provenance_build_tool_missing")
+    if any(versions.get(name) != version for name, version in locked_tools.items()):
+        fail("linux_provenance_build_tool_version_mismatch")
+    for requirement in requirements:
+        name = requirement.name.lower().replace("_", "-")
+        locked = locked_tools.get(name)
+        if locked is None or (requirement.specifier and locked not in requirement.specifier):
+            fail("linux_provenance_build_requirement_unpinned")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True, type=Path)
@@ -110,6 +137,7 @@ def main() -> int:
     parser.add_argument("--verifier", required=True, type=Path)
     parser.add_argument("--build-python", required=True)
     parser.add_argument("--output-root", required=True, type=Path)
+    parser.add_argument("--output-json", type=Path)
     args = parser.parse_args()
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
@@ -117,6 +145,9 @@ def main() -> int:
         fail("linux_provenance_manifest_invalid")
     if manifest.get("format") != 1 or len(manifest.get("targets", [])) != 4:
         fail("linux_provenance_manifest_invalid")
+    locked_tools = manifest.get("build_tool_versions")
+    if locked_tools != {"pip": "25.3", "setuptools": "84.2.1", "wheel": "0.48.0"}:
+        fail("linux_provenance_build_tool_lock_invalid")
     args.output_root.mkdir(mode=0o700, parents=True, exist_ok=False)
     results = []
     for target in manifest["targets"]:
@@ -128,26 +159,35 @@ def main() -> int:
         project = (source / target["project_dir"]).resolve(strict=True)
         if not project.is_relative_to(source) or not (project / "pyproject.toml").is_file():
             fail("linux_provenance_project_path_invalid")
-        wheelhouse = args.output_root / f"wheelhouse-{name}"
-        wheelhouse.mkdir(mode=0o700)
-        run([args.build_python, "-m", "pip", "wheel", "--disable-pip-version-check",
-             "--no-build-isolation", "--no-deps", "--wheel-dir", str(wheelhouse),
-             str(project)], cwd=source)
-        wheels = list(wheelhouse.glob("*.whl"))
-        if len(wheels) != 1:
-            fail("linux_provenance_wheel_count_mismatch:" + name)
-        actual_wheel_sha = sha256(wheels[0])
+        verify_build_environment(project, locked_tools)
+        build_dirs = [args.output_root / f"wheelhouse-{name}-a",
+                      args.output_root / f"wheelhouse-{name}-b"]
+        builds = []
+        for wheelhouse in build_dirs:
+            wheelhouse.mkdir(mode=0o700)
+            run([args.build_python, "-m", "pip", "wheel", "--disable-pip-version-check",
+                 "--no-build-isolation", "--no-deps", "--wheel-dir", str(wheelhouse),
+                 str(project)], cwd=source)
+            built = list(wheelhouse.glob("*.whl"))
+            if len(built) != 1:
+                fail("linux_provenance_wheel_count_mismatch:" + name)
+            builds.append(built[0])
+        actual_wheel_sha = sha256(builds[0])
+        repeat_wheel_sha = sha256(builds[1])
+        if actual_wheel_sha != repeat_wheel_sha:
+            fail("linux_provenance_wheel_not_reproducible:" + name
+                 + ":first=" + actual_wheel_sha + ":second=" + repeat_wheel_sha)
         if actual_wheel_sha != target["wheel_sha256"]:
-            actual_payload_sha = wheel_payload_sha256(wheels[0])
+            actual_payload_sha = wheel_payload_sha256(builds[0])
             expected_payload_sha = target.get("payload_sha256", "")
             payload_status = "match" if actual_payload_sha == expected_payload_sha else "mismatch"
-            actual_members = wheel_payload_manifest(wheels[0])
+            actual_members = wheel_payload_manifest(builds[0])
             expected_members = target.get("payload_members", {})
             differing_members = sorted(
                 name + ":" + str(actual_members.get(name, "missing"))
                 for name in set(actual_members) | set(expected_members)
                 if actual_members.get(name) != expected_members.get(name))
-            metadata_raw_sha, metadata_normalized_sha = wheel_metadata_diagnostic(wheels[0])
+            metadata_raw_sha, metadata_normalized_sha = wheel_metadata_diagnostic(builds[0])
             expected_metadata_normalized_sha = target.get("metadata_normalized_sha256", "")
             metadata_normalization = (
                 "match" if metadata_normalized_sha == expected_metadata_normalized_sha
@@ -161,7 +201,7 @@ def main() -> int:
                  + ":metadata_raw_sha256=" + metadata_raw_sha
                  + ":metadata_normalized=" + metadata_normalization)
         install_root = args.output_root / f"venv-{name}"
-        command = [sys.executable, str(args.verifier), "--wheel", str(wheels[0]),
+        command = [sys.executable, str(args.verifier), "--wheel", str(builds[0]),
                    "--expected-wheel-sha256", target["wheel_sha256"],
                    "--distribution", target["distribution"], "--version", target["version"],
                    "--install-root", str(install_root)]
@@ -173,15 +213,24 @@ def main() -> int:
             result = json.loads(checked.stdout)
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
             fail("linux_provenance_install_verification_failed")
-        if result.get("wheel_sha256") != target["wheel_sha256"]:
+        if (result.get("wheel_sha256") != target["wheel_sha256"]
+                or result.get("payload_sha256") != target.get("payload_sha256")
+                or result.get("distribution") != target["distribution"]
+                or result.get("version") != target["version"]
+                or result.get("generated_console_scripts_verified") != target["console_scripts"]):
             fail("linux_provenance_result_mismatch")
-        results.append({"name": name, "source_commit": commit, **result})
+        results.append({"name": name, "source_commit": commit,
+                        "repeat_build_match": True, **result})
     core_test = (args.targets_root / "core-policy-test").resolve(strict=True)
     core_commit = manifest.get("core_policy_test_commit")
     core_commit = verify_checkout(core_test, core_commit)
-    print(json.dumps({"status": "linux_artifact_targets_verified",
-                      "targets": results,
-                      "core_policy_test_commit": core_commit}, sort_keys=True))
+    report = {"status": "linux_artifact_targets_verified",
+              "targets": results, "core_policy_test_commit": core_commit}
+    encoded = json.dumps(report, sort_keys=True) + "\n"
+    if args.output_json:
+        args.output_json.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        args.output_json.write_text(encoded, encoding="utf-8")
+    print(encoded, end="")
     return 0
 
 

@@ -82,6 +82,41 @@ class LinuxProvenanceRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "linux_provenance_wheel_duplicate_members"):
             RUNNER.wheel_payload_sha256(path)
 
+    def test_domain_watcher_project_is_explicit_subdirectory(self):
+        manifest = json.loads((Path(__file__).parents[1] / "dev" /
+                               "linux_provenance_targets.json").read_text(encoding="utf-8"))
+        domain = next(target for target in manifest["targets"]
+                      if target["name"] == "domain-watcher")
+        self.assertEqual(domain["project_dir"], "domain_watcher")
+
+    def test_build_system_requires_are_satisfied_by_exact_locked_tools(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            (project / "pyproject.toml").write_text(
+                '[build-system]\nrequires = ["setuptools>=68", "wheel"]\n',
+                encoding="utf-8")
+            RUNNER.verify_build_environment(
+                project, {"pip": "25.3", "setuptools": "84.2.1", "wheel": "0.48.0"},
+                {"pip": "25.3", "setuptools": "84.2.1", "wheel": "0.48.0"})
+
+    def test_build_system_rejects_unlocked_requirement_or_wrong_tool_version(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            pyproject = project / "pyproject.toml"
+            pyproject.write_text(
+                '[build-system]\nrequires = ["setuptools>=68", "wheel", "build-helper"]\n',
+                encoding="utf-8")
+            locked = {"pip": "25.3", "setuptools": "84.2.1", "wheel": "0.48.0"}
+            installed = dict(locked)
+            with self.assertRaisesRegex(SystemExit, "linux_provenance_build_requirement_unpinned"):
+                RUNNER.verify_build_environment(project, locked, installed)
+            pyproject.write_text(
+                '[build-system]\nrequires = ["setuptools>=68", "wheel"]\n',
+                encoding="utf-8")
+            installed["wheel"] = "0.47.0"
+            with self.assertRaisesRegex(SystemExit, "linux_provenance_build_tool_version_mismatch"):
+                RUNNER.verify_build_environment(project, locked, installed)
+
 
 if __name__ == "__main__":
     unittest.main()
