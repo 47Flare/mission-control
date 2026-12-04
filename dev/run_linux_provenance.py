@@ -96,8 +96,13 @@ def main() -> int:
              "--no-build-isolation", "--no-deps", "--wheel-dir", str(wheelhouse),
              str(project)], cwd=source)
         wheels = list(wheelhouse.glob("*.whl"))
-        if len(wheels) != 1 or sha256(wheels[0]) != target["wheel_sha256"]:
-            fail("linux_provenance_wheel_sha256_mismatch")
+        if len(wheels) != 1:
+            fail("linux_provenance_wheel_count_mismatch:" + name)
+        actual_wheel_sha = sha256(wheels[0])
+        if actual_wheel_sha != target["wheel_sha256"]:
+            fail("linux_provenance_wheel_sha256_mismatch:" + name
+                 + ":actual=" + actual_wheel_sha
+                 + ":expected=" + target["wheel_sha256"])
         install_root = args.output_root / f"venv-{name}"
         command = [sys.executable, str(args.verifier), "--wheel", str(wheels[0]),
                    "--expected-wheel-sha256", target["wheel_sha256"],
