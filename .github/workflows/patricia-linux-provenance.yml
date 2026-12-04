@@ -130,7 +130,7 @@ jobs:
       - name: Checkout clean MCP source for offline bundle
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 07b618f7906622cc89cd8e084188eaa9c4c5c649
+          ref: f7a1c379c924e046742b0286a3a5c979fdd80095
           path: targets/mission-control-mcp-bundle
           persist-credentials: false
           submodules: false
@@ -153,9 +153,9 @@ jobs:
         shell: bash
         run: |
           echo 'db464efb6613f6bdf2c2760f0c9ab0bdc8ff3b4e1af9e73a34dcccdb927ef011  targets/mission-control-mcp-bundle/deploy/mcp/requirements-linux-cp311-actions.lock' | sha256sum --check
-          git -C targets/mission-control-mcp-bundle switch -c feature/patricia-linux-artifact-lock
+          git -C targets/mission-control-mcp-bundle switch -c feature/patricia-mcp-installer-tool-wheel-01
           actual_commit="$(git -C targets/mission-control-mcp-bundle rev-parse HEAD)"
-          if [[ "$actual_commit" != "07b618f7906622cc89cd8e084188eaa9c4c5c649" ]]; then
+          if [[ "$actual_commit" != "f7a1c379c924e046742b0286a3a5c979fdd80095" ]]; then
             echo 'MCP_SOURCE_COMMIT_MISMATCH'
             exit 1
           fi
@@ -177,8 +177,8 @@ jobs:
             --builder-checkout "$GITHUB_WORKSPACE/targets/mission-control-mcp-bundle" \
             --output-dir "$RUNNER_TEMP/mcp-actions-bundle" \
             --python "$RUNNER_TEMP/cp311-download-venv/bin/python" \
-            --commit 07b618f7906622cc89cd8e084188eaa9c4c5c649 \
-            --branch feature/patricia-linux-artifact-lock
+            --commit f7a1c379c924e046742b0286a3a5c979fdd80095 \
+            --branch feature/patricia-mcp-installer-tool-wheel-01
 
       - name: Exercise root and flarecore ownership apply rollback
         shell: bash

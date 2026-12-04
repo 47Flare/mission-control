@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 
 MODULE = Path(__file__).parents[1] / "dev" / "build_mcp_actions_bundle.py"
@@ -83,6 +85,102 @@ class MCPActionsBundleTests(unittest.TestCase):
             packages = [("dep", "1.0", hashlib.sha256(b"different").hexdigest(), "")]
             with self.assertRaisesRegex(SystemExit, "mcp_actions_bundle_wheelhouse_package_mismatch"):
                 BUNDLE.verify_wheelhouse(root, packages)
+
+    def test_installer_lock_is_separate_and_pins_only_pip(self):
+        line = f"pip==25.3 --hash=sha256:{'a' * 64}\n"
+        packages = BUNDLE.parse_lock(line.encode(), expected_count=1, require_mcp=False)
+        self.assertEqual(len(packages), 1)
+        self.assertEqual(BUNDLE.normalize_name(packages[0][0]), "pip")
+        with self.assertRaisesRegex(SystemExit, "mcp_actions_bundle_lock_count_mismatch"):
+            BUNDLE.parse_lock(line.encode(), expected_count=30, require_mcp=False)
+
+    def test_installer_wheel_copy_and_inventory_are_pinned_separately(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "pip-25.3-py3-none-any.whl"
+            make_wheel(source, "pip", "25.3")
+            digest = BUNDLE.sha256_file(source)
+            package = ("pip", "25.3", digest, f"pip==25.3 --hash=sha256:{digest}")
+            target_dir = root / "installer-wheelhouse"
+            target_dir.mkdir()
+            with patch.object(BUNDLE, "INSTALLER_SHA256", digest):
+                copied = BUNDLE.copy_installer_wheel(source, target_dir, package)
+                checked = BUNDLE.verify_installer_wheelhouse(target_dir, package)
+            self.assertEqual(copied, checked)
+            self.assertEqual(BUNDLE.sha256_file(checked), digest)
+
+    def test_installer_wheel_rejects_hash_or_identity_mismatch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "pip-25.3-py3-none-any.whl"
+            make_wheel(source, "pip", "25.3")
+            package = ("pip", "25.3", "0" * 64, "pip==25.3 --hash=sha256:" + "0" * 64)
+            with patch.object(BUNDLE, "INSTALLER_SHA256", "0" * 64):
+                with self.assertRaisesRegex(SystemExit, "mcp_actions_bundle_installer_wheel_hash_mismatch"):
+                    BUNDLE.copy_installer_wheel(source, root, package)
+            package = ("pip", "25.3", "a" * 64, "pip==25.3 --hash=sha256:" + "a" * 64)
+            with patch.object(BUNDLE, "INSTALLER_SHA256", "a" * 64):
+                with self.assertRaisesRegex(SystemExit, "mcp_actions_bundle_installer_wheel_hash_mismatch"):
+                    BUNDLE.copy_installer_wheel(source, root, package)
+            digest = BUNDLE.sha256_file(source)
+            package = ("pip", "25.3", digest, f"pip==25.3 --hash=sha256:{digest}")
+            wrong_identity = root / "other-25.3-py3-none-any.whl"
+            make_wheel(wrong_identity, "other", "25.3")
+            wrong_digest = BUNDLE.sha256_file(wrong_identity)
+            package = ("pip", "25.3", wrong_digest,
+                       f"pip==25.3 --hash=sha256:{wrong_digest}")
+            with patch.object(BUNDLE, "INSTALLER_SHA256", wrong_digest):
+                with self.assertRaisesRegex(SystemExit, "mcp_actions_bundle_installer_wheel_identity_mismatch"):
+                    BUNDLE.copy_installer_wheel(wrong_identity, root, package)
+
+    def test_console_script_manifest_is_derived_from_locked_wheel_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            wheelhouse = Path(temp)
+            wheel = wheelhouse / "47flare_mission_control_mcp-0.3.0-py3-none-any.whl"
+            with zipfile.ZipFile(wheel, "w") as archive:
+                archive.writestr(
+                    "47flare_mission_control_mcp-0.3.0.dist-info/METADATA",
+                    "Metadata-Version: 2.1\nName: 47flare-mission-control-mcp\nVersion: 0.3.0\n")
+                archive.writestr(
+                    "47flare_mission_control_mcp-0.3.0.dist-info/entry_points.txt",
+                    "[console_scripts]\nmission-control-mcp = mission_control_mcp.cli:main\n")
+            self.assertEqual(BUNDLE.console_script_entry_points(wheelhouse), {
+                "mission-control-mcp": "mission_control_mcp.cli:main",
+            })
+
+    def test_console_script_pin_normalizes_only_the_pinned_venv_shebang(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            venv_python = Path("/tmp/isolated/venv/bin/python")
+            script = root / "mission-control-mcp"
+            body = b"from mission_control_mcp.cli import main\nmain()\n"
+            script.write_bytes(b"#!" + os.fsencode(str(venv_python)) + b"\n" + body)
+            script.chmod(0o755)
+            normalized = BUNDLE.CONSOLE_SCRIPT_SHEBANG + body
+            with patch.object(BUNDLE.os, "access", return_value=True):
+                pin = BUNDLE.normalized_console_script_pin(
+                    script, venv_python, "mission_control_mcp.cli:main")
+            self.assertEqual(pin, {
+                "entry_point": "mission_control_mcp.cli:main",
+                "normalized_sha256": hashlib.sha256(normalized).hexdigest(),
+            })
+
+    def test_installer_version_is_bound_to_the_temporary_venv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            venv = Path(temp) / "venv"
+            python = venv / "bin/python"
+            site_pip = venv / "lib/python3.11/site-packages/pip"
+            result = type("CommandResult", (), {
+                "returncode": 0,
+                "stdout": f"pip 25.3 from {site_pip} (python 3.11)\n",
+                "stderr": "",
+            })()
+            with patch.object(BUNDLE.subprocess, "run", return_value=result):
+                BUNDLE.verify_installer_version(python, venv)
+            result.stdout = "pip 24.0 from /usr/lib/python3/dist-packages/pip (python 3.11)\n"
+            with patch.object(BUNDLE.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(SystemExit, "mcp_actions_bundle_console_script_installer_version_mismatch"):
+                    BUNDLE.verify_installer_version(python, venv)
 
 
 if __name__ == "__main__":
