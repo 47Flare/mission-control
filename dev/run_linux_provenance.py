@@ -28,8 +28,8 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def wheel_payload_manifest(path: Path) -> dict[str, str]:
-    """Fingerprint wheel members excluding RECORD and ZIP container metadata."""
+def wheel_payload_manifest(path: Path, *, normalize_metadata: bool = True) -> dict[str, str]:
+    """Fingerprint wheel members, normalizing only generated METADATA newlines."""
     try:
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
@@ -38,17 +38,67 @@ def wheel_payload_manifest(path: Path) -> dict[str, str]:
             record_names = [name for name in names if name.endswith(".dist-info/RECORD")]
             if len(record_names) != 1:
                 fail("linux_provenance_wheel_record_invalid")
-            rows = {name: hashlib.sha256(archive.read(name)).hexdigest()
-                    for name in names if name != record_names[0] and not name.endswith("/")}
+            rows = {}
+            for name in names:
+                if name == record_names[0] or name.endswith("/"):
+                    continue
+                body = archive.read(name)
+                if normalize_metadata and name.endswith(".dist-info/METADATA"):
+                    body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                rows[name] = hashlib.sha256(body).hexdigest()
     except (OSError, zipfile.BadZipFile, RuntimeError):
         fail("linux_provenance_wheel_unreadable")
     return dict(sorted(rows.items()))
 
 
-def wheel_payload_sha256(path: Path) -> str:
-    rows = wheel_payload_manifest(path)
+def wheel_payload_sha256(path: Path, *, normalize_metadata: bool = True) -> str:
+    rows = wheel_payload_manifest(path, normalize_metadata=normalize_metadata)
     return hashlib.sha256(json.dumps(sorted(rows.items()), separators=(",", ":"), ensure_ascii=True)
                           .encode("ascii")).hexdigest()
+
+
+def verify_wheel_source_members(path: Path, source: Path,
+                                expected_sources: dict[str, str]) -> None:
+    """Require every non-dist-info wheel file to match its pinned source blob."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            package_members = {name for name in archive.namelist()
+                               if not name.endswith("/")
+                               and ".dist-info/" not in name
+                               and ".data/" not in name}
+            if package_members != set(expected_sources):
+                fail("linux_provenance_source_member_set_mismatch")
+            for member, relative in expected_sources.items():
+                source_path = (source / relative).resolve(strict=True)
+                if not source_path.is_relative_to(source.resolve(strict=True)):
+                    fail("linux_provenance_source_member_path_invalid")
+                if source_path.read_bytes() != archive.read(member):
+                    fail("linux_provenance_source_member_mismatch")
+    except (OSError, KeyError, zipfile.BadZipFile, RuntimeError):
+        fail("linux_provenance_source_member_unavailable")
+
+
+def verify_wheel_payload(path: Path, source: Path, expected_sources: dict[str, str],
+                         expected_members: dict[str, str], expected_digest: str) -> str:
+    verify_wheel_source_members(path, source, expected_sources)
+    actual_members = wheel_payload_manifest(path)
+    if actual_members != expected_members:
+        differing = sorted(
+            name for name in set(actual_members) | set(expected_members)
+            if actual_members.get(name) != expected_members.get(name))
+        fail("linux_provenance_payload_members_mismatch:" + ",".join(differing[:16]))
+    actual_digest = hashlib.sha256(json.dumps(
+        sorted(actual_members.items()), separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii")).hexdigest()
+    if actual_digest != expected_digest:
+        fail("linux_provenance_payload_digest_mismatch")
+    return actual_digest
+
+
+def wheel_sha_mismatch_allowed(name: str, *, bootstrap_payload_only: bool) -> bool:
+    return bootstrap_payload_only and name in {
+        "servers-manager", "sql-manager", "domain-watcher"
+    }
 
 
 def wheel_metadata_diagnostic(path: Path) -> tuple[str, str]:
@@ -138,6 +188,8 @@ def main() -> int:
     parser.add_argument("--build-python", required=True)
     parser.add_argument("--output-root", required=True, type=Path)
     parser.add_argument("--output-json", type=Path)
+    parser.add_argument("--bootstrap-payload-only", action="store_true",
+                        help="emit reproducible candidate wheels after exact source/payload checks;")
     args = parser.parse_args()
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
@@ -177,32 +229,19 @@ def main() -> int:
         if actual_wheel_sha != repeat_wheel_sha:
             fail("linux_provenance_wheel_not_reproducible:" + name
                  + ":first=" + actual_wheel_sha + ":second=" + repeat_wheel_sha)
-        if actual_wheel_sha != target["wheel_sha256"]:
-            actual_payload_sha = wheel_payload_sha256(builds[0])
-            expected_payload_sha = target.get("payload_sha256", "")
-            payload_status = "match" if actual_payload_sha == expected_payload_sha else "mismatch"
-            actual_members = wheel_payload_manifest(builds[0])
-            expected_members = target.get("payload_members", {})
-            differing_members = sorted(
-                name + ":" + str(actual_members.get(name, "missing"))
-                for name in set(actual_members) | set(expected_members)
-                if actual_members.get(name) != expected_members.get(name))
-            metadata_raw_sha, metadata_normalized_sha = wheel_metadata_diagnostic(builds[0])
-            expected_metadata_normalized_sha = target.get("metadata_normalized_sha256", "")
-            metadata_normalization = (
-                "match" if metadata_normalized_sha == expected_metadata_normalized_sha
-                else "mismatch")
+        verify_wheel_payload(
+            builds[0], source, target.get("source_members", {}),
+            target.get("payload_members", {}), target.get("payload_sha256", ""))
+        if (actual_wheel_sha != target["wheel_sha256"]
+                and not wheel_sha_mismatch_allowed(
+                    name, bootstrap_payload_only=args.bootstrap_payload_only)):
             fail("linux_provenance_wheel_sha256_mismatch:" + name
                  + ":actual=" + actual_wheel_sha
                  + ":expected=" + target["wheel_sha256"]
-                 + ":payload=" + payload_status
-                 + ":payload_sha256=" + actual_payload_sha
-                 + ":differing_members=" + ",".join(differing_members[:16])
-                 + ":metadata_raw_sha256=" + metadata_raw_sha
-                 + ":metadata_normalized=" + metadata_normalization)
+                 + ":payload=match")
         install_root = args.output_root / f"venv-{name}"
         command = [sys.executable, str(args.verifier), "--wheel", str(builds[0]),
-                   "--expected-wheel-sha256", target["wheel_sha256"],
+                   "--expected-wheel-sha256", actual_wheel_sha,
                    "--distribution", target["distribution"], "--version", target["version"],
                    "--install-root", str(install_root)]
         for script in target["console_scripts"]:
@@ -214,17 +253,24 @@ def main() -> int:
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
             fail("linux_provenance_install_verification_failed")
         if (result.get("wheel_sha256") != target["wheel_sha256"]
-                or result.get("payload_sha256") != target.get("payload_sha256")
+                and not args.bootstrap_payload_only):
+            fail("linux_provenance_result_mismatch")
+        raw_payload_sha = wheel_payload_sha256(builds[0], normalize_metadata=False)
+        if (result.get("wheel_sha256") != actual_wheel_sha
+                or result.get("payload_sha256") != raw_payload_sha
                 or result.get("distribution") != target["distribution"]
                 or result.get("version") != target["version"]
                 or result.get("generated_console_scripts_verified") != target["console_scripts"]):
             fail("linux_provenance_result_mismatch")
         results.append({"name": name, "source_commit": commit,
+                        "expected_wheel_sha256": target["wheel_sha256"],
+                        "archive_sha_match": actual_wheel_sha == target["wheel_sha256"],
                         "repeat_build_match": True, **result})
     core_test = (args.targets_root / "core-policy-test").resolve(strict=True)
     core_commit = manifest.get("core_policy_test_commit")
     core_commit = verify_checkout(core_test, core_commit)
-    report = {"status": "linux_artifact_targets_verified",
+    report = {"status": ("linux_artifact_candidates_payload_verified"
+                          if args.bootstrap_payload_only else "linux_artifact_targets_verified"),
               "targets": results, "core_policy_test_commit": core_commit}
     encoded = json.dumps(report, sort_keys=True) + "\n"
     if args.output_json:

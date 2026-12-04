@@ -4,8 +4,20 @@ on:
   push:
     branches:
       - feature/mcp-linux-provenance-runner-01
+      - feature/patricia-runner-member-provenance-02
   workflow_call:
+    inputs:
+      bootstrap_payload_only:
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
+    inputs:
+      bootstrap_payload_only:
+        description: Build candidate Linux wheels after exact source/payload checks, without accepting a cross-platform archive hash.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +40,7 @@ jobs:
           cp dev/linux_artifact_provenance_check.py "$RUNNER_TEMP/linux_artifact_provenance_check.py"
           cp dev/linux_provenance_targets.json "$RUNNER_TEMP/linux_provenance_targets.json"
           cp dev/run_linux_provenance.py "$RUNNER_TEMP/run_linux_provenance.py"
-          echo '48f97d4daf33125cfbf0deef87f4d94acaabca0cb45a6c078da3c2c98b05e797  dev/linux_provenance_targets.json' | sha256sum --check
+          echo '533292f106fe8e08fab2c2d30dc5a6cd2bc0504d1cb645a044c5b166b33559c9  dev/linux_provenance_targets.json' | sha256sum --check
           echo '3e4addad117a758c1362b3baadf260885feacec05de1463cbc33c098c431e894  dev/linux-build-requirements.lock' | sha256sum --check
 
       - name: Prepare Python
@@ -89,17 +101,23 @@ jobs:
 
       - name: Build and verify pinned wheels on Linux
         env:
+          BOOTSTRAP_PAYLOAD_ONLY: ${{ inputs.bootstrap_payload_only || (github.event_name == 'push' && github.ref_name == 'feature/patricia-runner-member-provenance-02') }}
           SOURCE_DATE_EPOCH: '1704067200'
           TZ: UTC
         shell: bash
         run: |
-          "$RUNNER_TEMP/build-venv/bin/python" "$RUNNER_TEMP/run_linux_provenance.py" \
-            --manifest "$RUNNER_TEMP/linux_provenance_targets.json" \
-            --targets-root "$GITHUB_WORKSPACE/targets" \
-            --verifier "$RUNNER_TEMP/linux_artifact_provenance_check.py" \
-            --build-python "$RUNNER_TEMP/build-venv/bin/python" \
-            --output-root "$RUNNER_TEMP/linux-wheelhouse" \
+          args=(
+            --manifest "$RUNNER_TEMP/linux_provenance_targets.json"
+            --targets-root "$GITHUB_WORKSPACE/targets"
+            --verifier "$RUNNER_TEMP/linux_artifact_provenance_check.py"
+            --build-python "$RUNNER_TEMP/build-venv/bin/python"
+            --output-root "$RUNNER_TEMP/linux-wheelhouse"
             --output-json "$RUNNER_TEMP/provenance.json"
+          )
+          if [[ "$BOOTSTRAP_PAYLOAD_ONLY" == "true" ]]; then
+            args+=(--bootstrap-payload-only)
+          fi
+          "$RUNNER_TEMP/build-venv/bin/python" "$RUNNER_TEMP/run_linux_provenance.py" "${args[@]}"
 
       - name: Exercise root and flarecore ownership apply rollback
         shell: bash
@@ -118,12 +136,12 @@ jobs:
             bash -c 'cd "$CORE_TEST_DIR" && exec "$PYTHON_BIN" -m unittest -v \
               tests.test_assistant_action_policy_config.AssistantActionPolicyConfigTests.test_apply_rollback_validates_root_backup_dir_and_service_owned_files'
 
-      - name: Preserve exact verified MCP wheel and sanitized report
+      - name: Preserve verified Linux wheels and sanitized report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: mcp-0.3.0-linux-verified-${{ github.sha }}
+          name: patricia-linux-wheels-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/linux-wheelhouse/wheelhouse-mission-control-mcp-a/*.whl
+            ${{ runner.temp }}/linux-wheelhouse/wheelhouse-*/*.whl
             ${{ runner.temp }}/provenance.json
           if-no-files-found: error
           retention-days: 1

@@ -82,12 +82,81 @@ class LinuxProvenanceRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "linux_provenance_wheel_duplicate_members"):
             RUNNER.wheel_payload_sha256(path)
 
+    def test_payload_verification_normalizes_only_metadata_and_matches_source(self):
+        package_file = "example/__init__.py"
+        package_body = b"VALUE = 1\n"
+        metadata_file = "example-1.0.dist-info/METADATA"
+        metadata_body = b"Name: example\r\nVersion: 1.0\r\n"
+        members = {
+            package_file: package_body,
+            metadata_file: metadata_body,
+            "example-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
+            "example-1.0.dist-info/RECORD": b"",
+        }
+        source = self.root / "source-checkout"
+        (source / "example").mkdir(parents=True)
+        (source / package_file).write_bytes(package_body)
+        wheel = self.root / "source-matched.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            for name, body in members.items():
+                archive.writestr(name, body)
+        expected = {
+            package_file: hashlib.sha256(package_body).hexdigest(),
+            metadata_file: hashlib.sha256(metadata_body.replace(b"\r\n", b"\n")).hexdigest(),
+            "example-1.0.dist-info/WHEEL": hashlib.sha256(members[
+                "example-1.0.dist-info/WHEEL"]).hexdigest(),
+        }
+        expected_digest = hashlib.sha256(json.dumps(
+            sorted(expected.items()), separators=(",", ":"), ensure_ascii=True
+        ).encode("ascii")).hexdigest()
+        self.assertEqual(RUNNER.verify_wheel_payload(
+            wheel, source, {package_file: package_file}, expected, expected_digest),
+            expected_digest)
+        (source / package_file).write_bytes(b"VALUE = 2\n")
+        with self.assertRaisesRegex(SystemExit, "linux_provenance_source_member_mismatch"):
+            RUNNER.verify_wheel_payload(
+                wheel, source, {package_file: package_file}, expected, expected_digest)
+
+    def test_bootstrap_archive_mismatch_is_limited_to_plugin_wheels(self):
+        self.assertTrue(RUNNER.wheel_sha_mismatch_allowed(
+            "servers-manager", bootstrap_payload_only=True))
+        self.assertTrue(RUNNER.wheel_sha_mismatch_allowed(
+            "sql-manager", bootstrap_payload_only=True))
+        self.assertTrue(RUNNER.wheel_sha_mismatch_allowed(
+            "domain-watcher", bootstrap_payload_only=True))
+        self.assertFalse(RUNNER.wheel_sha_mismatch_allowed(
+            "mission-control-mcp", bootstrap_payload_only=True))
+        self.assertFalse(RUNNER.wheel_sha_mismatch_allowed(
+            "servers-manager", bootstrap_payload_only=False))
+
     def test_domain_watcher_project_is_explicit_subdirectory(self):
         manifest = json.loads((Path(__file__).parents[1] / "dev" /
                                "linux_provenance_targets.json").read_text(encoding="utf-8"))
         domain = next(target for target in manifest["targets"]
                       if target["name"] == "domain-watcher")
         self.assertEqual(domain["project_dir"], "domain_watcher")
+
+    def test_pinned_payload_maps_cover_source_files_and_workflow_hashes(self):
+        root = Path(__file__).parents[1]
+        manifest_path = root / "dev" / "linux_provenance_targets.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        workflow = (root / ".github" / "workflows" /
+                    "patricia-linux-provenance.yml").read_text(encoding="utf-8")
+        for target in manifest["targets"]:
+            payload = target["payload_members"]
+            package_members = {name for name in payload
+                               if ".dist-info/" not in name and ".data/" not in name}
+            self.assertEqual(set(target["source_members"]), package_members)
+            self.assertEqual(len(target["payload_sha256"]), 64)
+            self.assertTrue(all(len(value) == 64 for value in payload.values()))
+        manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        lock_sha = hashlib.sha256((root / "dev" /
+                                   "linux-build-requirements.lock").read_bytes()).hexdigest()
+        self.assertIn(manifest_sha, workflow)
+        self.assertIn(lock_sha, workflow)
+        self.assertEqual(next(t for t in manifest["targets"]
+                              if t["name"] == "mission-control-mcp")["wheel_sha256"],
+                         "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d")
 
     def test_build_system_requires_are_satisfied_by_exact_locked_tools(self):
         with tempfile.TemporaryDirectory() as temp:
