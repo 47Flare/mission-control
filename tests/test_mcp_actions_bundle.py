@@ -167,7 +167,8 @@ class MCPActionsBundleTests(unittest.TestCase):
 
     def test_venv_bin_inventory_allows_only_console_scripts_and_standard_files(self):
         expected = BUNDLE.expected_venv_bin_entries({"mission-control-mcp"})
-        self.assertIn("activate.nu", expected)
+        self.assertIn("Activate.ps1", expected)
+        self.assertNotIn("activate.nu", expected)
         self.assertIn("mission-control-mcp", expected)
         self.assertNotIn("pip", expected)
         self.assertNotIn("wheel", expected)

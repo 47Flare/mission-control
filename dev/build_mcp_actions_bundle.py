@@ -240,10 +240,10 @@ def verify_installer_version(venv_python: Path, venv: Path) -> None:
 
 
 def expected_venv_bin_entries(console_scripts: set[str]) -> set[str]:
-    # CPython 3.11 may include activate.nu depending on the distribution build.
-    # Keep the inventory exact while allowing only standard venv files.
+    # CPython 3.11's ensurepip layout includes the PowerShell activation script
+    # even on Linux; keep the inventory exact while allowing standard venv files.
     return set(console_scripts) | {
-        "activate", "activate.csh", "activate.fish", "activate.nu",
+        "activate", "activate.csh", "activate.fish", "Activate.ps1",
         "python", "python3", "python3.11",
     }
 
