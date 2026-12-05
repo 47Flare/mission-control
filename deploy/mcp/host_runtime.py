@@ -583,11 +583,13 @@ def _validate_installer_tool(lock_data: bytes, wheel_data: bytes) -> None:
 
 
 def _verify_installer_version(python: Path, release_dir: Path) -> None:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         result = subprocess.run(
             [str(python), "-m", "pip", "--version"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, timeout=10, check=False)
+            text=True, timeout=10, check=False, env=env)
     except (OSError, subprocess.SubprocessError):
         raise OperationError("mcp_installer_tool_unavailable") from None
     match = re.fullmatch(r"pip 25\.3 from (.+) \(python 3\.11\)\s*", result.stdout or "")

@@ -91,6 +91,18 @@ class HostBundleValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(OperationError, "mcp_installer_tool_install_failed"):
                 host_runtime._install_bootstrap_pip(python, wheel, lock)
 
+    def test_installer_version_probe_does_not_write_unapproved_bytecode(self):
+        release = Path("/opt/mcp/releases/mcp-1234567")
+        python = release / "venv/bin/python"
+        package = release / "venv/lib/python3.11/site-packages/pip"
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            run.return_value = type("Completed", (), {
+                "stdout": f"pip 25.3 from {package} (python 3.11)\n",
+                "returncode": 0,
+            })()
+            host_runtime._verify_installer_version(python, release)
+        self.assertEqual(run.call_args.kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+
     def test_venv_creation_failure_has_sanitized_stage_code(self):
         with patch("deploy.mcp.host_runtime.subprocess.run",
                    side_effect=host_runtime.subprocess.CalledProcessError(1, "venv")):
