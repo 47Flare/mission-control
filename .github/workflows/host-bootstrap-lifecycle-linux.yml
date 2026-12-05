@@ -69,5 +69,5 @@ jobs:
           deploy.mcp.tests.test_host_runtime_recovery -v
       - name: Compile integration modules
         run: >-
-          python -m py_compile core/host_lifecycle_gateway.py core/local_auth.py
+          sudo -E env PATH="$PATH" python -m py_compile core/host_lifecycle_gateway.py core/local_auth.py
           core/audit_center.py core/standalone.py deploy/host_lifecycle/*.py
