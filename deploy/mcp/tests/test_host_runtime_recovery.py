@@ -43,15 +43,21 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
                     patch.object(host_runtime, "RELEASES", releases), \
                     patch("deploy.mcp.host_runtime.os.chmod",
                           side_effect=AssertionError("backup must not chmod parents")):
-                backup_id = host_runtime._state_backup((True, True))
-
-            backup = backups / backup_id
-            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
-            self.assertTrue((backup / "mcp_unit.bak").is_file())
-            self.assertEqual(manifest["current_target"], str(old_release))
-            self.assertEqual(manifest["files"]["mcp_unit"]["sha256"],
-                             host_runtime._sha(unit.read_bytes()))
-            self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
+                for target, expected in (
+                        (Path("releases") / old_release.name,
+                         str(Path("releases") / old_release.name)),
+                        (old_release, str(old_release))):
+                    current.unlink()
+                    current.symlink_to(target, target_is_directory=True)
+                    backup_id = host_runtime._state_backup((True, True))
+                    backup = backups / backup_id
+                    manifest = json.loads(
+                        (backup / "manifest.json").read_text(encoding="utf-8"))
+                    self.assertTrue((backup / "mcp_unit.bak").is_file())
+                    self.assertEqual(manifest["current_target"], expected)
+                    self.assertEqual(manifest["files"]["mcp_unit"]["sha256"],
+                                     host_runtime._sha(unit.read_bytes()))
+                    self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
 
     def test_state_backup_rejects_untrusted_preprovisioned_directory(self):
         with tempfile.TemporaryDirectory() as temp:

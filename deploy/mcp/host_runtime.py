@@ -363,10 +363,12 @@ def _state_backup(unit_state: tuple[bool, bool] | None = None) -> str:
     current = MCP_ROOT / "current"
     current_target = None
     if current.is_symlink():
-        current_target = os.readlink(current)
-        target_path = Path(current_target)
-        if (target_path.parent != RELEASES or not RELEASE_RE.fullmatch(target_path.name)):
-            raise OperationError("mcp_current_target_invalid")
+        # Preserve the exact symlink text in the backup, but validate relative
+        # targets in the namespace of MCP_ROOT just like the normal current
+        # verifier. Existing releases may intentionally use
+        # ``releases/<release>`` rather than an absolute path.
+        _, raw_target = _validate_current_release_target(current)
+        current_target = str(raw_target)
     elif current.exists():
         raise OperationError("mcp_current_not_symlink")
     manifest = {"format": 1, "backup_id": backup_id,
