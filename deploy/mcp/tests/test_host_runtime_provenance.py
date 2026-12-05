@@ -504,8 +504,10 @@ class InstallStagingFailureTests(unittest.TestCase):
                 }, clear=True))
                 stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
-                stack.enter_context(patch("deploy.mcp.host_runtime._http_status", return_value=200))
-                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config"))
+                discovery = stack.enter_context(patch(
+                    "deploy.mcp.host_runtime._http_status", return_value=200))
+                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config",
+                                          return_value="127.0.0.1"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._validate_installer_tool"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
                                           return_value=(manifest, bundle_files)))
@@ -531,6 +533,7 @@ class InstallStagingFailureTests(unittest.TestCase):
             self.assertEqual(list(staging.iterdir()), [])
             run.assert_not_called()
             restore.assert_not_called()
+            discovery.assert_called_once_with(host_runtime.LOCAL_CORE_OAUTH_DISCOVERY)
 
 
 class CurrentSymlinkSwitchTests(unittest.TestCase):
@@ -641,7 +644,8 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
                 stack.enter_context(patch("deploy.mcp.host_runtime._http_status", return_value=200))
-                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config",
+                                          return_value="127.0.0.1"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._validate_installer_tool"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
                                           return_value=(manifest, bundle_files)))

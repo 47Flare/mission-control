@@ -130,6 +130,7 @@ LEGACY_MCP_PREDECESSORS = {
 LOCK_LINE_RE = re.compile(r"^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+) --hash=sha256:([0-9a-f]{64})$")
 PUBLIC_CORE_HEALTH = "https://mc.47flare.com/core/health"
 PUBLIC_OAUTH_DISCOVERY = "https://mc.47flare.com/.well-known/oauth-authorization-server"
+LOCAL_CORE_OAUTH_DISCOVERY = "http://127.0.0.1:18770/.well-known/oauth-authorization-server"
 
 
 class OperationError(RuntimeError):
@@ -297,11 +298,21 @@ def _validate_runtime_config():
             or mcp["MCP_PUBLIC_URL"] != "https://mc.47flare.com"
             or mcp["MCP_CORE_URL"] != "https://core.47flare.com"
             or mcp["MCP_OAUTH_ISSUER"] != "https://mc.47flare.com"
-            or mcp["MCP_BIND_HOST"] != "192.168.1.100"
+            or mcp["MCP_BIND_HOST"] not in {"192.168.1.100", "127.0.0.1"}
             or mcp["MCP_BIND_PORT"] != "18771"
             or len(core["CORE_MCP_INTROSPECTION_SECRET"]) < 32
             or core["CORE_MCP_INTROSPECTION_SECRET"] != mcp["MCP_INTROSPECTION_SECRET"]):
         raise OperationError("mcp_runtime_config_contract_invalid")
+    return mcp["MCP_BIND_HOST"]
+
+
+def _oauth_discovery_url(bind_host: str) -> str:
+    """Use the fixed local Core endpoint only for a loopback-bound lab runtime."""
+    if bind_host == "192.168.1.100":
+        return PUBLIC_OAUTH_DISCOVERY
+    if bind_host == "127.0.0.1":
+        return LOCAL_CORE_OAUTH_DISCOVERY
+    raise OperationError("mcp_runtime_config_contract_invalid")
 
 
 def _atomic_write(path: Path, data: bytes, mode: int):
@@ -1459,10 +1470,10 @@ def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=No
         final_release = RELEASES / release
         if os.path.lexists(final_release):
             raise OperationError("mcp_release_already_exists")
-        discovery_status = _http_status(PUBLIC_OAUTH_DISCOVERY)
+        bind_host = _validate_runtime_config()
+        discovery_status = _http_status(_oauth_discovery_url(bind_host))
         if discovery_status != 200:
             raise OperationError("core_oauth_discovery_http_" + str(discovery_status))
-        _validate_runtime_config()
         unit_data = None
         manifest, files = _manifest_and_files(bundle, expected_sha)
         if (manifest.get("release") != release
