@@ -47,6 +47,29 @@ class HostBundleValidationTests(unittest.TestCase):
                     host_runtime._prepare_release_parent()
             self.assertEqual(releases.stat().st_mode & 0o777, 0o777)
 
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
+                         "release ownership/modes are Linux root-only")
+    def test_release_permissions_make_payload_readable_and_only_approved_scripts_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory) / "release"
+            scripts = release / "venv/bin"
+            scripts.mkdir(parents=True, mode=0o700)
+            (release / "venv/pyvenv.cfg").write_text("home=/usr/bin\n", encoding="ascii")
+            (release / "wheelhouse.whl").write_bytes(b"wheel")
+            (scripts / "mission-control-mcp").write_text("#!/bin/python\n", encoding="ascii")
+            (scripts / "activate").write_text("activate\n", encoding="ascii")
+            for path in (release / "venv/pyvenv.cfg", release / "wheelhouse.whl",
+                         scripts / "mission-control-mcp", scripts / "activate"):
+                path.chmod(0o600)
+
+            host_runtime._normalize_release_permissions(release, {"mission-control-mcp"})
+
+            self.assertEqual((release / "venv/pyvenv.cfg").stat().st_mode & 0o777, 0o644)
+            self.assertEqual((release / "wheelhouse.whl").stat().st_mode & 0o777, 0o644)
+            self.assertEqual((scripts / "mission-control-mcp").stat().st_mode & 0o777, 0o755)
+            self.assertEqual((scripts / "activate").stat().st_mode & 0o777, 0o644)
+            self.assertEqual(scripts.stat().st_mode & 0o777, 0o755)
+
     def test_bootstrapped_bundle_path_is_fixed_and_root_private(self):
         if os.name != "posix" or os.geteuid() != 0:
             self.skipTest("requires Linux root-owned bootstrap artifact")

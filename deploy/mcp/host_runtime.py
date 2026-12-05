@@ -635,6 +635,30 @@ def _validate_release_parent() -> None:
         raise OperationError("mcp_release_parent_invalid")
 
 
+def _normalize_release_permissions(release_dir: Path, console_scripts: set[str]) -> None:
+    """Keep the release root-owned and readable by flarecore despite UMask=0077."""
+    if any(not re.fullmatch(r"[A-Za-z0-9_.+-]+", name) for name in console_scripts):
+        raise OperationError("mcp_runtime_console_script_approval_invalid")
+    try:
+        for root, _dirs, files in os.walk(release_dir, followlinks=False):
+            directory = Path(root)
+            os.chown(directory, 0, 0, follow_symlinks=False)
+            os.chmod(directory, 0o755, follow_symlinks=False)
+            for name in files:
+                path = directory / name
+                info = path.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise OperationError("mcp_runtime_inventory_special_file")
+                os.chown(path, 0, 0, follow_symlinks=False)
+                mode = (0o755 if directory == release_dir / "venv/bin"
+                        and name in console_scripts else 0o644)
+                os.chmod(path, mode, follow_symlinks=False)
+    except OSError:
+        raise OperationError("mcp_runtime_file_permissions_invalid") from None
+
+
 def _record_path(site: Path, venv: Path, value: str) -> Path:
     relative = PurePosixPath(value)
     if relative.is_absolute() or "\\" in value or any(part in {"", "."} for part in relative.parts):
@@ -1268,14 +1292,7 @@ def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=No
             _verify_installer_version(python, final_release)
             _run(str(python), "-m", "pip", "check", failure_code="mcp_dependency_check_failed")
             _remove_bootstrap_tools(final_release)
-            os.chown(final_release, 0, 0)
-            for root, dirs, names in os.walk(final_release):
-                os.chown(root, 0, 0)
-                os.chmod(root, 0o755)
-                for name in names:
-                    path = Path(root) / name
-                    if not path.is_symlink():
-                        os.chown(path, 0, 0)
+            _normalize_release_permissions(final_release, set(approved["console_scripts"]))
             # Install and load the exact approved unit before recording provenance.
             # The deployment lock and pre-install backup make failures reversible.
             journal["phase"] = "write_unit"
