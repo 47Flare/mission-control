@@ -40,7 +40,19 @@ O Core valida sessão Superadmin e CSRF, chama o serviço Core Authorization par
 
 O dispatcher revalida o prazo e autorização depois de adquirir o lock. Usa o inode existente em `/run/lock/47flare-plugin-deploy.lock` e falha fechado se este não existir, for symlink, não for regular, ou tiver owner/mode inesperados. Não cria/substitui o inode. O ledger fixo em `/var/lib/47flare-host-lifecycle/operations.sqlite3` mantém estados, anti-replay, chaves de idempotência e outbox numa transação local. O estado terminal distingue `succeeded`, `failed` (rejeição sem mutação) e `recovery_required` (resultado incerto ou recuperação incompleta). A outbox contém somente identidade pseudonimizada, policy revision, componente, ação, release, hashes e reason codes allowlisted; não contém tokens, credenciais, URLs, paths ou dados de cliente. A entrega ao sink canónico Core usa mTLS, chave idempotente e confirmação transacional no mesmo SQLite da auditoria; o host preserva a outbox até receber aceitação.
 
-O inventário local encontrou `dev/standalone_plugin_deploy.py`, `deploy/mcp/host_runtime.py`, `core/assistant_action_policy_config.py` e `core/plugin_artifact_executor.py` a usar o caminho do lock global; `deploy/mcp/caddy_routes.py` usa `/run/lock/47flare-mcp-caddy.lock`, e composição do plugin usa lock por instância. Não foi possível confirmar neste checkout o comportamento do promoter Core nem de todos os writers do host. Portanto a partilha do inode entre toda a superfície de deploy continua por provar; o teste Linux dedicado deve correr sob root no CI e a auditoria operacional dos writers continua gate antes de bootstrap.
+O inventário local dos writers que abrem `/run/lock/47flare-plugin-deploy.lock` encontrou `dev/standalone_plugin_deploy.py`, `deploy/mcp/host_runtime.py`, `core/assistant_action_policy_config.py`, `core/plugin_artifact_executor.py` e este dispatcher. Isso demonstra o uso do mesmo caminho em código, mas não prova inode/permissões em execução.
+
+| Writer/operação | Lock observado | Relação com Host Lifecycle |
+|---|---|---|
+| Standalone plugin deploy | `/run/lock/47flare-plugin-deploy.lock` | Mesmo caminho; partilha depende do inode e das permissões no host. |
+| MCP runtime install/verify/rollback | `/run/lock/47flare-plugin-deploy.lock` | Mesmo caminho; o adapter interno usa token para não reabrir o lock adquirido pelo dispatcher. |
+| Assistant action policy config | `/run/lock/47flare-plugin-deploy.lock` | Mesmo caminho; concorrência efetiva ainda precisa de prova Linux. |
+| Plugin artifact executor | `/run/lock/47flare-plugin-deploy.lock` em parte dos caminhos | Mesmo caminho no caminho de promoção; mapear todos os fallbacks antes de operação. |
+| Core plugin admin e worker/composição | `PluginOperationLock` por instância (`plugin-operations.lock` / `plugin-composition.lock`) | Não usa o inode global. Pode concorrer com instalação/runtime MCP; falta lock hierárquico comum e teste de ordem/deadlock. |
+| Caddy route update | `/run/lock/47flare-mcp-caddy.lock` | Lock distinto; ainda não foi provado se partilha ficheiros/serviços com operações deste dispatcher. |
+| Core release promoter | Não localizado nesta árvore | Caminho, lock e interação não confirmados; manter como writer concorrente desconhecido. |
+
+Conclusão: o lock do dispatcher cobre writers que comprovadamente abrem o mesmo caminho, mas não cobre todos os estados Core/worker nem o updater Caddy. Antes de bootstrap operacional, é necessário provar o inode/perms em Linux, integrar a coordenação entre locks global e por instância com ordem fixa, e inspecionar o promoter Core pelo seu repositório/runbook oficial. O teste Linux da workflow corre sob root num runner efémero e usa apenas um inode temporário; não representa a topologia do CT.
 
 ### Bootstrap inicial independente
 

@@ -10,6 +10,13 @@ on:
       - "deploy/host_lifecycle/**"
       - "deploy/mcp/host_runtime.py"
       - "deploy/mcp/tests/test_host_runtime_provenance.py"
+      - "deploy/mcp/tests/test_host_runtime_bundle.py"
+      - "deploy/mcp/tests/test_host_runtime_recovery.py"
+      - "tests/test_audit_center.py"
+      - "tests/test_g63_local_auth.py"
+      - "tests/test_standalone_composition.py"
+      - "tests/test_standalone_identity_evolution.py"
+      - "requirements-dev.txt"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   push:
     branches:
@@ -22,6 +29,13 @@ on:
       - "deploy/host_lifecycle/**"
       - "deploy/mcp/host_runtime.py"
       - "deploy/mcp/tests/test_host_runtime_provenance.py"
+      - "deploy/mcp/tests/test_host_runtime_bundle.py"
+      - "deploy/mcp/tests/test_host_runtime_recovery.py"
+      - "tests/test_audit_center.py"
+      - "tests/test_g63_local_auth.py"
+      - "tests/test_standalone_composition.py"
+      - "tests/test_standalone_identity_evolution.py"
+      - "requirements-dev.txt"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   workflow_dispatch:
 
@@ -41,16 +55,18 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - name: Install pinned development dependencies
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
-      - name: Run Host Lifecycle and MCP receipt regression suites
-        run: python -m unittest discover -s deploy/host_lifecycle/tests -p 'test_*.py' -v
+      - name: Run Host Lifecycle suite as root with POSIX gates enabled
+        run: sudo -E env PATH="$PATH" python -m unittest discover -s deploy/host_lifecycle/tests -p 'test_*.py' -v
+      - name: Run Core auth, audit, and composition regressions
+        run: >-
+          python -m unittest tests.test_audit_center tests.test_g63_local_auth
+          tests.test_standalone_composition tests.test_standalone_identity_evolution -v
       - name: Run MCP runtime provenance and recovery tests as root in temporary directories
         run: >-
           sudo -E env PATH="$PATH" python -m unittest
           deploy.mcp.tests.test_host_runtime_provenance
           deploy.mcp.tests.test_host_runtime_bundle
           deploy.mcp.tests.test_host_runtime_recovery -v
-      - name: Verify global deployment lock as root
-        run: sudo -E env PATH="$PATH" python -m unittest deploy.host_lifecycle.tests.test_linux_global_lock -v
       - name: Compile integration modules
         run: >-
           python -m py_compile core/host_lifecycle_gateway.py core/local_auth.py
