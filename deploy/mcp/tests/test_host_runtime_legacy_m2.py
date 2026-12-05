@@ -109,7 +109,7 @@ class LegacyM2VerificationTests(unittest.TestCase):
             self.assertFalse(result["archive_hash_attested"])
             self.assertFalse((release / host_runtime.RECEIPT_NAME).exists())
             self.assertEqual(result["locked_wheels_verified"], 1)
-            self.assertEqual(result["console_scripts_verified"], 1)
+            self.assertEqual(result["console_scripts_verified"], 3)
 
     def test_live_m2_rejects_installed_source_tampering(self):
         with tempfile.TemporaryDirectory() as temp:
