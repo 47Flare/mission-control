@@ -1,6 +1,6 @@
 # Host Bootstrap & Lifecycle — arquitetura candidata v1
 
-**Estado:** implementação candidata na branch da missão, com E2E sintético Core→Gateway→Host, bootstrap administrativo independente e contrato comum de lock. A CI Linux #8, run `47485006360`, no commit `553940d548543ddf1cf0ebf9fe313e94baa56607`, passou 223/223 testes com zero skips. Não foi instalada nem executada em qualquer host.
+**Estado em 2026-12-05:** baseline anterior CI Linux #25 passou 250/250 sem skips. Este checkout acrescenta catálogo rollback-only/live-check para M2 e recuperação sem journal que verifica o predecessor instalado; os novos testes locais passaram, mas ainda aguardam CI Linux. CT100 demonstrou ciclo E2E e reboot apenas com rollback para baseline vazio. Não existe ainda ensaio M3→M2 em CT descartável; CT 47000 continua sem alterações. O relatório do preflight DEV está em [HOST_BOOTSTRAP_DEV_PREFLIGHT_2026-12-05.md](HOST_BOOTSTRAP_DEV_PREFLIGHT_2026-12-05.md).
 
 **Referências:** Plugin Contract 1.0, Core API 1.1.0, Plugin Lifecycle v1 (executor ainda laboratorial), MCP runtime 0.3.0 receipt v2.
 
@@ -82,6 +82,8 @@ Se uma falha ocorrer durante a preparação do backup antes de existir `recovery
 
 ## MCP Runtime 0.3.0 — primeiro adapter
 
+**Atualização 2026-12-05:** a CI #25 inclui recuperação Linux temporária para uma release anterior existente. O código candidato agora inclui `mcp-bde35ee` como alvo rollback-only/verify-only, com pins do live M2 observados no preflight. A verificação M2 é deliberadamente um live check sem receipt: confirma lock/wheelhouse, wheel + conteúdo instalado, RECORD, fonte, unit efetiva e estado ativo, e mantém `archive_hash_attested=false`. A integração ainda não passou o Linux runner desta alteração; não houve a sequência CT M2→M3→M2 nem instalação DEV.
+
 O adapter candidato `deploy/host_lifecycle/mcp_adapter.py` só chama funções tipadas de `deploy/mcp/host_runtime.py`, usando um token privado de lock in-process para evitar reacquirir o mesmo `flock`. O CLI não recebe nem expõe esse token. O artefacto vem de um caminho local constante. O catálogo do host confere a aprovação do helper antes de permitir dispatch.
 
 | Evidência | Valor | Significado |
@@ -106,7 +108,7 @@ O `HostLifecycleCatalog` permanece código confiável, não configuração mutá
 
 ## Testes locais da candidata
 
-Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, recuperação parcial, recusa de argumentos livres, assinatura/aprovação administrativa, provisionamento/migração/falhas do lock e conflito do mesmo inode com Core, Caddy, MCP e promoter, mTLS entre os serviços, autorização Core local e entrega idempotente de auditoria. CI #5 no commit `31083e73f8d41e9eb689a4c77133c79e2b07ef6f` passou 145/145, zero skips, mas antecede estas alterações. A CI Linux #8 no commit indicado acima passou todas as suites POSIX/root e a transação real em `TemporaryDirectory` root-owned, usando somente um mock de `systemctl`. CI root não prova configuração do CT, systemd instalado ou trust store real. Não houve acesso ao CT, alteração DEV ou instalação.
+Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, recuperação parcial, recusa de argumentos livres, assinatura/aprovação administrativa, provisionamento/migração/falhas do lock e conflito do mesmo inode com Core, Caddy, MCP e promoter, mTLS entre os serviços, autorização Core local e entrega idempotente de auditoria. CI Linux #25 passou 250/250 sem skips e incluiu suites POSIX/root e a transação em `TemporaryDirectory` root-owned com `systemctl` simulado. O teste de recuperação restaura uma release anterior existente após falha do receipt; não prova systemd ou trust store do CT. O CT100 anterior demonstrou reboot, mas rollback apenas para baseline vazio. O preflight atual leu CT 47000 somente por comandos read-only; não houve alteração nem instalação.
 
 ## Plano de integração
 
@@ -128,10 +130,10 @@ Adotar o plano separado DevOps Gateway + dispatcher host-owned fixo e manter boo
 | Autorização Core live | Candidata demonstrada | Superadmin sintético, sessão-version, permissão por ação, allowlist Core, lease assinada e revalidação Gateway/host no teste E2E. Não está composta no runtime DEV. |
 | Listener Gateway mTLS dedicado | Código e E2E demonstrados | Listener independente do Application Gateway, peer certificate pin e TLS ≥1.2. Falta unit/configuração instalada e execução Linux real. |
 | Catálogo autenticado | Pins demonstrados | Core assina release/hash; Gateway e host verificam binding; host catalog MCP confere bundle, source e wheel pins. A configuração assinada/root-owned do catálogo em operação ainda não existe. |
-| Lock global | Integrado; CI Linux #8 passou | Dispatcher e writers inventariados usam o mesmo inode com ordem global→local. A CI verifica conflitos num inode temporário; nenhum inode de host foi lido nesta missão. |
+| Lock global | Integrado; CI Linux #25 passou | Dispatcher e writers inventariados usam ordem global→local. No CT o inode é `root:root 0600`, enquanto a candidata requer `root:flarecore 0640`; migração in-place ainda não executada. |
 | Auditoria/outbox | E2E local demonstrado | Outbox durável no host, envio mTLS, sink Core transacional/idempotente e replay testado. Falta scheduler/monitor de retry permanente e confirmação no sistema Logs em execução. |
 | Bootstrap inicial independente | Implementado como candidato; Linux CI passou | `admin_cli` separado, trust/approval Ed25519 distintas, CLI root+TTY, audit local, lock migration/failure recovery e recuperação idempotente. Ainda requer aprovação e provisionamento administrativo antes de qualquer host. |
-| Linux e host lifecycle | Suites candidatas validadas em runner efémero | CI #8 no commit indicado no topo passou 223/223 sem skips. Isto não valida runtime, trust store, systemd ou lock de qualquer host. |
-| MCP 0.3.0 em CT 47000 | Fora do âmbito | Nenhuma leitura/mutação, instalação, configuração ou ativação foi efetuada. |
+| Linux e host lifecycle | Suites candidatas validadas em runner efémero | CI #25 no commit indicado no topo passou 250/250 sem skips. Isto não valida a composição, trust store, systemd ou lock real de qualquer host. |
+| MCP 0.3.0 em CT 47000 | Preflight read-only concluído | MCP 0.2.0 continua ativo; helper e serviços Host Lifecycle ausentes/inativos. Nenhuma escrita, instalação, configuração ou ativação foi efetuada. Ver relatório de preflight. |
 
-Próximos gates: revisão final dos diffs, CI Linux verde da revisão exata, revisão de segurança e operação administrativa formal para preparar chaves/pacote/approval e invocar o CLI. A CI apenas testa em diretórios temporários e não dá autorização para instalar no CT/DEV. Composição real de units/catálogos e execução operacional continuam gates separados; esta missão não autoriza instalação nem ativação de policies.
+Próximos gates: passar a CI Linux para o target M2 rollback-only e recuperação sem journal; demonstrar install M3→verify→rollback M2→verify e falha de instalação M3→recuperação M2 em CT descartável; fechar o pacote bootstrap DEV após aprovação administrativa das chaves/certificados/env; migrar o lock global preservando o inode; depois executar a operação apenas após novo preflight e autorização de instalação aplicável. A CI apenas testa em diretórios temporários e não autoriza instalação no CT/DEV. Não ativar policies nem tocar em recursos de clientes.

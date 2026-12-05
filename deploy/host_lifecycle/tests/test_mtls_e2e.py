@@ -40,6 +40,9 @@ from deploy.host_lifecycle.transport import (
 from deploy.host_lifecycle.mcp_adapter import (
     MCP_030_BUNDLE_SHA256, MCP_030_BUNDLE_SOURCE, MCP_030_RELEASE,
     MCP_030_WHEEL_SHA256, MCP_030_WHEEL_SOURCE,
+    MCP_M2_PREDECESSOR, MCP_M2_SOURCE, MCP_M2_WHEEL_SHA256,
+    MCP_M2_LOCK_SHA256, MCP_M2_UNIT_SHA256, MCP_M2_SOURCE_MEMBERS,
+    MCP_M2_CONSOLE_SCRIPTS,
     create_mcp_030_host_lifecycle_service,
 )
 
@@ -50,6 +53,13 @@ class _PinnedMcpRuntime:
         "bundle_sha256": MCP_030_BUNDLE_SHA256, "source_commit": MCP_030_BUNDLE_SOURCE,
         "mcp_wheel_sha256": MCP_030_WHEEL_SHA256,
         "mcp_wheel_source_commit": MCP_030_WHEEL_SOURCE,
+    }}
+    LEGACY_MCP_PREDECESSORS = {MCP_M2_PREDECESSOR: {
+        "source_commit": MCP_M2_SOURCE, "wheel_sha256": MCP_M2_WHEEL_SHA256,
+        "requirements_lock_sha256": MCP_M2_LOCK_SHA256,
+        "service_unit_sha256": MCP_M2_UNIT_SHA256,
+        "source_members": MCP_M2_SOURCE_MEMBERS,
+        "console_scripts": MCP_M2_CONSOLE_SCRIPTS,
     }}
 
     def __init__(self):

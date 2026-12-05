@@ -18,6 +18,19 @@ MCP_030_WHEEL_SOURCE = "07b618f7906622cc89cd8e084188eaa9c4c5c649"
 MCP_EMPTY_RELEASE = "mcp-empty"
 MCP_EMPTY_ARTIFACT_SHA256 = "0" * 64
 MCP_EMPTY_SOURCE = "0" * 40
+MCP_M2_PREDECESSOR = "mcp-bde35ee"
+MCP_M2_WHEEL_SHA256 = "cb64b1a0a9b134a95b3f26519e6924203a28337e96438db254788fd9440b2653"
+MCP_M2_SOURCE = "bde35ee4e9902201896ddb19e6645064e8bfc59e"
+MCP_M2_LOCK_SHA256 = "1eb258842436bc78a2097256d8688b9bd037b415c71dca94a213ca994cf78979"
+MCP_M2_UNIT_SHA256 = "464ee32a18c688783338f997bd02b058695a955a286e89a3c7b48b990777fa52"
+MCP_M2_SOURCE_MEMBERS = {
+    "mission_control_mcp/__init__.py": "78033f291569a91eeadd56493ad4e3dcc7dd0e98be322d77664750ab1f7c8c07",
+    "mission_control_mcp/healthcheck.py": "35207986db37de4245c85f0034efbfb8d5bbe12cd655ad2691f2260169cb397c",
+    "mission_control_mcp/server.py": "050335d67e2ced921fa8b19116ddba4d06b15719d756cbca1ffcfe39ad9030ff",
+}
+MCP_M2_CONSOLE_SCRIPTS = {
+    "mission-control-mcp": "eaf590db75d78134e75672ca5c1e726645076d6121cac3f086ed8f62a1dfb356",
+}
 MCP_030_BUNDLE_PATH = Path("/var/lib/47flare/host-lifecycle/artifacts/mcp-actions-a.tar.gz")
 _BACKUP_ID = re.compile(r"mcp-host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
 
@@ -57,6 +70,18 @@ class Mcp030RuntimeAdapter:
                     raise LifecycleError("mcp_empty_baseline_verification_failed")
                 return {"status": "verified_empty", "release_id": MCP_EMPTY_RELEASE,
                         "archive_hash_attested": False}
+            if _is_mcp_m2_predecessor(release):
+                result = self._runtime.verify_legacy_m2(
+                    release=MCP_M2_PREDECESSOR, _lock_token=token)
+                if (not isinstance(result, dict)
+                        or result.get("status") != "legacy_live_check"
+                        or result.get("release") != MCP_M2_PREDECESSOR
+                        or result.get("receipt_present") is not False
+                        or result.get("archive_hash_attested") is not False):
+                    raise LifecycleError("mcp_legacy_live_check_invalid")
+                return {"status": "verified", "release_id": MCP_M2_PREDECESSOR,
+                        "reason_code": "legacy_live_check_no_receipt",
+                        "archive_hash_attested": False}
             _require_mcp_030_release(release)
             receipt = self._runtime.verify_installed(_lock_token=token)
             if (not isinstance(receipt, dict) or receipt.get("release") != MCP_030_RELEASE
@@ -83,8 +108,22 @@ class Mcp030RuntimeAdapter:
                                                     _lock_token=token)
             if result.get("status") != "recovered" or result.get("previous_release") != expected_previous:
                 raise LifecycleError("mcp_rollback_recovery_required")
+            if intent.release_id == MCP_M2_PREDECESSOR:
+                verified = self._runtime.verify_legacy_m2(
+                    release=MCP_M2_PREDECESSOR, _lock_token=token)
+                if (not isinstance(verified, dict)
+                        or verified.get("status") != "legacy_live_check"
+                        or verified.get("release") != MCP_M2_PREDECESSOR
+                        or verified.get("receipt_present") is not False
+                        or verified.get("archive_hash_attested") is not False):
+                    raise LifecycleError("mcp_rollback_target_verification_failed")
+            elif intent.release_id == MCP_EMPTY_RELEASE:
+                self._runtime.verify_uninstalled(_lock_token=token)
             return {"status": "rolled_back", "release_id": intent.release_id,
-                    "backup_id": backup_id, "archive_hash_attested": False}
+                    "backup_id": backup_id,
+                    "reason_code": ("legacy_live_check_no_receipt"
+                                    if intent.release_id == MCP_M2_PREDECESSOR else None),
+                    "archive_hash_attested": False}
         if intent.action == "recover":
             _require_mcp_030_release(release)
             prior = _prior_install(referenced_operation, recovery=True)
@@ -98,12 +137,15 @@ class Mcp030RuntimeAdapter:
                 if (not isinstance(exc, getattr(self._runtime, "OperationError", ()))
                         or str(exc) != "mcp_recovery_marker_missing"):
                     raise
-                empty = self._runtime.verify_uninstalled(_lock_token=token)
-                if (not isinstance(empty, dict) or empty.get("status") != "uninstalled"
-                        or empty.get("release") != MCP_EMPTY_RELEASE
-                        or empty.get("archive_hash_attested") is not False):
+                referenced_backup = prior["result"].get("backup_id")
+                predecessor = self._runtime.verify_no_journal_predecessor(
+                    backup_id=referenced_backup, _lock_token=token)
+                if (not isinstance(predecessor, dict)
+                        or predecessor.get("status") not in {"legacy_live_check", "uninstalled"}
+                        or predecessor.get("archive_hash_attested") is not False
+                        or predecessor.get("receipt_present", False) is not False):
                     raise LifecycleError("mcp_recovery_baseline_unverified")
-                return {"status": "recovered", "release_id": MCP_EMPTY_RELEASE,
+                return {"status": "recovered", "release_id": predecessor["release"],
                         "reason_code": "no_mutation_verified",
                         "archive_hash_attested": False}
             if state.get("status") != "recovery_required" or state.get("release") != prior["release_id"]:
@@ -112,6 +154,16 @@ class Mcp030RuntimeAdapter:
                 state["backup_id"], state["release"], _lock_token=token)
             if result.get("status") != "recovered":
                 raise LifecycleError("mcp_recovery_required")
+            previous_release = state["previous_release"]
+            if previous_release == MCP_M2_PREDECESSOR:
+                verified = self._runtime.verify_legacy_m2(
+                    release=MCP_M2_PREDECESSOR, _lock_token=token)
+                if (not isinstance(verified, dict)
+                        or verified.get("status") != "legacy_live_check"
+                        or verified.get("receipt_present") is not False):
+                    raise LifecycleError("mcp_recovery_predecessor_verification_failed")
+            elif previous_release is None:
+                self._runtime.verify_uninstalled(_lock_token=token)
             return {"status": "recovered", "release_id": state["previous_release"],
                     "backup_id": state["backup_id"], "archive_hash_attested": False}
         raise LifecycleError("mcp_action_not_supported")
@@ -159,6 +211,23 @@ def mcp_rollback_target_release(runtime: Any, *, release_id: str) -> ApprovedRel
             source_commit=MCP_EMPTY_SOURCE, adapter=Mcp030RuntimeAdapter(runtime),
             actions=frozenset({"rollback", "verify"}),
         )
+    if release_id == MCP_M2_PREDECESSOR:
+        legacy = runtime.LEGACY_MCP_PREDECESSORS.get(release_id)
+        if (not isinstance(legacy, dict)
+                or legacy.get("wheel_sha256") != MCP_M2_WHEEL_SHA256
+                or legacy.get("source_commit") != MCP_M2_SOURCE
+                or legacy.get("requirements_lock_sha256") != MCP_M2_LOCK_SHA256
+                or legacy.get("service_unit_sha256") != MCP_M2_UNIT_SHA256
+                or legacy.get("source_members") != MCP_M2_SOURCE_MEMBERS
+                or legacy.get("console_scripts") != MCP_M2_CONSOLE_SCRIPTS):
+            raise LifecycleError("mcp_legacy_predecessor_pins_mismatch")
+        # artifact_sha256 is explicitly the observed MCP wheel digest, not a
+        # historic bundle digest or archive attestation.
+        return ApprovedRelease(
+            release_id=release_id, artifact_sha256=MCP_M2_WHEEL_SHA256,
+            source_commit=MCP_M2_SOURCE, adapter=Mcp030RuntimeAdapter(runtime),
+            actions=frozenset({"rollback", "verify"}),
+        )
     approval = runtime.APPROVED_MCP_RELEASES.get(release_id)
     if (not isinstance(approval, dict)
             or not isinstance(approval.get("bundle_sha256"), str)
@@ -186,8 +255,9 @@ def create_mcp_030_host_lifecycle_service(*, runtime: Any, host_id: str,
 
     release = mcp_030_approved_release(runtime)
     empty = mcp_rollback_target_release(runtime, release_id=MCP_EMPTY_RELEASE)
+    m2 = mcp_rollback_target_release(runtime, release_id=MCP_M2_PREDECESSOR)
     catalog = HostLifecycleCatalog({"mission-control-mcp": {
-        release.release_id: release, empty.release_id: empty}})
+        release.release_id: release, empty.release_id: empty, m2.release_id: m2}})
     return HostLifecycleService(
         lease_verifier=lease_verifier, catalog=catalog, ledger=ledger,
         deployment_lock=deployment_lock, host_id=host_id, gateway_id=gateway_id,
@@ -199,3 +269,10 @@ def _require_mcp_030_release(release: ApprovedRelease) -> None:
             or release.artifact_sha256 != MCP_030_BUNDLE_SHA256
             or release.source_commit != MCP_030_BUNDLE_SOURCE):
         raise LifecycleError("mcp_release_not_approved")
+
+
+def _is_mcp_m2_predecessor(release: ApprovedRelease) -> bool:
+    return (release.release_id == MCP_M2_PREDECESSOR
+            and release.artifact_sha256 == MCP_M2_WHEEL_SHA256
+            and release.source_commit == MCP_M2_SOURCE
+            and "verify" in release.actions)

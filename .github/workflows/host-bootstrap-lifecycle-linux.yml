@@ -19,6 +19,7 @@ on:
       - "deploy/mcp/tests/test_host_runtime_provenance.py"
       - "deploy/mcp/tests/test_host_runtime_bundle.py"
       - "deploy/mcp/tests/test_host_runtime_recovery.py"
+      - "deploy/mcp/tests/test_host_runtime_legacy_m2.py"
       - "tests/test_audit_center.py"
       - "tests/test_g63_local_auth.py"
       - "tests/test_standalone_composition.py"
@@ -52,6 +53,7 @@ on:
       - "deploy/mcp/tests/test_host_runtime_provenance.py"
       - "deploy/mcp/tests/test_host_runtime_bundle.py"
       - "deploy/mcp/tests/test_host_runtime_recovery.py"
+      - "deploy/mcp/tests/test_host_runtime_legacy_m2.py"
       - "tests/test_audit_center.py"
       - "tests/test_g63_local_auth.py"
       - "tests/test_standalone_composition.py"
@@ -109,6 +111,7 @@ jobs:
           deploy.mcp.tests.test_host_runtime_provenance
           deploy.mcp.tests.test_host_runtime_bundle
           deploy.mcp.tests.test_host_runtime_recovery
+          deploy.mcp.tests.test_host_runtime_legacy_m2
           deploy.mcp.tests.test_caddy_routes -v
       - name: Compile integration modules
         run: >-

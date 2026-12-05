@@ -4,6 +4,13 @@ from deploy.host_lifecycle.mcp_adapter import (
     MCP_030_BUNDLE_PATH,
     MCP_030_BUNDLE_SHA256,
     MCP_030_RELEASE,
+    MCP_M2_PREDECESSOR,
+    MCP_M2_SOURCE,
+    MCP_M2_WHEEL_SHA256,
+    MCP_M2_LOCK_SHA256,
+    MCP_M2_UNIT_SHA256,
+    MCP_M2_SOURCE_MEMBERS,
+    MCP_M2_CONSOLE_SCRIPTS,
     Mcp030RuntimeAdapter,
     create_mcp_030_host_lifecycle_service,
     mcp_030_approved_release,
@@ -24,6 +31,13 @@ class FakeRuntime:
             "mcp_wheel_source_commit": "07b618f7906622cc89cd8e084188eaa9c4c5c649",
             "bundle_sha256": MCP_030_BUNDLE_SHA256,
             "mcp_wheel_sha256": "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d",
+        }}
+        self.LEGACY_MCP_PREDECESSORS = {MCP_M2_PREDECESSOR: {
+            "source_commit": MCP_M2_SOURCE, "wheel_sha256": MCP_M2_WHEEL_SHA256,
+            "requirements_lock_sha256": MCP_M2_LOCK_SHA256,
+            "service_unit_sha256": MCP_M2_UNIT_SHA256,
+            "source_members": MCP_M2_SOURCE_MEMBERS,
+            "console_scripts": MCP_M2_CONSOLE_SCRIPTS,
         }}
         self.calls = []
         self._state = {"status": "recovery_required", "release": MCP_030_RELEASE,
@@ -54,6 +68,16 @@ class FakeRuntime:
         self.calls.append(("verify_uninstalled", _lock_token))
         return {"status": "uninstalled", "release": "mcp-empty",
                 "archive_hash_attested": False}
+
+    def verify_legacy_m2(self, *, release, _lock_token=None):
+        self.calls.append(("verify_legacy_m2", release, _lock_token))
+        return {"status": "legacy_live_check", "release": release,
+                "receipt_present": False, "archive_hash_attested": False}
+
+    def verify_no_journal_predecessor(self, *, backup_id=None, _lock_token=None):
+        self.calls.append(("verify_no_journal_predecessor", backup_id, _lock_token))
+        return {"status": "legacy_live_check", "release": MCP_M2_PREDECESSOR,
+                "receipt_present": False, "archive_hash_attested": False}
 
     def recover_install(self, backup_id, release, *, _lock_token=None):
         self.calls.append(("recover", backup_id, release, _lock_token))
@@ -113,6 +137,44 @@ class McpAdapterTests(unittest.TestCase):
         self.assertFalse(result["archive_hash_attested"])
         self.assertEqual(self.runtime.calls[-1][0], "rollback")
 
+    def test_m2_predecessor_is_catalogued_for_rollback_and_live_verify(self):
+        target = mcp_rollback_target_release(self.runtime, release_id=MCP_M2_PREDECESSOR)
+        self.assertEqual(target.artifact_sha256, MCP_M2_WHEEL_SHA256)
+        self.assertEqual(target.source_commit, MCP_M2_SOURCE)
+        self.assertEqual(target.actions, frozenset({"rollback", "verify"}))
+        raw = intent("verify", MCP_M2_PREDECESSOR, MCP_M2_WHEEL_SHA256)
+        result = self.adapter.execute(HostOperationIntent.parse(raw.as_dict()), target,
+                                      "a" * 32, None)
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["reason_code"], "legacy_live_check_no_receipt")
+        self.assertFalse(result["archive_hash_attested"])
+        self.assertEqual(self.runtime.calls[-1][0], "verify_legacy_m2")
+
+    def test_explicit_m2_rollback_is_followed_by_live_verification(self):
+        self.runtime._state["previous_release"] = MCP_M2_PREDECESSOR
+        target = mcp_rollback_target_release(self.runtime, release_id=MCP_M2_PREDECESSOR)
+        prior = {"component_id": "mission-control-mcp", "action": "install",
+                 "release_id": MCP_030_RELEASE, "status": "succeeded",
+                 "result": {"backup_id": "mcp-host-20261205T010203Z-abcdef01"}}
+        raw = intent("rollback", MCP_M2_PREDECESSOR, MCP_M2_WHEEL_SHA256,
+                     "2" * 32).as_dict()
+        result = self.adapter.execute(HostOperationIntent.parse(raw), target,
+                                      "c" * 32, prior)
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(result["release_id"], MCP_M2_PREDECESSOR)
+        self.assertEqual(result["reason_code"], "legacy_live_check_no_receipt")
+        self.assertEqual(self.runtime.calls[-1][0], "verify_legacy_m2")
+
+    def test_m2_target_pins_must_match_live_predecessor_allowlist(self):
+        self.runtime.LEGACY_MCP_PREDECESSORS[MCP_M2_PREDECESSOR]["wheel_sha256"] = "0" * 64
+        with self.assertRaisesRegex(LifecycleError, "mcp_legacy_predecessor_pins_mismatch"):
+            mcp_rollback_target_release(self.runtime, release_id=MCP_M2_PREDECESSOR)
+
+    def test_m2_target_rejects_unexpected_lock_or_unit_pin(self):
+        self.runtime.LEGACY_MCP_PREDECESSORS[MCP_M2_PREDECESSOR]["service_unit_sha256"] = "0" * 64
+        with self.assertRaisesRegex(LifecycleError, "mcp_legacy_predecessor_pins_mismatch"):
+            mcp_rollback_target_release(self.runtime, release_id=MCP_M2_PREDECESSOR)
+
     def test_rollback_release_cannot_be_fabricated_outside_host_approval(self):
         with self.assertRaisesRegex(LifecycleError, "mcp_rollback_target_not_approved"):
             mcp_rollback_target_release(self.runtime, release_id="mcp-unreviewed")
@@ -155,8 +217,7 @@ class McpAdapterTests(unittest.TestCase):
         self.assertEqual(result["status"], "recovered")
         self.assertEqual(self.runtime.calls[-1][0], "recover")
 
-    def test_recover_reconciles_missing_transaction_only_after_empty_baseline_verify(self):
-        from deploy.host_lifecycle.mcp_adapter import MCP_EMPTY_RELEASE
+    def test_recover_reconciles_missing_transaction_only_after_predecessor_live_verify(self):
         self.runtime._state = {"status": "missing_marker"}
         prior = {"component_id": "mission-control-mcp", "action": "install",
                  "release_id": MCP_030_RELEASE, "status": "recovery_required", "result": {}}
@@ -164,10 +225,10 @@ class McpAdapterTests(unittest.TestCase):
             intent("recover", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256, "7" * 32),
             self.approved, "8" * 32, prior)
         self.assertEqual(result["status"], "recovered")
-        self.assertEqual(result["release_id"], MCP_EMPTY_RELEASE)
+        self.assertEqual(result["release_id"], MCP_M2_PREDECESSOR)
         self.assertEqual(result["reason_code"], "no_mutation_verified")
         self.assertEqual([call[0] for call in self.runtime.calls],
-                         ["recovery_state", "verify_uninstalled"])
+                         ["recovery_state", "verify_no_journal_predecessor"])
 
     def test_unapproved_bundle_pin_is_denied(self):
         runtime = FakeRuntime()
@@ -189,6 +250,9 @@ class McpAdapterTests(unittest.TestCase):
         self.assertEqual(service._catalog.resolve(
             "mission-control-mcp", MCP_030_RELEASE, "verify", MCP_030_BUNDLE_SHA256).release_id,
             MCP_030_RELEASE)
+        self.assertEqual(service._catalog.resolve(
+            "mission-control-mcp", MCP_M2_PREDECESSOR, "verify", MCP_M2_WHEEL_SHA256).release_id,
+            MCP_M2_PREDECESSOR)
         with self.assertRaisesRegex(LifecycleError, "host_release_not_approved"):
             service._catalog.resolve("mission-control-mcp", "mcp-unreviewed", "verify", "a" * 64)
 
