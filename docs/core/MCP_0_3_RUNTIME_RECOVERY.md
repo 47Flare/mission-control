@@ -131,6 +131,8 @@ current M2 release, unit and service verify and no marker, temporary symlink,
 orphaned M3 release, or M3 staging directory exists. A mismatch remains
 `recovery_required`; it is never converted into the empty baseline.
 
-The M2 predecessor/catalog changes in this branch are a candidate until the
-permanent Linux workflow passes. The host helper is still absent on CT 47000
-and the Host Lifecycle units are inactive. No M3 operation has been run there.
+The M2 predecessor/catalog changes passed permanent Linux CI #27 on commit
+`1746ea76af40e6ce4593b526194fd3ada3cca043`; all 260 workflow tests passed
+with zero skips. This validates Linux temporary-directory suites, not a real
+CT/systemd lifecycle. The host helper is still absent on CT 47000 and the Host
+Lifecycle units are inactive. No M3 operation has been run there.

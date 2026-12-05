@@ -1,6 +1,6 @@
 # Host Bootstrap & Lifecycle — arquitetura candidata v1
 
-**Estado em 2026-12-05:** baseline anterior CI Linux #25 passou 250/250 sem skips. Este checkout acrescenta catálogo rollback-only/live-check para M2 e recuperação sem journal que verifica o predecessor instalado; os novos testes locais passaram, mas ainda aguardam CI Linux. CT100 demonstrou ciclo E2E e reboot apenas com rollback para baseline vazio. Não existe ainda ensaio M3→M2 em CT descartável; CT 47000 continua sem alterações. O relatório do preflight DEV está em [HOST_BOOTSTRAP_DEV_PREFLIGHT_2026-12-05.md](HOST_BOOTSTRAP_DEV_PREFLIGHT_2026-12-05.md).
+**Estado em 2026-12-05:** baseline anterior CI Linux #25 passou 250/250 sem skips. O catálogo rollback-only/live-check M2 e recuperação sem journal passaram CI Linux #27 no commit `1746ea76af40e6ce4593b526194fd3ada3cca043`: 260/260, zero skips. CT100 demonstrou ciclo E2E e reboot apenas com rollback para baseline vazio. Não existe ainda ensaio M3→M2 em CT descartável; CT 47000 continua sem alterações. O relatório do preflight DEV está em [HOST_BOOTSTRAP_DEV_PREFLIGHT_2026-12-05.md](HOST_BOOTSTRAP_DEV_PREFLIGHT_2026-12-05.md).
 
 **Referências:** Plugin Contract 1.0, Core API 1.1.0, Plugin Lifecycle v1 (executor ainda laboratorial), MCP runtime 0.3.0 receipt v2.
 
@@ -82,7 +82,7 @@ Se uma falha ocorrer durante a preparação do backup antes de existir `recovery
 
 ## MCP Runtime 0.3.0 — primeiro adapter
 
-**Atualização 2026-12-05:** a CI #25 inclui recuperação Linux temporária para uma release anterior existente. O código candidato agora inclui `mcp-bde35ee` como alvo rollback-only/verify-only, com pins do live M2 observados no preflight. A verificação M2 é deliberadamente um live check sem receipt: confirma lock/wheelhouse, wheel + conteúdo instalado, RECORD, fonte, unit efetiva e estado ativo, e mantém `archive_hash_attested=false`. A integração ainda não passou o Linux runner desta alteração; não houve a sequência CT M2→M3→M2 nem instalação DEV.
+**Atualização 2026-12-05:** CI Linux #27 passou 260/260, zero skips. O código inclui `mcp-bde35ee` como alvo rollback-only/verify-only, com pins do live M2 observados no preflight. A verificação M2 é deliberadamente um live check sem receipt: confirma lock/wheelhouse, wheel + conteúdo instalado, RECORD, fonte, unit efetiva e estado ativo, e mantém `archive_hash_attested=false`. Não houve a sequência CT M2→M3→M2 nem instalação DEV.
 
 O adapter candidato `deploy/host_lifecycle/mcp_adapter.py` só chama funções tipadas de `deploy/mcp/host_runtime.py`, usando um token privado de lock in-process para evitar reacquirir o mesmo `flock`. O CLI não recebe nem expõe esse token. O artefacto vem de um caminho local constante. O catálogo do host confere a aprovação do helper antes de permitir dispatch.
 
@@ -133,7 +133,7 @@ Adotar o plano separado DevOps Gateway + dispatcher host-owned fixo e manter boo
 | Lock global | Integrado; CI Linux #25 passou | Dispatcher e writers inventariados usam ordem global→local. No CT o inode é `root:root 0600`, enquanto a candidata requer `root:flarecore 0640`; migração in-place ainda não executada. |
 | Auditoria/outbox | E2E local demonstrado | Outbox durável no host, envio mTLS, sink Core transacional/idempotente e replay testado. Falta scheduler/monitor de retry permanente e confirmação no sistema Logs em execução. |
 | Bootstrap inicial independente | Implementado como candidato; Linux CI passou | `admin_cli` separado, trust/approval Ed25519 distintas, CLI root+TTY, audit local, lock migration/failure recovery e recuperação idempotente. Ainda requer aprovação e provisionamento administrativo antes de qualquer host. |
-| Linux e host lifecycle | Suites candidatas validadas em runner efémero | CI #25 no commit indicado no topo passou 250/250 sem skips. Isto não valida a composição, trust store, systemd ou lock real de qualquer host. |
+| Linux e host lifecycle | CI Linux #27 aprovada | Commit `1746ea76af40e6ce4593b526194fd3ada3cca043`: 260/260, zero skips. Isto não valida composição, trust store, systemd ou lock real de qualquer host. |
 | MCP 0.3.0 em CT 47000 | Preflight read-only concluído | MCP 0.2.0 continua ativo; helper e serviços Host Lifecycle ausentes/inativos. Nenhuma escrita, instalação, configuração ou ativação foi efetuada. Ver relatório de preflight. |
 
-Próximos gates: passar a CI Linux para o target M2 rollback-only e recuperação sem journal; demonstrar install M3→verify→rollback M2→verify e falha de instalação M3→recuperação M2 em CT descartável; fechar o pacote bootstrap DEV após aprovação administrativa das chaves/certificados/env; migrar o lock global preservando o inode; depois executar a operação apenas após novo preflight e autorização de instalação aplicável. A CI apenas testa em diretórios temporários e não autoriza instalação no CT/DEV. Não ativar policies nem tocar em recursos de clientes.
+Próximos gates: demonstrar install M3→verify→rollback M2→verify e falha de instalação M3→recuperação M2 em CT descartável; fechar o pacote bootstrap DEV após aprovação administrativa das chaves/certificados/env; migrar o lock global preservando o inode; depois executar a operação apenas após novo preflight e autorização de instalação aplicável. A CI apenas testa em diretórios temporários e não autoriza instalação no CT/DEV. Não ativar policies nem tocar em recursos de clientes.

@@ -8,11 +8,12 @@ Este relatório regista a CI Linux #25 e o preflight read-only autorizado ao DEV
 
 ## Evidência CI e laboratório
 
+- [CI Linux #27](https://github.com/47Flare/mission-control/actions/runs/47517308103), commit `1746ea76af40e6ce4593b526194fd3ada3cca043`: workflow verde, 260/260 testes, zero skips. O job ativou testes POSIX/root do live-check M2, rejeição de tampering/receipt retroativo, recuperação sem journal, lock, Core, promoter e regressões anteriores. O M2 não cria receipt e reporta `archive_hash_attested=false`.
 - [CI Linux #25](https://github.com/47Flare/mission-control/actions/runs/47510716377), HEAD `4ac7327f6d7d5240135abe137b77feb3c9343f2b`: 250 testes, zero falhas, zero skips, runner Ubuntu 24.04.
 - A suite inclui `InstallRollbackReceiptTests.test_receipt_failure_restores_old_unit_and_current_release` (passou no job `linux`): em filesystem Linux temporário, parte de `current -> mcp-1111111`, injeta falha depois da ativação candidata/antes do receipt e verifica restauração do symlink e unit anteriores e remoção da release incompleta. O job também passou `test_verify_installed_accepts_the_approved_current_release` e `test_verify_installed_rejects_current_symlink_changed_mid_verification`.
 - As fault-injection suites cobrem troca/restauração do symlink, unit, daemon-reload, restart, limpeza de `.current-rollback`, interrupção, estado `recovery_required` e retry idempotente. A CI usa `systemctl` simulado; não atesta units ou serviços do CT.
 - O ensaio anterior CT100 realizou Core→Gateway mTLS→Host Lifecycle, install/verify MCP 0.3.0, rollback e reboot, mas o rollback terminou no baseline vazio. CT100 foi destruído. Não há demonstração de uma execução integral que instale M3 e volte ao M2 existente.
-- O rollback contra `mcp-1111111` é prova de recuperação de um alvo anterior existente no filesystem de laboratório; o rollback explícito pós-instalação para a release M2 de DEV continua por validar.
+- O rollback contra `mcp-1111111` é prova de recuperação de um alvo anterior existente no filesystem de laboratório; o rollback explícito pós-instalação para a release M2 continua por validar num CT descartável.
 
 ## Preflight read-only DEV
 
@@ -93,7 +94,7 @@ O plano de promoção deve usar o promoter oficial com `ExpectedCurrent=atlas-pa
 
 ## Bloqueios antes da instalação
 
-1. **Rollback M2 no candidato:** há uma entrada rollback-only e live-check sem receipt retroativo. A implementação precisa passar a CI Linux com os testes POSIX ativos antes de poder ser considerada pronta.
+1. **Rollback M2 no código:** catálogo rollback-only, live-check sem receipt retroativo e recuperação sem journal passaram CI Linux #27 com testes POSIX ativos. Falta execução completa contra um predecessor M2 em CT descartável.
 2. **Prova laboratorial:** CI #25 prova recuperação filesystem para release anterior; o CT100 anterior provou ciclo apenas até baseline vazio. Não existe ainda ensaio isolado integral de install M3 → verify → rollback explícito M2 → verify nem falha de instalação M3 com recuperação para M2.
 3. **Lock atual:** contrato ativo `root:root 0600` diverge de `root:flarecore 0640` e tmpfiles atual também diverge. Migração in-place ainda não foi executada/provada no inode real; exige janela exclusiva e não alterar/substituir inode.
 4. **Composição host:** services Host Lifecycle, Gateway dedicado, Core-control e audit retry timer não existem ativos no CT; bootstrap e certificado/catalog binding precisam de approval operacional e execução.
