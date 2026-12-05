@@ -304,5 +304,22 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
                         current, self.candidate_name, str(releases / "mcp-1234567"))
 
 
+class PreviousTargetParsingTests(unittest.TestCase):
+    def test_release_id_accepts_absolute_and_mcp_root_relative_targets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "mcp"
+            releases = root / "releases"
+            with patch.object(host_runtime, "MCP_ROOT", root), \
+                    patch.object(host_runtime, "RELEASES", releases):
+                self.assertEqual(host_runtime._release_id_from_previous_target(
+                    str(releases / "mcp-bde35ee")), "mcp-bde35ee")
+                self.assertEqual(host_runtime._release_id_from_previous_target(
+                    "releases/mcp-bde35ee"), "mcp-bde35ee")
+                self.assertIsNone(host_runtime._release_id_from_previous_target(
+                    "../releases/mcp-bde35ee"))
+                self.assertIsNone(host_runtime._release_id_from_previous_target(
+                    "releases/../../other/mcp-bde35ee"))
+
+
 if __name__ == "__main__":
     unittest.main()

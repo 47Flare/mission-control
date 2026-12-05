@@ -2001,10 +2001,13 @@ def rollback_install(backup_id: str, release: str, *, _lock_token=None):
 def _release_id_from_previous_target(value: object) -> str | None:
     if value is None:
         return None
-    prefix = str(RELEASES) + "/"
-    if not isinstance(value, str) or not value.startswith(prefix):
+    if not isinstance(value, str) or not value:
         return None
-    candidate = value[len(prefix):]
+    raw_target = Path(value)
+    target = raw_target if raw_target.is_absolute() else MCP_ROOT / raw_target
+    if target.parent != RELEASES:
+        return None
+    candidate = target.name
     return candidate if RELEASE_RE.fullmatch(candidate) else None
 
 
