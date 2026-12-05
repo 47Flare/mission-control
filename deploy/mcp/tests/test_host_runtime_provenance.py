@@ -604,6 +604,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 "requirements_lock_sha256": "4" * 64,
                 "installer_lock_sha256": host_runtime.INSTALLER_LOCK_SHA256,
                 "installer_wheel_sha256": host_runtime.INSTALLER_WHEEL_SHA256,
+                "console_scripts": {},
                 "service_unit_sha256": hashlib.sha256(expected_unit).hexdigest(),
             }}
             manifest = {"release": release, "source_commit": "2" * 40}
