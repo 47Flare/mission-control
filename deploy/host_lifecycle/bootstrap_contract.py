@@ -81,4 +81,4 @@ class BootstrapArtifactReader:
     """Reads a pinned package from an admin-owned local artifact store."""
 
     def read(self, manifest_id: str, target_id: str) -> bytes:
-        raise NotImplementedError\n
+        raise NotImplementedError
