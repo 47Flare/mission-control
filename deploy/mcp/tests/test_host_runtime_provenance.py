@@ -548,6 +548,15 @@ class CurrentSymlinkSwitchTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix", "install rollback filesystem behavior is verified on Linux")
 class InstallRollbackReceiptTests(unittest.TestCase):
+    def make_release(self, root: Path):
+        return InstalledPayloadVerificationTests().make_release(root)
+
+    @contextlib.contextmanager
+    def approved_receipt_context(self, release: Path, bundle_sha: str):
+        with InstalledPayloadVerificationTests().approved_receipt_context(
+                release, bundle_sha) as unit:
+            yield unit
+
     def test_receipt_failure_restores_old_unit_and_current_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
