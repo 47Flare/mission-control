@@ -283,7 +283,7 @@ class BootstrapFilesystemTransactionLinuxTests(unittest.TestCase):
                 def __call__(self, argv):
                     self.calls.append(argv)
                     if argv == ["/usr/bin/systemctl", "restart",
-                                "47flare-host-lifecycle.service"] and self.fail_restart:
+                                "47flare-host-lifecycle.target"] and self.fail_restart:
                         self.fail_restart = False
                         raise LifecycleError("injected_restart_failure")
 
@@ -308,7 +308,7 @@ class BootstrapFilesystemTransactionLinuxTests(unittest.TestCase):
                 if state["targets"][target]["present"]:
                     self.assertTrue((backup / (target + ".bak")).exists())
                 self.assertEqual(filesystem.targets[target].read_bytes(), artifacts[target])
-            self.assertTrue(any(call[1:3] == ["restart", "47flare-host-lifecycle.service"]
+            self.assertTrue(any(call[1:3] == ["restart", "47flare-host-lifecycle.target"]
                                 for call in commands.calls))
 
             with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \

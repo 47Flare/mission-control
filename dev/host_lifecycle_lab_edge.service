@@ -1,0 +1,25 @@
+[Unit]
+Description=Disposable Host Lifecycle lab HTTPS health edge
+After=network.target 47flare-core-standalone.service
+Requires=47flare-core-standalone.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 /usr/local/sbin/host-lifecycle-lab-https-edge.py
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/etc/47flare/host-lifecycle
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
