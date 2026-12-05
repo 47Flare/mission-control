@@ -39,6 +39,11 @@ _FIXED_DIRS = (
     (Path(BOOTSTRAP_BACKUP_ROOT), 0o700, "root"),
     (Path("/var/lib/47flare-host-lifecycle"), 0o700, "root"),
     (Path("/var/lib/47flare-host-lifecycle/artifacts"), 0o700, "root"),
+    # MCP bundle artifacts use this separate fixed namespace; the operation
+    # ledger remains under /var/lib/47flare-host-lifecycle.
+    (Path("/var/lib/47flare"), 0o755, "root"),
+    (Path("/var/lib/47flare/host-lifecycle"), 0o700, "root"),
+    (Path("/var/lib/47flare/host-lifecycle/artifacts"), 0o700, "root"),
     (Path("/opt/47flare-core-standalone/mcp"), 0o755, "root"),
     (Path("/opt/47flare-core-standalone/staging"), 0o700, "root"),
     (Path("/opt/47flare-core-standalone/private-backups"), 0o700, "root"),
