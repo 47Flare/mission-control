@@ -606,6 +606,35 @@ def _release_site_packages(release_dir: Path) -> Path:
     return site
 
 
+def _prepare_release_parent() -> None:
+    """Allow the unprivileged service to traverse releases without listing them."""
+    try:
+        RELEASES.mkdir(mode=0o711, parents=False, exist_ok=True)
+        info = RELEASES.stat(follow_symlinks=False)
+    except OSError:
+        raise OperationError("mcp_release_parent_invalid") from None
+    if (RELEASES.is_symlink() or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0 or info.st_gid != 0
+            or stat.S_IMODE(info.st_mode) & 0o022):
+        raise OperationError("mcp_release_parent_invalid")
+    # The systemd service runs as flarecore. 711 grants path traversal to the
+    # exact current symlink target, while denying directory enumeration and all
+    # non-root mutation. A restrictive umask on the lifecycle unit may have
+    # created this directory as 0700, which prevents systemd's CHDIR step.
+    os.chmod(RELEASES, 0o711, follow_symlinks=False)
+
+
+def _validate_release_parent() -> None:
+    try:
+        info = RELEASES.stat(follow_symlinks=False)
+    except OSError:
+        raise OperationError("mcp_release_parent_invalid") from None
+    if (RELEASES.is_symlink() or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0 or info.st_gid != 0
+            or stat.S_IMODE(info.st_mode) != 0o711):
+        raise OperationError("mcp_release_parent_invalid")
+
+
 def _record_path(site: Path, venv: Path, value: str) -> Path:
     relative = PurePosixPath(value)
     if relative.is_absolute() or "\\" in value or any(part in {"", "."} for part in relative.parts):
@@ -1125,6 +1154,7 @@ def verify_installed(*, _lock_token=None) -> dict:
     """Read-only verification of the currently selected MCP release and receipt."""
     _require_root()
     with _shared_existing_lock(_lock_token):
+        _validate_release_parent()
         current = MCP_ROOT / "current"
         target, raw_target = _validate_current_release_target(current)
         release_dir = target
@@ -1219,8 +1249,7 @@ def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=No
             (installer_wheel_dir / "pip-25.3-py3-none-any.whl").write_bytes(installer_wheel_data)
             installer_lock_path = work / "installer-requirements.lock"
             installer_lock_path.write_bytes(installer_lock_data)
-            RELEASES.mkdir(parents=True, exist_ok=True)
-            os.chmod(RELEASES.parent, 0o755)
+            _prepare_release_parent()
             # venv console scripts embed their absolute interpreter path. Build at
             # the final immutable release path; renaming a populated venv breaks shebangs.
             final_release.mkdir(mode=0o700)

@@ -13,6 +13,40 @@ from deploy.mcp.host_runtime import OperationError, _manifest_and_files
 
 
 class HostBundleValidationTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
+                         "release parent ownership/modes are Linux root-only")
+    def test_release_parent_is_traversable_but_not_listable_by_service_user(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mcp_root = Path(directory) / "mcp"
+            releases = mcp_root / "releases"
+            mcp_root.mkdir(mode=0o755)
+            releases.mkdir(mode=0o700)
+            with patch.object(host_runtime, "MCP_ROOT", mcp_root), \
+                    patch.object(host_runtime, "RELEASES", releases):
+                host_runtime._prepare_release_parent()
+                host_runtime._validate_release_parent()
+            info = releases.stat(follow_symlinks=False)
+            self.assertEqual(info.st_uid, 0)
+            self.assertEqual(info.st_gid, 0)
+            self.assertEqual(info.st_mode & 0o777, 0o711)
+            self.assertTrue(info.st_mode & 0o001)  # flarecore can traverse current target
+            self.assertFalse(info.st_mode & 0o004)  # flarecore cannot enumerate releases
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
+                         "release parent ownership/modes are Linux root-only")
+    def test_release_parent_rejects_group_or_other_writable_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mcp_root = Path(directory) / "mcp"
+            releases = mcp_root / "releases"
+            mcp_root.mkdir(mode=0o755)
+            releases.mkdir(mode=0o777)
+            releases.chmod(0o777)
+            with patch.object(host_runtime, "MCP_ROOT", mcp_root), \
+                    patch.object(host_runtime, "RELEASES", releases):
+                with self.assertRaisesRegex(OperationError, "mcp_release_parent_invalid"):
+                    host_runtime._prepare_release_parent()
+            self.assertEqual(releases.stat().st_mode & 0o777, 0o777)
+
     def test_bootstrapped_bundle_path_is_fixed_and_root_private(self):
         if os.name != "posix" or os.geteuid() != 0:
             self.skipTest("requires Linux root-owned bootstrap artifact")
