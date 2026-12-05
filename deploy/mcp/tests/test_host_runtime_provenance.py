@@ -565,7 +565,11 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             old_unit = b"[Service]\nUser=old-flarecore\n"
             unit.write_bytes(old_unit)
             unit.chmod(0o644)
-            expected_unit = b"[Service]\nUser=flarecore\n"
+            # Use the repository service unit so this rollback test passes the
+            # real install preflight contract and reaches the receipt failure path.
+            expected_unit = (
+                Path(__file__).resolve().parents[1] / "47flare-mission-control-mcp.service"
+            ).read_bytes()
             release = "mcp-2222222"
             bundle_sha = "e" * 64
             approved = {release: {
