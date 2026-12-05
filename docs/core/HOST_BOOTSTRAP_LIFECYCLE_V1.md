@@ -1,6 +1,6 @@
 # Host Bootstrap & Lifecycle — arquitetura candidata v1
 
-**Estado:** implementação candidata na branch da missão, com E2E sintético Core→Gateway→Host, bootstrap administrativo independente e contrato comum de lock. Não foi instalada nem executada em qualquer host; CI #5 antecede as alterações atuais e a CI destas alterações ainda tem de passar.
+**Estado:** implementação candidata na branch da missão, com E2E sintético Core→Gateway→Host, bootstrap administrativo independente e contrato comum de lock. A CI Linux #8, run `47485006360`, no commit `553940d548543ddf1cf0ebf9fe313e94baa56607`, passou 223/223 testes com zero skips. Não foi instalada nem executada em qualquer host.
 
 **Referências:** Plugin Contract 1.0, Core API 1.1.0, Plugin Lifecycle v1 (executor ainda laboratorial), MCP runtime 0.3.0 receipt v2.
 
@@ -106,7 +106,7 @@ O `HostLifecycleCatalog` permanece código confiável, não configuração mutá
 
 ## Testes locais da candidata
 
-Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, recuperação parcial, recusa de argumentos livres, assinatura/aprovação administrativa, provisionamento/migração do lock e conflito do mesmo inode com Core e promoter, mTLS entre os serviços, autorização Core local e entrega idempotente de auditoria. CI #5 no commit `31083e73f8d41e9eb689a4c77133c79e2b07ef6f` passou 145/145, zero skips, mas antecede estas alterações. A workflow Linux nesta branch cobre as novas suites POSIX/root e uma transação real em `TemporaryDirectory` root-owned, usando somente um mock de `systemctl`; o resultado da revisão atual ainda depende da execução sobre o HEAD final. CI root não prova configuração do CT, systemd instalado ou trust store real. Não houve acesso ao CT, alteração DEV ou instalação.
+Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, recuperação parcial, recusa de argumentos livres, assinatura/aprovação administrativa, provisionamento/migração/falhas do lock e conflito do mesmo inode com Core, Caddy, MCP e promoter, mTLS entre os serviços, autorização Core local e entrega idempotente de auditoria. CI #5 no commit `31083e73f8d41e9eb689a4c77133c79e2b07ef6f` passou 145/145, zero skips, mas antecede estas alterações. A CI Linux #8 no commit indicado acima passou todas as suites POSIX/root e a transação real em `TemporaryDirectory` root-owned, usando somente um mock de `systemctl`. CI root não prova configuração do CT, systemd instalado ou trust store real. Não houve acesso ao CT, alteração DEV ou instalação.
 
 ## Plano de integração
 
@@ -128,10 +128,10 @@ Adotar o plano separado DevOps Gateway + dispatcher host-owned fixo e manter boo
 | Autorização Core live | Candidata demonstrada | Superadmin sintético, sessão-version, permissão por ação, allowlist Core, lease assinada e revalidação Gateway/host no teste E2E. Não está composta no runtime DEV. |
 | Listener Gateway mTLS dedicado | Código e E2E demonstrados | Listener independente do Application Gateway, peer certificate pin e TLS ≥1.2. Falta unit/configuração instalada e execução Linux real. |
 | Catálogo autenticado | Pins demonstrados | Core assina release/hash; Gateway e host verificam binding; host catalog MCP confere bundle, source e wheel pins. A configuração assinada/root-owned do catálogo em operação ainda não existe. |
-| Lock global | Integrado em branch; validação CI desta revisão pendente | Dispatcher e writers inventariados usam o mesmo inode com ordem global→local. A CI verifica conflitos num inode temporário; nenhum inode de host foi lido nesta missão. |
+| Lock global | Integrado; CI Linux #8 passou | Dispatcher e writers inventariados usam o mesmo inode com ordem global→local. A CI verifica conflitos num inode temporário; nenhum inode de host foi lido nesta missão. |
 | Auditoria/outbox | E2E local demonstrado | Outbox durável no host, envio mTLS, sink Core transacional/idempotente e replay testado. Falta scheduler/monitor de retry permanente e confirmação no sistema Logs em execução. |
-| Bootstrap inicial independente | Implementado como candidato | `admin_cli` separado, trust/approval Ed25519 distintas, CLI root+TTY, audit local, lock migration e recuperação idempotente. Precisa CI Linux desta versão e aprovação/provisionamento administrativo antes de qualquer host. |
-| Linux e host lifecycle | Parcialmente demonstrado | CI #5 verde é anterior às mudanças atuais; esta revisão requer CI Linux verde no HEAD final, sem skips nos testes aplicáveis. |
+| Bootstrap inicial independente | Implementado como candidato; Linux CI passou | `admin_cli` separado, trust/approval Ed25519 distintas, CLI root+TTY, audit local, lock migration/failure recovery e recuperação idempotente. Ainda requer aprovação e provisionamento administrativo antes de qualquer host. |
+| Linux e host lifecycle | Suites candidatas validadas em runner efémero | CI #8 no commit indicado no topo passou 223/223 sem skips. Isto não valida runtime, trust store, systemd ou lock de qualquer host. |
 | MCP 0.3.0 em CT 47000 | Fora do âmbito | Nenhuma leitura/mutação, instalação, configuração ou ativação foi efetuada. |
 
 Próximos gates: revisão final dos diffs, CI Linux verde da revisão exata, revisão de segurança e operação administrativa formal para preparar chaves/pacote/approval e invocar o CLI. A CI apenas testa em diretórios temporários e não dá autorização para instalar no CT/DEV. Composição real de units/catálogos e execução operacional continuam gates separados; esta missão não autoriza instalação nem ativação de policies.
