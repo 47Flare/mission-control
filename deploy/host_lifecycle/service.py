@@ -1,9 +1,10 @@
 """Typed host lifecycle dispatcher candidate.
 
-This module deliberately has no HTTP listener and no shell interface. A future
-DevOps Gateway adapter must authenticate an operator and issue a signed,
-short-lived lease. The host process verifies that lease before it can dispatch
-one fixed component action from a host-owned catalogue.
+This module deliberately has no HTTP listener and no shell interface. The
+separate DevOps Gateway and host mTLS adapters are composed from
+``transport.py``. The host verifies a Core-signed, short-lived lease and live
+Core authorization before dispatching one fixed component action from its
+host-owned catalog.
 """
 from __future__ import annotations
 
@@ -62,6 +63,7 @@ class HostOperationIntent:
     """Caller-visible request. Extra fields (paths/URLs/commands) are rejected."""
 
     component_id: str
+    host_id: str
     action: str
     release_id: str
     artifact_sha256: str
@@ -73,13 +75,14 @@ class HostOperationIntent:
     @classmethod
     def parse(cls, raw: Mapping[str, Any]) -> "HostOperationIntent":
         required = {
-            "component_id", "action", "release_id", "artifact_sha256",
+            "component_id", "host_id", "action", "release_id", "artifact_sha256",
             "idempotency_key", "request_id", "desired_generation",
         }
         allowed = required | {"referenced_operation_id"}
         if not isinstance(raw, Mapping) or set(raw) - allowed or not required <= set(raw):
             raise LifecycleError("host_operation_shape_invalid")
         component = raw.get("component_id")
+        host_id = raw.get("host_id")
         action = raw.get("action")
         release = raw.get("release_id")
         sha = raw.get("artifact_sha256")
@@ -89,6 +92,8 @@ class HostOperationIntent:
         reference_id = raw.get("referenced_operation_id")
         if not isinstance(component, str) or not _ID.fullmatch(component):
             raise LifecycleError("host_component_invalid")
+        if not isinstance(host_id, str) or not _ID.fullmatch(host_id):
+            raise LifecycleError("host_id_invalid")
         if not isinstance(action, str) or action not in _ACTIONS:
             raise LifecycleError("host_action_invalid")
         if not isinstance(release, str) or not _RELEASE.fullmatch(release):
@@ -106,11 +111,12 @@ class HostOperationIntent:
                 raise LifecycleError("host_operation_reference_invalid")
         elif reference_id is not None:
             raise LifecycleError("host_operation_reference_unexpected")
-        return cls(component, action, release, sha, idem, request, generation, reference_id)
+        return cls(component, host_id, action, release, sha, idem, request, generation, reference_id)
 
     def as_dict(self) -> dict[str, Any]:
         value = {
             "component_id": self.component_id,
+            "host_id": self.host_id,
             "action": self.action,
             "release_id": self.release_id,
             "artifact_sha256": self.artifact_sha256,
@@ -135,6 +141,13 @@ class LeaseClaims:
 
     lease_id: str
     principal_ref: str
+    host_id: str
+    component_id: str
+    action: str
+    release_id: str
+    artifact_sha256: str
+    session_version: int
+    gateway_id: str
     capability: str
     intent_digest: str
     request_id: str
@@ -159,16 +172,18 @@ def _b64url_decode(value: str) -> bytes:
 
 
 class Ed25519LeaseVerifier:
-    """Verify a Gateway-signed, short-lived lease against root-owned public keys.
+    """Verify a Core-signed, short-lived lease against root-owned public keys.
 
     Token wire form is `v1.<key-id>.<base64url-json>.<base64url-signature>`.
-    The private signing key remains in the DevOps Gateway; host bootstrap
+    Core authorizes and signs; the separate Gateway validates and routes. The
+    private signing key remains in the Core identity boundary; host bootstrap
     provisions only the public-key allowlist.
     """
 
-    _FIELDS = frozenset({"iss", "aud", "lease_id", "principal_ref", "capability",
-                         "intent_digest", "request_id", "nonce", "issued_at", "expires_at",
-                         "policy_revision"})
+    _FIELDS = frozenset({"iss", "aud", "lease_id", "principal_ref", "host_id",
+                         "component_id", "action", "release_id", "artifact_sha256",
+                         "session_version", "gateway_id", "capability", "intent_digest",
+                         "request_id", "nonce", "issued_at", "expires_at", "policy_revision"})
 
     def __init__(self, public_keys: Mapping[str, bytes]):
         if not isinstance(public_keys, Mapping) or not public_keys:
@@ -208,14 +223,18 @@ class Ed25519LeaseVerifier:
             Ed25519PublicKey.from_public_bytes(public_key).verify(signature, message)
             claims = json.loads(payload_bytes, object_pairs_hook=self._no_duplicate_pairs)
             if (not isinstance(claims, dict) or set(claims) != self._FIELDS
-                    or claims["iss"] != "devops-gateway"
+                    or claims["iss"] != "mission-control-core"
                     or claims["aud"] != "47flare-host-lifecycle"):
                 raise ValueError("claims")
             if any(type(claims[field]) is not int for field in
-                   ("issued_at", "expires_at", "policy_revision")):
+                   ("session_version", "issued_at", "expires_at", "policy_revision")):
                 raise ValueError("claim_types")
             return LeaseClaims(
                 lease_id=claims["lease_id"], principal_ref=claims["principal_ref"],
+                host_id=claims["host_id"], component_id=claims["component_id"],
+                action=claims["action"], release_id=claims["release_id"],
+                artifact_sha256=claims["artifact_sha256"],
+                session_version=claims["session_version"], gateway_id=claims["gateway_id"],
                 capability=claims["capability"], intent_digest=claims["intent_digest"],
                 request_id=claims["request_id"], nonce=claims["nonce"], issued_at=claims["issued_at"],
                 expires_at=claims["expires_at"], policy_revision=claims["policy_revision"])
@@ -409,6 +428,7 @@ class SQLiteOperationLedger:
                 CREATE TABLE IF NOT EXISTS operations (
                     operation_id TEXT PRIMARY KEY,
                     principal_ref TEXT NOT NULL,
+                    host_id TEXT NOT NULL,
                     idempotency_key TEXT NOT NULL,
                     request_digest TEXT NOT NULL,
                     component_id TEXT NOT NULL,
@@ -420,7 +440,7 @@ class SQLiteOperationLedger:
                     reason_code TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    UNIQUE(principal_ref, idempotency_key)
+                    UNIQUE(host_id, principal_ref, idempotency_key)
                 );
                 CREATE TABLE IF NOT EXISTS used_nonces (
                     nonce TEXT PRIMARY KEY,
@@ -439,7 +459,9 @@ class SQLiteOperationLedger:
                     delivered_at TEXT
                 );
             """)
-            db.execute("PRAGMA user_version=1")
+            if version == 1:
+                raise LifecycleError("host_ledger_schema_migration_required")
+            db.execute("PRAGMA user_version=2")
             db.commit()
         except LifecycleError:
             raise
@@ -469,8 +491,8 @@ class SQLiteOperationLedger:
                        (intent.request_id, now, claims.expires_at))
             existing = db.execute(
                 "SELECT operation_id,request_digest,state,result_json,reason_code FROM operations "
-                "WHERE principal_ref=? AND idempotency_key=?",
-                (claims.principal_ref, intent.idempotency_key)).fetchone()
+                "WHERE host_id=? AND principal_ref=? AND idempotency_key=?",
+                (intent.host_id, claims.principal_ref, intent.idempotency_key)).fetchone()
             db.execute("INSERT INTO used_nonces(nonce,expires_at) VALUES(?,?)",
                        (claims.nonce, claims.expires_at))
             if existing:
@@ -484,10 +506,10 @@ class SQLiteOperationLedger:
                 }
             operation_id = uuid.uuid4().hex
             db.execute("""INSERT INTO operations
-                (operation_id,principal_ref,idempotency_key,request_digest,component_id,action,
+                (operation_id,principal_ref,host_id,idempotency_key,request_digest,component_id,action,
                  release_id,artifact_sha256,state,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (operation_id, claims.principal_ref, intent.idempotency_key,
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (operation_id, claims.principal_ref, intent.host_id, intent.idempotency_key,
                  intent.digest, intent.component_id, intent.action, intent.release_id,
                  intent.artifact_sha256, "in_progress", now, now))
             self._audit(db, "operation_accepted", operation_id, claims, intent, now)
@@ -537,6 +559,7 @@ class SQLiteOperationLedger:
             "event": "host_lifecycle." + event,
             "operation_id": operation_id,
             "principal_ref": claims.principal_ref,
+            "host_id": intent.host_id,
             "policy_revision": claims.policy_revision,
             "component_id": intent.component_id,
             "action": intent.action,
@@ -633,15 +656,32 @@ class HostLifecycleService:
 
     def __init__(self, *, lease_verifier: LeaseVerifier,
                  catalog: HostLifecycleCatalog, ledger: SQLiteOperationLedger,
-                 deployment_lock: OperationLock, clock: Callable[[], int] | None = None):
+                 deployment_lock: OperationLock, host_id: str,
+                 authorization_revalidator: Callable[[LeaseClaims, HostOperationIntent], bool],
+                 gateway_id: str,
+                 clock: Callable[[], int] | None = None):
+        if not isinstance(host_id, str) or not _ID.fullmatch(host_id):
+            raise LifecycleError("host_id_invalid")
+        if not isinstance(gateway_id, str) or not _ID.fullmatch(gateway_id):
+            raise LifecycleError("host_gateway_id_invalid")
+        if not callable(authorization_revalidator):
+            raise LifecycleError("host_authorization_revalidator_required")
         self._lease_verifier = lease_verifier
         self._catalog = catalog
         self._ledger = ledger
         self._deployment_lock = deployment_lock
+        self._host_id = host_id
+        self._gateway_id = gateway_id
+        self._authorization_revalidator = authorization_revalidator
         self._clock = clock or (lambda: int(time.time()))
 
-    def execute(self, raw_intent: Mapping[str, Any], signed_lease: bytes) -> dict[str, Any]:
+    def execute(self, raw_intent: Mapping[str, Any], signed_lease: bytes,
+                *, peer_gateway_id: str | None = None) -> dict[str, Any]:
         intent = HostOperationIntent.parse(raw_intent)
+        # The network listener always passes its mTLS-derived gateway ID.
+        # Internal callers still need the signed lease and Core revalidation.
+        if peer_gateway_id is not None and peer_gateway_id != self._gateway_id:
+            raise LifecycleError("host_gateway_peer_denied")
         if not isinstance(signed_lease, bytes) or not 1 <= len(signed_lease) <= 8192:
             raise LifecycleError("host_lease_invalid")
         try:
@@ -655,6 +695,13 @@ class HostLifecycleService:
             # The signed lease is checked again after acquiring the shared
             # deployment lock so a bounded wait cannot extend its validity.
             self._validate_claims(intent, claims)
+            try:
+                if self._authorization_revalidator(claims, intent) is not True:
+                    raise LifecycleError("host_authorization_revoked")
+            except LifecycleError:
+                raise
+            except Exception:
+                raise LifecycleError("host_authorization_unavailable") from None
             operation_id, prior = self._ledger.claim(intent, claims, self._clock())
             if prior is not None:
                 return {"operation_id": operation_id, **prior}
@@ -704,6 +751,13 @@ class HostLifecycleService:
             raise LifecycleError("host_lease_invalid")
         if (not re.fullmatch(r"[0-9a-f]{32}", claims.lease_id)
                 or not _PRINCIPAL.fullmatch(claims.principal_ref)
+                or claims.host_id != self._host_id or claims.host_id != intent.host_id
+                or claims.gateway_id != self._gateway_id
+                or claims.component_id != intent.component_id
+                or claims.action != intent.action
+                or claims.release_id != intent.release_id
+                or claims.artifact_sha256 != intent.artifact_sha256
+                or type(claims.session_version) is not int or claims.session_version < 1
                 or not _NONCE.fullmatch(claims.nonce)
                 or not _SHA.fullmatch(claims.intent_digest)
                 or not _REQUEST.fullmatch(claims.request_id)
@@ -721,4 +775,4 @@ class HostLifecycleService:
         if (claims.issued_at > now + 30 or claims.expires_at <= now
                 or claims.expires_at <= claims.issued_at
                 or claims.expires_at - claims.issued_at > 120):
-            raise LifecycleError("host_lease_expired")\n
+            raise LifecycleError("host_lease_expired")

@@ -5,6 +5,7 @@ from deploy.host_lifecycle.mcp_adapter import (
     MCP_030_BUNDLE_SHA256,
     MCP_030_RELEASE,
     Mcp030RuntimeAdapter,
+    create_mcp_030_host_lifecycle_service,
     mcp_030_approved_release,
     mcp_rollback_target_release,
 )
@@ -52,7 +53,7 @@ class FakeRuntime:
 def intent(action, release_id=MCP_030_RELEASE, sha=MCP_030_BUNDLE_SHA256,
            reference=None):
     value = {
-        "component_id": "mission-control-mcp", "action": action,
+        "component_id": "mission-control-mcp", "host_id": "lab-host", "action": action,
         "release_id": release_id, "artifact_sha256": sha,
         "idempotency_key": "mcp-operation-key-0001", "request_id": "1" * 32,
         "desired_generation": 1,
@@ -120,6 +121,23 @@ class McpAdapterTests(unittest.TestCase):
         runtime.APPROVED_MCP_RELEASES[MCP_030_RELEASE]["bundle_sha256"] = "0" * 64
         with self.assertRaisesRegex(LifecycleError, "mcp_host_approval_pins_mismatch"):
             mcp_030_approved_release(runtime)
+
+    def test_host_composition_uses_only_fixed_mcp_030_catalog(self):
+        verifier, ledger, lock = object(), object(), object()
+        revalidate = lambda _claims, _intent: True
+        service = create_mcp_030_host_lifecycle_service(
+            runtime=self.runtime, host_id="lab-host", gateway_id="core-gateway",
+            lease_verifier=verifier, ledger=ledger, deployment_lock=lock,
+            authorization_revalidator=revalidate)
+        self.assertIs(service._lease_verifier, verifier)
+        self.assertIs(service._ledger, ledger)
+        self.assertIs(service._deployment_lock, lock)
+        self.assertIs(service._authorization_revalidator, revalidate)
+        self.assertEqual(service._catalog.resolve(
+            "mission-control-mcp", MCP_030_RELEASE, "verify", MCP_030_BUNDLE_SHA256).release_id,
+            MCP_030_RELEASE)
+        with self.assertRaisesRegex(LifecycleError, "host_release_not_approved"):
+            service._catalog.resolve("mission-control-mcp", "mcp-unreviewed", "verify", "a" * 64)
 
     def test_internal_mcp_api_reuses_dispatcher_lock_without_reopening_it(self):
         token = host_runtime._HOST_LIFECYCLE_LOCK_TOKEN

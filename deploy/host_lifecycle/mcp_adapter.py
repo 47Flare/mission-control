@@ -134,6 +134,27 @@ def mcp_rollback_target_release(runtime: Any, *, release_id: str) -> ApprovedRel
     )
 
 
+def create_mcp_030_host_lifecycle_service(*, runtime: Any, host_id: str,
+                                         gateway_id: str, lease_verifier,
+                                         ledger, deployment_lock,
+                                         authorization_revalidator,
+                                         clock=None):
+    """Compose the first host component from fixed, locally approved pins.
+
+    All dependencies are supplied by the host-owned composition root. This
+    factory accepts neither a path nor an artifact/release selector from a
+    network caller and deliberately does not install or bootstrap the runtime.
+    """
+    from .service import HostLifecycleCatalog, HostLifecycleService
+
+    release = mcp_030_approved_release(runtime)
+    catalog = HostLifecycleCatalog({"mission-control-mcp": {release.release_id: release}})
+    return HostLifecycleService(
+        lease_verifier=lease_verifier, catalog=catalog, ledger=ledger,
+        deployment_lock=deployment_lock, host_id=host_id, gateway_id=gateway_id,
+        authorization_revalidator=authorization_revalidator, clock=clock)
+
+
 def _require_mcp_030_release(release: ApprovedRelease) -> None:
     if (release.release_id != MCP_030_RELEASE
             or release.artifact_sha256 != MCP_030_BUNDLE_SHA256

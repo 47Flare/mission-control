@@ -117,6 +117,7 @@ _CORE_EVENT_PREFIXES = frozenset({
     "auth", "account", "client", "customer_storage", "dev_test_user", "gateway",
     "domain_ownership", "membership", "package", "permission", "plugin", "resource",
     "resource_authorization", "service", "user", "application_gateway",
+    "host_lifecycle",
 })
 _PAGE_SIZE = 50
 _MAX_PAGE = 20

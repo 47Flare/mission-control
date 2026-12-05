@@ -79,6 +79,7 @@ class HostLifecycleTests(unittest.TestCase):
         self.catalog = HostLifecycleCatalog({"mission-control-mcp": {self.release.release_id: self.release}})
         self.raw = {
             "component_id": "mission-control-mcp",
+            "host_id": "lab-host",
             "action": "install",
             "release_id": self.release.release_id,
             "artifact_sha256": self.release.artifact_sha256,
@@ -91,6 +92,9 @@ class HostLifecycleTests(unittest.TestCase):
         self.claims = LeaseClaims(
             lease_id="2" * 32,
             principal_ref="3" * 64,
+            host_id="lab-host", component_id="mission-control-mcp", action="install",
+            release_id=self.release.release_id, artifact_sha256=self.release.artifact_sha256,
+            session_version=1, gateway_id="core-gateway",
             capability="host-lifecycle:mission-control-mcp:install",
             intent_digest=self.intent.digest,
             request_id=self.intent.request_id,
@@ -102,7 +106,9 @@ class HostLifecycleTests(unittest.TestCase):
         self.lock = FakeLock()
         self.service = HostLifecycleService(
             lease_verifier=FakeVerifier(self.claims), catalog=self.catalog,
-            ledger=self.ledger, deployment_lock=self.lock, clock=lambda: self.clock_value)
+            ledger=self.ledger, deployment_lock=self.lock, host_id="lab-host",
+            gateway_id="core-gateway", authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
 
     def test_strict_request_rejects_paths_commands_and_urls(self):
         for key, value in (("path", "/etc/passwd"), ("command", "id"),
@@ -138,7 +144,9 @@ class HostLifecycleTests(unittest.TestCase):
                             expires_at=self.clock_value + 61)
         retry = HostLifecycleService(
             lease_verifier=FakeVerifier(refreshed), catalog=self.catalog, ledger=self.ledger,
-            deployment_lock=self.lock, clock=lambda: self.clock_value + 1)
+            deployment_lock=self.lock, host_id="lab-host", gateway_id="core-gateway",
+            authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value + 1)
         second = retry.execute(retry_request, b"signed")
         self.assertEqual(second["operation_id"], first["operation_id"])
         self.assertTrue(second["replayed"])
@@ -152,7 +160,9 @@ class HostLifecycleTests(unittest.TestCase):
                          request_id=intent.request_id, nonce="6" * 32)
         service = HostLifecycleService(
             lease_verifier=FakeVerifier(claims), catalog=self.catalog, ledger=self.ledger,
-            deployment_lock=self.lock, clock=lambda: self.clock_value)
+            deployment_lock=self.lock, host_id="lab-host", gateway_id="core-gateway",
+            authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
         with self.assertRaisesRegex(LifecycleError, "host_idempotency_conflict"):
             service.execute(changed, b"signed")
         self.assertEqual(len(self.adapter.calls), 1)
@@ -163,7 +173,9 @@ class HostLifecycleTests(unittest.TestCase):
             self.service.execute(dict(self.raw, idempotency_key="another-key-00001"), b"wrong")
         replay = HostLifecycleService(
             lease_verifier=FakeVerifier(self.claims), catalog=self.catalog, ledger=self.ledger,
-            deployment_lock=self.lock, clock=lambda: self.clock_value)
+            deployment_lock=self.lock, host_id="lab-host", gateway_id="core-gateway",
+            authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
         with self.assertRaisesRegex(LifecycleError, "host_lease_replay"):
             replay.execute(self.raw, b"signed")
 
@@ -171,7 +183,9 @@ class HostLifecycleTests(unittest.TestCase):
                                    capability="host-lifecycle:mission-control-mcp:rollback")
         bad_scope = HostLifecycleService(
             lease_verifier=FakeVerifier(bad_scope_claims), catalog=self.catalog,
-            ledger=self.ledger, deployment_lock=self.lock, clock=lambda: self.clock_value)
+            ledger=self.ledger, deployment_lock=self.lock, host_id="lab-host",
+            gateway_id="core-gateway", authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
         with self.assertRaisesRegex(LifecycleError, "host_lease_scope_mismatch"):
             bad_scope.execute(dict(self.raw, idempotency_key="another-key-00001"), b"signed")
 
@@ -179,10 +193,13 @@ class HostLifecycleTests(unittest.TestCase):
         wrong = dict(self.raw, artifact_sha256="b" * 64,
                      idempotency_key="another-key-00001")
         intent = HostOperationIntent.parse(wrong)
-        claims = replace(self.claims, nonce="8" * 32, intent_digest=intent.digest)
+        claims = replace(self.claims, nonce="8" * 32, intent_digest=intent.digest,
+                         artifact_sha256=wrong["artifact_sha256"])
         service = HostLifecycleService(
             lease_verifier=FakeVerifier(claims), catalog=self.catalog, ledger=self.ledger,
-            deployment_lock=self.lock, clock=lambda: self.clock_value)
+            deployment_lock=self.lock, host_id="lab-host", gateway_id="core-gateway",
+            authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
         with self.assertRaisesRegex(LifecycleError, "host_artifact_not_approved"):
             service.execute(wrong, b"signed")
         self.assertEqual(self.adapter.calls, [])
@@ -192,7 +209,9 @@ class HostLifecycleTests(unittest.TestCase):
                           issued_at=self.clock_value, expires_at=self.clock_value + 121)
         service = HostLifecycleService(
             lease_verifier=FakeVerifier(invalid), catalog=self.catalog, ledger=self.ledger,
-            deployment_lock=self.lock, clock=lambda: self.clock_value)
+            deployment_lock=self.lock, host_id="lab-host", gateway_id="core-gateway",
+            authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
         with self.assertRaisesRegex(LifecycleError, "host_lease_expired"):
             service.execute(self.raw, b"signed")
         self.assertEqual(self.adapter.calls, [])
@@ -203,7 +222,9 @@ class HostLifecycleTests(unittest.TestCase):
         lock = AdvancingLock(clock, 2)
         service = HostLifecycleService(
             lease_verifier=FakeVerifier(claims), catalog=self.catalog,
-            ledger=self.ledger, deployment_lock=lock, clock=lambda: clock[0])
+            ledger=self.ledger, deployment_lock=lock, host_id="lab-host",
+            gateway_id="core-gateway", authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: clock[0])
         with self.assertRaisesRegex(LifecycleError, "host_lease_expired"):
             service.execute(self.raw, b"signed")
         self.assertEqual(lock.entries, 1)
@@ -243,11 +264,15 @@ class HostLifecycleTests(unittest.TestCase):
         catalog = HostLifecycleCatalog({"mission-control-mcp": {release.release_id: release}})
         claims = replace(self.claims,
                          capability="host-lifecycle:mission-control-mcp:rollback",
+                         action="rollback", release_id=intent.release_id,
+                         artifact_sha256=intent.artifact_sha256,
                          intent_digest=intent.digest, request_id=intent.request_id,
                          nonce="a" * 32)
         service = HostLifecycleService(
             lease_verifier=FakeVerifier(claims), catalog=catalog, ledger=self.ledger,
-            deployment_lock=self.lock, clock=lambda: self.clock_value)
+            deployment_lock=self.lock, host_id="lab-host", gateway_id="core-gateway",
+            authorization_revalidator=lambda claims, intent: True,
+            clock=lambda: self.clock_value)
 
         with self.assertRaisesRegex(LifecycleError, "host_operation_reference_not_found"):
             service.execute(raw, b"signed")
@@ -269,8 +294,12 @@ class HostLifecycleTests(unittest.TestCase):
             encoding=serialization.Encoding.Raw,
             format=serialization.PublicFormat.Raw)
         claims = {
-            "iss": "devops-gateway", "aud": "47flare-host-lifecycle",
+            "iss": "mission-control-core", "aud": "47flare-host-lifecycle",
             "lease_id": "2" * 32, "principal_ref": "3" * 64,
+            "host_id": "lab-host", "component_id": "mission-control-mcp",
+            "action": "install", "release_id": self.release.release_id,
+            "artifact_sha256": self.release.artifact_sha256,
+            "session_version": 1, "gateway_id": "core-gateway",
             "capability": "host-lifecycle:mission-control-mcp:install",
             "intent_digest": self.intent.digest, "request_id": self.intent.request_id,
             "nonce": "4" * 32, "issued_at": self.clock_value,

@@ -1,6 +1,6 @@
 # Host Bootstrap & Lifecycle — arquitetura candidata v1
 
-**Estado:** implementação candidata local; sem listener, promoção, instalação ou alteração no CT.
+**Estado:** candidata local com teste sintético end-to-end Core→Gateway→Host por mTLS; sem processo operacional composto, bootstrap instalado, promoção, instalação ou alteração no CT.
 
 **Referências:** Plugin Contract 1.0, Core API 1.1.0, Plugin Lifecycle v1 (executor ainda laboratorial), MCP runtime 0.3.0 receipt v2.
 
@@ -10,17 +10,22 @@
 
 Criar um plano de controlo **DevOps Gateway Host Lifecycle**, separado do Application Gateway de dados. Reutilizar do Core/Gateway os padrões de mTLS, identidade de peer, autorização tipada e revalidada, prevenção de replay, operações idempotentes e auditoria. O Application Gateway existente (`core/application_gateway.py`) autoriza operações sobre serviços/recursos e sessões de aplicação; não deve receber uma rota root nem tornar-se um broker de comandos do sistema operativo.
 
-O ponto de execução é um dispatcher host-owned, root-owned e sem interface de shell. O Gateway transforma uma decisão de autorização Core numa lease curta, assinada e vinculada ao ator pseudonimizado, ação, componente, digest da intenção, geração desejada, revisão de política, nonce e request ID. O dispatcher valida assinatura, audience, tempo, âmbito, nonce, digest e release aprovada; depois adquire o lock global já existente e chama exclusivamente o adapter compilado para aquele componente e ação.
+O ponto de execução é um dispatcher host-owned, root-owned e sem interface de shell. O Core transforma uma autorização live numa lease curta, assinada e vinculada ao ator pseudonimizado, ação, componente, digest da intenção, geração desejada, revisão de política, nonce e request ID. O Gateway dedicado valida a lease e peer mTLS, e o dispatcher verifica assinatura, audience, tempo, âmbito, nonce, digest e release aprovada; depois adquire o lock global já existente e chama exclusivamente o adapter compilado para aquele componente e ação.
 
 ```text
-Operador/Admin ── autorização tipada ──> DevOps Gateway
-       │                                     │ mTLS + lease curta assinada
-       │                                     ▼
-       └── resultado/status <── audit/outbox <── Host Lifecycle Dispatcher
+Operador/Admin ── sessão + CSRF ──> Core Authorization
+       │                                │ Core assina lease após autorização live
+       │                                ▼ mTLS dedicado
+       └── resultado/status <── DevOps Gateway (valida lease, revalida Core)
+                                      │ mTLS dedicado, destino fixo
+                                      ▼
+                               Host Lifecycle Dispatcher
                                                 ├── catálogo host-owned
                                                 ├── lock global de deployment
                                                 ├── ledger + outbox duráveis
                                                 └── adapters fixos (MCP, outros)
+                                      │ mTLS: revalidação e outbox
+                                      └────────────────────────────> Core / Audit Center
 ```
 
 O pedido não contém caminho, URL, comando, nome de serviço systemd, argumentos de processo, utilizador, nem conteúdo de ficheiros. Um adapter recebe apenas um `HostOperationIntent` validado e um objeto de release imutável do catálogo host-owned.
@@ -31,15 +36,15 @@ O pedido não contém caminho, URL, comando, nome de serviço systemd, argumento
 
 O contrato de lifecycle é `component_id`, uma ação fixa (`install`, `verify`, `rollback`, `recover`), `release_id`, hash aprovado do artefacto, chave de idempotência, request ID e geração desejada. `rollback` e `recover` exigem referência a uma operação anterior do mesmo principal; o host confere a referência e o estado no ledger. Campos extra são recusados.
 
-O Gateway verifica autenticação, autorização explícita e estado atual da política, associa a lease ao peer mTLS e à operação exata e revalida o grant no momento de emitir a lease. A lease é Ed25519, tem validade máxima de 120 segundos, audience e issuer fixos, nonce de uso único e digest da intenção. A autorização não é um token genérico para o host. A validade curta limita, mas não elimina, a janela de revogação depois de emitida; uma integração de produção deve revalidar a autorização no Gateway imediatamente antes da emissão e não permitir filas que preservem leases expiradas.
+O Core valida sessão Superadmin e CSRF, chama o serviço Core Authorization para a permissão exata `admin:host-lifecycle:<action>`, e só então emite uma lease Ed25519 de validade curta com issuer `mission-control-core`, audience fixa, nonce, session version, gateway/host, release/hash e digest da intenção. A operação também tem de constar no allowlist privado do Core. O DevOps Gateway é separado do Application Gateway: autentica o certificado Core por mTLS, verifica a assinatura e binding da lease, chama o callback mTLS Core para revalidar sessão/permissão/revisão e encaminha apenas a intenção tipada ao host fixo. O host volta a revalidar com o Core depois de adquirir o lock. O TTL reduz, mas não elimina, a janela de revogação; execução não pode ser enfileirada para depois do prazo da lease.
 
-O dispatcher revalida o prazo da lease depois de adquirir o lock. Usa o inode existente em `/run/lock/47flare-plugin-deploy.lock` e falha fechado se este não existir, for symlink, não for regular, ou tiver owner/mode inesperados. Não cria/substitui o inode. O ledger fixo em `/var/lib/47flare-host-lifecycle/operations.sqlite3` mantém estados, anti-replay, chaves de idempotência e outbox numa transação local. O estado terminal distingue `succeeded`, `failed` (rejeição sem mutação) e `recovery_required` (resultado incerto ou recuperação incompleta). A outbox contém somente identidade pseudonimizada, policy revision, componente, ação, release, hashes e reason codes allowlisted; não contém tokens, credenciais, URLs, paths ou dados de cliente. A entrega à Central de Logs ainda precisa de um sender host-owned com mTLS, retry e marcação idempotente.
+O dispatcher revalida o prazo e autorização depois de adquirir o lock. Usa o inode existente em `/run/lock/47flare-plugin-deploy.lock` e falha fechado se este não existir, for symlink, não for regular, ou tiver owner/mode inesperados. Não cria/substitui o inode. O ledger fixo em `/var/lib/47flare-host-lifecycle/operations.sqlite3` mantém estados, anti-replay, chaves de idempotência e outbox numa transação local. O estado terminal distingue `succeeded`, `failed` (rejeição sem mutação) e `recovery_required` (resultado incerto ou recuperação incompleta). A outbox contém somente identidade pseudonimizada, policy revision, componente, ação, release, hashes e reason codes allowlisted; não contém tokens, credenciais, URLs, paths ou dados de cliente. A entrega ao sink canónico Core usa mTLS, chave idempotente e confirmação transacional no mesmo SQLite da auditoria; o host preserva a outbox até receber aceitação.
 
-Para operação real, devem ser inventariados e migrados todos os writers concorrentes para o mesmo lock. A inspeção deste checkout encontrou `dev/standalone_plugin_deploy.py` a usar o lock global, mas encontrou locks separados MCP/Caddy e não confirmou que o promoter Core ou todos os demais escritores usem o mesmo inode. Logo a serialização global é uma condição de integração, não uma propriedade já provada.
+O inventário local encontrou `dev/standalone_plugin_deploy.py`, `deploy/mcp/host_runtime.py`, `core/assistant_action_policy_config.py` e `core/plugin_artifact_executor.py` a usar o caminho do lock global; `deploy/mcp/caddy_routes.py` usa `/run/lock/47flare-mcp-caddy.lock`, e composição do plugin usa lock por instância. Não foi possível confirmar neste checkout o comportamento do promoter Core nem de todos os writers do host. Portanto a partilha do inode entre toda a superfície de deploy continua por provar; o teste Linux dedicado deve correr sob root no CI e a auditoria operacional dos writers continua gate antes de bootstrap.
 
 ### Bootstrap inicial independente
 
-O bootstrap **não é uma ação do lifecycle dispatcher**. O serviço de lifecycle não instala nem substitui o verificador que confia nele. A confiança inicial precisa de uma operação administrativa independente, por exemplo provisionamento da imagem/host ou uma execução administrativa aprovada e auditada. Essa operação deve receber um manifesto assinado por uma raiz de confiança independente e usar apenas IDs de destino fixos, mapeados internamente a caminhos/owner/mode; criar backup privado; escrever por ficheiro temporário no mesmo filesystem e `rename` atómico; conferir hash, owner e mode; instalar/chamar `daemon-reload` apenas se necessário; iniciar e verificar health; e restaurar backup se qualquer check falhar.
+O bootstrap **não é uma ação do lifecycle dispatcher**. O serviço de lifecycle não instala nem substitui o verificador que confia nele. A confiança inicial requer operação administrativa independente ao ciclo de vida, como provisionamento da imagem/host ou uma execução administrativa aprovada e auditada por uma identidade do sistema operativo. Essa operação deve receber um manifesto aprovado por uma raiz de confiança independente e usar apenas IDs de destino fixos, mapeados internamente a caminhos/owner/mode; criar backup privado; escrever por ficheiro temporário no mesmo filesystem e `rename` atómico; conferir hash, owner e mode; instalar/chamar `daemon-reload` apenas para a unit fixa; iniciar e verificar health; e restaurar backup se qualquer check falhar. O checkout ainda não contém um bootstrap executor suportado; `bootstrap_contract.py` é apenas a interface, portanto este é um bloqueio real.
 
 Não foi encontrado neste checkout um bootstrap updater host-owned autorizado nem um DevOps Gateway executor genérico. `dev/plugin-dev.ps1` cobre status/verify/publish/deploy de plugins, o promoter Core restringe overlays a `core/`, e `core/plugin_artifact_executor.py` não instala pacotes nem serviços. Até existir esse provisionador independente, a criação inicial do dispatcher, chaves públicas, unit e trust store requer operação administrativa de bootstrap fora do Gateway. Não se deve improvisar SCP, SSH/root genérico ou instalar o updater através da própria interface que ele pretende estabelecer.
 
@@ -65,25 +70,38 @@ O adapter habilita `install`, `verify` e `recover` para a release aprovada. Roll
 
 ## Implementação candidata e estado
 
-O código em `deploy/host_lifecycle/` contém parser estrito, verifier de lease Ed25519, catálogo fechado, lock existente, ledger/outbox, dispatcher e adapter MCP 0.3.0. Não contém listener HTTP/mTLS, chamada ao Core Authorization, verificador mTLS do peer, revalidação Gateway, leitura de política, outbox sender ou unit systemd. Esses componentes têm de ser integrados e revistos antes de qualquer invocação operacional. A lease fake usada em alguns testes não é prova de integração de autorização.
+O código em `deploy/host_lifecycle/` contém parser estrito, verifier de lease Ed25519, catálogo fechado MCP 0.3.0, lock existente, ledger/outbox, dispatcher, listener mTLS Gateway separado, listener mTLS host, Core revalidation/audit callbacks e adapter MCP 0.3.0. `core/host_lifecycle_gateway.py` compõe a autorização Superadmin/CSRF, assinatura de lease e listener mTLS de controlo Core; `core/standalone.py` monta a rota opcional e comando isolado do callback. O teste `test_mtls_e2e.py` usa a autenticação local Core real e certificados efémeros para atravessar Core→Gateway→Host e entregar/repetir audit outbox sem duplicar. A workflow Linux executará também os testes de provenance/rollback MCP como root, todos confinados a diretórios temporários. Ainda não há systemd unit/processo Gateway ou Host, composição host root-owned, configuração real assinada do catálogo, bootstrap executor, Linux CI result nem instalação; logo a integração é candidata demonstrável, não operacional.
 
 O caminho de bootstrap e o `HostLifecycleCatalog` são atualmente objetos construídos por código confiável, não configuração mutável em runtime. Antes do uso, aprovações precisam de ser carregadas de uma fonte root-owned com assinatura/hash e revisão, não de request ou database editável pelo serviço.
 
 ## Testes locais da candidata
 
-Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, erro incerto como `recovery_required`, referência de rollback sem mutação, lock sem criação de inode e chamadas tipadas do adapter MCP. Os testes locais em Windows não validam `flock`, ownership root, modos POSIX, systemd, boot/restart, gateway real, emissão de lease pelo Core, receipt no CT ou entrega de logs à Central. Não houve acesso ao CT, alteração, publicação ou instalação nesta preparação.
+Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, erro incerto como `recovery_required`, referência de rollback sem mutação, lock sem criação de inode, mTLS real entre os três serviços, autorização Core local, negativa de peer sem certificado e entrega idempotente à auditoria Core. O workflow Linux `host-bootstrap-lifecycle-linux.yml` executa a suite e inclui um teste root do lock compartilhado. Ainda não foi executado porque não houve push. Testes Windows não validam `flock`, ownership root, modos POSIX, systemd, boot/restart ou o runtime de host real. WSL local devolveu `Wsl/E_ACCESSDENIED`. Não houve acesso ao CT, alteração, publicação ou instalação nesta preparação.
 
 ## Plano de integração
 
 1. **Bootstrap owner**: DevOps define e revê o mecanismo administrativo independente, raiz de confiança, ownership/mode dos artefactos, backups, rollback e audit receipt; provisiona o primeiro dispatcher sem passar pela futura API lifecycle.
-2. **Gateway**: adicionar um endpoint/worker de controlo DevOps separado do Application Gateway, sujeito à autenticação Superadmin/MFA existente, capability host-owned, dupla confirmação onde a política exigir, mTLS de peer, autorização resource/action/release específica e lease curta. Revalidar imediatamente antes de assinatura.
-3. **Host transport**: listener mTLS restrito à rede de gestão; validar certificado cliente, tamanho/schema, rate limits e anti-replay antes de chamar `HostLifecycleService`. Nenhuma shell, subprocesso genérico, URL ou caminho no protocolo.
-4. **Composition root**: carregar chaves públicas e catálogo com pins aprovados; ligar MCP adapter 0.3.0; passar lock/ledger fixos; nenhum request pode escolher adapter, path ou release sem catálogo.
-5. **Lock inventory**: converter todos os publishers/instaladores concorrentes para o mesmo lock, ou documentar locks hierárquicos com ordem fixa; testar concorrência com dois processos e crash/timeout.
-6. **Audit delivery**: publicar outbox para Central de Logs via mTLS, com event ID idempotente, retry/backoff, confirmação durável e métricas de backlog. O host local continua fonte de recuperação se a Central estiver indisponível.
+2. **Gateway**: compor como serviço separado do Application Gateway e executá-lo com identidade sem root; configuração fixa de peers/hosts/certificados, capability por ação, autorização Core e confirmação onde a policy exigir.
+3. **Host transport**: provisionar listener mTLS separado na rede de gestão. A execução do dispatcher precisa de acesso privilegiado limitado, pelo que o bootstrap deve definir serviço root-owned isolado e adapters fixos antes de o iniciar. Validar certificado cliente, tamanho/schema, rate limits e anti-replay.
+4. **Composition root**: carregar configuração/catálogo privados e pins aprovados; ligar MCP adapter 0.3.0; passar lock/ledger fixos; nenhum request escolhe adapter, path ou release.
+5. **Lock inventory**: confirmar o promoter Core e todo escritor host em ambiente alvo; converter os divergentes para o mesmo inode ou documentar locks hierárquicos e ordem fixa; executar o root CI de concorrência e uma prova isolada Linux.
+6. **Audit delivery**: o código já envia a outbox por mTLS e Core deduplica dentro do sink transacional. Ainda falta configurar unidade/monitorização/retry periódico do sender; uma chamada de operação faz flush best-effort e devolve `audit_delivery=pending` se houver backlog.
 7. **Validação antes do DEV**: suite Linux root + subprocessos; harness de Gateway/mTLS; receipt real em ambiente descartável; failure injection e rollback; análise do systemd unit; verificação de Core/Gateway/worker; revisão independente e autorização específica de instalação. Só então planejar um rollout DEV; esta missão não o autoriza.
 8. **Expansão**: adicionar componentes apenas por adapter próprio, manifest e teste de rollback. Ex.: Core release, plugins ou serviços requerem actions específicas; não há adapter universal que traduza nomes em comandos.
 
 ## Decisão
 
-Adotar o plano de controlo separado DevOps Gateway + dispatcher host-owned fixo, e manter bootstrap inicial fora do lifecycle. A candidata é um ponto de partida implementável, mas **não operacional**. Os bloqueios são bootstrap independente, gateway/transport efetivos, revalidação de autorização, inventário completo do lock, fonte autenticada do catálogo, outbox para Central e testes Linux host-owned. A instalação de MCP 0.3.0 continua fora do âmbito e não deve ocorrer nesta fase.
+Adotar o plano separado DevOps Gateway + dispatcher host-owned fixo e manter bootstrap inicial fora do lifecycle. A candidata já demonstra autorização Core, transporte mTLS dedicado, catálogo fixo MCP 0.3.0 e auditoria/outbox num E2E local com certificados sintéticos. Continua **não operacional**.
+
+| Requisito | Estado | Evidência / bloqueio |
+|---|---|---|
+| Autorização Core live | Candidata demonstrada | Superadmin sintético, sessão-version, permissão por ação, allowlist Core, lease assinada e revalidação Gateway/host no teste E2E. Não está composta no runtime DEV. |
+| Listener Gateway mTLS dedicado | Código e E2E demonstrados | Listener independente do Application Gateway, peer certificate pin e TLS ≥1.2. Falta unit/configuração instalada e execução Linux real. |
+| Catálogo autenticado | Pins demonstrados | Core assina release/hash; Gateway e host verificam binding; host catalog MCP confere bundle, source e wheel pins. A configuração assinada/root-owned do catálogo em operação ainda não existe. |
+| Lock global | Implementado, não provado integralmente | Dispatcher usa inode já existente e recusa symlink/owner/mode inválido. Concorrência dos demais publishers, promoter Core e Caddy permanece por inventariar; teste root só correrá no workflow Linux. |
+| Auditoria/outbox | E2E local demonstrado | Outbox durável no host, envio mTLS, sink Core transacional/idempotente e replay testado. Falta scheduler/monitor de retry permanente e confirmação no sistema Logs em execução. |
+| Bootstrap inicial independente | Bloqueado | Só existe contrato de manifest/target IDs. Não existe executor administrativo aprovado nem raiz de confiança provisionada; não criar via ad hoc. |
+| Linux e host lifecycle real | Pendente | Workflow permanente foi acrescentado, mas não correu porque a branch não foi publicada. WSL local está bloqueado por acesso do ambiente. |
+| MCP 0.3.0 em CT 47000 | Fora do âmbito | Nenhuma leitura/mutação, instalação, configuração ou ativação foi efetuada. |
+
+Próximos gates: executar o workflow Linux sem publicar código de runtime, rever todos os escritores do lock, definir a operação administrativa de bootstrap independente, compor o serviço Gateway e Host com units/catálogos root-owned e validar a recuperação numa máquina Linux descartável autorizada. Só depois de aprovação operacional própria poderá ser preparado um plano de instalação MCP; esta missão não autoriza isso.

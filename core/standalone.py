@@ -1211,6 +1211,18 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                     resource_registry=resource_registry,
                     admin_resource_authorization=resource_authorization),
             csrf_validate=auth.csrf.validate_current_request)
+    # Host Bootstrap & Lifecycle is a separate, optional control plane. Its
+    # browser route is enabled only by a private host-owned allowlist; the
+    # callback listener is served by its own mTLS-only systemd process.
+    from .host_lifecycle_gateway import configure_standalone_host_lifecycle
+    try:
+        configure_standalone_host_lifecycle(
+            app, instance_root=root, database_path=database_path,
+            identity_service=manager.services.identity,
+            authorization=manager.services.authorization, csrf=auth.csrf)
+    except Exception as exc:
+        raise StandaloneConfigurationError(
+            "standalone host lifecycle configuration is invalid") from exc
     from .transactional_mail import CoreTransactionalMailer
     mailer = CoreTransactionalMailer.from_environment()
     app.extensions["47flare.core_transactional_mailer"] = mailer
@@ -1402,6 +1414,20 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
     return 0
 
 
+def _serve_host_lifecycle_core_control(instance_root: str | Path) -> int:
+    from .host_lifecycle_gateway import create_host_lifecycle_core_control_server
+    core_app = create_standalone_app(
+        instance_root, acknowledge_plugin_state=False,
+        synchronize_resource_registry_lifecycle=False,
+        worker_mode=True, policy_snapshot_role=None)
+    settings = core_app.extensions.get("47flare.host_lifecycle.control")
+    if not isinstance(settings, dict):
+        raise SystemExit("host lifecycle control is not configured")
+    server = create_host_lifecycle_core_control_server(settings)
+    server.serve_forever()
+    return 0
+
+
 class _StandaloneBrokerCleanupPort:
     """Narrow plugin capability for bounded, host-mediated lease cleanup."""
     def __init__(self, client):
@@ -1446,6 +1472,10 @@ def main(argv=None) -> int:
     gateway.add_argument("--certificate", required=True)
     gateway.add_argument("--private-key", required=True)
     gateway.add_argument("--client-ca", required=True)
+    host_lifecycle_control = commands.add_parser(
+        "serve-host-lifecycle-core-control",
+        help="serve the separate Host Lifecycle callback API over mandatory mTLS")
+    host_lifecycle_control.add_argument("--instance-root", required=True)
     signon = commands.add_parser(
         "serve-sql-manager-signon-broker",
         help="serve the approved SQL Manager signon broker on its private mTLS listener")
@@ -1469,6 +1499,8 @@ def main(argv=None) -> int:
         return _serve_application_gateway_host(
             args.instance_root, args.bind, args.port, args.certificate,
             args.private_key, args.client_ca)
+    if args.command == "serve-host-lifecycle-core-control":
+        return _serve_host_lifecycle_core_control(args.instance_root)
     if args.command == "serve-sql-manager-signon-broker":
         return _serve_sql_manager_signon_broker(args.instance_root)
     return _serve(args.instance_root, args.port)
