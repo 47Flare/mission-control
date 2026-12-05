@@ -138,6 +138,12 @@ class McpAdapterTests(unittest.TestCase):
         self.assertEqual(self.runtime.calls[-1][0], "rollback")
 
     def test_m2_predecessor_is_catalogued_for_rollback_and_live_verify(self):
+        # Keep the Core adapter's rollback catalog synchronized with the
+        # independently pinned installed M2 helper inventory.
+        self.assertEqual(
+            MCP_M2_CONSOLE_SCRIPTS,
+            host_runtime.LEGACY_MCP_PREDECESSORS[MCP_M2_PREDECESSOR]["console_scripts"],
+        )
         target = mcp_rollback_target_release(self.runtime, release_id=MCP_M2_PREDECESSOR)
         self.assertEqual(target.artifact_sha256, MCP_M2_WHEEL_SHA256)
         self.assertEqual(target.source_commit, MCP_M2_SOURCE)

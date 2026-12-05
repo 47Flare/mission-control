@@ -30,6 +30,8 @@ MCP_M2_SOURCE_MEMBERS = {
 }
 MCP_M2_CONSOLE_SCRIPTS = {
     "mission-control-mcp": "eaf590db75d78134e75672ca5c1e726645076d6121cac3f086ed8f62a1dfb356",
+    "mission-control-mcp-check": "6582706486539370613988747324826d5377d1e80c6ee1cd702b90e63a5119d6",
+    "mission-control-mcp-healthcheck": "8ecb70ff20dfcef3a45905b4a911bd8fe50b989be2fb34c4dd46f3afb0948f9b",
 }
 MCP_030_BUNDLE_PATH = Path("/var/lib/47flare/host-lifecycle/artifacts/mcp-actions-a.tar.gz")
 _BACKUP_ID = re.compile(r"mcp-host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
