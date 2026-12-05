@@ -16,6 +16,56 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
     backup_id = "mcp-host-20261205T120000Z-1234abcd"
     candidate_name = "mcp-7654321"
 
+    def test_state_backup_uses_preprovisioned_directories_without_chmod(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            parent = root / "private-backups"
+            backups = parent / "mcp-host"
+            backups.mkdir(parents=True)
+            parent.chmod(0o700)
+            backups.chmod(0o700)
+            unit = root / "etc/47flare-mission-control-mcp.service"
+            unit.parent.mkdir()
+            unit.write_bytes(b"[Service]\nUser=flarecore\nExecStart=/current\n")
+            unit.chmod(0o644)
+            current = root / "mcp/current"
+            releases = root / "mcp/releases"
+            releases.mkdir(parents=True)
+            old_release = releases / "mcp-1234567"
+            old_release.mkdir()
+            current.symlink_to(old_release, target_is_directory=True)
+            with patch.object(host_runtime, "BACKUPS", backups), \
+                    patch.object(host_runtime, "CORE_ENV", root / "core.env"), \
+                    patch.object(host_runtime, "MCP_ENV", root / "mcp.env"), \
+                    patch.object(host_runtime, "CORE_DROPIN", root / "core.conf"), \
+                    patch.object(host_runtime, "MCP_UNIT", unit), \
+                    patch.object(host_runtime, "MCP_ROOT", current.parent), \
+                    patch.object(host_runtime, "RELEASES", releases), \
+                    patch("deploy.mcp.host_runtime.os.chmod",
+                          side_effect=AssertionError("backup must not chmod parents")):
+                backup_id = host_runtime._state_backup((True, True))
+
+            backup = backups / backup_id
+            manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue((backup / "mcp_unit.bak").is_file())
+            self.assertEqual(manifest["current_target"], str(old_release))
+            self.assertEqual(manifest["files"]["mcp_unit"]["sha256"],
+                             host_runtime._sha(unit.read_bytes()))
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
+
+    def test_state_backup_rejects_untrusted_preprovisioned_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            parent = root / "private-backups"
+            backups = parent / "mcp-host"
+            backups.mkdir(parents=True)
+            parent.chmod(0o700)
+            backups.chmod(0o755)
+            with patch.object(host_runtime, "BACKUPS", backups):
+                with self.assertRaisesRegex(OperationError, "mcp_backup_directory_invalid"):
+                    host_runtime._state_backup()
+            self.assertEqual(list(backups.iterdir()), [])
+
     def fixture(self, root: Path):
         mcp_root = root / "mcp"
         releases = mcp_root / "releases"

@@ -283,11 +283,22 @@ def _state_backup(unit_state: tuple[bool, bool] | None = None) -> str:
              "core_dropin": CORE_DROPIN, "mcp_unit": MCP_UNIT}
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     backup_id = "mcp-host-" + stamp + "-" + secrets.token_hex(4)
-    BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(BACKUPS.parent, 0o700)
-    os.chmod(BACKUPS, 0o700)
+    # These directories are provisioned by the administrative bootstrap. The
+    # confined service may write below BACKUPS, but must never mutate its
+    # parents (BACKUPS.parent is intentionally outside systemd ReadWritePaths).
+    for path in (BACKUPS.parent, BACKUPS):
+        try:
+            info = path.stat(follow_symlinks=False)
+        except OSError as exc:
+            raise OperationError("mcp_backup_directory_unavailable") from exc
+        if (path.is_symlink() or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700):
+            raise OperationError("mcp_backup_directory_invalid")
     directory = BACKUPS / backup_id
-    directory.mkdir(mode=0o700)
+    try:
+        directory.mkdir(mode=0o700)
+    except OSError as exc:
+        raise OperationError("mcp_backup_directory_unavailable") from exc
     current = MCP_ROOT / "current"
     current_target = None
     if current.is_symlink():
