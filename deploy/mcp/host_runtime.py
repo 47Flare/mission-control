@@ -115,7 +115,7 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _validate_deployment_lock_parent(path: Path) -> None:
+def _validate_deployment_lock_parent(path: Path, *, missing_code: str) -> None:
     cursor = Path(path.anchor)
     try:
         for part in path.parts[1:]:
@@ -128,6 +128,8 @@ def _validate_deployment_lock_parent(path: Path) -> None:
                 raise OperationError("mcp_lock_parent_invalid")
     except OperationError:
         raise
+    except FileNotFoundError:
+        raise OperationError(missing_code) from None
     except OSError:
         raise OperationError("mcp_lock_parent_invalid") from None
 
@@ -143,7 +145,7 @@ def _lock(lock_token=None):
         expected_gid = grp.getgrnam("flarecore").gr_gid
     except KeyError:
         raise OperationError("mcp_lock_group_unavailable") from None
-    _validate_deployment_lock_parent(LOCK.parent)
+    _validate_deployment_lock_parent(LOCK.parent, missing_code="mcp_lock_unavailable")
     try:
         fd = os.open(LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
@@ -1047,7 +1049,7 @@ def _shared_existing_lock(lock_token=None):
         expected_gid = grp.getgrnam("flarecore").gr_gid
     except KeyError:
         raise OperationError("mcp_lock_group_unavailable") from None
-    _validate_deployment_lock_parent(LOCK.parent)
+    _validate_deployment_lock_parent(LOCK.parent, missing_code="mcp_read_lock_unavailable")
     flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(LOCK, flags)
