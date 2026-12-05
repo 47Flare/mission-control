@@ -116,7 +116,7 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
                 self.assertEqual(result["original_failure"], "mcp_service_inactive")
                 again = host_runtime._recover_install_transaction(self.backup_id, self.candidate_name)
                 self.assertEqual(again["status"], "recovered")
-            mcp_root, _, _, backups, unit, old_release, candidate, old_unit, *_ = values
+            mcp_root, _, _, backups, unit, old_release, candidate, old_unit, manifest, _ = values
             self.assertEqual(Path(os.readlink(mcp_root / "current")), old_release)
             self.assertEqual(unit.read_bytes(), old_unit)
             self.assertEqual(unit.stat().st_mode & 0o777, 0o644)
@@ -167,7 +167,7 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
                     host_runtime._recover_install_transaction(self.backup_id, self.candidate_name)
             self.assertTrue((releases / "mcp-1234567").exists())
             self.assertTrue((mcp_root / ".current-rollback").is_symlink())
-            self.assertEqual(Path(os.readlink(mcp_root / ".current" )).name, self.candidate_name)
+            self.assertEqual(Path(os.readlink(mcp_root / "current")).name, self.candidate_name)
 
     def test_failed_rollback_link_cleanup_keeps_recovery_record_and_retries(self):
         with tempfile.TemporaryDirectory() as temp:

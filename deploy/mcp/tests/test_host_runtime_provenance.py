@@ -624,6 +624,13 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 unit.write_bytes(old_unit)
                 unit.chmod(0o644)
 
+            def recovered(_backup_id, _release, _original_failure=None):
+                restore_unit(_backup_id)
+                shutil.rmtree(releases / release, ignore_errors=True)
+                for child in staging.iterdir():
+                    shutil.rmtree(child, ignore_errors=True)
+                return {"status": "recovered"}
+
             with contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
                 stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
@@ -638,6 +645,11 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
                                           return_value=(manifest, bundle_files)))
                 stack.enter_context(patch("deploy.mcp.host_runtime._state_backup", return_value="synthetic-backup"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._unit_state", return_value=(True, True)))
+                stack.enter_context(patch("deploy.mcp.host_runtime._begin_install_recovery",
+                                          return_value={"backup_id": "synthetic-backup", "release": release,
+                                                        "status": "in_progress", "original_failure": None}))
+                stack.enter_context(patch("deploy.mcp.host_runtime._write_recovery_journal"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._create_venv", side_effect=create_fake_venv))
                 stack.enter_context(patch("deploy.mcp.host_runtime._run"))
                 # The fake venv has no executable pip; installer-version probing is outside this rollback test.
@@ -647,8 +659,12 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                                           side_effect=OperationError("synthetic_receipt_failure")))
                 stack.enter_context(patch("deploy.mcp.host_runtime._restore_config_unit_only",
                                           side_effect=restore_unit))
-                with self.assertRaisesRegex(OperationError, "synthetic_receipt_failure"):
+                recovery = stack.enter_context(patch("deploy.mcp.host_runtime._recover_install_transaction",
+                                                     side_effect=recovered))
+                with self.assertRaisesRegex(OperationError,
+                                            "mcp_install_failed_recovered_synthetic_receipt_failure"):
                     host_runtime.install(str(staging / "candidate.tar.gz"), bundle_sha, release)
+                recovery.assert_called_once_with("synthetic-backup", release, "synthetic_receipt_failure")
 
             self.assertEqual(unit.read_bytes(), old_unit)
             self.assertEqual(Path(os.readlink(current)), old_release)
