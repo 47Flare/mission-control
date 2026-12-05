@@ -1,4 +1,4 @@
-name: MCP receipt Linux validation (219b one-shot)
+name: MCP receipt Linux validation (corrected fixture)
 
 on:
   push:
@@ -12,18 +12,18 @@ permissions:
 
 jobs:
   verify-mcp-receipt:
-    # One-shot: only the corrective workflow commit immediately after 4c11058 may run.
-    if: github.event.before == '4c11058fb078667fe8a07a53a298bc507ff3cf19'
+    # One-shot: validate the corrected test fixture on the next workflow-only commit.
+    if: github.event.before == '08496e3707462e88d811c656b4f1c795edd24c8f'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TARGET_SHA: 219b0ada1b1cc674242333cc365b0ca4c29d42e1
+      TARGET_SHA: 08496e3707462e88d811c656b4f1c795edd24c8f
       TRIGGER_BEFORE: ${{ github.event.before }}
     steps:
       - name: Checkout exact receipt candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 219b0ada1b1cc674242333cc365b0ca4c29d42e1
+          ref: 08496e3707462e88d811c656b4f1c795edd24c8f
           fetch-depth: 1
           persist-credentials: false
 
