@@ -3,6 +3,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from types import MappingProxyType
+import base64
+import json
+import os
+from pathlib import Path
+import stat
 from typing import Any, Mapping
 
 from .service import LifecycleError
@@ -15,6 +21,20 @@ BOOTSTRAP_TARGETS = {
     "gateway_public_keys": "/etc/47flare/host-lifecycle/gateway-keys.json",
     "systemd_unit": "/etc/systemd/system/47flare-host-lifecycle.service",
 }
+BOOTSTRAP_TARGET_MODES = {
+    "lifecycle_agent": 0o755,
+    "gateway_public_keys": 0o640,
+    "systemd_unit": 0o644,
+}
+BOOTSTRAP_TARGET_OWNERS = {
+    "lifecycle_agent": (0, 0),
+    # The dedicated lifecycle service runs as flarecore and must read this
+    # public-key file; it never receives Core's signing private key.
+    "gateway_public_keys": (0, "flarecore"),
+    "systemd_unit": (0, 0),
+}
+BOOTSTRAP_BACKUP_ROOT = "/var/backups/47flare-host-bootstrap"
+BOOTSTRAP_TRUST_PATH = "/etc/47flare/host-lifecycle/bootstrap-trust.json"
 _MANIFEST_ID = re.compile(r"host-bootstrap-[a-z0-9][a-z0-9-]{0,40}\Z")
 _REQUEST = re.compile(r"[0-9a-f]{32}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -53,6 +73,8 @@ class BootstrapManifest:
     source_commit: str
     target_sha256: Mapping[str, str]
     predecessor_sha256: Mapping[str, tuple[str, ...]]
+    signing_key_id: str = ""
+    signature: bytes = b""
 
     def __post_init__(self):
         if not _MANIFEST_ID.fullmatch(self.manifest_id) or not _COMMIT.fullmatch(self.source_commit):
@@ -61,6 +83,10 @@ class BootstrapManifest:
             raise LifecycleError("host_bootstrap_targets_invalid")
         if not isinstance(self.predecessor_sha256, Mapping) or set(self.predecessor_sha256) != set(BOOTSTRAP_TARGETS):
             raise LifecycleError("host_bootstrap_predecessors_invalid")
+        if self.signing_key_id and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", self.signing_key_id):
+            raise LifecycleError("host_bootstrap_signing_key_invalid")
+        if self.signature and (not isinstance(self.signature, bytes) or len(self.signature) != 64):
+            raise LifecycleError("host_bootstrap_signature_invalid")
         for target in BOOTSTRAP_TARGETS:
             if not isinstance(self.target_sha256[target], str) or not _SHA.fullmatch(self.target_sha256[target]):
                 raise LifecycleError("host_bootstrap_hash_invalid")
@@ -68,6 +94,23 @@ class BootstrapManifest:
             if not isinstance(values, tuple) or len(values) > 8 or any(
                     not isinstance(value, str) or not _SHA.fullmatch(value) for value in values):
                 raise LifecycleError("host_bootstrap_predecessor_hash_invalid")
+            if len(set(values)) != len(values):
+                raise LifecycleError("host_bootstrap_predecessor_hash_invalid")
+        object.__setattr__(self, "target_sha256", MappingProxyType(dict(self.target_sha256)))
+        object.__setattr__(self, "predecessor_sha256", MappingProxyType({
+            key: tuple(self.predecessor_sha256[key]) for key in BOOTSTRAP_TARGETS
+        }))
+
+    def signed_bytes(self) -> bytes:
+        value = {
+            "manifest_id": self.manifest_id,
+            "source_commit": self.source_commit,
+            "signing_key_id": self.signing_key_id,
+            "target_sha256": {key: self.target_sha256[key] for key in sorted(BOOTSTRAP_TARGETS)},
+            "predecessor_sha256": {key: list(self.predecessor_sha256[key])
+                                   for key in sorted(BOOTSTRAP_TARGETS)},
+        }
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
 class BootstrapApprovalVerifier:
@@ -82,3 +125,122 @@ class BootstrapArtifactReader:
 
     def read(self, manifest_id: str, target_id: str) -> bytes:
         raise NotImplementedError
+
+
+class BootstrapTrustStore:
+    """Independent, root-owned public keys for the first administrative install."""
+
+    def __init__(self, keys: Mapping[str, bytes]):
+        if not isinstance(keys, Mapping) or not keys:
+            raise LifecycleError("host_bootstrap_trust_invalid")
+        checked = {}
+        for key_id, key in keys.items():
+            if (not isinstance(key_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", key_id)
+                    or not isinstance(key, bytes) or len(key) != 32):
+                raise LifecycleError("host_bootstrap_trust_invalid")
+            checked[key_id] = bytes(key)
+        self._keys = checked
+
+    @classmethod
+    def from_host(cls) -> "BootstrapTrustStore":
+        """Load only the pre-provisioned root trust file at its fixed path."""
+        path = Path(BOOTSTRAP_TRUST_PATH)
+        try:
+            cursor = Path(path.anchor)
+            for part in path.parent.parts[1:]:
+                cursor /= part
+                parent_info = cursor.stat(follow_symlinks=False)
+                if (not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0
+                        or stat.S_IMODE(parent_info.st_mode) & 0o022):
+                    raise LifecycleError("host_bootstrap_trust_invalid")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
+                    raise LifecycleError("host_bootstrap_trust_invalid")
+                raw = os.read(fd, info.st_size + 1)
+            finally:
+                os.close(fd)
+            value = json.loads(raw.decode("ascii"))
+            if not isinstance(value, dict) or set(value) != {"keys"} or not isinstance(value["keys"], dict):
+                raise LifecycleError("host_bootstrap_trust_invalid")
+            keys = {}
+            for key_id, encoded in value["keys"].items():
+                if not isinstance(encoded, str):
+                    raise LifecycleError("host_bootstrap_trust_invalid")
+                key = base64.urlsafe_b64decode(encoded + "=" * ((4 - len(encoded) % 4) % 4))
+                if base64.urlsafe_b64encode(key).decode("ascii").rstrip("=") != encoded:
+                    raise LifecycleError("host_bootstrap_trust_invalid")
+                keys[key_id] = key
+            return cls(keys)
+        except LifecycleError:
+            raise
+        except Exception:
+            raise LifecycleError("host_bootstrap_trust_unavailable") from None
+
+    def verify(self, key_id: str, signature: bytes, message: bytes) -> bool:
+        key = self._keys.get(key_id)
+        if key is None or not isinstance(signature, bytes) or len(signature) != 64:
+            return False
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            Ed25519PublicKey.from_public_bytes(key).verify(signature, message)
+            return True
+        except Exception:
+            return False
+
+
+class BootstrapPackageReader:
+    """Reads only a fixed manifest ID and fixed target IDs from one private root."""
+
+    _ROOT = "/var/lib/47flare-host-bootstrap/packages"
+
+    def read(self, manifest_id: str, target_id: str) -> bytes:
+        if manifest_id not in {"host-bootstrap-v1-2026-12"} or target_id not in BOOTSTRAP_TARGETS:
+            raise LifecycleError("host_bootstrap_artifact_not_approved")
+        # File paths are derived only from closed identifiers, never request data.
+        import os
+        import stat
+        from pathlib import Path
+        root = Path(self._ROOT)
+        try:
+            cursor = Path(root.anchor)
+            for part in root.parent.parts[1:]:
+                cursor /= part
+                parent_info = cursor.stat(follow_symlinks=False)
+                if (not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0
+                        or stat.S_IMODE(parent_info.st_mode) & 0o022):
+                    raise LifecycleError("host_bootstrap_artifact_store_invalid")
+            root_info = root.stat(follow_symlinks=False)
+            if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0
+                    or stat.S_IMODE(root_info.st_mode) != 0o700):
+                raise LifecycleError("host_bootstrap_artifact_store_invalid")
+            package = root / manifest_id
+            package_info = package.stat(follow_symlinks=False)
+            if (not stat.S_ISDIR(package_info.st_mode) or package_info.st_uid != 0
+                    or stat.S_IMODE(package_info.st_mode) != 0o700):
+                raise LifecycleError("host_bootstrap_artifact_invalid")
+            path = package / f"{target_id}.bin"
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+            fd = os.open(path, flags)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8 * 1024 * 1024):
+                    raise LifecycleError("host_bootstrap_artifact_invalid")
+                chunks = []
+                remaining = info.st_size
+                while remaining:
+                    chunk = os.read(fd, min(65536, remaining))
+                    if not chunk:
+                        raise LifecycleError("host_bootstrap_artifact_invalid")
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                return b"".join(chunks)
+            finally:
+                os.close(fd)
+        except LifecycleError:
+            raise
+        except OSError:
+            raise LifecycleError("host_bootstrap_artifact_unavailable") from None
