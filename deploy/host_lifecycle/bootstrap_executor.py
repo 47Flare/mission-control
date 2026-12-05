@@ -106,7 +106,7 @@ class FixedBootstrapFilesystem:
                 raise LifecycleError("host_bootstrap_parent_permissions_invalid")
 
     @staticmethod
-    def _read_target(path: Path) -> tuple[bytes, int, int, int] | None:
+    def _read_target(path: Path, max_size: int = _MAX_TARGET_BYTES) -> tuple[bytes, int, int, int] | None:
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except FileNotFoundError:
@@ -116,7 +116,7 @@ class FixedBootstrapFilesystem:
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
-                    or info.st_size > _MAX_TARGET_BYTES):
+                    or info.st_size > max_size):
                 raise LifecycleError("host_bootstrap_target_invalid")
             chunks, remaining = [], info.st_size
             while remaining:
@@ -134,7 +134,8 @@ class FixedBootstrapFilesystem:
         if path is None:
             raise LifecycleError("host_bootstrap_target_invalid")
         self._require_safe_parent(path, target_id)
-        return self._read_target(path)
+        max_size = 100 * 1024 * 1024 if target_id == "mcp_bundle" else _MAX_TARGET_BYTES
+        return self._read_target(path, max_size)
 
     def _atomic_write(self, path: Path, payload: bytes, mode: int, uid: int, gid: int) -> None:
         target_id = next((key for key, value in self.targets.items() if value == path), None)

@@ -37,7 +37,6 @@ from deploy.host_lifecycle.mcp_adapter import (  # noqa: E402
 
 MANIFEST_ID = "host-bootstrap-v1-2026-12"
 APPROVAL_ID = "lab-approval-20261205"
-REQUEST_ID = "b" * 32
 GATEWAY_ID = "devops-gateway-lab"
 HOST_ID = "lab-host"
 COMPONENT_ID = "mission-control-mcp"
@@ -104,6 +103,7 @@ def build_lab_package(bundle_path: Path, output: Path) -> dict:
         raise ValueError("approved_mcp_bundle_hash_mismatch")
     if output.exists() and any(output.iterdir()):
         raise ValueError("output_must_be_empty")
+    request_id = secrets.token_hex(16)
     output.mkdir(parents=True, exist_ok=True)
     package = output / "package" / MANIFEST_ID
     signers = output / "private-signers"
@@ -281,7 +281,7 @@ def build_lab_package(bundle_path: Path, output: Path) -> dict:
         "schema": 1, "approval_id": APPROVAL_ID,
         "approval_key_id": approval_key_id,
         "manifest_id": MANIFEST_ID, "source_commit": signed_manifest.source_commit,
-        "request_id": REQUEST_ID, "target_sha256": target_hashes,
+        "request_id": request_id, "target_sha256": target_hashes,
         "issued_at": now, "expires_at": now + 600, "nonce": secrets.token_hex(16),
     }
     from deploy.host_lifecycle.bootstrap_contract import FileBootstrapApprovalVerifier
@@ -305,7 +305,7 @@ def build_lab_package(bundle_path: Path, output: Path) -> dict:
     (edge / LAB_EDGE_CERT).write_bytes(cert_pem(edge_cert))
     (edge / LAB_EDGE_KEY).write_bytes(_pem_private(edge_key))
     return {"manifest_id": MANIFEST_ID, "approval_id": APPROVAL_ID,
-            "request_id": REQUEST_ID, "bundle_sha256": MCP_030_BUNDLE_SHA256,
+            "request_id": request_id, "bundle_sha256": MCP_030_BUNDLE_SHA256,
             "target_count": len(payloads), "target_hashes": target_hashes,
             "manifest_key_id": manifest_key_id, "approval_key_id": approval_key_id}
 

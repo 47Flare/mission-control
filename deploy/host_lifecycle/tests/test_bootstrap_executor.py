@@ -244,6 +244,19 @@ class BootstrapFilesystemPosixTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"candidate")
             self.assertEqual(list(Path(temp_root).glob(".lifecycle-agent.bootstrap-*")), [])
 
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
+                         "requires Linux/POSIX root ownership checks")
+    def test_mcp_bundle_read_uses_its_larger_fixed_artifact_bound(self):
+        with tempfile.TemporaryDirectory(dir="/root") as temp_root:
+            target = Path(temp_root) / "mcp-bundle.tar.gz"
+            target.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
+            os.chmod(target, 0o600)
+            fs = FixedBootstrapFilesystem()
+            fs.targets = {"mcp_bundle": target}
+            with mock.patch.object(fs, "_require_safe_parent"):
+                observed = fs.read("mcp_bundle")
+            self.assertEqual(len(observed[0]), 8 * 1024 * 1024 + 1)
+
 
 class BootstrapFilesystemTransactionLinuxTests(unittest.TestCase):
     """Exercise the full bootstrap transaction on real files in a disposable Linux root."""
