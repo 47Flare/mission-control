@@ -203,6 +203,74 @@ class MissionControlMCPTests(unittest.TestCase):
         tools = asyncio.run(server.list_tools())
         self.assertIn("assistant_actions_execute_approved", {tool.name for tool in tools})
 
+    def test_confirmed_action_round_trip_uses_core_operation_handle_only(self):
+        action = _synthetic_action()
+        action.update({"effect": "write", "operation": "create",
+                       "risk": "critical", "oauth_scope": "mcp:admin",
+                       "confirmation_required": True})
+        operation_id = "b" * 32
+
+        class ConfirmingActionClient(_ActionClient):
+            async def call_action(_self, action_id, arguments):
+                _self.calls.append((action_id, arguments))
+                return {"status": "awaiting_confirmation",
+                        "correlation_id": "a" * 32, "operation_id": operation_id}
+
+            async def execute_approved(_self, requested_operation_id):
+                _self.calls.append(("approved", requested_operation_id))
+                return {"status": "completed", "correlation_id": "c" * 32,
+                        "result": {"synthetic": True}}
+
+        action_client = ConfirmingActionClient([action])
+        server = create_server(self.settings, action_client=action_client)
+        tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+        action_name = action_tool_name(action["id"])
+        self.assertIn(action_name, tools)
+        self.assertIn("assistant_actions_execute_approved", tools)
+        self.assertNotIn("account_id", tools[action_name].input_schema["properties"])
+        self.assertNotIn("target_account_id", tools[action_name].input_schema["properties"])
+        self.assertEqual(
+            tools["assistant_actions_execute_approved"].input_schema["properties"],
+            {"operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+        )
+
+        requested = asyncio.run(server.call_tool(action_name, {
+            "parameters": {"query": "synthetic"},
+            "idempotency_key": "synthetic-confirmation-01",
+        }))
+        self.assertFalse(requested.is_error)
+        self.assertEqual(requested.structured_content["status"], "awaiting_confirmation")
+        self.assertEqual(requested.structured_content["operation_id"], operation_id)
+        self.assertEqual(requested.structured_content["confirmation_path"],
+            f"/dashboard/assistant-actions/{operation_id}/confirm")
+
+        completed = asyncio.run(server.call_tool("assistant_actions_execute_approved",
+                                                  {"operation_id": operation_id}))
+        self.assertFalse(completed.is_error)
+        self.assertEqual(completed.structured_content["status"], "completed")
+        self.assertEqual(action_client.calls, [
+            (action["id"], {"parameters": {"query": "synthetic"},
+                             "idempotency_key": "synthetic-confirmation-01"}),
+            ("approved", operation_id),
+        ])
+
+    def test_action_removed_from_live_catalog_cannot_be_called(self):
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        action = _synthetic_action()
+        action_client = _ActionClient([action])
+        server = create_server(self.settings, action_client=action_client)
+        tool_name = action_tool_name(action["id"])
+        self.assertIn(tool_name, {tool.name for tool in asyncio.run(server.list_tools())})
+
+        action_client.actions.clear()
+        with self.assertRaisesRegex(ToolError, "Unknown tool"):
+            asyncio.run(server.call_tool(tool_name, {
+                "parameters": {"query": "synthetic"},
+                "idempotency_key": "synthetic-catalog-revoked-01",
+            }))
+        self.assertEqual(action_client.calls, [])
+
     def test_verifier_introspects_every_token_and_checks_issuer_audience_scope(self):
         payload = {
             "active": True,
