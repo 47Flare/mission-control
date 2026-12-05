@@ -80,6 +80,8 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
         mcp_root.mkdir()
         releases.mkdir()
         staging.mkdir()
+        transaction_staging = staging / ".mcp-install-abcdefgh"
+        transaction_staging.mkdir(mode=0o700)
         backup_dir = backups / self.backup_id
         backup_dir.mkdir(parents=True)
         old_release = releases / "mcp-1234567"
@@ -115,7 +117,7 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
         journal = {
             "format": 1, "backup_id": self.backup_id, "release": self.candidate_name,
             "previous_target": previous, "previous_active": True, "previous_enabled": True,
-            "staging_path": None, "phase": "activate", "status": "in_progress",
+            "staging_path": str(transaction_staging), "phase": "activate", "status": "in_progress",
             "original_failure": "mcp_service_inactive", "recovery_failure": None,
         }
         return mcp_root, releases, staging, backups, unit, old_release, candidate, old_unit, manifest, journal
@@ -181,6 +183,7 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
             self.assertFalse(candidate.exists())
             self.assertTrue((backups / self.backup_id / "manifest.json").exists())
             self.assertFalse((mcp_root / host_runtime.RECOVERY_MARKER).exists())
+            self.assertFalse((values[2] / ".mcp-install-abcdefgh").exists())
 
     def test_unit_restore_and_daemon_reload_failures_are_explicit_and_retryable(self):
         for fail_code in ("mcp_recovery_service_stop_failed", "mcp_recovery_unit_restore_failed",
@@ -200,11 +203,13 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
                 self.assertTrue(old_release.exists())
                 self.assertTrue(candidate.exists())
                 self.assertTrue((mcp_root / host_runtime.RECOVERY_MARKER).exists())
+                self.assertTrue((values[2] / ".mcp-install-abcdefgh").exists())
                 # Retry without injected failure; the same journal and backup finish recovery.
                 stack2 = self.patch_recovery(values)
                 with stack2:
                     result = host_runtime._recover_install_transaction(self.backup_id, self.candidate_name)
                 self.assertEqual(result["status"], "recovered")
+                self.assertFalse((values[2] / ".mcp-install-abcdefgh").exists())
 
     def test_symlink_swap_failure_preserves_previous_release_and_pending_link(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -262,6 +267,7 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
                 result = host_runtime._recover_install_transaction(self.backup_id, self.candidate_name)
             self.assertEqual(result["status"], "recovered")
             self.assertFalse(pending.exists())
+            self.assertFalse((values[2] / ".mcp-install-abcdefgh").exists())
 
     def test_interruption_during_rollback_leaves_recovery_required_and_resumes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -279,6 +285,7 @@ class InstallRecoveryTransactionTests(unittest.TestCase):
             with retry:
                 result = host_runtime._recover_install_transaction(self.backup_id, self.candidate_name)
             self.assertEqual(result["status"], "recovered")
+            self.assertFalse((values[2] / ".mcp-install-abcdefgh").exists())
 
     def test_explicit_rollback_delegates_to_shared_locked_recovery(self):
         with patch("deploy.mcp.host_runtime._require_root"), \
@@ -319,6 +326,39 @@ class PreviousTargetParsingTests(unittest.TestCase):
                     "../releases/mcp-bde35ee"))
                 self.assertIsNone(host_runtime._release_id_from_previous_target(
                     "releases/../../other/mcp-bde35ee"))
+
+
+@unittest.skipUnless(os.name == "posix", "staging cleanup ownership requires POSIX")
+class TransactionStagingCleanupTests(unittest.TestCase):
+    def test_journal_bound_staging_cleanup_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            staging = Path(temp) / "staging"
+            staging.mkdir(mode=0o700)
+            work = staging / ".mcp-install-abcdefgh"
+            work.mkdir(mode=0o700)
+            (work / "wheelhouse").mkdir(mode=0o700)
+            journal = {"staging_path": str(work)}
+            with patch.object(host_runtime, "STAGING", staging):
+                host_runtime._cleanup_transaction_staging(journal)
+                host_runtime._cleanup_transaction_staging(journal)
+            self.assertFalse(work.exists())
+            self.assertIsNone(journal["staging_path"])
+
+    def test_staging_cleanup_rejects_untrusted_paths_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            staging = root / "staging"
+            staging.mkdir(mode=0o700)
+            outside = root / ".mcp-install-abcdefgh"
+            outside.mkdir(mode=0o700)
+            symlink = staging / ".mcp-install-abcdefgh"
+            symlink.symlink_to(outside, target_is_directory=True)
+            with patch.object(host_runtime, "STAGING", staging):
+                with self.assertRaisesRegex(OperationError, "mcp_recovery_staging_path_invalid"):
+                    host_runtime._cleanup_transaction_staging({"staging_path": str(outside)})
+                with self.assertRaisesRegex(OperationError, "mcp_recovery_staging_directory_invalid"):
+                    host_runtime._cleanup_transaction_staging({"staging_path": str(symlink)})
+            self.assertTrue(outside.is_dir())
 
 
 if __name__ == "__main__":

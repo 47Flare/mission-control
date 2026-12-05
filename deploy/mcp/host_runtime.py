@@ -996,6 +996,37 @@ def _remove_bootstrap_tools(release_dir: Path) -> None:
     (site / "distutils-precedence.pth").unlink(missing_ok=True)
 
 
+def _cleanup_transaction_staging(journal: dict) -> None:
+    """Remove only the root-owned staging directory named by a valid journal."""
+    value = journal.get("staging_path")
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise OperationError("mcp_recovery_staging_path_invalid")
+    path = Path(value)
+    if (path.parent != STAGING
+            or not re.fullmatch(r"\.mcp-install-[a-z0-9]{8}", path.name)):
+        raise OperationError("mcp_recovery_staging_path_invalid")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        journal["staging_path"] = None
+        return
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise OperationError("mcp_recovery_staging_directory_invalid")
+    try:
+        shutil.rmtree(path)
+        dfd = os.open(STAGING, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        raise OperationError("mcp_recovery_staging_cleanup_failed") from None
+    journal["staging_path"] = None
+
+
 def _release_inventory(release_dir: Path, *, include_receipt: bool) -> tuple[str, int]:
     expected_top_level = {"venv", "wheelhouse", "requirements.lock"}
     if include_receipt:
@@ -1572,6 +1603,8 @@ def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=No
             journal["status"] = "installed"
             journal["phase"] = "installed"
             _write_recovery_journal(backup_id, journal)
+            _cleanup_transaction_staging(journal)
+            _write_recovery_journal(backup_id, journal)
             (MCP_ROOT / RECOVERY_MARKER).unlink(missing_ok=True)
             return backup_id
         except Exception as original:
@@ -1829,6 +1862,8 @@ def _recover_install_transaction(backup_id: str, release: str,
         journal = _begin_install_recovery(backup_id, release, previous_target, active, enabled)
     if journal["status"] == "recovered":
         _assert_recovered_state(journal, manifest)
+        _cleanup_transaction_staging(journal)
+        _write_recovery_journal(backup_id, journal)
         return journal
 
     # Explicit rollback and resumed recovery must block concurrent installers
@@ -1907,6 +1942,8 @@ def _recover_install_transaction(backup_id: str, release: str,
             if candidate.is_symlink() or not candidate.is_dir():
                 raise OperationError("mcp_recovery_candidate_release_invalid")
             shutil.rmtree(candidate)
+        _cleanup_transaction_staging(journal)
+        _write_recovery_journal(backup_id, journal)
         marker = MCP_ROOT / RECOVERY_MARKER
         marker.unlink(missing_ok=True)
         journal["phase"] = "recovered"
