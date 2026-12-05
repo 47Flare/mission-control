@@ -48,6 +48,7 @@ class LegacyM2VerificationTests(unittest.TestCase):
         dist = site / "47flare_mission_control_mcp-0.2.0.dist-info"
         dist.mkdir()
         (dist / "METADATA").write_bytes(metadata)
+        (dist / "entry_points.txt").write_bytes(entry_points)
         record = dist / "RECORD"
         rows = [
             ["mission_control_mcp/server.py", host_runtime._record_digest(source), str(len(source))],
