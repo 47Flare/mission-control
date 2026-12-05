@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -509,9 +510,21 @@ class InstallStagingFailureTests(unittest.TestCase):
                 stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
                                           return_value=(manifest, bundle_files)))
                 stack.enter_context(patch("deploy.mcp.host_runtime._state_backup", return_value="synthetic-backup"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._unit_state", return_value=(True, True)))
+                stack.enter_context(patch("deploy.mcp.host_runtime._begin_install_recovery",
+                                          return_value={"backup_id": "synthetic-backup", "release": release,
+                                                        "status": "in_progress", "original_failure": None}))
+                stack.enter_context(patch("deploy.mcp.host_runtime._write_recovery_journal"))
+                def recover_install(_backup_id, _release, _original_failure=None):
+                    shutil.rmtree(releases / release, ignore_errors=True)
+                    for child in staging.iterdir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    return {"status": "recovered"}
+                stack.enter_context(patch("deploy.mcp.host_runtime._recover_install_transaction",
+                                          side_effect=recover_install))
                 run = stack.enter_context(patch("deploy.mcp.host_runtime._run"))
                 restore = stack.enter_context(patch("deploy.mcp.host_runtime._restore_config_unit_only"))
-                with self.assertRaisesRegex(OperationError, "mcp_bundle_wheel_name_invalid"):
+                with self.assertRaisesRegex(OperationError, "mcp_install_failed_recovered_mcp_bundle_wheel_name_invalid"):
                     host_runtime.install(str(staging / "candidate.tar.gz"), bundle_sha, release)
 
             self.assertFalse((releases / release).exists())

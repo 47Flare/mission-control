@@ -243,7 +243,7 @@ def _atomic_write(path: Path, data: bytes, mode: int):
         raise
 
 
-def _state_backup() -> str:
+def _state_backup(unit_state: tuple[bool, bool] | None = None) -> str:
     paths = {"core_env": CORE_ENV, "mcp_env": MCP_ENV,
              "core_dropin": CORE_DROPIN, "mcp_unit": MCP_UNIT}
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -264,6 +264,8 @@ def _state_backup() -> str:
         raise OperationError("mcp_current_not_symlink")
     manifest = {"format": 1, "backup_id": backup_id,
                 "current_target": current_target, "files": {}}
+    if unit_state is not None:
+        manifest["mcp_unit_state"] = {"active": bool(unit_state[0]), "enabled": bool(unit_state[1])}
     for name, path in paths.items():
         exists = _regular_or_absent(path)
         item = {"path": str(path), "exists": exists}
@@ -276,7 +278,10 @@ def _state_backup() -> str:
                 stream.flush()
                 os.fsync(stream.fileno())
             item["sha256"] = _sha(data)
-            item["mode"] = stat.S_IMODE(path.stat(follow_symlinks=False).st_mode)
+            original = path.stat(follow_symlinks=False)
+            item["mode"] = stat.S_IMODE(original.st_mode)
+            item["uid"] = original.st_uid
+            item["gid"] = original.st_gid
         manifest["files"][name] = item
     body = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
     _atomic_write(directory / "manifest.json", body, 0o600)
@@ -1040,6 +1045,8 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         raise OperationError("mcp_release_not_approved")
     bundle = Path(bundle_path)
     with _lock():
+        if _recovery_pending():
+            raise OperationError("mcp_recovery_required")
         current = MCP_ROOT / "current"
         old_target = _validate_install_current_state(current)
         final_release = RELEASES / release
@@ -1072,13 +1079,17 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         if ("User=flarecore" not in unit_text or str(MCP_ENV) not in unit_text
                 or "ExecStartPre=" not in unit_text or "ExecStartPost=" not in unit_text):
             raise OperationError("mcp_unit_contract_invalid")
-        backup_id = _state_backup()
+        previous_active, previous_enabled = _unit_state()
+        backup_id = _state_backup((previous_active, previous_enabled))
+        journal = _begin_install_recovery(backup_id, release, old_target,
+                                          previous_active, previous_enabled)
         work: Path | None = None
         release_created = False
-        unit_written = False
-        current_switched = False
         try:
             work = Path(tempfile.mkdtemp(prefix=".mcp-install-", dir=STAGING))
+            journal["staging_path"] = str(work)
+            journal["phase"] = "stage_bundle"
+            _write_recovery_journal(backup_id, journal)
             wheel_dir = work / "wheelhouse"
             wheel_dir.mkdir(mode=0o700)
             for name, data in files.items():
@@ -1124,14 +1135,18 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
                         os.chown(path, 0, 0)
             # Install and load the exact approved unit before recording provenance.
             # The deployment lock and pre-install backup make failures reversible.
+            journal["phase"] = "write_unit"
+            _write_recovery_journal(backup_id, journal)
             _atomic_write(unit_path, unit_data, 0o644)
-            unit_written = True
             _run("systemctl", "daemon-reload", failure_code="mcp_systemd_reload_failed")
             _verify_effective_systemd_unit(approved["service_unit_sha256"])
             _write_install_receipt(final_release, manifest, expected_sha)
             current_new = MCP_ROOT / ".current-new"
+            journal["phase"] = "switch_current"
+            _write_recovery_journal(backup_id, journal)
             _switch_current_symlink(current_new, current, final_release)
-            current_switched = True
+            journal["phase"] = "activate"
+            _write_recovery_journal(backup_id, journal)
             _run("systemctl", "enable", "47flare-mission-control-mcp.service",
                  failure_code="mcp_unit_enable_failed")
             _run("systemctl", "restart", "47flare-mission-control-mcp.service",
@@ -1142,34 +1157,28 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         # Running the script directly here would omit those variables and fail.
             if old_target and old_target == str(final_release):
                 raise OperationError("mcp_release_target_not_changed")
+            journal["status"] = "installed"
+            journal["phase"] = "installed"
+            _write_recovery_journal(backup_id, journal)
+            (MCP_ROOT / RECOVERY_MARKER).unlink(missing_ok=True)
             return backup_id
-        except Exception:
-            if current_switched:
-                if old_target is not None:
-                    link = MCP_ROOT / ".current-rollback"
-                    os.symlink(old_target, link)
-                    os.replace(link, current)
-                else:
-                    current.unlink(missing_ok=True)
-            if unit_written:
-                _restore_config_unit_only(backup_id)
-                _run("systemctl", "daemon-reload")
-                if current_switched:
-                    if old_target is not None:
-                        _run("systemctl", "restart", "47flare-mission-control-mcp.service")
-                    else:
-                        _run("systemctl", "stop", "47flare-mission-control-mcp.service")
-                        _run("systemctl", "disable", "47flare-mission-control-mcp.service")
-            if release_created:
-                shutil.rmtree(final_release, ignore_errors=True)
-            raise
-        finally:
-            if work is not None:
-                shutil.rmtree(work, ignore_errors=True)
+        except Exception as original:
+            original_code = str(original) if isinstance(original, OperationError) else "mcp_install_unexpected_failure"
+            if not re.fullmatch(r"[a-z0-9_]{1,96}", original_code):
+                original_code = "mcp_install_unexpected_failure"
+            journal["original_failure"] = original_code
+            _write_recovery_journal(backup_id, journal)
+            try:
+                _recover_install_transaction(backup_id, release, original_code)
+            except OperationError:
+                raise OperationError("mcp_install_failed_recovery_required") from None
+            raise OperationError("mcp_install_failed_recovered_" + original_code) from None
 
 
 def _validate_install_current_state(current: Path) -> str | None:
     """Reject unsafe current and interrupted-switch paths before any writes."""
+    if _recovery_pending():
+        raise OperationError("mcp_recovery_required")
     pending_paths = (MCP_ROOT / ".current-new", MCP_ROOT / ".current-rollback")
     if any(os.path.lexists(path) for path in pending_paths):
         raise OperationError("mcp_current_transition_pending")
@@ -1214,9 +1223,329 @@ def _restore_config_unit_only(backup_id: str):
         data = (BACKUPS / backup_id / "mcp_unit.bak").read_bytes()
         if _sha(data) != state.get("sha256"):
             raise OperationError("mcp_unit_backup_hash_invalid")
-        _atomic_write(MCP_UNIT, data, int(state["mode"]))
+        _atomic_restore_file(MCP_UNIT, data, int(state["mode"]),
+                             int(state.get("uid", 0)), int(state.get("gid", 0)))
     else:
         MCP_UNIT.unlink(missing_ok=True)
+
+
+def _atomic_restore_file(path: Path, data: bytes, mode: int, uid: int, gid: int) -> None:
+    """Restore exact prior bytes/owner/mode via same-directory atomic replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise OperationError("mcp_host_parent_symlink")
+    temp = path.parent / ("." + path.name + ".restore-" + secrets.token_hex(6))
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+RECOVERY_MARKER = ".install-recovery-required"
+
+
+def _recovery_journal_path(backup_id: str) -> Path:
+    return BACKUPS / backup_id / "install-recovery.json"
+
+
+def _write_recovery_journal(backup_id: str, journal: dict) -> None:
+    directory = BACKUPS / backup_id
+    _atomic_write(_recovery_journal_path(backup_id),
+                  (json.dumps(journal, sort_keys=True, separators=(",", ":")) + "\n").encode(),
+                  0o600)
+
+
+def _unit_state() -> tuple[bool, bool]:
+    """Capture pre-operation unit state without returning command output to callers."""
+    def query(prop: str, allowed: set[str]) -> str:
+        try:
+            result = subprocess.run(["systemctl", prop, "47flare-mission-control-mcp.service"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            raise OperationError("mcp_systemd_state_unavailable") from None
+        value = result.stdout.strip()
+        if value not in allowed:
+            raise OperationError("mcp_systemd_state_unrecognized")
+        return value
+    active = query("is-active", {"active", "inactive", "not-found"}) == "active"
+    enabled = query("is-enabled", {"enabled", "disabled", "not-found"}) == "enabled"
+    return active, enabled
+
+
+def _begin_install_recovery(backup_id: str, release: str, previous_target: str | None,
+                            previous_active: bool, previous_enabled: bool) -> dict:
+    journal = {
+        "format": 1, "backup_id": backup_id, "release": release,
+        "previous_target": previous_target, "previous_active": previous_active,
+        "previous_enabled": previous_enabled, "staging_path": None, "phase": "prepared",
+        "status": "in_progress", "original_failure": None, "recovery_failure": None,
+    }
+    _write_recovery_journal(backup_id, journal)
+    _atomic_write(MCP_ROOT / RECOVERY_MARKER,
+                  (backup_id + "\n").encode("ascii"), 0o600)
+    return journal
+
+
+def _read_recovery_journal(backup_id: str) -> dict:
+    path = _recovery_journal_path(backup_id)
+    if path.is_symlink() or not path.is_file():
+        raise OperationError("mcp_recovery_journal_missing")
+    info = path.stat(follow_symlinks=False)
+    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+        raise OperationError("mcp_recovery_journal_permissions_invalid")
+    try:
+        journal = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise OperationError("mcp_recovery_journal_invalid") from None
+    required = {"format", "backup_id", "release", "previous_target", "previous_active",
+                "previous_enabled", "staging_path", "phase", "status", "original_failure",
+                "recovery_failure"}
+    if (not isinstance(journal, dict) or set(journal) != required
+            or journal["format"] != 1 or journal["backup_id"] != backup_id
+            or not RELEASE_RE.fullmatch(journal.get("release", ""))
+            or journal.get("status") not in {"in_progress", "recovery_required", "installed", "recovered"}
+            or not isinstance(journal.get("previous_active"), bool)
+            or not isinstance(journal.get("previous_enabled"), bool)):
+        raise OperationError("mcp_recovery_journal_invalid")
+    return journal
+
+
+def _set_current_to_previous(current: Path, previous_target: str | None) -> None:
+    pending = MCP_ROOT / ".current-rollback"
+    if previous_target is None:
+        if os.path.lexists(pending):
+            raise OperationError("mcp_rollback_temporary_path_unexpected")
+        if current.is_symlink():
+            current.unlink()
+        elif os.path.lexists(current):
+            raise OperationError("mcp_current_not_symlink")
+        return
+    previous_path = Path(previous_target)
+    resolved = previous_path if previous_path.is_absolute() else MCP_ROOT / previous_path
+    if resolved.parent != RELEASES or not RELEASE_RE.fullmatch(resolved.name) or not resolved.is_dir():
+        raise OperationError("mcp_backup_current_target_invalid")
+    if current.is_symlink() and os.readlink(current) == previous_target:
+        if os.path.lexists(pending) and (
+                not pending.is_symlink() or os.readlink(pending) != previous_target):
+            raise OperationError("mcp_rollback_temporary_path_unexpected")
+        return
+    if os.path.lexists(pending):
+        if not pending.is_symlink() or os.readlink(pending) != previous_target:
+            raise OperationError("mcp_rollback_temporary_path_unexpected")
+    else:
+        os.symlink(previous_target, pending)
+    # Atomic replacement consumes .current-rollback on success. If it fails,
+    # leave it intact for an idempotent retry.
+    os.replace(pending, current)
+
+
+def _recover_install_transaction(backup_id: str, release: str,
+                                 original_failure: str | None = None) -> dict:
+    """Idempotently restore the state recorded before install/explicit rollback."""
+    manifest = _validate_backup(backup_id)
+    marker = MCP_ROOT / RECOVERY_MARKER
+    if os.path.lexists(marker):
+        marker_info = marker.stat(follow_symlinks=False)
+        if (marker.is_symlink() or marker_info.st_uid != 0
+                or stat.S_IMODE(marker_info.st_mode) != 0o600
+                or marker.read_text(encoding="ascii").strip() != backup_id):
+            raise OperationError("mcp_recovery_marker_mismatch")
+    journal_path = _recovery_journal_path(backup_id)
+    if journal_path.exists():
+        journal = _read_recovery_journal(backup_id)
+        if journal["release"] != release:
+            raise OperationError("mcp_recovery_release_mismatch")
+    else:
+        # Explicit rollback uses the exact same recovery transaction as install.
+        current = MCP_ROOT / "current"
+        if (not current.is_symlink()
+                or _validate_current_release_target(current)[0] != RELEASES / release):
+            raise OperationError("mcp_rollback_current_mismatch")
+        previous_target = manifest.get("current_target")
+        if previous_target is not None:
+            previous_path = Path(previous_target)
+            resolved = previous_path if previous_path.is_absolute() else MCP_ROOT / previous_path
+            if resolved.parent != RELEASES or not RELEASE_RE.fullmatch(resolved.name):
+                raise OperationError("mcp_backup_current_target_invalid")
+        recorded = manifest.get("mcp_unit_state")
+        if isinstance(recorded, dict) and set(recorded) == {"active", "enabled"}:
+            active, enabled = bool(recorded["active"]), bool(recorded["enabled"])
+        else:
+            # Legacy backups predate service-state capture. Their current release
+            # was expected to be the active, enabled service in the DEV runbook.
+            active, enabled = (previous_target is not None), (previous_target is not None)
+        journal = _begin_install_recovery(backup_id, release, previous_target, active, enabled)
+    if journal["status"] == "recovered":
+        _assert_recovered_state(journal, manifest)
+        return journal
+
+    # Explicit rollback and resumed recovery must block concurrent installers
+    # even when this invocation is the first one to create the marker.
+    _atomic_write(marker, (backup_id + "\n").encode("ascii"), 0o600)
+    _validate_recovery_current_state(MCP_ROOT / "current", release, journal["previous_target"])
+
+    journal["status"] = "in_progress"
+    journal["recovery_failure"] = None
+    if original_failure and not journal["original_failure"]:
+        journal["original_failure"] = original_failure
+    _write_recovery_journal(backup_id, journal)
+    try:
+        journal["phase"] = "stop_service"
+        _write_recovery_journal(backup_id, journal)
+        if MCP_UNIT.exists() or journal["previous_target"] is not None:
+            _run("systemctl", "stop", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_recovery_service_stop_failed")
+
+        journal["phase"] = "restore_unit"
+        _write_recovery_journal(backup_id, journal)
+        _restore_config_unit_only(backup_id)
+
+        journal["phase"] = "daemon_reload"
+        _write_recovery_journal(backup_id, journal)
+        _run("systemctl", "daemon-reload", failure_code="mcp_recovery_daemon_reload_failed")
+
+        journal["phase"] = "restore_current"
+        _write_recovery_journal(backup_id, journal)
+        _set_current_to_previous(MCP_ROOT / "current", journal["previous_target"])
+
+        journal["phase"] = "restore_enabled_state"
+        _write_recovery_journal(backup_id, journal)
+        if MCP_UNIT.exists():
+            if journal["previous_enabled"]:
+                _run("systemctl", "enable", "47flare-mission-control-mcp.service",
+                     failure_code="mcp_recovery_enable_failed")
+            else:
+                _run("systemctl", "disable", "47flare-mission-control-mcp.service",
+                     failure_code="mcp_recovery_disable_failed")
+
+        journal["phase"] = "restore_service_state"
+        _write_recovery_journal(backup_id, journal)
+        if not MCP_UNIT.exists():
+            pass
+        elif journal["previous_active"]:
+            _run("systemctl", "restart", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_recovery_restart_failed")
+            _run("systemctl", "is-active", "--quiet", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_recovery_health_failed")
+        else:
+            _run("systemctl", "stop", "47flare-mission-control-mcp.service",
+                 failure_code="mcp_recovery_stop_failed")
+
+        journal["phase"] = "verify_restored_state"
+        _write_recovery_journal(backup_id, journal)
+        _assert_recovered_state(journal, manifest)
+
+        journal["phase"] = "cleanup_transition"
+        _write_recovery_journal(backup_id, journal)
+        pending = MCP_ROOT / ".current-rollback"
+        if os.path.lexists(pending):
+            if not pending.is_symlink() or os.readlink(pending) != journal["previous_target"]:
+                raise OperationError("mcp_rollback_temporary_path_unexpected")
+            pending.unlink()
+        stale_new = MCP_ROOT / ".current-new"
+        if os.path.lexists(stale_new):
+            if not stale_new.is_symlink():
+                raise OperationError("mcp_current_temporary_path_unexpected")
+            target = Path(os.readlink(stale_new))
+            if target != RELEASES / release:
+                raise OperationError("mcp_current_temporary_path_unexpected")
+            stale_new.unlink()
+        candidate = RELEASES / release
+        if os.path.lexists(candidate):
+            if candidate.is_symlink() or not candidate.is_dir():
+                raise OperationError("mcp_recovery_candidate_release_invalid")
+            shutil.rmtree(candidate)
+        marker = MCP_ROOT / RECOVERY_MARKER
+        marker.unlink(missing_ok=True)
+        journal["phase"] = "recovered"
+        journal["status"] = "recovered"
+        journal["recovery_failure"] = None
+        _write_recovery_journal(backup_id, journal)
+        return journal
+    except BaseException as exc:
+        recovery_code = str(exc) if isinstance(exc, OperationError) else "mcp_recovery_unexpected_failure"
+        if not re.fullmatch(r"[a-z0-9_]{1,96}", recovery_code):
+            recovery_code = "mcp_recovery_unexpected_failure"
+        journal["status"] = "recovery_required"
+        journal["recovery_failure"] = recovery_code
+        _write_recovery_journal(backup_id, journal)
+        _atomic_write(MCP_ROOT / RECOVERY_MARKER, (backup_id + "\n").encode("ascii"), 0o600)
+        raise OperationError("mcp_recovery_required") from None
+
+
+def _assert_recovered_state(journal: dict, backup_manifest: dict) -> None:
+    current = MCP_ROOT / "current"
+    previous = journal["previous_target"]
+    if previous is None:
+        if os.path.lexists(current):
+            raise OperationError("mcp_recovery_current_verification_failed")
+    elif not current.is_symlink() or os.readlink(current) != previous:
+        raise OperationError("mcp_recovery_current_verification_failed")
+    unit = backup_manifest["files"]["mcp_unit"]
+    if unit["exists"]:
+        if (not MCP_UNIT.is_file() or MCP_UNIT.is_symlink()
+                or _sha(MCP_UNIT.read_bytes()) != unit["sha256"]):
+            raise OperationError("mcp_recovery_unit_verification_failed")
+        info = MCP_UNIT.stat(follow_symlinks=False)
+        if (stat.S_IMODE(info.st_mode) != int(unit["mode"])
+                or info.st_uid != int(unit.get("uid", 0))
+                or info.st_gid != int(unit.get("gid", 0))):
+            raise OperationError("mcp_recovery_unit_verification_failed")
+        _verify_effective_systemd_unit(unit["sha256"])
+    elif os.path.lexists(MCP_UNIT):
+        raise OperationError("mcp_recovery_unit_verification_failed")
+    if MCP_UNIT.exists():
+        _verify_service_state(journal["previous_active"], journal["previous_enabled"])
+
+
+def _validate_recovery_current_state(current: Path, release: str, previous_target: str | None) -> None:
+    if not os.path.lexists(current):
+        # A missing link is an expected partial state while restoring a first
+        # install, and can be safely repaired from the trusted backup target.
+        return
+    elif not current.is_symlink():
+        raise OperationError("mcp_recovery_current_unexpected")
+    else:
+        raw = os.readlink(current)
+        candidate_target = str(RELEASES / release)
+        if raw not in {candidate_target, previous_target}:
+            raise OperationError("mcp_recovery_current_unexpected")
+
+
+def _verify_service_state(active: bool, enabled: bool) -> None:
+    try:
+        active_result = subprocess.run(["systemctl", "is-active", "47flare-mission-control-mcp.service"],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, text=True, timeout=5, check=False)
+        enabled_result = subprocess.run(["systemctl", "is-enabled", "47flare-mission-control-mcp.service"],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise OperationError("mcp_recovery_service_verification_failed") from None
+    if (active_result.stdout.strip() != ("active" if active else "inactive")
+            or active_result.returncode != (0 if active else 3)):
+        raise OperationError("mcp_recovery_service_verification_failed")
+    if (enabled_result.stdout.strip() != ("enabled" if enabled else "disabled")
+            or enabled_result.returncode != (0 if enabled else 1)):
+        raise OperationError("mcp_recovery_enablement_verification_failed")
+
+
+def _recovery_pending() -> bool:
+    return os.path.lexists(MCP_ROOT / RECOVERY_MARKER)
 
 
 def rollback_install(backup_id: str, release: str):
@@ -1224,26 +1553,33 @@ def rollback_install(backup_id: str, release: str):
     if not RELEASE_RE.fullmatch(release):
         raise OperationError("mcp_release_invalid")
     with _lock():
-        manifest = _validate_backup(backup_id)
-        current = MCP_ROOT / "current"
-        if not current.is_symlink() or not Path(os.readlink(current)).name == release:
-            raise OperationError("mcp_rollback_current_mismatch")
-        _restore_config_unit_only(backup_id)
-        # A first install has no previous MCP symlink; disable cleanly.
-        previous_target = manifest.get("current_target")
-        if previous_target:
-            link = MCP_ROOT / ".current-rollback"
-            link.unlink(missing_ok=True)
-            os.symlink(previous_target, link)
-            os.replace(link, current)
-        else:
-            current.unlink(missing_ok=True)
-        _run("systemctl", "daemon-reload")
-        if previous_target:
-            _run("systemctl", "restart", "47flare-mission-control-mcp.service")
-        else:
-            _run("systemctl", "stop", "47flare-mission-control-mcp.service")
-            _run("systemctl", "disable", "47flare-mission-control-mcp.service")
+        journal = _recover_install_transaction(backup_id, release)
+        if journal["status"] != "recovered":
+            raise OperationError("mcp_recovery_required")
+
+
+def recovery_state(backup_id: str | None = None) -> dict:
+    _require_root()
+    with _shared_existing_lock():
+        if backup_id is None:
+            marker = MCP_ROOT / RECOVERY_MARKER
+            if marker.is_symlink() or not marker.is_file():
+                raise OperationError("mcp_recovery_marker_missing")
+            backup_id = marker.read_text(encoding="ascii").strip()
+        journal = _read_recovery_journal(backup_id)
+        result = {key: journal[key] for key in (
+            "backup_id", "release", "phase", "status", "original_failure", "recovery_failure")}
+        if _recovery_pending() and result["status"] == "in_progress":
+            result["status"] = "recovery_required"
+        return result
+
+
+def recover_install(backup_id: str, release: str) -> dict:
+    _require_root()
+    if not RELEASE_RE.fullmatch(release):
+        raise OperationError("mcp_release_invalid")
+    with _lock():
+        return _recover_install_transaction(backup_id, release)
 
 
 def main(argv=None) -> int:
@@ -1260,6 +1596,11 @@ def main(argv=None) -> int:
     rollback_pkg = sub.add_parser("rollback-install")
     rollback_pkg.add_argument("backup_id")
     rollback_pkg.add_argument("release")
+    recover_pkg = sub.add_parser("recover-install")
+    recover_pkg.add_argument("backup_id")
+    recover_pkg.add_argument("release")
+    recovery_status = sub.add_parser("recovery-state")
+    recovery_status.add_argument("backup_id", nargs="?")
     sub.add_parser("verify-installed")
     args = parser.parse_args(argv)
     try:
@@ -1278,6 +1619,18 @@ def main(argv=None) -> int:
                   + " source=" + receipt["source_commit"][:7]
                   + " bundle_sha256=" + receipt["bundle_sha256_observed"]
                   + " archive_hash_attested=false")
+        elif args.action == "recover-install":
+            journal = recover_install(args.backup_id, args.release)
+            if journal["status"] != "recovered":
+                raise OperationError("mcp_recovery_required")
+            print("MCP_RUNTIME_RECOVERED backup=" + args.backup_id + " release=" + args.release)
+        elif args.action == "recovery-state":
+            state = recovery_state(args.backup_id)
+            print("MCP_RUNTIME_RECOVERY_STATE backup=" + state["backup_id"]
+                  + " release=" + state["release"] + " phase=" + state["phase"]
+                  + " status=" + state["status"]
+                  + " original_failure=" + (state["original_failure"] or "none")
+                  + " recovery_failure=" + (state["recovery_failure"] or "none"))
         else:
             rollback_install(args.backup_id, args.release)
             print("MCP_RUNTIME_ROLLED_BACK release=" + args.release + " backup=" + args.backup_id)
