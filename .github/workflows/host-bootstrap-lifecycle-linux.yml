@@ -4,11 +4,17 @@ on:
   pull_request:
     paths:
       - "core/host_lifecycle_gateway.py"
+      - "core/deployment_lock.py"
       - "core/local_auth.py"
       - "core/audit_center.py"
       - "core/standalone.py"
+      - "core/plugin_admin.py"
+      - "core/plugin_artifact_executor.py"
+      - "core/plugin_worker.py"
+      - "core/assistant_action_policy_config.py"
       - "deploy/host_lifecycle/**"
       - "deploy/mcp/host_runtime.py"
+      - "deploy/mcp/caddy_routes.py"
       - "deploy/mcp/tests/test_host_runtime_provenance.py"
       - "deploy/mcp/tests/test_host_runtime_bundle.py"
       - "deploy/mcp/tests/test_host_runtime_recovery.py"
@@ -17,17 +23,30 @@ on:
       - "tests/test_standalone_composition.py"
       - "tests/test_standalone_identity_evolution.py"
       - "requirements-dev.txt"
+      - "dev/core_release_promote.py"
+      - "dev/core-release.ps1"
+      - "dev/standalone_plugin_deploy.py"
+      - "tests/test_core_release_*.py"
+      - "tests/test_core_plugin_operation_lock.py"
+      - "tests/test_plugin_worker_lock_retry.py"
+      - "tests/test_assistant_action_policy_config.py"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   push:
     branches:
       - "codex/host-bootstrap-lifecycle-02"
     paths:
       - "core/host_lifecycle_gateway.py"
+      - "core/deployment_lock.py"
       - "core/local_auth.py"
       - "core/audit_center.py"
       - "core/standalone.py"
+      - "core/plugin_admin.py"
+      - "core/plugin_artifact_executor.py"
+      - "core/plugin_worker.py"
+      - "core/assistant_action_policy_config.py"
       - "deploy/host_lifecycle/**"
       - "deploy/mcp/host_runtime.py"
+      - "deploy/mcp/caddy_routes.py"
       - "deploy/mcp/tests/test_host_runtime_provenance.py"
       - "deploy/mcp/tests/test_host_runtime_bundle.py"
       - "deploy/mcp/tests/test_host_runtime_recovery.py"
@@ -36,6 +55,13 @@ on:
       - "tests/test_standalone_composition.py"
       - "tests/test_standalone_identity_evolution.py"
       - "requirements-dev.txt"
+      - "dev/core_release_promote.py"
+      - "dev/core-release.ps1"
+      - "dev/standalone_plugin_deploy.py"
+      - "tests/test_core_release_*.py"
+      - "tests/test_core_plugin_operation_lock.py"
+      - "tests/test_plugin_worker_lock_retry.py"
+      - "tests/test_assistant_action_policy_config.py"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   workflow_dispatch:
 
@@ -55,19 +81,36 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - name: Install pinned development dependencies
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Provision synthetic flarecore group for root ownership tests
+        run: sudo groupadd --system flarecore || getent group flarecore >/dev/null
       - name: Run Host Lifecycle suite as root with POSIX gates enabled
         run: sudo -E env PATH="$PATH" python -m unittest discover -s deploy/host_lifecycle/tests -p 'test_*.py' -v
       - name: Run Core auth, audit, and composition regressions
         run: >-
           python -m unittest tests.test_audit_center tests.test_g63_local_auth
-          tests.test_standalone_composition tests.test_standalone_identity_evolution -v
+          tests.test_standalone_composition tests.test_standalone_identity_evolution
+          -v
+      - name: Run Core and policy writer lock regressions as root
+        run: >-
+          sudo -E env PATH="$PATH" python -m unittest
+          tests.test_core_plugin_operation_lock tests.test_plugin_worker_lock_retry
+          tests.test_assistant_action_policy_config -v
+      - name: Run Core release promoter regression suite
+        run: >-
+          python -m unittest tests.test_core_release_deploy
+          tests.test_core_release_preflight tests.test_core_release_service_lifecycle -v
       - name: Run MCP runtime provenance and recovery tests as root in temporary directories
         run: >-
           sudo -E env PATH="$PATH" python -m unittest
           deploy.mcp.tests.test_host_runtime_provenance
           deploy.mcp.tests.test_host_runtime_bundle
-          deploy.mcp.tests.test_host_runtime_recovery -v
+          deploy.mcp.tests.test_host_runtime_recovery
+          deploy.mcp.tests.test_caddy_routes -v
       - name: Compile integration modules
         run: >-
-          sudo -E env PATH="$PATH" python -m py_compile core/host_lifecycle_gateway.py core/local_auth.py
-          core/audit_center.py core/standalone.py deploy/host_lifecycle/*.py
+          sudo -E env PATH="$PATH" python -m py_compile core/deployment_lock.py
+          core/host_lifecycle_gateway.py core/local_auth.py core/audit_center.py
+          core/standalone.py core/plugin_admin.py core/plugin_artifact_executor.py
+          core/plugin_worker.py core/assistant_action_policy_config.py
+          dev/core_release_promote.py dev/standalone_plugin_deploy.py
+          deploy/host_lifecycle/*.py deploy/mcp/host_runtime.py deploy/mcp/caddy_routes.py

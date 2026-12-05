@@ -318,32 +318,20 @@ class FlockDeploymentLock:
     def exclusive(self):
         if os.name != "posix":
             raise LifecycleError("host_lock_platform_unsupported")
-        import fcntl
-        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+        from core.deployment_lock import DeploymentLockError, deployment_lock
         try:
-            fd = os.open(self._path, flags)
-        except OSError:
-            raise LifecycleError("host_lock_unavailable") from None
-        try:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600):
-                raise LifecycleError("host_lock_invalid")
-            deadline = time.monotonic() + self._timeout
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise LifecycleError("host_operation_busy") from None
-                    time.sleep(min(0.05, max(0, deadline - time.monotonic())))
-            try:
+            with deployment_lock("exclusive", path=self._path, timeout=self._timeout):
                 yield
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        except DeploymentLockError as exc:
+            codes = {
+                "deployment_lock_group_unavailable": "host_lock_group_unavailable",
+                "deployment_lock_parent_invalid": "host_lock_invalid",
+                "deployment_lock_unavailable": "host_lock_unavailable",
+                "deployment_lock_invalid": "host_lock_invalid",
+                "deployment_lock_busy": "host_operation_busy",
+                "deployment_lock_configuration_invalid": "host_lock_configuration_invalid",
+            }
+            raise LifecycleError(codes.get(exc.code, "host_lock_unavailable")) from None
 
 
 class SQLiteOperationLedger:

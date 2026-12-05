@@ -87,16 +87,23 @@ def _guard_task_handlers(handlers, store, catalog_ids, manager_states):
 def _compose_worker_app(root, stop_event, *, retry_seconds=2, app_factory=None):
     """Retry transient plugin-lock contention instead of failing systemd."""
     from .plugin_operation_lock import PluginOperationBusy
+    from .deployment_lock import DeploymentLockError
 
     factory = app_factory or create_standalone_app
     started = time.monotonic()
     last_notice = 0.0
     while not stop_event.is_set():
         try:
-            return factory(root, acknowledge_plugin_state=False,
-                           synchronize_resource_registry_lifecycle=False,
-                           worker_mode=True, policy_snapshot_role="worker")
-        except PluginOperationBusy:
+            production_root = Path("/opt/47flare-core-standalone/instance").resolve()
+            kwargs = {"acknowledge_plugin_state": False,
+                      "synchronize_resource_registry_lifecycle": False,
+                      "worker_mode": True, "policy_snapshot_role": "worker"}
+            if Path(root).resolve() == production_root:
+                kwargs["coordinate_deployments"] = True
+            return factory(root, **kwargs)
+        except (PluginOperationBusy, DeploymentLockError) as exc:
+            if isinstance(exc, DeploymentLockError) and exc.code != "deployment_lock_busy":
+                raise
             elapsed = time.monotonic() - started
             if last_notice == 0.0 or elapsed - last_notice >= 30:
                 log.warning("%s", json.dumps({
@@ -174,44 +181,55 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
             if not state.acquire_leader(owner, lease_seconds=30):
                 raise RuntimeError("scheduler_worker_lease_lost")
             from .plugin_operation_lock import PluginOperationBusy, PluginOperationLock
+            from .deployment_lock import DeploymentLockError
             try:
                 # Callbacks share the read lock with app composition. State
                 # changes and artifact promotion still require the exclusive
                 # lock and therefore cannot race a callback batch.
-                with PluginOperationLock(
-                        root, timeout=0, owner="plugin_worker_callbacks").shared():
-                    if audit_center is not None and time.monotonic() >= next_audit_retention:
-                        try:
-                            removed = audit_center.prune_expired(batch_size=1000)
-                            if removed:
-                                log.info("audit_retention_pruned", extra={"removed": removed})
-                            next_audit_retention = time.monotonic() + 86400
-                        except Exception as exc:
-                            log.warning("audit_retention_pass_failed", extra={
-                                "error_type": type(exc).__name__})
-                            next_audit_retention = time.monotonic() + 3600
-                    for key, result in runner.run_once():
-                        log.info("plugin_task_finished", extra={"task": key, "result": result})
-                    if dispatcher is not None:
-                        try:
-                            _assert_applied_composition(state_store, catalog_ids, manager.states)
-                            result = dispatcher.run_once()
-                            dispatcher.store.record_worker_heartbeat("ok")
-                            if result.events_processed or result.deliveries_attempted:
-                                log.info("notification_dispatch_batch", extra={
-                                    "events_processed": result.events_processed,
-                                    "deliveries_attempted": result.deliveries_attempted,
-                                    "state": result.state})
-                        except Exception as exc:
-                            log.error("notification_dispatch_batch_failed", extra={
-                                "error_type": type(exc).__name__, "error_code": "dispatcher_unavailable"})
+                from contextlib import nullcontext
+                from .deployment_lock import deployment_lock
+                production_root = Path("/opt/47flare-core-standalone/instance").resolve()
+                global_guard = (deployment_lock("shared", timeout=0)
+                                if root.resolve() == production_root else nullcontext())
+                with global_guard:
+                    with PluginOperationLock(
+                            root, timeout=0, owner="plugin_worker_callbacks").shared():
+                        if audit_center is not None and time.monotonic() >= next_audit_retention:
                             try:
-                                dispatcher.store.record_worker_heartbeat("error")
-                            except Exception:
-                                pass
+                                removed = audit_center.prune_expired(batch_size=1000)
+                                if removed:
+                                    log.info("audit_retention_pruned", extra={"removed": removed})
+                                next_audit_retention = time.monotonic() + 86400
+                            except Exception as exc:
+                                log.warning("audit_retention_pass_failed", extra={
+                                    "error_type": type(exc).__name__})
+                                next_audit_retention = time.monotonic() + 3600
+                        for key, result in runner.run_once():
+                            log.info("plugin_task_finished", extra={"task": key, "result": result})
+                        if dispatcher is not None:
+                            try:
+                                _assert_applied_composition(state_store, catalog_ids, manager.states)
+                                result = dispatcher.run_once()
+                                dispatcher.store.record_worker_heartbeat("ok")
+                                if result.events_processed or result.deliveries_attempted:
+                                    log.info("notification_dispatch_batch", extra={
+                                        "events_processed": result.events_processed,
+                                        "deliveries_attempted": result.deliveries_attempted,
+                                        "state": result.state})
+                            except Exception as exc:
+                                log.error("notification_dispatch_batch_failed", extra={
+                                    "error_type": type(exc).__name__, "error_code": "dispatcher_unavailable"})
+                                try:
+                                    dispatcher.store.record_worker_heartbeat("error")
+                                except Exception:
+                                    pass
             except PluginOperationBusy:
                 # An install or composition owns the lock. Skip this poll; the
                 # task remains due and will be retried on the next cycle.
+                log.info("plugin_worker_operation_lock_busy")
+            except DeploymentLockError as exc:
+                if exc.code != "deployment_lock_busy":
+                    raise
                 log.info("plugin_worker_operation_lock_busy")
             stop_event.wait(poll_seconds)
     finally:

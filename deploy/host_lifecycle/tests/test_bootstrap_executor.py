@@ -23,8 +23,8 @@ class _Lock:
 
 
 class _Approval:
-    def verify(self, approval_reference, manifest):
-        return approval_reference == "A" * 20
+    def verify(self, approval_reference, manifest, request_id):
+        return approval_reference == "admin-approval-20261205" and request_id == "d" * 32
 
 
 class _Trust:
@@ -118,7 +118,7 @@ class BootstrapExecutorTests(unittest.TestCase):
     def _install(self):
         with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \
              mock.patch("deploy.host_lifecycle.bootstrap_executor.os.geteuid", return_value=0, create=True):
-            return self.executor.install(approval_reference="A" * 20, manifest=self.manifest,
+            return self.executor.install(approval_reference="admin-approval-20261205", manifest=self.manifest,
                                          request_id="d" * 32)
 
     def test_installs_only_fixed_targets_and_records_archive_claim_as_unattested(self):
@@ -161,7 +161,7 @@ class BootstrapExecutorTests(unittest.TestCase):
         with self.assertRaisesRegex(LifecycleError, "host_bootstrap_approval_denied"):
             with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \
                  mock.patch("deploy.host_lifecycle.bootstrap_executor.os.geteuid", return_value=0, create=True):
-                self.executor.install(approval_reference="B" * 20, manifest=self.manifest,
+                self.executor.install(approval_reference="other-approval-reference", manifest=self.manifest,
                                       request_id="d" * 32)
         self.assertEqual(self.fs.current, {})
         self.assertFalse(self.fs.backups)
@@ -180,7 +180,7 @@ class BootstrapExecutorTests(unittest.TestCase):
         with self.assertRaisesRegex(LifecycleError, "host_bootstrap_signature_invalid"):
             with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \
                  mock.patch("deploy.host_lifecycle.bootstrap_executor.os.geteuid", return_value=0, create=True):
-                self.executor.install(approval_reference="A" * 20, manifest=manifest,
+                self.executor.install(approval_reference="admin-approval-20261205", manifest=manifest,
                                       request_id="d" * 32)
         self.assertFalse(self.fs.backups)
 
@@ -197,6 +197,24 @@ class BootstrapExecutorTests(unittest.TestCase):
         self.assertEqual((first.status, second.status), ("recovered", "recovered"))
         for key in BOOTSTRAP_TARGETS:
             self.assertNotIn(key, self.fs.current)
+
+    def test_recovery_refuses_to_overwrite_unrelated_post_failure_bytes(self):
+        self.fs.fail_write = "systemd_unit"
+        self.fs.fail_restore = "gateway_public_keys"
+        with self.assertRaisesRegex(LifecycleError, "host_bootstrap_recovery_required"):
+            self._install()
+        self.assertIn("recovery_required", self.fs.states)
+        candidate = self.fs.current["lifecycle_agent"]
+        self.fs.current["lifecycle_agent"] = (b"administrator-change", *candidate[1:])
+        self.fs.fail_restore = None
+        with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \
+             mock.patch("deploy.host_lifecycle.bootstrap_executor.os.geteuid",
+                        return_value=0, create=True):
+            with self.assertRaisesRegex(LifecycleError,
+                                        "host_bootstrap_recovery_required"):
+                self.executor.recover("d" * 32)
+        self.assertEqual(self.fs.current["lifecycle_agent"][0], b"administrator-change")
+        self.assertEqual(self.fs.state["status"], "recovery_required")
 
 
 class BootstrapFilesystemPosixTests(unittest.TestCase):
@@ -219,6 +237,86 @@ class BootstrapFilesystemPosixTests(unittest.TestCase):
             self.assertEqual(list(Path(temp_root).glob(".lifecycle-agent.bootstrap-*")), [])
 
 
+class BootstrapFilesystemTransactionLinuxTests(unittest.TestCase):
+    """Exercise the full bootstrap transaction on real files in a disposable Linux root."""
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
+                         "requires Linux/POSIX root for ownership and mode assertions")
+    def test_restart_and_restore_fault_is_recovered_idempotently(self):
+        class FailOneRestore(FixedBootstrapFilesystem):
+            fail_once = True
+
+            def restore(self, directory, target_id, snapshot):
+                if self.fail_once:
+                    self.fail_once = False
+                    raise LifecycleError("injected_restore_failure")
+                return super().restore(directory, target_id, snapshot)
+
+        with tempfile.TemporaryDirectory(dir="/root") as temp_root:
+            root = Path(temp_root)
+            filesystem = FailOneRestore()
+            filesystem.targets = {
+                target: root / (target + ".target") for target in BOOTSTRAP_TARGETS
+            }
+            filesystem.backup_root = root / "backups"
+            filesystem.backup_root.mkdir(mode=0o700)
+            os.chown(filesystem.backup_root, 0, 0)
+            artifacts = {key: ("candidate-" + key).encode() for key in BOOTSTRAP_TARGETS}
+            manifest = BootstrapManifest(
+                manifest_id="host-bootstrap-v1-2026-12", source_commit="a" * 40,
+                target_sha256={key: hashlib.sha256(value).hexdigest()
+                               for key, value in artifacts.items()},
+                predecessor_sha256={key: () for key in BOOTSTRAP_TARGETS},
+                signing_key_id="bootstrap-1", signature=b"s" * 64)
+            class Commands:
+                fail_restart = True
+                def __init__(self):
+                    self.calls = []
+                def __call__(self, argv):
+                    self.calls.append(argv)
+                    if argv == ["/usr/bin/systemctl", "restart",
+                                "47flare-host-lifecycle.service"] and self.fail_restart:
+                        self.fail_restart = False
+                        raise LifecycleError("injected_restart_failure")
+
+            commands = Commands()
+            executor = HostBootstrapExecutor(
+                trust=_Trust(), approval=_Approval(), artifacts=_Artifacts(artifacts),
+                filesystem=filesystem, lock=_Lock(), command=commands)
+            request_id = "d" * 32
+            with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \
+                 mock.patch("deploy.host_lifecycle.bootstrap_executor.os.geteuid",
+                            return_value=0, create=True):
+                with self.assertRaisesRegex(LifecycleError,
+                                            "host_bootstrap_recovery_required"):
+                    executor.install(approval_reference="admin-approval-20261205",
+                                     manifest=manifest, request_id=request_id)
+            backup = filesystem.backup_root / request_id
+            state = filesystem.read_state(backup)
+            self.assertEqual(state["status"], "recovery_required")
+            self.assertTrue(state["service_start_requested"])
+            self.assertEqual(set(state["touched"]), set(BOOTSTRAP_TARGETS))
+            for target in BOOTSTRAP_TARGETS:
+                if state["targets"][target]["present"]:
+                    self.assertTrue((backup / (target + ".bak")).exists())
+                self.assertEqual(filesystem.targets[target].read_bytes(), artifacts[target])
+            self.assertTrue(any(call[1:3] == ["restart", "47flare-host-lifecycle.service"]
+                                for call in commands.calls))
+
+            with mock.patch("deploy.host_lifecycle.bootstrap_executor.os.name", "posix"), \
+                 mock.patch("deploy.host_lifecycle.bootstrap_executor.os.geteuid",
+                            return_value=0, create=True):
+                first = executor.recover(request_id)
+                second = executor.recover(request_id)
+            self.assertEqual((first.status, second.status), ("recovered", "recovered"))
+            self.assertEqual(filesystem.read_state(backup)["status"], "recovered")
+            self.assertTrue(all(not path.exists() for path in filesystem.targets.values()))
+            self.assertIn(["/usr/bin/systemctl", "stop",
+                           "47flare-host-lifecycle.service"], commands.calls)
+            self.assertGreaterEqual(commands.calls.count(["/usr/bin/systemctl", "daemon-reload"]), 2)
+            self.assertTrue(backup.is_dir())
+
+
 class BootstrapSignatureTests(unittest.TestCase):
     def test_manifest_signature_is_verified_and_key_id_is_bound(self):
         from cryptography.hazmat.primitives import serialization
@@ -233,7 +331,8 @@ class BootstrapSignatureTests(unittest.TestCase):
             encoding=serialization.Encoding.Raw,
             format=serialization.PublicFormat.Raw)
         signature = private_key.sign(manifest.signed_bytes())
-        trust = BootstrapTrustStore({"bootstrap-1": public_key})
+        trust = BootstrapTrustStore({"bootstrap-1": public_key},
+                                    {"admin-1": b"a" * 32})
         self.assertTrue(trust.verify("bootstrap-1", signature, manifest.signed_bytes()))
         self.assertFalse(trust.verify("other-key", signature, manifest.signed_bytes()))
         self.assertFalse(trust.verify("bootstrap-1", signature, manifest.signed_bytes() + b"x"))

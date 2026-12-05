@@ -115,17 +115,43 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _validate_deployment_lock_parent(path: Path) -> None:
+    cursor = Path(path.anchor)
+    try:
+        for part in path.parts[1:]:
+            cursor /= part
+            info = cursor.stat(follow_symlinks=False)
+            mode = stat.S_IMODE(info.st_mode)
+            sticky_root_tmp = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or (mode & 0o022 and not sticky_root_tmp)):
+                raise OperationError("mcp_lock_parent_invalid")
+    except OperationError:
+        raise
+    except OSError:
+        raise OperationError("mcp_lock_parent_invalid") from None
+
+
 @contextlib.contextmanager
 def _lock(lock_token=None):
     if lock_token is _HOST_LIFECYCLE_LOCK_TOKEN:
         yield
         return
     import fcntl
-    LOCK.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    import grp
+    try:
+        expected_gid = grp.getgrnam("flarecore").gr_gid
+    except KeyError:
+        raise OperationError("mcp_lock_group_unavailable") from None
+    _validate_deployment_lock_parent(LOCK.parent)
+    try:
+        fd = os.open(LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise OperationError("mcp_lock_unavailable") from None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != 0o640):
             raise OperationError("mcp_lock_invalid")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1013,15 +1039,24 @@ def _shared_existing_lock(lock_token=None):
     if lock_token is _HOST_LIFECYCLE_LOCK_TOKEN:
         yield
         return
+    if os.name != "posix":
+        raise OperationError("mcp_read_lock_unavailable")
     import fcntl
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    import grp
+    try:
+        expected_gid = grp.getgrnam("flarecore").gr_gid
+    except KeyError:
+        raise OperationError("mcp_lock_group_unavailable") from None
+    _validate_deployment_lock_parent(LOCK.parent)
+    flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(LOCK, flags)
     except OSError:
         raise OperationError("mcp_read_lock_unavailable") from None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != 0o640):
             raise OperationError("mcp_lock_invalid")
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)

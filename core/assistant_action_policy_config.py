@@ -305,7 +305,12 @@ def _writer_locks(deploy_lock: Path, operations_lock: Path, *, locks_held: bool)
     if locks_held:
         yield
         return
-    with _existing_lock(deploy_lock):
+    if Path(deploy_lock) == DEPLOY_LOCK:
+        from .deployment_lock import deployment_lock
+        global_guard = deployment_lock("exclusive", timeout=0)
+    else:
+        global_guard = _existing_lock(deploy_lock)
+    with global_guard:
         with _existing_lock(operations_lock):
             yield
 

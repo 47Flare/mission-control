@@ -267,13 +267,27 @@ def _serialize_plugin_operation(view):
         if root is None:
             return _error("plugin_operation_lock_unavailable", 503)
         try:
-            with PluginOperationLock(
-                    root, timeout=0, owner="plugin_admin_mutation").exclusive():
-                return view(*args, **kwargs)
+            from contextlib import nullcontext
+            from .deployment_lock import deployment_lock
+            production_root = Path("/opt/47flare-core-standalone/instance").resolve()
+            global_guard = (deployment_lock("shared", timeout=0)
+                            if Path(root).resolve() == production_root else nullcontext())
+            with global_guard:
+                with PluginOperationLock(
+                        root, timeout=0, owner="plugin_admin_mutation").exclusive():
+                    return view(*args, **kwargs)
         except PluginOperationBusy:
             return _error("plugin_operation_busy", 409)
         except (OSError, ValueError):
             return _error("plugin_operation_lock_unavailable", 503)
+        except Exception as exc:
+            if getattr(exc, "code", None) == "deployment_lock_busy":
+                return _error("plugin_operation_busy", 409)
+            if getattr(exc, "code", None) in {
+                    "deployment_lock_unavailable", "deployment_lock_invalid",
+                    "deployment_lock_group_unavailable", "deployment_lock_parent_invalid"}:
+                return _error("plugin_operation_lock_unavailable", 503)
+            raise
     return wrapped
 
 

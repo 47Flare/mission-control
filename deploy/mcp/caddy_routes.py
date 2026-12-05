@@ -34,6 +34,19 @@ class RouteUpdateError(RuntimeError):
 
 @contextlib.contextmanager
 def operation_lock():
+    # Global deployment lock is always acquired before the local Caddy lock.
+    from core.deployment_lock import DeploymentLockError, deployment_lock
+    try:
+        with deployment_lock("exclusive", timeout=0):
+            with _caddy_operation_lock():
+                yield
+    except DeploymentLockError as exc:
+        code = "caddy_update_busy" if exc.code == "deployment_lock_busy" else "caddy_global_lock_unavailable"
+        raise RouteUpdateError(code) from None
+
+
+@contextlib.contextmanager
+def _caddy_operation_lock():
     import fcntl
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

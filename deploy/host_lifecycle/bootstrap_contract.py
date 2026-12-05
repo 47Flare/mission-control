@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import time
 from typing import Any, Mapping
 
 from .service import LifecycleError
@@ -35,11 +36,12 @@ BOOTSTRAP_TARGET_OWNERS = {
 }
 BOOTSTRAP_BACKUP_ROOT = "/var/backups/47flare-host-bootstrap"
 BOOTSTRAP_TRUST_PATH = "/etc/47flare/host-lifecycle/bootstrap-trust.json"
+BOOTSTRAP_APPROVAL_ROOT = "/var/lib/47flare-host-bootstrap/approvals"
 _MANIFEST_ID = re.compile(r"host-bootstrap-[a-z0-9][a-z0-9-]{0,40}\Z")
 _REQUEST = re.compile(r"[0-9a-f]{32}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _COMMIT = re.compile(r"[0-9a-f]{40,64}\Z")
-_APPROVAL = re.compile(r"[A-Za-z0-9_-]{20,128}\Z")
+_NONCE = re.compile(r"[0-9a-f]{32}\Z")
 
 
 @dataclass(frozen=True)
@@ -58,10 +60,12 @@ class BootstrapIntent:
         request = raw["request_id"]
         if not isinstance(manifest, str) or not _MANIFEST_ID.fullmatch(manifest):
             raise LifecycleError("host_bootstrap_manifest_invalid")
-        if not isinstance(approval, str) or not _APPROVAL.fullmatch(approval):
+        if not isinstance(approval, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{15,95}", approval):
             raise LifecycleError("host_bootstrap_approval_invalid")
         if not isinstance(request, str) or not _REQUEST.fullmatch(request):
             raise LifecycleError("host_bootstrap_request_invalid")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{15,95}", approval):
+            raise LifecycleError("host_bootstrap_approval_invalid")
         return cls(manifest, approval, request)
 
 
@@ -116,8 +120,90 @@ class BootstrapManifest:
 class BootstrapApprovalVerifier:
     """Separate admin-provisioner port; never implemented by lifecycle agent."""
 
-    def verify(self, approval_reference: str, manifest: BootstrapManifest) -> bool:
+    def verify(self, approval_reference: str, manifest: BootstrapManifest,
+               request_id: str) -> bool:
         raise NotImplementedError
+
+
+class FileBootstrapApprovalVerifier(BootstrapApprovalVerifier):
+    """Verify a one-request Ed25519 authorization from the fixed admin store."""
+
+    FIELDS = frozenset({"schema", "approval_id", "approval_key_id", "manifest_id",
+                        "source_commit", "request_id", "target_sha256", "issued_at",
+                        "expires_at", "nonce", "signature"})
+    DOMAIN = b"47flare-host-bootstrap-approval-v1\n"
+
+    def __init__(self, trust: "BootstrapTrustStore", *, root: str = BOOTSTRAP_APPROVAL_ROOT,
+                 clock=time.time):
+        self.trust = trust
+        self.root = Path(root)
+        self.clock = clock
+
+    def verify(self, approval_reference: str, manifest: BootstrapManifest,
+               request_id: str) -> bool:
+        if (not isinstance(approval_reference, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{15,95}", approval_reference)
+                or not _REQUEST.fullmatch(request_id)):
+            return False
+        path = self.root / (approval_reference + ".json")
+        try:
+            cursor = Path(path.anchor)
+            for part in self.root.parts[1:-1]:
+                cursor /= part
+                parent = cursor.stat(follow_symlinks=False)
+                if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+                        or stat.S_IMODE(parent.st_mode) & 0o022):
+                    return False
+            info_root = self.root.stat(follow_symlinks=False)
+            if (not stat.S_ISDIR(info_root.st_mode) or info_root.st_uid != 0
+                    or stat.S_IMODE(info_root.st_mode) != 0o700):
+                return False
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
+                    return False
+                raw = os.read(fd, info.st_size + 1)
+            finally:
+                os.close(fd)
+            value = json.loads(raw.decode("ascii"), object_pairs_hook=self._no_duplicate_pairs)
+            if not isinstance(value, dict) or set(value) != self.FIELDS:
+                return False
+            signature_text = value.pop("signature")
+            if not isinstance(signature_text, str) or not re.fullmatch(r"[A-Za-z0-9_-]{86}", signature_text):
+                return False
+            signature = base64.urlsafe_b64decode(signature_text + "==")
+            if base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=") != signature_text:
+                return False
+            now = int(self.clock())
+            if (type(value["schema"]) is not int or value["schema"] != 1
+                    or value["approval_id"] != approval_reference
+                    or value["manifest_id"] != manifest.manifest_id
+                    or value["source_commit"] != manifest.source_commit
+                    or value["request_id"] != request_id
+                    or value["target_sha256"] != dict(manifest.target_sha256)
+                    or not isinstance(value["approval_key_id"], str)
+                    or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", value["approval_key_id"])
+                    or type(value["issued_at"]) is not int or type(value["expires_at"]) is not int
+                    or value["issued_at"] > now + 30 or value["expires_at"] < now
+                    or value["expires_at"] <= value["issued_at"]
+                    or value["expires_at"] - value["issued_at"] > 900
+                    or not isinstance(value["nonce"], str) or not _NONCE.fullmatch(value["nonce"])):
+                return False
+            message = self.DOMAIN + json.dumps(
+                value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            return self.trust.verify_approval(value["approval_key_id"], signature, message)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _no_duplicate_pairs(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate_key")
+            value[key] = item
+        return value
 
 
 class BootstrapArtifactReader:
@@ -130,7 +216,7 @@ class BootstrapArtifactReader:
 class BootstrapTrustStore:
     """Independent, root-owned public keys for the first administrative install."""
 
-    def __init__(self, keys: Mapping[str, bytes]):
+    def __init__(self, keys: Mapping[str, bytes], approval_keys: Mapping[str, bytes] | None = None):
         if not isinstance(keys, Mapping) or not keys:
             raise LifecycleError("host_bootstrap_trust_invalid")
         checked = {}
@@ -140,6 +226,19 @@ class BootstrapTrustStore:
                 raise LifecycleError("host_bootstrap_trust_invalid")
             checked[key_id] = bytes(key)
         self._keys = checked
+        approval_keys = approval_keys if approval_keys is not None else {}
+        if not isinstance(approval_keys, Mapping):
+            raise LifecycleError("host_bootstrap_trust_invalid")
+        checked_approval = {}
+        for key_id, key in approval_keys.items():
+            if (not isinstance(key_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", key_id)
+                    or not isinstance(key, bytes) or len(key) != 32):
+                raise LifecycleError("host_bootstrap_trust_invalid")
+            checked_approval[key_id] = bytes(key)
+        if (set(checked) & set(checked_approval)
+                or set(checked.values()) & set(checked_approval.values())):
+            raise LifecycleError("host_bootstrap_trust_roles_must_be_separate")
+        self._approval_keys = checked_approval
 
     @classmethod
     def from_host(cls) -> "BootstrapTrustStore":
@@ -162,25 +261,38 @@ class BootstrapTrustStore:
                 raw = os.read(fd, info.st_size + 1)
             finally:
                 os.close(fd)
-            value = json.loads(raw.decode("ascii"))
-            if not isinstance(value, dict) or set(value) != {"keys"} or not isinstance(value["keys"], dict):
+            value = json.loads(raw.decode("ascii"), object_pairs_hook=
+                                FileBootstrapApprovalVerifier._no_duplicate_pairs)
+            if (not isinstance(value, dict) or set(value) != {"manifest_keys", "approval_keys"}
+                    or not isinstance(value["manifest_keys"], dict)
+                    or not value["manifest_keys"] or not isinstance(value["approval_keys"], dict)
+                    or not value["approval_keys"]):
                 raise LifecycleError("host_bootstrap_trust_invalid")
-            keys = {}
-            for key_id, encoded in value["keys"].items():
-                if not isinstance(encoded, str):
-                    raise LifecycleError("host_bootstrap_trust_invalid")
-                key = base64.urlsafe_b64decode(encoded + "=" * ((4 - len(encoded) % 4) % 4))
-                if base64.urlsafe_b64encode(key).decode("ascii").rstrip("=") != encoded:
-                    raise LifecycleError("host_bootstrap_trust_invalid")
-                keys[key_id] = key
-            return cls(keys)
+            def decode_keys(rows):
+                keys = {}
+                for key_id, encoded in rows.items():
+                    if not isinstance(encoded, str):
+                        raise LifecycleError("host_bootstrap_trust_invalid")
+                    key = base64.urlsafe_b64decode(encoded + "=" * ((4 - len(encoded) % 4) % 4))
+                    if base64.urlsafe_b64encode(key).decode("ascii").rstrip("=") != encoded:
+                        raise LifecycleError("host_bootstrap_trust_invalid")
+                    keys[key_id] = key
+                return keys
+            return cls(decode_keys(value["manifest_keys"]), decode_keys(value["approval_keys"]))
         except LifecycleError:
             raise
         except Exception:
             raise LifecycleError("host_bootstrap_trust_unavailable") from None
 
     def verify(self, key_id: str, signature: bytes, message: bytes) -> bool:
-        key = self._keys.get(key_id)
+        return self._verify_key(self._keys, key_id, signature, message)
+
+    def verify_approval(self, key_id: str, signature: bytes, message: bytes) -> bool:
+        return self._verify_key(self._approval_keys, key_id, signature, message)
+
+    @staticmethod
+    def _verify_key(keys, key_id: str, signature: bytes, message: bytes) -> bool:
+        key = keys.get(key_id)
         if key is None or not isinstance(signature, bytes) or len(signature) != 64:
             return False
         try:
@@ -195,6 +307,65 @@ class BootstrapPackageReader:
     """Reads only a fixed manifest ID and fixed target IDs from one private root."""
 
     _ROOT = "/var/lib/47flare-host-bootstrap/packages"
+
+    def read_manifest(self, manifest_id: str) -> BootstrapManifest:
+        if manifest_id != "host-bootstrap-v1-2026-12":
+            raise LifecycleError("host_bootstrap_artifact_not_approved")
+        package = Path(self._ROOT) / manifest_id
+        path = package / "manifest.json"
+        try:
+            root = Path(self._ROOT)
+            cursor = Path(root.anchor)
+            for part in root.parts[1:]:
+                cursor /= part
+                info_dir = cursor.stat(follow_symlinks=False)
+                if (not stat.S_ISDIR(info_dir.st_mode) or info_dir.st_uid != 0
+                        or stat.S_IMODE(info_dir.st_mode) & 0o022):
+                    raise LifecycleError("host_bootstrap_artifact_invalid")
+            for directory in (root, package):
+                info_dir = directory.stat(follow_symlinks=False)
+                if (not stat.S_ISDIR(info_dir.st_mode) or info_dir.st_uid != 0
+                        or stat.S_IMODE(info_dir.st_mode) != 0o700):
+                    raise LifecycleError("host_bootstrap_artifact_invalid")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
+                    raise LifecycleError("host_bootstrap_artifact_invalid")
+                raw = os.read(fd, info.st_size + 1)
+            finally:
+                os.close(fd)
+            def no_duplicates(pairs):
+                result = {}
+                for key, item in pairs:
+                    if key in result:
+                        raise ValueError("duplicate_key")
+                    result[key] = item
+                return result
+            value = json.loads(raw.decode("ascii"), object_pairs_hook=no_duplicates)
+            if not isinstance(value, dict) or set(value) != {
+                    "manifest_id", "source_commit", "target_sha256", "predecessor_sha256",
+                    "signing_key_id", "signature"}:
+                raise LifecycleError("host_bootstrap_manifest_invalid")
+            encoded = value["signature"]
+            if not isinstance(encoded, str):
+                raise LifecycleError("host_bootstrap_manifest_invalid")
+            signature = base64.urlsafe_b64decode(encoded + "=" * ((4 - len(encoded) % 4) % 4))
+            if base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=") != encoded:
+                raise LifecycleError("host_bootstrap_manifest_invalid")
+            predecessors = value["predecessor_sha256"]
+            if not isinstance(predecessors, dict):
+                raise LifecycleError("host_bootstrap_manifest_invalid")
+            return BootstrapManifest(
+                manifest_id=value["manifest_id"], source_commit=value["source_commit"],
+                target_sha256=value["target_sha256"],
+                predecessor_sha256={key: tuple(rows) for key, rows in predecessors.items()},
+                signing_key_id=value["signing_key_id"], signature=signature)
+        except LifecycleError:
+            raise
+        except Exception:
+            raise LifecycleError("host_bootstrap_manifest_unavailable") from None
 
     def read(self, manifest_id: str, target_id: str) -> bytes:
         if manifest_id not in {"host-bootstrap-v1-2026-12"} or target_id not in BOOTSTRAP_TARGETS:

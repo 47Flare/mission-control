@@ -153,31 +153,63 @@ class FixedBootstrapFilesystem:
             raise LifecycleError("host_bootstrap_backup_root_invalid")
         backup_id = request_id
         directory = root / backup_id
-        directory.mkdir(mode=0o700)
-        os.chown(directory, 0, 0)
         snapshots = {}
+        payloads = {}
         for target_id in BOOTSTRAP_TARGETS:
             current = self.read(target_id)
             if current is None:
                 snapshots[target_id] = {"present": False}
                 continue
             payload, mode, uid, gid = current
-            backup_file = directory / (target_id + ".bak")
-            fd = os.open(backup_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                os.fchown(fd, 0, 0)
-                os.fchmod(fd, 0o600)
-                view = memoryview(payload)
-                while view:
-                    written = os.write(fd, view)
-                    view = view[written:]
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            payloads[target_id] = payload
             snapshots[target_id] = {"present": True, "mode": mode, "uid": uid, "gid": gid,
                                     "sha256": hashlib.sha256(payload).hexdigest()}
-        self._write_state(directory, {"status": "prepared", "request_id": request_id,
-                                     "targets": snapshots})
+        created = False
+        try:
+            directory.mkdir(mode=0o700)
+            created = True
+            directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW |
+                                    os.O_CLOEXEC)
+            try:
+                os.fchown(directory_fd, 0, 0)
+                os.fchmod(directory_fd, 0o700)
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            self._write_state(directory, {"status": "preparing", "request_id": request_id,
+                                         "targets": snapshots, "touched": []})
+            root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(root_fd)
+            finally:
+                os.close(root_fd)
+            for target_id, payload in payloads.items():
+                backup_file = directory / (target_id + ".bak")
+                fd = os.open(backup_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                try:
+                    os.fchown(fd, 0, 0)
+                    os.fchmod(fd, 0o600)
+                    view = memoryview(payload)
+                    while view:
+                        written = os.write(fd, view)
+                        view = view[written:]
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            self._write_state(directory, {"status": "prepared", "request_id": request_id,
+                                          "targets": snapshots, "touched": []})
+        except Exception:
+            if created:
+                try:
+                    info = directory.stat(follow_symlinks=False)
+                    if (stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                            and stat.S_IMODE(info.st_mode) == 0o700):
+                        self._write_state(directory, {"status": "backup_incomplete",
+                                                      "request_id": request_id,
+                                                      "targets": snapshots, "touched": []})
+                except Exception:
+                    pass
+            raise LifecycleError("host_bootstrap_backup_prepare_failed") from None
         return directory, snapshots
 
     @staticmethod
@@ -194,7 +226,14 @@ class FixedBootstrapFilesystem:
                 written = os.write(fd, view)
                 view = view[written:]
             os.fsync(fd)
-        finally:
+        except Exception:
+            os.close(fd)
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+            raise LifecycleError("host_bootstrap_state_write_failed") from None
+        else:
             os.close(fd)
         try:
             os.replace(temp, path)
@@ -259,6 +298,11 @@ class FixedBootstrapFilesystem:
                 path.unlink()
             except FileNotFoundError:
                 pass
+            dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
             return
         backup = directory / (target_id + ".bak")
         payload = backup.read_bytes()
@@ -294,19 +338,47 @@ class HostBootstrapExecutor:
         if result.returncode:
             raise LifecycleError("host_bootstrap_systemd_failed")
 
-    def _verify_manifest(self, approval_reference: str, manifest: BootstrapManifest) -> None:
-        if (not manifest.signing_key_id or not manifest.signature
+    def _verify_manifest(self, approval_reference: str, manifest: BootstrapManifest,
+                         request_id: str) -> None:
+        if (self._trust is None or self._approval is None
+                or not manifest.signing_key_id or not manifest.signature
                 or not self._trust.verify(manifest.signing_key_id, manifest.signature,
                                           manifest.signed_bytes())):
             raise LifecycleError("host_bootstrap_signature_invalid")
-        if not self._approval.verify(approval_reference, manifest):
+        if not self._approval.verify(approval_reference, manifest, request_id):
             raise LifecycleError("host_bootstrap_approval_denied")
 
     def _restore(self, backup_dir: Path, snapshots: dict, touched: list[str],
-                 service_start_requested: bool = False) -> None:
+                 service_start_requested: bool = False,
+                 candidate_sha256: dict | None = None) -> None:
         unit_touched = False
         if service_start_requested:
             self._command(["/usr/bin/systemctl", "stop", _SYSTEMD_UNIT])
+        candidate_sha256 = candidate_sha256 or {}
+        # A recoverer may remove only bytes this transaction could have placed,
+        # or leave a target already restored to its captured baseline. This
+        # prevents recovery from overwriting an unrelated later administrator
+        # change made outside the shared lock.
+        for target_id in touched:
+            observed = self._fs.read(target_id)
+            snapshot = snapshots[target_id]
+            if observed is None:
+                if snapshot["present"]:
+                    raise LifecycleError("host_bootstrap_recovery_state_drift")
+                continue
+            observed_hash = hashlib.sha256(observed[0]).hexdigest()
+            is_baseline = (snapshot["present"] and observed_hash == snapshot["sha256"]
+                           and observed[1] == snapshot["mode"]
+                           and observed[2] == snapshot["uid"]
+                           and observed[3] == snapshot["gid"])
+            expected_candidate = candidate_sha256.get(target_id)
+            candidate_uid, candidate_gid = self._fs.owner_ids(target_id)
+            is_candidate = (isinstance(expected_candidate, str)
+                            and observed_hash == expected_candidate
+                            and observed[1] == BOOTSTRAP_TARGET_MODES[target_id]
+                            and observed[2] == candidate_uid and observed[3] == candidate_gid)
+            if not (is_baseline or is_candidate):
+                raise LifecycleError("host_bootstrap_recovery_state_drift")
         for target_id in reversed(touched):
             self._fs.restore(backup_dir, target_id, snapshots[target_id])
             unit_touched = unit_touched or target_id == "systemd_unit"
@@ -366,24 +438,48 @@ class HostBootstrapExecutor:
                 self._verify_state_targets(state, installed=False)
                 return BootstrapResult(state["status"], request_id,
                                        state.get("manifest_id", "unknown"), request_id)
-            if state.get("status") not in {"prepared", "applying", "recovery_required"}:
+            if state.get("status") not in {"preparing", "backup_incomplete", "prepared",
+                                           "applying", "recovery_required"}:
                 raise LifecycleError("host_bootstrap_recovery_state_invalid")
             snapshots = state.get("targets")
             touched = state.get("touched", [])
             if (not isinstance(snapshots, dict) or set(snapshots) != set(BOOTSTRAP_TARGETS)
                     or not isinstance(touched, list) or any(t not in BOOTSTRAP_TARGETS for t in touched)):
                 raise LifecycleError("host_bootstrap_recovery_record_invalid")
+            candidate_hashes = state.get("target_sha256", {})
+            if touched and (not isinstance(candidate_hashes, dict)
+                            or set(candidate_hashes) != set(BOOTSTRAP_TARGETS)
+                            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                                   for value in candidate_hashes.values())):
+                raise LifecycleError("host_bootstrap_recovery_record_invalid")
             try:
+                if state.get("status") in {"preparing", "backup_incomplete"}:
+                    if touched:
+                        raise LifecycleError("host_bootstrap_recovery_record_invalid")
+                    self._verify_state_targets(state, installed=False)
+                    self._fs._write_state(backup_dir, state | {"status": "recovered"})
+                    return BootstrapResult("recovered", request_id,
+                                           state.get("manifest_id", "unknown"), request_id)
                 self._restore(backup_dir, snapshots, touched,
-                              bool(state.get("service_start_requested")))
-                self._fs._write_state(backup_dir, {
+                              bool(state.get("service_start_requested")), candidate_hashes)
+                self._fs._write_state(backup_dir, state | {
                     "status": "recovered", "request_id": request_id,
                     "manifest_id": state.get("manifest_id", "unknown"),
                     "targets": snapshots, "touched": touched,
+                    "recovery_reason": None,
                 })
-            except Exception:
+            except Exception as recovery_error:
                 try:
-                    self._fs._write_state(backup_dir, state | {"status": "recovery_required"})
+                    recovery_reason = getattr(recovery_error, "code",
+                                              "host_bootstrap_recovery_failed")
+                    if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", recovery_reason):
+                        recovery_reason = "host_bootstrap_recovery_failed"
+                    self._fs._write_state(backup_dir, state | {
+                        "status": "recovery_required",
+                        "original_reason": state.get("original_reason",
+                                                      "host_bootstrap_interrupted"),
+                        "recovery_reason": recovery_reason,
+                    })
                 except Exception:
                     pass
                 raise LifecycleError("host_bootstrap_recovery_required") from None
@@ -397,7 +493,9 @@ class HostBootstrapExecutor:
                                         "request_id": request_id})
         if os.name != "posix" or os.geteuid() != 0:
             raise LifecycleError("host_bootstrap_admin_required")
-        self._verify_manifest(approval_reference, manifest)
+        if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise LifecycleError("host_bootstrap_request_invalid")
+        self._verify_manifest(approval_reference, manifest, request_id)
         payloads = {target_id: self._artifacts.read(intent.manifest_id, target_id)
                     for target_id in BOOTSTRAP_TARGETS}
         for target_id, payload in payloads.items():
@@ -405,14 +503,19 @@ class HostBootstrapExecutor:
                     or hashlib.sha256(payload).hexdigest() != manifest.target_sha256[target_id]):
                 raise LifecycleError("host_bootstrap_artifact_hash_mismatch")
         with self._lock.exclusive():
-            self._verify_manifest(approval_reference, manifest)
+            self._verify_manifest(approval_reference, manifest, request_id)
             for target_id in BOOTSTRAP_TARGETS:
                 current = self._fs.read(target_id)
                 # This channel is strictly first-boot provisioning. Updates and
                 # replacements belong to the separately authorized lifecycle API.
                 if current is not None or manifest.predecessor_sha256[target_id]:
                     raise LifecycleError("host_bootstrap_predecessor_mismatch")
-            backup_dir, snapshots = self._fs.prepare_backup(request_id)
+            try:
+                backup_dir, snapshots = self._fs.prepare_backup(request_id)
+            except LifecycleError:
+                raise
+            except Exception:
+                raise LifecycleError("host_bootstrap_backup_prepare_failed") from None
             touched = []
             service_start_requested = False
             try:
@@ -422,6 +525,7 @@ class HostBootstrapExecutor:
                         "status": "applying", "request_id": request_id,
                         "manifest_id": manifest.manifest_id, "targets": snapshots,
                         "touched": touched,
+                        "target_sha256": dict(manifest.target_sha256),
                     })
                     self._fs.write_target(target_id, payloads[target_id])
                     current = self._fs.read(target_id)
@@ -434,7 +538,8 @@ class HostBootstrapExecutor:
                 self._fs._write_state(backup_dir, {
                     "status": "applying", "request_id": request_id,
                     "manifest_id": manifest.manifest_id, "targets": snapshots,
-                    "touched": touched, "service_start_requested": True,
+                    "touched": touched, "target_sha256": dict(manifest.target_sha256),
+                    "service_start_requested": True,
                 })
                 service_start_requested = True
                 self._command(["/usr/bin/systemctl", "restart", _SYSTEMD_UNIT])
@@ -449,14 +554,19 @@ class HostBootstrapExecutor:
             except Exception as original:
                 try:
                     self._restore(backup_dir, snapshots, touched,
-                                  service_start_requested)
-                except Exception:
+                              service_start_requested, dict(manifest.target_sha256))
+                except Exception as recovery_error:
                     try:
+                        recovery_reason = getattr(recovery_error, "code",
+                                                  "host_bootstrap_recovery_failed")
+                        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", recovery_reason):
+                            recovery_reason = "host_bootstrap_recovery_failed"
                         self._fs._write_state(backup_dir, {
                             "status": "recovery_required", "request_id": request_id,
                             "original_reason": getattr(original, "code", "host_bootstrap_failed"),
-                            "recovery_reason": "host_bootstrap_recovery_failed",
+                            "recovery_reason": recovery_reason,
                             "targets": snapshots, "touched": touched,
+                            "target_sha256": dict(manifest.target_sha256),
                             "service_start_requested": service_start_requested,
                         })
                     except Exception:
@@ -467,7 +577,8 @@ class HostBootstrapExecutor:
                         "status": "rolled_back", "request_id": request_id,
                         "manifest_id": manifest.manifest_id,
                         "original_reason": getattr(original, "code", "host_bootstrap_failed"),
-                        "targets": snapshots,
+                        "targets": snapshots, "touched": touched,
+                        "service_start_requested": service_start_requested,
                     })
                 except Exception:
                     raise LifecycleError("host_bootstrap_recovery_required") from None

@@ -87,11 +87,23 @@ def _operation_locked(method):
     """Guard every artifact journal/pointer mutation with the host lock."""
     @wraps(method)
     def wrapped(self, *args, **kwargs):
+        from .deployment_lock import DeploymentLockError, deployment_lock
         from .plugin_operation_lock import PluginOperationLock
-        with PluginOperationLock(
-                self.operation_lock_root, timeout=0,
-                owner="plugin_artifact_lifecycle").exclusive():
-            return method(self, *args, **kwargs)
+        root = Path(self.operation_lock_root).resolve()
+        production_root = Path("/opt/47flare-core-standalone/instance")
+        from contextlib import nullcontext
+        global_guard = (deployment_lock("shared", timeout=0)
+                        if root == production_root else nullcontext())
+        try:
+            with global_guard:
+                with PluginOperationLock(
+                        self.operation_lock_root, timeout=0,
+                        owner="plugin_artifact_lifecycle").exclusive():
+                    return method(self, *args, **kwargs)
+        except DeploymentLockError as exc:
+            code = ("plugin_operation_busy" if exc.code == "deployment_lock_busy"
+                    else "host_operation_lock_unavailable")
+            raise ArtifactLifecycleError(code) from None
     return wrapped
 
 
