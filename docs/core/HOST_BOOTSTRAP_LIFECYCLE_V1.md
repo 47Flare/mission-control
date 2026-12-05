@@ -88,7 +88,7 @@ O caminho de bootstrap e o `HostLifecycleCatalog` são atualmente objetos constr
 
 ## Testes locais da candidata
 
-Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, erro incerto como `recovery_required`, referência de rollback sem mutação, lock sem criação de inode, mTLS real entre os três serviços, autorização Core local, negativa de peer sem certificado e entrega idempotente à auditoria Core. O workflow Linux `host-bootstrap-lifecycle-linux.yml` passou no HEAD `744fb3e` com 135 testes, zero falhas e zero skips. O executor administrativo novo ainda só tem testes unitários em Windows; exige CI Linux de seguimento e teste POSIX de filesystem ownership/systemd simulado antes de ser considerado candidato pronto. A CI usa root apenas em diretórios temporários; não prova o inode nem a configuração do CT. Não houve acesso ao CT, alteração DEV ou instalação.
+Os testes exercitam shape fechado, lease/issuer/audience/digest/expiração/replay, pins, idempotência, outbox sanitizada, erro incerto como `recovery_required`, referência de rollback sem mutação, lock sem criação de inode, mTLS real entre os três serviços, autorização Core local, negativa de peer sem certificado e entrega idempotente à auditoria Core. A execução Linux #5 no commit `31083e73f8d41e9eb689a4c77133c79e2b07ef6f` passou 39 testes Host Lifecycle, 67 testes Core e 39 testes MCP: 145 testes, zero falhas e zero skips. O teste POSIX de escrita atómica/root ownership do bootstrap foi executado no runner Ubuntu 24.04. A CI usa root apenas em diretórios temporários; não prova o inode nem a configuração do CT, systemd instalado ou trust store real. Não houve acesso ao CT, alteração DEV ou instalação.
 
 ## Plano de integração
 
