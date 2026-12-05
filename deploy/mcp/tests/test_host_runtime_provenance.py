@@ -630,5 +630,107 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             self.assertFalse((releases / release).exists())
 
 
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
+                         "verified receipt ownership requires Linux root")
+    def test_verify_installed_accepts_the_approved_current_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root = root / "mcp"
+            releases = mcp_root / "releases"
+            releases.mkdir(parents=True)
+            release, _, _, _ = self.make_release(releases)
+            current = mcp_root / "current"
+            current.symlink_to(release, target_is_directory=True)
+            bundle_sha = "e" * 64
+            manifest = {"release": release.name, "source_commit": "1" * 40}
+
+            with self.approved_receipt_context(release, bundle_sha):
+                host_runtime._write_install_receipt(release, manifest, bundle_sha)
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+                    stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+                    stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+                    stack.enter_context(patch("deploy.mcp.host_runtime._shared_existing_lock",
+                                              return_value=contextlib.nullcontext()))
+                    receipt = host_runtime.verify_installed()
+
+            self.assertEqual(receipt["release"], release.name)
+            self.assertIs(receipt["archive_hash_attested"], False)
+
+    @unittest.skipUnless(os.name == "posix", "symlink race is verified on Linux")
+    def test_verify_installed_rejects_current_symlink_changed_mid_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root = root / "mcp"
+            releases = mcp_root / "releases"
+            first = releases / "mcp-1111111"
+            second = releases / "mcp-2222222"
+            first.mkdir(parents=True)
+            second.mkdir()
+            current = mcp_root / "current"
+            current.symlink_to(first, target_is_directory=True)
+
+            def change_current(_release_dir, _expected_release):
+                current.unlink()
+                current.symlink_to(second, target_is_directory=True)
+                return {"release": first.name}
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+                stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+                stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._shared_existing_lock",
+                                          return_value=contextlib.nullcontext()))
+                stack.enter_context(patch("deploy.mcp.host_runtime._verify_release_receipt",
+                                          side_effect=change_current))
+                with self.assertRaisesRegex(OperationError, "mcp_current_changed_during_verify"):
+                    host_runtime.verify_installed()
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
+                         "receipt permissions are verified on Linux as root")
+    def test_verify_installed_rejects_malformed_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root = root / "mcp"
+            releases = mcp_root / "releases"
+            releases.mkdir(parents=True)
+            release, _, _, _ = self.make_release(releases)
+            receipt_path = host_runtime._receipt_path(release)
+            receipt_path.write_text("{invalid json", encoding="utf-8")
+            receipt_path.chmod(0o600)
+            (mcp_root / "current").symlink_to(release, target_is_directory=True)
+
+            with self.approved_receipt_context(release, "e" * 64):
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+                    stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+                    stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+                    stack.enter_context(patch("deploy.mcp.host_runtime._shared_existing_lock",
+                                              return_value=contextlib.nullcontext()))
+                    with self.assertRaisesRegex(OperationError, "mcp_runtime_receipt_invalid"):
+                        host_runtime.verify_installed()
+
+    @unittest.skipUnless(os.name == "posix", "release selection is verified on Linux")
+    def test_verify_installed_rejects_unapproved_current_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root = root / "mcp"
+            releases = mcp_root / "releases"
+            release = releases / "mcp-9999999"
+            release.mkdir(parents=True)
+            (mcp_root / "current").symlink_to(release, target_is_directory=True)
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+                stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+                stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._shared_existing_lock",
+                                          return_value=contextlib.nullcontext()))
+                stack.enter_context(patch.dict(host_runtime.APPROVED_MCP_RELEASES, {}, clear=True))
+                with self.assertRaisesRegex(OperationError, "mcp_release_not_approved"):
+                    host_runtime.verify_installed()
+
+
 if __name__ == "__main__":
     unittest.main()
+
