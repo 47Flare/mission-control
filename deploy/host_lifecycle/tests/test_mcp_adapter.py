@@ -14,6 +14,9 @@ from deploy.host_lifecycle.service import HostOperationIntent, LifecycleError
 
 
 class FakeRuntime:
+    class OperationError(RuntimeError):
+        pass
+
     def __init__(self):
         self._HOST_LIFECYCLE_LOCK_TOKEN = object()
         self.APPROVED_MCP_RELEASES = {MCP_030_RELEASE: {
@@ -38,6 +41,8 @@ class FakeRuntime:
 
     def recovery_state(self, backup_id=None, *, _lock_token=None):
         self.calls.append(("recovery_state", backup_id, _lock_token))
+        if self._state.get("status") == "missing_marker":
+            raise self.OperationError("mcp_recovery_marker_missing")
         return dict(self._state)
 
     def rollback_install(self, backup_id, release, *, _lock_token=None):
@@ -149,6 +154,20 @@ class McpAdapterTests(unittest.TestCase):
             self.approved, "d" * 32, prior)
         self.assertEqual(result["status"], "recovered")
         self.assertEqual(self.runtime.calls[-1][0], "recover")
+
+    def test_recover_reconciles_missing_transaction_only_after_empty_baseline_verify(self):
+        from deploy.host_lifecycle.mcp_adapter import MCP_EMPTY_RELEASE
+        self.runtime._state = {"status": "missing_marker"}
+        prior = {"component_id": "mission-control-mcp", "action": "install",
+                 "release_id": MCP_030_RELEASE, "status": "recovery_required", "result": {}}
+        result = self.adapter.execute(
+            intent("recover", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256, "7" * 32),
+            self.approved, "8" * 32, prior)
+        self.assertEqual(result["status"], "recovered")
+        self.assertEqual(result["release_id"], MCP_EMPTY_RELEASE)
+        self.assertEqual(result["reason_code"], "no_mutation_verified")
+        self.assertEqual([call[0] for call in self.runtime.calls],
+                         ["recovery_state", "verify_uninstalled"])
 
     def test_unapproved_bundle_pin_is_denied(self):
         runtime = FakeRuntime()

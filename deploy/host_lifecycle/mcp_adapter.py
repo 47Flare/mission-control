@@ -88,7 +88,24 @@ class Mcp030RuntimeAdapter:
         if intent.action == "recover":
             _require_mcp_030_release(release)
             prior = _prior_install(referenced_operation, recovery=True)
-            state = self._runtime.recovery_state(_lock_token=token)
+            try:
+                state = self._runtime.recovery_state(_lock_token=token)
+            except Exception as exc:
+                # The dispatcher may have recorded recovery_required even when
+                # the helper rejected a request before creating its transaction
+                # journal. Reconcile only the exact missing-marker case and only
+                # after the helper independently proves the empty baseline.
+                if (not isinstance(exc, getattr(self._runtime, "OperationError", ()))
+                        or str(exc) != "mcp_recovery_marker_missing"):
+                    raise
+                empty = self._runtime.verify_uninstalled(_lock_token=token)
+                if (not isinstance(empty, dict) or empty.get("status") != "uninstalled"
+                        or empty.get("release") != MCP_EMPTY_RELEASE
+                        or empty.get("archive_hash_attested") is not False):
+                    raise LifecycleError("mcp_recovery_baseline_unverified")
+                return {"status": "recovered", "release_id": MCP_EMPTY_RELEASE,
+                        "reason_code": "no_mutation_verified",
+                        "archive_hash_attested": False}
             if state.get("status") != "recovery_required" or state.get("release") != prior["release_id"]:
                 raise LifecycleError("mcp_recovery_reference_mismatch")
             result = self._runtime.recover_install(

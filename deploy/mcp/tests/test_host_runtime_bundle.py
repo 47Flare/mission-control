@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import unittest
@@ -12,6 +13,41 @@ from deploy.mcp.host_runtime import OperationError, _manifest_and_files
 
 
 class HostBundleValidationTests(unittest.TestCase):
+    def test_bootstrapped_bundle_path_is_fixed_and_root_private(self):
+        if os.name != "posix" or os.geteuid() != 0:
+            self.skipTest("requires Linux root-owned bootstrap artifact")
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = self.make_bundle(directory)
+            os.chmod(bundle, 0o644)
+            with patch("deploy.mcp.host_runtime.STAGING", Path(directory) / "other-stage"), \
+                    patch("deploy.mcp.host_runtime.BOOTSTRAP_BUNDLE", bundle.resolve()), \
+                    self.approved_bundle_context():
+                with self.assertRaisesRegex(OperationError, "mcp_bootstrap_bundle_permissions_invalid"):
+                    _manifest_and_files(bundle, hashlib.sha256(bundle.read_bytes()).hexdigest())
+                os.chmod(bundle, 0o600)
+                manifest, files = _manifest_and_files(
+                    bundle, hashlib.sha256(bundle.read_bytes()).hexdigest())
+            self.assertEqual(manifest["release"], "mcp-1234567")
+            self.assertIn("requirements.lock", files)
+
+    def test_uninstalled_systemd_state_is_recognized_from_load_state(self):
+        output = "LoadState=not-found\nActiveState=inactive\nUnitFileState=\n"
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            run.return_value = type("Completed", (), {"stdout": output, "returncode": 1})()
+            self.assertEqual(host_runtime._unit_state(), (False, False))
+        self.assertEqual(run.call_count, 1)
+
+    def test_loaded_systemd_state_is_checked_with_systemctl(self):
+        outputs = iter((
+            "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n",
+            "active\n", "enabled\n",
+        ))
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            run.side_effect = lambda *args, **kwargs: type(
+                "Completed", (), {"stdout": next(outputs), "returncode": 0})()
+            self.assertEqual(host_runtime._unit_state(), (True, True))
+        self.assertEqual(run.call_count, 3)
+
     def test_locked_cryptography_runtime_dependency_is_in_bundle_lock(self):
         root = Path(__file__).resolve().parents[1]
         lock = (root / "requirements-linux-cp311.lock").read_text(encoding="utf-8")

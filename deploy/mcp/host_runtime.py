@@ -31,6 +31,7 @@ INSTANCE = ROOT / "instance"
 MCP_ROOT = ROOT / "mcp"
 RELEASES = MCP_ROOT / "releases"
 STAGING = ROOT / "staging"
+BOOTSTRAP_BUNDLE = Path("/var/lib/47flare/host-lifecycle/artifacts/mcp-actions-a.tar.gz")
 CORE_ENV = INSTANCE / "mcp-core-oauth.env"
 MCP_ENV = INSTANCE / "mcp-service.env"
 CORE_DROPIN = Path("/etc/systemd/system/47flare-core-standalone.service.d/99-mcp-oauth.conf")
@@ -424,10 +425,22 @@ def rollback_config(backup_id: str):
 
 
 def _manifest_and_files(bundle: Path, expected_sha: str):
-    if bundle.resolve(strict=True) != STAGING / bundle.name or bundle.name in (".", ".."):
+    try:
+        resolved_bundle = bundle.resolve(strict=True)
+    except OSError:
+        raise OperationError("mcp_bundle_path_invalid") from None
+    stage_path = STAGING / bundle.name
+    bootstrap_path = BOOTSTRAP_BUNDLE
+    allowed_path = resolved_bundle == stage_path or resolved_bundle == bootstrap_path
+    if not allowed_path or bundle.name in (".", ".."):
         raise OperationError("mcp_bundle_path_invalid")
     if bundle.is_symlink() or not bundle.is_file() or bundle.stat().st_size > MAX_BUNDLE:
         raise OperationError("mcp_bundle_invalid")
+    if resolved_bundle == bootstrap_path and os.name != "nt":
+        info = bundle.stat(follow_symlinks=False)
+        if (info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise OperationError("mcp_bootstrap_bundle_permissions_invalid")
     raw = bundle.read_bytes()
     if _sha(raw) != expected_sha:
         raise OperationError("mcp_bundle_hash_mismatch")
@@ -1332,9 +1345,35 @@ def _write_recovery_journal(backup_id: str, journal: dict) -> None:
 
 def _unit_state() -> tuple[bool, bool]:
     """Capture pre-operation unit state without returning command output to callers."""
+    unit = "47flare-mission-control-mcp.service"
+    try:
+        probe = subprocess.run(
+            ["systemctl", "show", unit, "--property=LoadState", "--property=ActiveState",
+             "--property=UnitFileState"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise OperationError("mcp_systemd_state_unavailable") from None
+    properties = {}
+    for line in probe.stdout.splitlines():
+        if "=" not in line:
+            raise OperationError("mcp_systemd_state_unrecognized")
+        key, value = line.split("=", 1)
+        if key in properties:
+            raise OperationError("mcp_systemd_state_unrecognized")
+        properties[key] = value
+    if set(properties) != {"LoadState", "ActiveState", "UnitFileState"}:
+        raise OperationError("mcp_systemd_state_unrecognized")
+    # systemd v252 reports an absent unit as LoadState=not-found and an empty
+    # UnitFileState (rather than the literal "not-found" emitted by newer
+    # releases). Accept only the exact unloaded/inactive state for first install.
+    if properties == {"LoadState": "not-found", "ActiveState": "inactive", "UnitFileState": ""}:
+        return False, False
+    if properties["LoadState"] != "loaded":
+        raise OperationError("mcp_systemd_state_unrecognized")
+
     def query(prop: str, allowed: set[str]) -> str:
         try:
-            result = subprocess.run(["systemctl", prop, "47flare-mission-control-mcp.service"],
+            result = subprocess.run(["systemctl", prop, unit],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, text=True, timeout=5, check=False)
         except (OSError, subprocess.SubprocessError):
