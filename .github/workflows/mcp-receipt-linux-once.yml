@@ -12,18 +12,18 @@ permissions:
 
 jobs:
   verify-mcp-receipt:
-    # One-shot: validate the corrected test fixture on the next workflow-only commit.
-    if: github.event.before == '08496e3707462e88d811c656b4f1c795edd24c8f'
+    # One-shot: validate the isolated rollback fixture on the next workflow-only commit.
+    if: github.event.before == '46197f2416cb73259f3728e36480e1078a738dc8'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TARGET_SHA: 08496e3707462e88d811c656b4f1c795edd24c8f
+      TARGET_SHA: 46197f2416cb73259f3728e36480e1078a738dc8
       TRIGGER_BEFORE: ${{ github.event.before }}
     steps:
       - name: Checkout exact receipt candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 08496e3707462e88d811c656b4f1c795edd24c8f
+          ref: 46197f2416cb73259f3728e36480e1078a738dc8
           fetch-depth: 1
           persist-credentials: false
 
