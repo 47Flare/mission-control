@@ -652,6 +652,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 stack.enter_context(patch("deploy.mcp.host_runtime._write_recovery_journal"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._create_venv", side_effect=create_fake_venv))
                 stack.enter_context(patch("deploy.mcp.host_runtime._run"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._install_bootstrap_pip"))
                 # The fake venv has no executable pip; installer-version probing is outside this rollback test.
                 stack.enter_context(patch("deploy.mcp.host_runtime._verify_installer_version"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._verify_effective_systemd_unit"))
