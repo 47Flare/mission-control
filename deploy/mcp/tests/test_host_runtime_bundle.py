@@ -73,7 +73,14 @@ class HostBundleValidationTests(unittest.TestCase):
         self.assertIn("--no-index", args[0])
         self.assertIn("--require-hashes", args[0])
         self.assertEqual(kwargs["env"]["PYTHONPATH"], str(wheel))
+        self.assertEqual(kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         self.assertIs(kwargs["check"], False)
+
+    def test_locked_python_checks_do_not_write_unapproved_bytecode(self):
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            run.return_value = type("Completed", (), {"returncode": 0})()
+            host_runtime._run("/venv/bin/python", "-m", "pip", "check")
+        self.assertEqual(run.call_args.kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
 
     def test_bootstrap_pip_failure_has_sanitized_stage_code(self):
         python = Path("/opt/mcp/releases/mcp-1234567/venv/bin/python")

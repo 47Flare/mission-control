@@ -166,8 +166,13 @@ def _lock(lock_token=None):
 
 
 def _run(*args: str, failure_code: str = "mcp_host_operation_failed") -> None:
+    # `pip check` imports installed packages.  Without this flag Python emits
+    # site-packages/__pycache__ files that are not members of the approved
+    # wheels and correctly fail the exact installed-payload inventory.
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, check=False)
+                            stderr=subprocess.DEVNULL, env=env, check=False)
     if result.returncode:
         raise OperationError(failure_code)
 
@@ -188,6 +193,7 @@ def _install_bootstrap_pip(python: Path, wheel: Path, installer_lock: Path) -> N
     # into the empty venv without relying on ensurepip or network access.
     env = os.environ.copy()
     env["PYTHONPATH"] = str(wheel)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         result = subprocess.run(
             [str(python), "-m", "pip", "install", "--no-index", "--find-links",
