@@ -174,11 +174,31 @@ def _run(*args: str, failure_code: str = "mcp_host_operation_failed") -> None:
 
 def _create_venv(path: Path) -> None:
     try:
-        subprocess.run(["/usr/bin/python3", "-m", "venv", str(path)],
+        # Do not depend on distro-specific ensurepip packages. The approved,
+        # hash-pinned installer wheel in the bundle bootstraps pip below.
+        subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", str(path)],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True)
     except (OSError, subprocess.SubprocessError):
         raise OperationError("mcp_venv_create_failed") from None
+
+
+def _install_bootstrap_pip(python: Path, wheel: Path, installer_lock: Path) -> None:
+    # A wheel is directly importable by zipimport, so pip can install itself
+    # into the empty venv without relying on ensurepip or network access.
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(wheel)
+    try:
+        result = subprocess.run(
+            [str(python), "-m", "pip", "install", "--no-index", "--find-links",
+             str(wheel.parent), "--no-deps", "--require-hashes", "--no-compile",
+             "-r", str(installer_lock)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, env=env, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise OperationError("mcp_installer_tool_install_failed") from None
+    if result.returncode:
+        raise OperationError("mcp_installer_tool_install_failed")
 
 
 def _http_status(url: str) -> int:
@@ -1201,9 +1221,9 @@ def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=No
             shutil.copytree(wheel_dir, final_release / "wheelhouse")
             shutil.copy2(work / "requirements.lock", final_release / "requirements.lock")
             python = final_release / "venv/bin/python"
-            _run(str(python), "-m", "pip", "install", "--no-index", "--find-links",
-                 str(installer_wheel_dir), "--no-deps", "--require-hashes", "--no-compile",
-                 "-r", str(installer_lock_path), failure_code="mcp_installer_tool_install_failed")
+            _install_bootstrap_pip(
+                python, installer_wheel_dir / "pip-25.3-py3-none-any.whl",
+                installer_lock_path)
             _verify_installer_version(python, final_release)
             _run(str(python), "-m", "pip", "install", "--no-index", "--find-links",
                  str(final_release / "wheelhouse"), "--require-hashes", "--no-compile", "-r",

@@ -59,6 +59,30 @@ class HostBundleValidationTests(unittest.TestCase):
         with patch("deploy.mcp.host_runtime.subprocess.run") as run:
             host_runtime._create_venv(final_venv)
         self.assertEqual(run.call_args.args[0][-1], str(final_venv))
+        self.assertIn("--without-pip", run.call_args.args[0])
+
+    def test_bootstrap_pip_uses_only_the_pinned_wheel_via_pythonpath(self):
+        python = Path("/opt/mcp/releases/mcp-1234567/venv/bin/python")
+        wheel = Path("/tmp/stage/installer-wheelhouse/pip-25.3-py3-none-any.whl")
+        lock = Path("/tmp/stage/installer-requirements.lock")
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            run.return_value = type("Completed", (), {"returncode": 0})()
+            host_runtime._install_bootstrap_pip(python, wheel, lock)
+        args, kwargs = run.call_args
+        self.assertEqual(args[0][0:3], [str(python), "-m", "pip"])
+        self.assertIn("--no-index", args[0])
+        self.assertIn("--require-hashes", args[0])
+        self.assertEqual(kwargs["env"]["PYTHONPATH"], str(wheel))
+        self.assertIs(kwargs["check"], False)
+
+    def test_bootstrap_pip_failure_has_sanitized_stage_code(self):
+        python = Path("/opt/mcp/releases/mcp-1234567/venv/bin/python")
+        wheel = Path("/tmp/stage/installer-wheelhouse/pip-25.3-py3-none-any.whl")
+        lock = Path("/tmp/stage/installer-requirements.lock")
+        with patch("deploy.mcp.host_runtime.subprocess.run") as run:
+            run.return_value = type("Completed", (), {"returncode": 1})()
+            with self.assertRaisesRegex(OperationError, "mcp_installer_tool_install_failed"):
+                host_runtime._install_bootstrap_pip(python, wheel, lock)
 
     def test_venv_creation_failure_has_sanitized_stage_code(self):
         with patch("deploy.mcp.host_runtime.subprocess.run",
