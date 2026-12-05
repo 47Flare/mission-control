@@ -320,7 +320,7 @@ class BootstrapFilesystemTransactionLinuxTests(unittest.TestCase):
             self.assertEqual(filesystem.read_state(backup)["status"], "recovered")
             self.assertTrue(all(not path.exists() for path in filesystem.targets.values()))
             self.assertIn(["/usr/bin/systemctl", "stop",
-                           "47flare-host-lifecycle.service"], commands.calls)
+                           "47flare-host-lifecycle.target"], commands.calls)
             self.assertGreaterEqual(commands.calls.count(["/usr/bin/systemctl", "daemon-reload"]), 2)
             self.assertTrue(backup.is_dir())
 
