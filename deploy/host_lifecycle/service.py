@@ -408,55 +408,102 @@ class SQLiteOperationLedger:
         db = sqlite3.connect(self.path)
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, 1}:
-                raise LifecycleError("host_ledger_schema_unsupported")
-            db.executescript("""
-                PRAGMA journal_mode=DELETE;
-                PRAGMA synchronous=FULL;
-                CREATE TABLE IF NOT EXISTS operations (
-                    operation_id TEXT PRIMARY KEY,
-                    principal_ref TEXT NOT NULL,
-                    host_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    request_digest TEXT NOT NULL,
-                    component_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    release_id TEXT NOT NULL,
-                    artifact_sha256 TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    result_json TEXT,
-                    reason_code TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE(host_id, principal_ref, idempotency_key)
-                );
-                CREATE TABLE IF NOT EXISTS used_nonces (
-                    nonce TEXT PRIMARY KEY,
-                    expires_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS used_request_ids (
-                    request_id TEXT PRIMARY KEY,
-                    seen_at TEXT NOT NULL,
-                    expires_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS audit_outbox (
-                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                    event_id TEXT NOT NULL UNIQUE,
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    delivered_at TEXT
-                );
-            """)
             if version == 1:
                 raise LifecycleError("host_ledger_schema_migration_required")
-            db.execute("PRAGMA user_version=2")
-            db.commit()
+            if version not in {0, 2}:
+                raise LifecycleError("host_ledger_schema_unsupported")
+            if version == 0:
+                db.executescript("""
+                    PRAGMA journal_mode=DELETE;
+                    PRAGMA synchronous=FULL;
+                    CREATE TABLE operations (
+                        operation_id TEXT PRIMARY KEY,
+                        principal_ref TEXT NOT NULL,
+                        host_id TEXT NOT NULL,
+                        idempotency_key TEXT NOT NULL,
+                        request_digest TEXT NOT NULL,
+                        component_id TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        release_id TEXT NOT NULL,
+                        artifact_sha256 TEXT NOT NULL,
+                        state TEXT NOT NULL,
+                        result_json TEXT,
+                        reason_code TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(host_id, principal_ref, idempotency_key)
+                    );
+                    CREATE TABLE used_nonces (
+                        nonce TEXT PRIMARY KEY,
+                        expires_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE used_request_ids (
+                        request_id TEXT PRIMARY KEY,
+                        seen_at TEXT NOT NULL,
+                        expires_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE audit_outbox (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL UNIQUE,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        delivered_at TEXT
+                    );
+                """)
+                db.execute("PRAGMA user_version=2")
+                db.commit()
+            self._verify_schema_v2(db)
         except LifecycleError:
             raise
         except sqlite3.Error:
             raise LifecycleError("host_ledger_schema_invalid") from None
         finally:
             db.close()
+
+    @staticmethod
+    def _verify_schema_v2(db) -> None:
+        expected = {
+            "operations": (
+                ("operation_id", "TEXT", 0, 1), ("principal_ref", "TEXT", 1, 0),
+                ("host_id", "TEXT", 1, 0), ("idempotency_key", "TEXT", 1, 0),
+                ("request_digest", "TEXT", 1, 0), ("component_id", "TEXT", 1, 0),
+                ("action", "TEXT", 1, 0), ("release_id", "TEXT", 1, 0),
+                ("artifact_sha256", "TEXT", 1, 0), ("state", "TEXT", 1, 0),
+                ("result_json", "TEXT", 0, 0), ("reason_code", "TEXT", 0, 0),
+                ("created_at", "TEXT", 1, 0), ("updated_at", "TEXT", 1, 0),
+            ),
+            "used_nonces": (("nonce", "TEXT", 0, 1), ("expires_at", "INTEGER", 1, 0)),
+            "used_request_ids": (("request_id", "TEXT", 0, 1), ("seen_at", "TEXT", 1, 0),
+                                 ("expires_at", "INTEGER", 1, 0)),
+            "audit_outbox": (("sequence", "INTEGER", 0, 1), ("event_id", "TEXT", 1, 0),
+                             ("payload_json", "TEXT", 1, 0), ("created_at", "TEXT", 1, 0),
+                             ("delivered_at", "TEXT", 0, 0)),
+        }
+        rows = db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                          "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
+        if tuple(row[0] for row in rows) != tuple(sorted(expected)):
+            raise LifecycleError("host_ledger_schema_invalid")
+        for table, expected_columns in expected.items():
+            rows = db.execute(f"PRAGMA table_info({table})").fetchall()
+            observed_columns = tuple((row[1], row[2].upper(), row[3], row[5]) for row in rows)
+            if observed_columns != expected_columns:
+                raise LifecycleError("host_ledger_schema_invalid")
+        required_unique = {
+            "operations": ("host_id", "principal_ref", "idempotency_key"),
+            "audit_outbox": ("event_id",),
+        }
+        for table, columns in required_unique.items():
+            found = False
+            for row in db.execute(f"PRAGMA index_list({table})").fetchall():
+                if not row[2] or row[4]:
+                    continue
+                index_name = str(row[1]).replace('"', '""')
+                index_rows = db.execute(f'PRAGMA index_info("{index_name}")').fetchall()
+                if tuple(item[2] for item in index_rows) == columns:
+                    found = True
+                    break
+            if not found:
+                raise LifecycleError("host_ledger_schema_invalid")
 
     @staticmethod
     def _now() -> str:

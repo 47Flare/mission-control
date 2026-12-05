@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import base64
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +110,37 @@ class HostLifecycleTests(unittest.TestCase):
             ledger=self.ledger, deployment_lock=self.lock, host_id="lab-host",
             gateway_id="core-gateway", authorization_revalidator=lambda claims, intent: True,
             clock=lambda: self.clock_value)
+
+    def test_host_ledger_schema_v2_reopens_idempotently(self):
+        reopened = SQLiteOperationLedger(self.ledger.path, require_root_owner=False)
+        self.assertEqual(reopened.path, self.ledger.path)
+        db = sqlite3.connect(self.ledger.path)
+        try:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+        finally:
+            db.close()
+
+    def test_host_ledger_rejects_invalid_v2_schema(self):
+        path = Path(self.temp.name) / "state" / "invalid.sqlite3"
+        db = sqlite3.connect(path)
+        try:
+            db.execute("PRAGMA user_version=2")
+        finally:
+            db.close()
+        path.chmod(0o600)
+        with self.assertRaisesRegex(LifecycleError, "host_ledger_schema_invalid"):
+            SQLiteOperationLedger(path, require_root_owner=False)
+
+    def test_host_ledger_rejects_unknown_schema_version(self):
+        path = Path(self.temp.name) / "state" / "future.sqlite3"
+        db = sqlite3.connect(path)
+        try:
+            db.execute("PRAGMA user_version=99")
+        finally:
+            db.close()
+        path.chmod(0o600)
+        with self.assertRaisesRegex(LifecycleError, "host_ledger_schema_unsupported"):
+            SQLiteOperationLedger(path, require_root_owner=False)
 
     def test_strict_request_rejects_paths_commands_and_urls(self):
         for key, value in (("path", "/etc/passwd"), ("command", "id"),
