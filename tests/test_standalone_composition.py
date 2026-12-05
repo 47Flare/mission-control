@@ -236,6 +236,7 @@ class StandaloneCompositionTests(unittest.TestCase):
         }
         (self.root / "plugins.json").write_text(
             json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         spec = _load_plugin_catalog(self.root)[0]
         self.assertEqual(spec.notification_event_approvals[event]["admin_recipients"],
                          "active_superadmins")
@@ -244,6 +245,8 @@ class StandaloneCompositionTests(unittest.TestCase):
         entry["notification_event_approvals"][event]["admin_recipients"] = "all_users"
         (self.root / "plugins.json").write_text(
             json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
+        (self.root / "plugins.json").chmod(0o600)
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
     def test_multi_target_admin_authorization_uses_exact_account_and_resource_scopes(self):
@@ -333,6 +336,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             }],
         }]}
         (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
 
         specs = _load_plugin_catalog(self.root)
         self.assertEqual(len(specs), 1)
@@ -369,6 +373,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             "ledger.read"]["assistant_action_versions"] = {
                 "other-plugin.ledger.read": "1.2.3"}
         (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
 
@@ -385,6 +390,7 @@ class StandaloneCompositionTests(unittest.TestCase):
         }
         (self.root / "plugins.json").write_text(json.dumps({
             "format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         default_spec = _load_plugin_catalog(self.root)[0]
         self.assertFalse(default_spec.assistant_action_catalog_enabled)
         self.assertEqual(dict(default_spec.assistant_action_approvals), {})
@@ -394,6 +400,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             "synthetic-ledger.ledger.read": "1.2.3"}
         (self.root / "plugins.json").write_text(json.dumps({
             "format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         spec = _load_plugin_catalog(self.root)[0]
         manifest = types.SimpleNamespace(assistant_actions=(
             {"id": "ledger.read", "version": "1.2.3"},
@@ -405,6 +412,7 @@ class StandaloneCompositionTests(unittest.TestCase):
         entry["assistant_action_catalog_enabled"] = False
         (self.root / "plugins.json").write_text(json.dumps({
             "format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         disabled_spec = _load_plugin_catalog(self.root)[0]
         self.assertEqual(
             _approved_assistant_action_ids(disabled_spec, manifest), ())
@@ -413,6 +421,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             "synthetic-ledger.ledger.read": "1.2.4"}
         (self.root / "plugins.json").write_text(json.dumps({
             "format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         stale_spec = _load_plugin_catalog(self.root)[0]
         self.assertEqual(_approved_assistant_action_ids(stale_spec, manifest), ())
 
@@ -424,6 +433,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             entry["assistant_action_approvals"] = approval
             (self.root / "plugins.json").write_text(json.dumps({
                 "format": 1, "plugins": [entry]}), encoding="utf-8")
+            (self.root / "plugins.json").chmod(0o600)
             with self.assertRaises(StandaloneConfigurationError):
                 _load_plugin_catalog(self.root)
 
@@ -431,6 +441,7 @@ class StandaloneCompositionTests(unittest.TestCase):
         entry["assistant_action_approvals"] = {}
         (self.root / "plugins.json").write_text(json.dumps({
             "format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
 
@@ -484,12 +495,14 @@ class StandaloneCompositionTests(unittest.TestCase):
         }
         (self.root / "plugins.json").write_text(
             json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
         entry["port_keys"] = ["core.platform_context"]
         entry["platform_contexts"] = {"invalid service": "acc_internal_synthetic"}
         (self.root / "plugins.json").write_text(
             json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         with self.assertRaises(StandaloneConfigurationError):
             _load_plugin_catalog(self.root)
 
@@ -765,6 +778,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             "initialize_on_startup": True,
         }]}
         (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+        (self.root / "plugins.json").chmod(0o600)
         fake_package = types.ModuleType("flare_core2_reference")
         def create_plugin():
             class Plugin:
@@ -869,6 +883,7 @@ class StandaloneCompositionTests(unittest.TestCase):
             self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
             (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+            (self.root / "plugins.json").chmod(0o600)
             app = create_standalone_app(self.root)
             self.assertEqual(app.extensions["47flare.plugin_manager"].states[
                 "core2-reference"], "disabled")

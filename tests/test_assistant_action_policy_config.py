@@ -308,7 +308,8 @@ class AssistantActionPolicyConfigTests(unittest.TestCase):
 
             with mock.patch("core.assistant_action_policy_config._append_audit",
                             side_effect=failing_second_audit):
-                with self.assertRaisesRegex(OSError, "synthetic audit sink failure"):
+                with self.assertRaisesRegex(PolicyConfigError,
+                                            "configuration_apply_failed"):
                     apply_config(config, backups, audit, deploy_lock, operations_lock,
                                  sha256(self.raw))
             self.assertEqual(config.read_bytes(), self.raw)
