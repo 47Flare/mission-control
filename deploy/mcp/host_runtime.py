@@ -1130,9 +1130,7 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
             _verify_effective_systemd_unit(approved["service_unit_sha256"])
             _write_install_receipt(final_release, manifest, expected_sha)
             current_new = MCP_ROOT / ".current-new"
-            current_new.unlink(missing_ok=True)
-            os.symlink(str(final_release), current_new)
-            os.replace(current_new, current)
+            _switch_current_symlink(current_new, current, final_release)
             current_switched = True
             _run("systemctl", "enable", "47flare-mission-control-mcp.service",
                  failure_code="mcp_unit_enable_failed")
@@ -1181,6 +1179,19 @@ def _validate_install_current_state(current: Path) -> str | None:
         raise OperationError("mcp_current_not_symlink")
     _validate_current_release_target(current)
     return os.readlink(current)
+
+
+def _switch_current_symlink(current_new: Path, current: Path, target: Path) -> None:
+    """Atomically switch current and remove our temporary link if replacement fails."""
+    os.symlink(str(target), current_new)
+    try:
+        os.replace(current_new, current)
+    except Exception:
+        try:
+            current_new.unlink(missing_ok=True)
+        except OSError:
+            raise OperationError("mcp_current_transition_cleanup_failed") from None
+        raise
 
 
 def _validate_current_release_target(current: Path) -> tuple[Path, Path]:

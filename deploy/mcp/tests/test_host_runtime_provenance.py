@@ -520,6 +520,32 @@ class InstallStagingFailureTests(unittest.TestCase):
             restore.assert_not_called()
 
 
+class CurrentSymlinkSwitchTests(unittest.TestCase):
+    def test_failed_atomic_replace_removes_only_new_link_and_preserves_current(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            releases = root / "releases"
+            releases.mkdir()
+            old_release = releases / "mcp-1111111"
+            new_release = releases / "mcp-2222222"
+            old_release.mkdir()
+            new_release.mkdir()
+            current = root / "current"
+            current_new = root / ".current-new"
+            current.write_text("old current link", encoding="utf-8")
+
+            def create_link_file(target, link_path):
+                Path(link_path).write_text(str(target), encoding="utf-8")
+
+            with patch("deploy.mcp.host_runtime.os.symlink", side_effect=create_link_file), \
+                    patch("deploy.mcp.host_runtime.os.replace", side_effect=OSError("synthetic replace failure")):
+                with self.assertRaisesRegex(OSError, "synthetic replace failure"):
+                    host_runtime._switch_current_symlink(current_new, current, new_release)
+
+            self.assertFalse(os.path.lexists(current_new))
+            self.assertEqual(current.read_text(encoding="utf-8"), "old current link")
+
+
 @unittest.skipUnless(os.name == "posix", "install rollback filesystem behavior is verified on Linux")
 class InstallRollbackReceiptTests(unittest.TestCase):
     def test_receipt_failure_restores_old_unit_and_current_release(self):
