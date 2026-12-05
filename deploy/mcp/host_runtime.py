@@ -122,6 +122,8 @@ LEGACY_MCP_PREDECESSORS = {
         # not a claim that the old bundle or wrapper build is attested.
         "console_scripts": {
             "mission-control-mcp": "eaf590db75d78134e75672ca5c1e726645076d6121cac3f086ed8f62a1dfb356",
+            "mission-control-mcp-check": "6582706486539370613988747324826d5377d1e80c6ee1cd702b90e63a5119d6",
+            "mission-control-mcp-healthcheck": "8ecb70ff20dfcef3a45905b4a911bd8fe50b989be2fb34c4dd46f3afb0948f9b",
         },
     },
 }
