@@ -1,0 +1,13 @@
+[Unit]
+Description=Retry pending Host Lifecycle audit delivery
+PartOf=47flare-host-lifecycle.target
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=47flare-host-lifecycle-audit-retry.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

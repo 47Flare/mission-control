@@ -19,24 +19,114 @@ from .service import LifecycleError
 # are data selectors, never paths supplied to an administrative request.
 BOOTSTRAP_TARGETS = {
     "lifecycle_agent": "/usr/local/sbin/47flare-host-lifecycle.py",
-    "gateway_public_keys": "/etc/47flare/host-lifecycle/gateway-keys.json",
+    "runtime_launcher": "/usr/local/sbin/47flare-host-lifecycle-runtime.py",
+    "mcp_runtime_helper": "/usr/local/sbin/47flare-mcp-host-runtime.py",
+    "gateway_public_keys": "/etc/47flare/host-lifecycle/lease-keys.json",
+    "gateway_config": "/etc/47flare/host-lifecycle/gateway.json",
+    "host_config": "/etc/47flare/host-lifecycle/host.json",
+    "core_config": "/etc/47flare/host-lifecycle/core.json",
+    "transport_ca": "/etc/47flare/host-lifecycle/ca.pem",
+    "core_lease_signing_key": "/etc/47flare/host-lifecycle/core-lease.key",
+    "core_gateway_certificate": "/etc/47flare/host-lifecycle/core-gateway.pem",
+    "core_gateway_private_key": "/etc/47flare/host-lifecycle/core-gateway.key",
+    "core_control_certificate": "/etc/47flare/host-lifecycle/core-control.pem",
+    "core_control_private_key": "/etc/47flare/host-lifecycle/core-control.key",
+    "gateway_certificate": "/etc/47flare/host-lifecycle/gateway.pem",
+    "gateway_private_key": "/etc/47flare/host-lifecycle/gateway.key",
+    "gateway_core_certificate": "/etc/47flare/host-lifecycle/gateway-core.pem",
+    "gateway_core_private_key": "/etc/47flare/host-lifecycle/gateway-core.key",
+    "host_certificate": "/etc/47flare/host-lifecycle/host.pem",
+    "host_private_key": "/etc/47flare/host-lifecycle/host.key",
+    "host_core_certificate": "/etc/47flare/host-lifecycle/host-core.pem",
+    "host_core_private_key": "/etc/47flare/host-lifecycle/host-core.key",
+    "mcp_bundle": "/var/lib/47flare/host-lifecycle/artifacts/mcp-actions-a.tar.gz",
     "systemd_unit": "/etc/systemd/system/47flare-host-lifecycle.service",
+    "gateway_systemd_unit": "/etc/systemd/system/47flare-host-lifecycle-gateway.service",
+    "core_control_systemd_unit": "/etc/systemd/system/47flare-host-lifecycle-core-control.service",
+    "audit_retry_systemd_unit": "/etc/systemd/system/47flare-host-lifecycle-audit-retry.service",
+    "audit_retry_timer": "/etc/systemd/system/47flare-host-lifecycle-audit-retry.timer",
+    "systemd_target": "/etc/systemd/system/47flare-host-lifecycle.target",
+    "global_deployment_lock_tmpfiles": "/etc/tmpfiles.d/47flare-host-lifecycle.conf",
+    "core_mcp_env": "/opt/47flare-core-standalone/instance/mcp-core-oauth.env",
+    "mcp_service_env": "/opt/47flare-core-standalone/instance/mcp-service.env",
+    "core_mcp_dropin": "/etc/systemd/system/47flare-core-standalone.service.d/99-mcp-oauth.conf",
 }
 BOOTSTRAP_TARGET_MODES = {
     "lifecycle_agent": 0o755,
+    "runtime_launcher": 0o755,
+    "mcp_runtime_helper": 0o755,
     "gateway_public_keys": 0o640,
+    "gateway_config": 0o640,
+    "host_config": 0o600,
+    "core_config": 0o640,
+    "transport_ca": 0o644,
+    "core_lease_signing_key": 0o640,
+    "core_gateway_certificate": 0o644,
+    "core_gateway_private_key": 0o640,
+    "core_control_certificate": 0o644,
+    "core_control_private_key": 0o640,
+    "gateway_certificate": 0o644,
+    "gateway_private_key": 0o640,
+    "gateway_core_certificate": 0o644,
+    "gateway_core_private_key": 0o640,
+    "host_certificate": 0o644,
+    "host_private_key": 0o600,
+    "host_core_certificate": 0o644,
+    "host_core_private_key": 0o600,
+    "mcp_bundle": 0o600,
     "systemd_unit": 0o644,
+    "gateway_systemd_unit": 0o644,
+    "core_control_systemd_unit": 0o644,
+    "audit_retry_systemd_unit": 0o644,
+    "audit_retry_timer": 0o644,
+    "systemd_target": 0o644,
+    "global_deployment_lock_tmpfiles": 0o644,
+    # systemd's manager reads EnvironmentFile as root before dropping to
+    # flarecore, and host_runtime validates these files as root.
+    "core_mcp_env": 0o600,
+    "mcp_service_env": 0o600,
+    "core_mcp_dropin": 0o644,
 }
 BOOTSTRAP_TARGET_OWNERS = {
     "lifecycle_agent": (0, 0),
+    "runtime_launcher": (0, 0),
+    "mcp_runtime_helper": (0, 0),
     # The dedicated lifecycle service runs as flarecore and must read this
     # public-key file; it never receives Core's signing private key.
     "gateway_public_keys": (0, "flarecore"),
+    "gateway_config": (0, "flarecore"),
+    "host_config": (0, 0),
+    "core_config": (0, "flarecore"),
+    "transport_ca": (0, 0),
+    "core_lease_signing_key": (0, "flarecore"),
+    "core_gateway_certificate": (0, 0),
+    "core_gateway_private_key": (0, "flarecore"),
+    "core_control_certificate": (0, 0),
+    "core_control_private_key": (0, "flarecore"),
+    "gateway_certificate": (0, 0),
+    "gateway_private_key": (0, "flarecore"),
+    "gateway_core_certificate": (0, 0),
+    "gateway_core_private_key": (0, "flarecore"),
+    "host_certificate": (0, 0),
+    "host_private_key": (0, 0),
+    "host_core_certificate": (0, 0),
+    "host_core_private_key": (0, 0),
+    "mcp_bundle": (0, 0),
     "systemd_unit": (0, 0),
+    "gateway_systemd_unit": (0, 0),
+    "core_control_systemd_unit": (0, 0),
+    "audit_retry_systemd_unit": (0, 0),
+    "audit_retry_timer": (0, 0),
+    "systemd_target": (0, 0),
+    "global_deployment_lock_tmpfiles": (0, 0),
+    "core_mcp_env": (0, 0),
+    "mcp_service_env": (0, 0),
+    "core_mcp_dropin": (0, 0),
 }
 BOOTSTRAP_BACKUP_ROOT = "/var/backups/47flare-host-bootstrap"
 BOOTSTRAP_TRUST_PATH = "/etc/47flare/host-lifecycle/bootstrap-trust.json"
 BOOTSTRAP_APPROVAL_ROOT = "/var/lib/47flare-host-bootstrap/approvals"
+GLOBAL_LOCK_TMPFILES_LINE = b"f /run/lock/47flare-plugin-deploy.lock 0640 root flarecore - -\n"
 _MANIFEST_ID = re.compile(r"host-bootstrap-[a-z0-9][a-z0-9-]{0,40}\Z")
 _REQUEST = re.compile(r"[0-9a-f]{32}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -397,8 +487,10 @@ class BootstrapPackageReader:
             fd = os.open(path, flags)
             try:
                 info = os.fstat(fd)
+                max_size = (100 * 1024 * 1024 if target_id == "mcp_bundle"
+                            else 8 * 1024 * 1024)
                 if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
-                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8 * 1024 * 1024):
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > max_size):
                     raise LifecycleError("host_bootstrap_artifact_invalid")
                 chunks = []
                 remaining = info.st_size

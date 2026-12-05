@@ -32,7 +32,15 @@ from .service import FlockDeploymentLock, LifecycleError
 
 
 _MAX_TARGET_BYTES = 8 * 1024 * 1024
-_SYSTEMD_UNIT = "47flare-host-lifecycle.service"
+_SYSTEMD_UNIT = "47flare-host-lifecycle.target"
+_REQUIRED_ACTIVE_UNITS = (
+    "47flare-core-standalone.service",
+    _SYSTEMD_UNIT,
+    "47flare-host-lifecycle-core-control.service",
+    "47flare-host-lifecycle-gateway.service",
+    "47flare-host-lifecycle.service",
+    "47flare-host-lifecycle-audit-retry.timer",
+)
 
 
 @dataclass(frozen=True)
@@ -63,7 +71,24 @@ class FixedBootstrapFilesystem:
         return uid, group
 
     @staticmethod
-    def _require_safe_parent(path: Path) -> None:
+    def _require_safe_parent(path: Path, target_id: str | None = None) -> None:
+        # Two private MCP EnvironmentFiles live in the already-private Core
+        # instance directory. The directory is intentionally owned by the
+        # Core service; root may atomically replace only these fixed targets.
+        service_private_parent = (
+            target_id in {"core_mcp_env", "mcp_service_env"}
+            and path.parent == Path("/opt/47flare-core-standalone/instance")
+        )
+        service_gid = None
+        service_uid = None
+        if service_private_parent:
+            try:
+                import grp
+                import pwd
+                service_gid = grp.getgrnam("flarecore").gr_gid
+                service_uid = pwd.getpwnam("flarecore").pw_uid
+            except KeyError:
+                raise LifecycleError("host_bootstrap_service_group_missing") from None
         cursor = Path(path.anchor)
         for part in path.parent.parts[1:]:
             cursor /= part
@@ -74,7 +99,10 @@ class FixedBootstrapFilesystem:
             if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
                 raise LifecycleError("host_bootstrap_parent_invalid")
             mode = stat.S_IMODE(info.st_mode)
-            if info.st_uid != 0 or mode & 0o022:
+            private_core_dir = (service_private_parent and cursor == path.parent
+                                and info.st_uid == service_uid and info.st_gid == service_gid
+                                and mode == 0o700)
+            if not private_core_dir and (info.st_uid != 0 or mode & 0o022):
                 raise LifecycleError("host_bootstrap_parent_permissions_invalid")
 
     @staticmethod
@@ -105,11 +133,12 @@ class FixedBootstrapFilesystem:
         path = self.targets.get(target_id)
         if path is None:
             raise LifecycleError("host_bootstrap_target_invalid")
-        self._require_safe_parent(path)
+        self._require_safe_parent(path, target_id)
         return self._read_target(path)
 
     def _atomic_write(self, path: Path, payload: bytes, mode: int, uid: int, gid: int) -> None:
-        self._require_safe_parent(path)
+        target_id = next((key for key, value in self.targets.items() if value == path), None)
+        self._require_safe_parent(path, target_id)
         temp = path.parent / ("." + path.name + ".bootstrap-" + secrets.token_hex(16))
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         fd = os.open(temp, flags, 0o600)
@@ -325,10 +354,15 @@ class HostBootstrapExecutor:
 
     @staticmethod
     def _fixed_command(argv: list[str]) -> None:
-        if argv not in (["/usr/bin/systemctl", "daemon-reload"],
-                        ["/usr/bin/systemctl", "stop", _SYSTEMD_UNIT],
-                        ["/usr/bin/systemctl", "restart", _SYSTEMD_UNIT],
-                        ["/usr/bin/systemctl", "is-active", "--quiet", _SYSTEMD_UNIT]):
+        allowed = {("/usr/bin/systemctl", "daemon-reload"),
+                   ("/usr/bin/systemctl", "restart", "47flare-core-standalone.service"),
+                   ("/usr/bin/systemctl", "stop", _SYSTEMD_UNIT),
+                   ("/usr/bin/systemctl", "disable", _SYSTEMD_UNIT),
+                   ("/usr/bin/systemctl", "enable", _SYSTEMD_UNIT),
+                   ("/usr/bin/systemctl", "restart", _SYSTEMD_UNIT)}
+        allowed.update(("/usr/bin/systemctl", "is-active", "--quiet", unit)
+                       for unit in _REQUIRED_ACTIVE_UNITS)
+        if not isinstance(argv, list) or tuple(argv) not in allowed:
             raise LifecycleError("host_bootstrap_command_invalid")
         try:
             result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -354,6 +388,7 @@ class HostBootstrapExecutor:
         unit_touched = False
         if service_start_requested:
             self._command(["/usr/bin/systemctl", "stop", _SYSTEMD_UNIT])
+            self._command(["/usr/bin/systemctl", "disable", _SYSTEMD_UNIT])
         candidate_sha256 = candidate_sha256 or {}
         # A recoverer may remove only bytes this transaction could have placed,
         # or leave a target already restored to its captured baseline. This
@@ -384,6 +419,8 @@ class HostBootstrapExecutor:
             unit_touched = unit_touched or target_id == "systemd_unit"
         if unit_touched:
             self._command(["/usr/bin/systemctl", "daemon-reload"])
+        if service_start_requested:
+            self._command(["/usr/bin/systemctl", "restart", "47flare-core-standalone.service"])
         for target_id in touched:
             observed = self._fs.read(target_id)
             expected = snapshots[target_id]
@@ -432,6 +469,8 @@ class HostBootstrapExecutor:
             if state.get("status") == "succeeded":
                 self._verify_state_targets(state, installed=True)
                 self._command(["/usr/bin/systemctl", "is-active", "--quiet", _SYSTEMD_UNIT])
+                for unit in _REQUIRED_ACTIVE_UNITS[1:]:
+                    self._command(["/usr/bin/systemctl", "is-active", "--quiet", unit])
                 return BootstrapResult("succeeded", request_id,
                                        state.get("manifest_id", "unknown"), request_id)
             if state.get("status") in {"rolled_back", "recovered"}:
@@ -499,7 +538,8 @@ class HostBootstrapExecutor:
         payloads = {target_id: self._artifacts.read(intent.manifest_id, target_id)
                     for target_id in BOOTSTRAP_TARGETS}
         for target_id, payload in payloads.items():
-            if (not isinstance(payload, bytes) or len(payload) > _MAX_TARGET_BYTES
+            target_limit = 100 * 1024 * 1024 if target_id == "mcp_bundle" else _MAX_TARGET_BYTES
+            if (not isinstance(payload, bytes) or len(payload) > target_limit
                     or hashlib.sha256(payload).hexdigest() != manifest.target_sha256[target_id]):
                 raise LifecycleError("host_bootstrap_artifact_hash_mismatch")
         with self._lock.exclusive():
@@ -542,8 +582,12 @@ class HostBootstrapExecutor:
                     "service_start_requested": True,
                 })
                 service_start_requested = True
+                self._command(["/usr/bin/systemctl", "restart", "47flare-core-standalone.service"])
+                self._command(["/usr/bin/systemctl", "enable", _SYSTEMD_UNIT])
                 self._command(["/usr/bin/systemctl", "restart", _SYSTEMD_UNIT])
                 self._command(["/usr/bin/systemctl", "is-active", "--quiet", _SYSTEMD_UNIT])
+                for unit in _REQUIRED_ACTIVE_UNITS[1:]:
+                    self._command(["/usr/bin/systemctl", "is-active", "--quiet", unit])
                 self._fs._write_state(backup_dir, {
                     "manifest_id": manifest.manifest_id, "source_commit": manifest.source_commit,
                     "status": "succeeded", "backup_id": request_id,

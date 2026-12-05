@@ -1,0 +1,8 @@
+[Unit]
+Description=47Flare Host Bootstrap & Lifecycle control plane
+After=systemd-tmpfiles-setup.service
+Requires=47flare-core-standalone.service 47flare-host-lifecycle-core-control.service 47flare-host-lifecycle-gateway.service 47flare-host-lifecycle.service 47flare-host-lifecycle-audit-retry.timer
+After=47flare-core-standalone.service 47flare-host-lifecycle-core-control.service 47flare-host-lifecycle-gateway.service 47flare-host-lifecycle.service
+
+[Install]
+WantedBy=multi-user.target

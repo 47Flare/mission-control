@@ -1,0 +1,27 @@
+[Unit]
+Description=47Flare DevOps Gateway Host Lifecycle broker (dedicated mTLS)
+After=network-online.target 47flare-host-lifecycle-core-control.service 47flare-host-lifecycle.service
+Requires=47flare-host-lifecycle-core-control.service 47flare-host-lifecycle.service
+PartOf=47flare-host-lifecycle.target
+
+[Service]
+Type=simple
+User=flarecore
+Group=flarecore
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m deploy.host_lifecycle.runtime serve gateway
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/etc/47flare/host-lifecycle
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

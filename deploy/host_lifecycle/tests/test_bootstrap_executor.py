@@ -74,9 +74,8 @@ class _Filesystem:
     def write_target(self, target_id, payload):
         if self.fail_write == target_id:
             raise LifecycleError("injected_write_failure")
-        self.current[target_id] = (payload, {
-            "lifecycle_agent": 0o755, "gateway_public_keys": 0o640, "systemd_unit": 0o644,
-        }[target_id], 0, 0)
+        from deploy.host_lifecycle.bootstrap_contract import BOOTSTRAP_TARGET_MODES
+        self.current[target_id] = (payload, BOOTSTRAP_TARGET_MODES[target_id], 0, 0)
     def restore(self, backup_id, target_id, snapshot):
         from pathlib import Path
         if self.fail_restore == target_id:
@@ -127,9 +126,17 @@ class BootstrapExecutorTests(unittest.TestCase):
         self.assertEqual(set(self.fs.current), set(BOOTSTRAP_TARGETS))
         self.assertEqual(self.fs.state["status"], "succeeded")
         self.assertFalse(self.fs.state["archive_hash_attested"])
-        self.assertEqual([x[1:] for x in self.commands], [
-            ["daemon-reload"], ["restart", "47flare-host-lifecycle.service"],
-            ["is-active", "--quiet", "47flare-host-lifecycle.service"],
+        from deploy.host_lifecycle.bootstrap_executor import _REQUIRED_ACTIVE_UNITS
+        self.assertEqual(self.commands[:3], [
+            ["/usr/bin/systemctl", "daemon-reload"],
+            ["/usr/bin/systemctl", "restart", "47flare-core-standalone.service"],
+            ["/usr/bin/systemctl", "enable", "47flare-host-lifecycle.target"],
+        ])
+        self.assertEqual(self.commands[3:], [
+            ["/usr/bin/systemctl", "restart", "47flare-host-lifecycle.target"],
+            ["/usr/bin/systemctl", "is-active", "--quiet", "47flare-host-lifecycle.target"],
+            *[["/usr/bin/systemctl", "is-active", "--quiet", unit]
+              for unit in _REQUIRED_ACTIVE_UNITS[1:]],
         ])
 
     def test_failed_install_restores_all_prior_files_and_keeps_backup(self):
@@ -142,11 +149,12 @@ class BootstrapExecutorTests(unittest.TestCase):
         self.assertIn("rolled_back", self.fs.states)
 
     def test_failure_after_service_start_request_stops_candidate_and_restores_files(self):
-        self.fail_command = ("/usr/bin/systemctl", "restart", "47flare-host-lifecycle.service")
+        self.fail_command = ("/usr/bin/systemctl", "restart", "47flare-host-lifecycle.target")
         with self.assertRaisesRegex(LifecycleError, "host_bootstrap_failed_rolled_back"):
             self._install()
         self.assertEqual(self.fs.current, {})
-        self.assertIn(["/usr/bin/systemctl", "stop", "47flare-host-lifecycle.service"], self.commands)
+        self.assertIn(["/usr/bin/systemctl", "stop", "47flare-host-lifecycle.target"], self.commands)
+        self.assertIn(["/usr/bin/systemctl", "disable", "47flare-host-lifecycle.target"], self.commands)
         self.assertIn(["/usr/bin/systemctl", "daemon-reload"], self.commands[2:])
 
     def test_failed_recovery_is_explicit_and_preserves_backup(self):

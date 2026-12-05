@@ -41,8 +41,8 @@ class BootstrapContractTests(unittest.TestCase):
                     BootstrapIntent.parse(value)
 
     def test_bootstrap_manifest_accepts_fixed_target_ids_only(self):
-        self.assertEqual(set(self.manifest.target_sha256), {
-            "lifecycle_agent", "gateway_public_keys", "systemd_unit"})
+        from deploy.host_lifecycle.bootstrap_contract import BOOTSTRAP_TARGETS
+        self.assertEqual(set(self.manifest.target_sha256), set(BOOTSTRAP_TARGETS))
         with self.assertRaisesRegex(LifecycleError, "host_bootstrap_targets_invalid"):
             BootstrapManifest(
                 manifest_id="host-bootstrap-v1-2026-12", source_commit="a" * 40,

@@ -1,0 +1,21 @@
+[Unit]
+Description=47Flare Host Lifecycle audit outbox retry
+After=47flare-host-lifecycle-core-control.service
+Requires=47flare-host-lifecycle-core-control.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m deploy.host_lifecycle.runtime flush-audit-once
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/47flare-host-lifecycle
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native

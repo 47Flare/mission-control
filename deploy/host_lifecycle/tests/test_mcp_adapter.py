@@ -43,7 +43,12 @@ class FakeRuntime:
     def rollback_install(self, backup_id, release, *, _lock_token=None):
         self.calls.append(("rollback", backup_id, release, _lock_token))
         return {"status": "recovered", "backup_id": backup_id,
-                "previous_release": "mcp-legacy123"}
+                "previous_release": self._state.get("previous_release")}
+
+    def verify_uninstalled(self, *, _lock_token=None):
+        self.calls.append(("verify_uninstalled", _lock_token))
+        return {"status": "uninstalled", "release": "mcp-empty",
+                "archive_hash_attested": False}
 
     def recover_install(self, backup_id, release, *, _lock_token=None):
         self.calls.append(("recover", backup_id, release, _lock_token))
@@ -106,6 +111,35 @@ class McpAdapterTests(unittest.TestCase):
     def test_rollback_release_cannot_be_fabricated_outside_host_approval(self):
         with self.assertRaisesRegex(LifecycleError, "mcp_rollback_target_not_approved"):
             mcp_rollback_target_release(self.runtime, release_id="mcp-unreviewed")
+
+    def test_first_install_can_roll_back_to_the_explicit_empty_baseline(self):
+        from deploy.host_lifecycle.mcp_adapter import (
+            MCP_EMPTY_ARTIFACT_SHA256, MCP_EMPTY_RELEASE, mcp_rollback_target_release)
+        self.runtime._state = {"status": "installed", "release": MCP_030_RELEASE,
+                               "backup_id": "mcp-host-20261205T010203Z-abcdef01",
+                               "previous_release": None}
+        target = mcp_rollback_target_release(self.runtime, release_id=MCP_EMPTY_RELEASE)
+        prior = {"component_id": "mission-control-mcp", "action": "install",
+                 "release_id": MCP_030_RELEASE, "status": "succeeded",
+                 "result": {"backup_id": self.runtime._state["backup_id"]}}
+        raw = intent("rollback", MCP_EMPTY_RELEASE, MCP_EMPTY_ARTIFACT_SHA256,
+                     "4" * 32).as_dict()
+        result = self.adapter.execute(HostOperationIntent.parse(raw), target,
+                                      "5" * 32, prior)
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(result["release_id"], MCP_EMPTY_RELEASE)
+        self.assertIsNone(result.get("previous_release"))
+
+    def test_empty_baseline_verify_uses_host_helper_read_only_result(self):
+        from deploy.host_lifecycle.mcp_adapter import (
+            MCP_EMPTY_ARTIFACT_SHA256, MCP_EMPTY_RELEASE, mcp_rollback_target_release)
+        target = mcp_rollback_target_release(self.runtime, release_id=MCP_EMPTY_RELEASE)
+        raw = intent("verify", MCP_EMPTY_RELEASE, MCP_EMPTY_ARTIFACT_SHA256).as_dict()
+        result = self.adapter.execute(HostOperationIntent.parse(raw), target,
+                                      "6" * 32, None)
+        self.assertEqual(result["status"], "verified_empty")
+        self.assertFalse(result["archive_hash_attested"])
+        self.assertEqual(self.runtime.calls[-1][0], "verify_uninstalled")
 
     def test_recover_uses_only_marked_transaction_and_referenced_install(self):
         prior = {"component_id": "mission-control-mcp", "action": "install",

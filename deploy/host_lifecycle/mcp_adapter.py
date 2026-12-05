@@ -15,6 +15,9 @@ MCP_030_BUNDLE_SHA256 = "a51f01d4e52c1770ab9bd108569287187a021446c666851af1a7788
 MCP_030_BUNDLE_SOURCE = "f7a1c379c924e046742b0286a3a5c979fdd80095"
 MCP_030_WHEEL_SHA256 = "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d"
 MCP_030_WHEEL_SOURCE = "07b618f7906622cc89cd8e084188eaa9c4c5c649"
+MCP_EMPTY_RELEASE = "mcp-empty"
+MCP_EMPTY_ARTIFACT_SHA256 = "0" * 64
+MCP_EMPTY_SOURCE = "0" * 40
 MCP_030_BUNDLE_PATH = Path("/var/lib/47flare/host-lifecycle/artifacts/mcp-actions-a.tar.gz")
 _BACKUP_ID = re.compile(r"mcp-host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
 
@@ -44,6 +47,16 @@ class Mcp030RuntimeAdapter:
             return {"status": "installed", "release_id": MCP_030_RELEASE,
                     "backup_id": backup_id, "archive_hash_attested": False}
         if intent.action == "verify":
+            if (release.release_id == MCP_EMPTY_RELEASE
+                    and release.artifact_sha256 == MCP_EMPTY_ARTIFACT_SHA256
+                    and release.source_commit == MCP_EMPTY_SOURCE):
+                result = self._runtime.verify_uninstalled(_lock_token=token)
+                if (not isinstance(result, dict) or result.get("status") != "uninstalled"
+                        or result.get("release") != MCP_EMPTY_RELEASE
+                        or result.get("archive_hash_attested") is not False):
+                    raise LifecycleError("mcp_empty_baseline_verification_failed")
+                return {"status": "verified_empty", "release_id": MCP_EMPTY_RELEASE,
+                        "archive_hash_attested": False}
             _require_mcp_030_release(release)
             receipt = self._runtime.verify_installed(_lock_token=token)
             if (not isinstance(receipt, dict) or receipt.get("release") != MCP_030_RELEASE
@@ -63,11 +76,12 @@ class Mcp030RuntimeAdapter:
             if not isinstance(backup_id, str) or not _BACKUP_ID.fullmatch(backup_id):
                 raise LifecycleError("mcp_rollback_backup_missing")
             state = self._runtime.recovery_state(backup_id, _lock_token=token)
-            if state.get("previous_release") != intent.release_id:
+            expected_previous = None if intent.release_id == MCP_EMPTY_RELEASE else intent.release_id
+            if state.get("previous_release") != expected_previous:
                 raise LifecycleError("mcp_rollback_target_mismatch")
             result = self._runtime.rollback_install(backup_id, candidate_release,
                                                     _lock_token=token)
-            if result.get("status") != "recovered" or result.get("previous_release") != intent.release_id:
+            if result.get("status") != "recovered" or result.get("previous_release") != expected_previous:
                 raise LifecycleError("mcp_rollback_recovery_required")
             return {"status": "rolled_back", "release_id": intent.release_id,
                     "backup_id": backup_id, "archive_hash_attested": False}
@@ -122,6 +136,12 @@ def mcp_rollback_target_release(runtime: Any, *, release_id: str) -> ApprovedRel
     """
     if release_id == MCP_030_RELEASE:
         raise LifecycleError("mcp_rollback_target_invalid")
+    if release_id == MCP_EMPTY_RELEASE:
+        return ApprovedRelease(
+            release_id=MCP_EMPTY_RELEASE, artifact_sha256=MCP_EMPTY_ARTIFACT_SHA256,
+            source_commit=MCP_EMPTY_SOURCE, adapter=Mcp030RuntimeAdapter(runtime),
+            actions=frozenset({"rollback", "verify"}),
+        )
     approval = runtime.APPROVED_MCP_RELEASES.get(release_id)
     if (not isinstance(approval, dict)
             or not isinstance(approval.get("bundle_sha256"), str)
@@ -148,7 +168,9 @@ def create_mcp_030_host_lifecycle_service(*, runtime: Any, host_id: str,
     from .service import HostLifecycleCatalog, HostLifecycleService
 
     release = mcp_030_approved_release(runtime)
-    catalog = HostLifecycleCatalog({"mission-control-mcp": {release.release_id: release}})
+    empty = mcp_rollback_target_release(runtime, release_id=MCP_EMPTY_RELEASE)
+    catalog = HostLifecycleCatalog({"mission-control-mcp": {
+        release.release_id: release, empty.release_id: empty}})
     return HostLifecycleService(
         lease_verifier=lease_verifier, catalog=catalog, ledger=ledger,
         deployment_lock=deployment_lock, host_id=host_id, gateway_id=gateway_id,

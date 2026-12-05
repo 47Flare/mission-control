@@ -1082,6 +1082,22 @@ def verify_installed(*, _lock_token=None) -> dict:
         return receipt
 
 
+def verify_uninstalled(*, _lock_token=None) -> dict:
+    """Verify the explicit empty baseline used to prove first-install rollback."""
+    _require_root()
+    with _shared_existing_lock(_lock_token):
+        current = MCP_ROOT / "current"
+        if os.path.lexists(current) or os.path.lexists(MCP_ROOT / RECOVERY_MARKER):
+            raise OperationError("mcp_empty_baseline_current_present")
+        if os.path.lexists(MCP_UNIT):
+            raise OperationError("mcp_empty_baseline_unit_present")
+        for temporary in (MCP_ROOT / ".current-new", MCP_ROOT / ".current-rollback"):
+            if os.path.lexists(temporary):
+                raise OperationError("mcp_empty_baseline_temporary_link_present")
+        return {"status": "uninstalled", "release": "mcp-empty",
+                "archive_hash_attested": False}
+
+
 def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=None) -> str:
     _require_root()
     if not RELEASE_RE.fullmatch(release) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):

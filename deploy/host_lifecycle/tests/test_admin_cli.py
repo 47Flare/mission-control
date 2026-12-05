@@ -62,6 +62,8 @@ class BootstrapTrustProvisioningLinuxTests(unittest.TestCase):
                 (etc, 0o755, "root"), (lifecycle, 0o750, "flarecore"),
                 (state, 0o700, "root"), (packages, 0o700, "root"),
                 (approvals, 0o700, "root"), (backups, 0o700, "root"),
+                (base / "var" / "lib" / "47flare-host-lifecycle", 0o700, "root"),
+                (base / "var" / "lib" / "47flare-host-lifecycle" / "artifacts", 0o700, "root"),
             )
             manifest_key = bytes(range(32))
             approval_key = bytes(range(32, 64))

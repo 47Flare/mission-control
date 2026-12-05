@@ -526,15 +526,26 @@ def configure_standalone_host_lifecycle(app: Flask, *, instance_root, database_p
     from deploy.host_lifecycle.transport import DevOpsGatewayHostLifecycleClient
 
     root = Path(instance_root)
-    config_path = root / "host-lifecycle.json"
+    # The first-use administrator may provision a root-owned, group-readable
+    # config before the Core instance is started. Keep the legacy in-instance
+    # location as a compatibility fallback, never as request data.
+    config_path = Path("/etc/47flare/host-lifecycle/core.json")
+    if not config_path.exists():
+        config_path = root / "host-lifecycle.json"
     if not config_path.exists():
         return None
     if config_path.is_symlink():
         raise LifecycleError("core_host_lifecycle_config_invalid")
     if os.name != "nt":
         info = config_path.stat(follow_symlinks=False)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise LifecycleError("core_host_lifecycle_config_permissions_invalid")
+        if config_path == Path("/etc/47flare/host-lifecycle/core.json"):
+            import grp
+            if (info.st_uid != 0 or info.st_gid != grp.getgrnam("flarecore").gr_gid
+                    or stat.S_IMODE(info.st_mode) != 0o640):
+                raise LifecycleError("core_host_lifecycle_config_permissions_invalid")
+        elif info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
             raise LifecycleError("core_host_lifecycle_config_permissions_invalid")
     try:
         document = json.loads(config_path.read_text(encoding="utf-8"))
@@ -564,9 +575,17 @@ def configure_standalone_host_lifecycle(app: Flask, *, instance_root, database_p
             raise LifecycleError("core_host_lifecycle_key_unavailable")
         if os.name != "nt":
             info = path.stat(follow_symlinks=False)
-            expected_mode = 0o600 if key in {"signing_key_file", "gateway_client_private_key",
-                                             "control_server_private_key"} else 0o644
-            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != expected_mode:
+            private = key in {"signing_key_file", "gateway_client_private_key",
+                              "control_server_private_key"}
+            if private:
+                import grp
+                accepted = ((info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600)
+                            or (info.st_uid == 0
+                                and info.st_gid == grp.getgrnam("flarecore").gr_gid
+                                and stat.S_IMODE(info.st_mode) == 0o640))
+                if not accepted:
+                    raise LifecycleError("core_host_lifecycle_key_permissions_invalid")
+            elif info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o644:
                 raise LifecycleError("core_host_lifecycle_key_permissions_invalid")
     try:
         key_data = Path(document["signing_key_file"]).read_bytes()

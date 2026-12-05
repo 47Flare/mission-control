@@ -37,6 +37,13 @@ _FIXED_DIRS = (
     (Path("/var/lib/47flare-host-bootstrap/packages"), 0o700, "root"),
     (Path("/var/lib/47flare-host-bootstrap/approvals"), 0o700, "root"),
     (Path(BOOTSTRAP_BACKUP_ROOT), 0o700, "root"),
+    (Path("/var/lib/47flare-host-lifecycle"), 0o700, "root"),
+    (Path("/var/lib/47flare-host-lifecycle/artifacts"), 0o700, "root"),
+    (Path("/opt/47flare-core-standalone/mcp"), 0o755, "root"),
+    (Path("/opt/47flare-core-standalone/staging"), 0o700, "root"),
+    (Path("/opt/47flare-core-standalone/private-backups"), 0o700, "root"),
+    (Path("/opt/47flare-core-standalone/private-backups/mcp-host"), 0o700, "root"),
+    (Path("/etc/systemd/system/47flare-core-standalone.service.d"), 0o755, "root"),
 )
 _AUDIT_PATH = Path("/var/lib/47flare-host-bootstrap/admin-audit.jsonl")
 _LOG = logging.getLogger("47flare.host_bootstrap_admin")

@@ -1,0 +1,28 @@
+[Unit]
+Description=47Flare Core Host Lifecycle control callback (mTLS)
+After=network-online.target 47flare-core-standalone.service
+Requires=47flare-core-standalone.service
+PartOf=47flare-core-standalone.service
+PartOf=47flare-host-lifecycle.target
+
+[Service]
+Type=simple
+User=flarecore
+Group=flarecore
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m core.standalone serve-host-lifecycle-core-control --instance-root /opt/47flare-core-standalone/instance
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/47flare-core-standalone/instance
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+[Unit]
+Description=47Flare Host Lifecycle fixed operation listener (mTLS)
+After=network-online.target 47flare-host-lifecycle-core-control.service
+Requires=47flare-host-lifecycle-core-control.service
+PartOf=47flare-host-lifecycle.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m deploy.host_lifecycle.runtime serve host
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/47flare-core-standalone/mcp /opt/47flare-core-standalone/staging /opt/47flare-core-standalone/private-backups/mcp-host /etc/systemd/system /run/lock /var/lib/47flare-host-lifecycle
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
