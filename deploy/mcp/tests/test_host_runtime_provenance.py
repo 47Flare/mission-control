@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deploy.mcp import host_runtime
 from deploy.mcp.host_runtime import OperationError
@@ -385,6 +385,139 @@ class InstallerToolValidationTests(unittest.TestCase):
                 host_runtime._validate_installer_tool(lock_data, wheel_data)
                 with self.assertRaisesRegex(OperationError, "installer_tool_pin_mismatch"):
                     host_runtime._validate_installer_tool(lock_data, wheel_data + b"tamper")
+
+
+class InstallCurrentStatePreflightTests(unittest.TestCase):
+    def make_tree(self, root: Path):
+        mcp_root = root / "mcp"
+        releases = mcp_root / "releases"
+        staging = root / "staging"
+        releases.mkdir(parents=True, exist_ok=True)
+        staging.mkdir(exist_ok=True)
+        return mcp_root, releases, staging
+
+    def assert_rejected_before_backup(self, root: Path, release: str, reason: str):
+        mcp_root, releases, staging = self.make_tree(root)
+        backup = Mock()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+            stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+            stack.enter_context(patch.object(host_runtime, "STAGING", staging))
+            stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+            stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
+            stack.enter_context(patch("deploy.mcp.host_runtime._state_backup", backup))
+            stack.enter_context(patch.dict(host_runtime.APPROVED_MCP_RELEASES, {
+                release: {"bundle_sha256": "a" * 64}
+            }, clear=True))
+            with self.assertRaisesRegex(OperationError, reason):
+                host_runtime.install("unused-bundle", "a" * 64, release)
+        backup.assert_not_called()
+        self.assertEqual(list(staging.iterdir()), [])
+        self.assertFalse((releases / release).exists())
+
+    def test_non_symlink_current_is_rejected_before_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root, _, _ = self.make_tree(root)
+            (mcp_root / "current").write_text("unexpected file", encoding="utf-8")
+            self.assert_rejected_before_backup(root, "mcp-1234567", "mcp_current_not_symlink")
+
+    def test_pending_current_transition_paths_are_rejected_before_backup(self):
+        for pending_name in (".current-new", ".current-rollback"):
+            with self.subTest(pending_name=pending_name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                mcp_root, _, _ = self.make_tree(root)
+                (mcp_root / pending_name).write_text("pending", encoding="utf-8")
+                self.assert_rejected_before_backup(
+                    root, "mcp-1234567", "mcp_current_transition_pending")
+
+    def test_existing_release_destination_is_rejected_before_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root, releases, staging = self.make_tree(root)
+            release_dir = releases / "mcp-1234567"
+            release_dir.mkdir()
+            backup = Mock()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+                stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+                stack.enter_context(patch.object(host_runtime, "STAGING", staging))
+                stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
+                stack.enter_context(patch("deploy.mcp.host_runtime._state_backup", backup))
+                stack.enter_context(patch.dict(host_runtime.APPROVED_MCP_RELEASES, {
+                    "mcp-1234567": {"bundle_sha256": "a" * 64}
+                }, clear=True))
+                with self.assertRaisesRegex(OperationError, "mcp_release_already_exists"):
+                    host_runtime.install("unused-bundle", "a" * 64, "mcp-1234567")
+            backup.assert_not_called()
+            self.assertTrue(release_dir.is_dir())
+            self.assertEqual(list(staging.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "symlink target validation is verified on Linux")
+    def test_current_symlink_to_outside_target_is_rejected_before_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root, _, _ = self.make_tree(root)
+            outside = root / "outside-release"
+            outside.mkdir()
+            (mcp_root / "current").symlink_to(outside, target_is_directory=True)
+            self.assert_rejected_before_backup(root, "mcp-1234567", "mcp_current_target_invalid")
+
+
+class InstallStagingFailureTests(unittest.TestCase):
+    def test_invalid_wheel_member_during_staging_preserves_original_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mcp_root = root / "mcp"
+            releases = mcp_root / "releases"
+            staging = root / "staging"
+            releases.mkdir(parents=True)
+            staging.mkdir()
+            unit = root / "etc/47flare-mission-control-mcp.service"
+            expected_unit = (
+                "[Service]\nUser=flarecore\nEnvironmentFile=" + str(host_runtime.MCP_ENV)
+                + "\nExecStartPre=/bin/true\nExecStartPost=/bin/true\n"
+            ).encode("utf-8")
+            release = "mcp-2222222"
+            bundle_sha = "e" * 64
+            manifest = {"release": release, "source_commit": "2" * 40}
+            bundle_files = {
+                "47flare-mission-control-mcp.service": expected_unit,
+                "requirements.lock": b"runtime==1 --hash=sha256:" + b"5" * 64 + b"\n",
+                "wheelhouse/not a wheel.whl": b"invalid member name",
+                host_runtime.INSTALLER_LOCK_MEMBER: b"synthetic installer lock",
+                host_runtime.INSTALLER_WHEEL_MEMBER: b"synthetic installer wheel",
+            }
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(host_runtime, "MCP_ROOT", mcp_root))
+                stack.enter_context(patch.object(host_runtime, "RELEASES", releases))
+                stack.enter_context(patch.object(host_runtime, "STAGING", staging))
+                stack.enter_context(patch.object(host_runtime, "MCP_UNIT", unit))
+                stack.enter_context(patch.dict(host_runtime.APPROVED_MCP_RELEASES, {
+                    release: {
+                        "bundle_sha256": bundle_sha,
+                        "source_commit": "2" * 40,
+                        "service_unit_sha256": hashlib.sha256(expected_unit).hexdigest(),
+                    }
+                }, clear=True))
+                stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
+                stack.enter_context(patch("deploy.mcp.host_runtime._http_status", return_value=200))
+                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._validate_installer_tool"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
+                                          return_value=(manifest, bundle_files)))
+                stack.enter_context(patch("deploy.mcp.host_runtime._state_backup", return_value="synthetic-backup"))
+                run = stack.enter_context(patch("deploy.mcp.host_runtime._run"))
+                restore = stack.enter_context(patch("deploy.mcp.host_runtime._restore_config_unit_only"))
+                with self.assertRaisesRegex(OperationError, "mcp_bundle_wheel_name_invalid"):
+                    host_runtime.install(str(staging / "candidate.tar.gz"), bundle_sha, release)
+
+            self.assertFalse((releases / release).exists())
+            self.assertEqual(list(staging.iterdir()), [])
+            run.assert_not_called()
+            restore.assert_not_called()
 
 
 @unittest.skipUnless(os.name == "posix", "install rollback filesystem behavior is verified on Linux")

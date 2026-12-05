@@ -1040,6 +1040,11 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         raise OperationError("mcp_release_not_approved")
     bundle = Path(bundle_path)
     with _lock():
+        current = MCP_ROOT / "current"
+        old_target = _validate_install_current_state(current)
+        final_release = RELEASES / release
+        if os.path.lexists(final_release):
+            raise OperationError("mcp_release_already_exists")
         discovery_status = _http_status(PUBLIC_OAUTH_DISCOVERY)
         if discovery_status != 200:
             raise OperationError("core_oauth_discovery_http_" + str(discovery_status))
@@ -1067,15 +1072,13 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
         if ("User=flarecore" not in unit_text or str(MCP_ENV) not in unit_text
                 or "ExecStartPre=" not in unit_text or "ExecStartPost=" not in unit_text):
             raise OperationError("mcp_unit_contract_invalid")
-        old_target = None
-        current = MCP_ROOT / "current"
-        if current.is_symlink():
-            old_target = os.readlink(current)
-        elif current.exists():
-            raise OperationError("mcp_current_not_symlink")
         backup_id = _state_backup()
-        work = Path(tempfile.mkdtemp(prefix=".mcp-install-", dir=STAGING))
+        work: Path | None = None
+        release_created = False
+        unit_written = False
+        current_switched = False
         try:
+            work = Path(tempfile.mkdtemp(prefix=".mcp-install-", dir=STAGING))
             wheel_dir = work / "wheelhouse"
             wheel_dir.mkdir(mode=0o700)
             for name, data in files.items():
@@ -1091,14 +1094,12 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
             (installer_wheel_dir / "pip-25.3-py3-none-any.whl").write_bytes(installer_wheel_data)
             installer_lock_path = work / "installer-requirements.lock"
             installer_lock_path.write_bytes(installer_lock_data)
-            final_release = RELEASES / release
-            if final_release.exists():
-                raise OperationError("mcp_release_already_exists")
             RELEASES.mkdir(parents=True, exist_ok=True)
             os.chmod(RELEASES.parent, 0o755)
             # venv console scripts embed their absolute interpreter path. Build at
             # the final immutable release path; renaming a populated venv breaks shebangs.
             final_release.mkdir(mode=0o700)
+            release_created = True
             _create_venv(final_release / "venv")
             shutil.copytree(wheel_dir, final_release / "wheelhouse")
             shutil.copy2(work / "requirements.lock", final_release / "requirements.lock")
@@ -1124,6 +1125,7 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
             # Install and load the exact approved unit before recording provenance.
             # The deployment lock and pre-install backup make failures reversible.
             _atomic_write(unit_path, unit_data, 0o644)
+            unit_written = True
             _run("systemctl", "daemon-reload", failure_code="mcp_systemd_reload_failed")
             _verify_effective_systemd_unit(approved["service_unit_sha256"])
             _write_install_receipt(final_release, manifest, expected_sha)
@@ -1131,6 +1133,7 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
             current_new.unlink(missing_ok=True)
             os.symlink(str(final_release), current_new)
             os.replace(current_new, current)
+            current_switched = True
             _run("systemctl", "enable", "47flare-mission-control-mcp.service",
                  failure_code="mcp_unit_enable_failed")
             _run("systemctl", "restart", "47flare-mission-control-mcp.service",
@@ -1143,25 +1146,41 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
                 raise OperationError("mcp_release_target_not_changed")
             return backup_id
         except Exception:
-            if old_target:
-                link = MCP_ROOT / ".current-rollback"
-                link.unlink(missing_ok=True)
-                os.symlink(old_target, link)
-                os.replace(link, current)
-            else:
-                current.unlink(missing_ok=True)
-            _restore_config_unit_only(backup_id)
-            _run("systemctl", "daemon-reload")
-            if old_target:
-                _run("systemctl", "restart", "47flare-mission-control-mcp.service")
-            else:
-                _run("systemctl", "stop", "47flare-mission-control-mcp.service")
-                _run("systemctl", "disable", "47flare-mission-control-mcp.service")
-            if not current.is_symlink() or current.resolve(strict=False) != final_release:
+            if current_switched:
+                if old_target is not None:
+                    link = MCP_ROOT / ".current-rollback"
+                    os.symlink(old_target, link)
+                    os.replace(link, current)
+                else:
+                    current.unlink(missing_ok=True)
+            if unit_written:
+                _restore_config_unit_only(backup_id)
+                _run("systemctl", "daemon-reload")
+                if current_switched:
+                    if old_target is not None:
+                        _run("systemctl", "restart", "47flare-mission-control-mcp.service")
+                    else:
+                        _run("systemctl", "stop", "47flare-mission-control-mcp.service")
+                        _run("systemctl", "disable", "47flare-mission-control-mcp.service")
+            if release_created:
                 shutil.rmtree(final_release, ignore_errors=True)
             raise
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
+
+
+def _validate_install_current_state(current: Path) -> str | None:
+    """Reject unsafe current and interrupted-switch paths before any writes."""
+    pending_paths = (MCP_ROOT / ".current-new", MCP_ROOT / ".current-rollback")
+    if any(os.path.lexists(path) for path in pending_paths):
+        raise OperationError("mcp_current_transition_pending")
+    if not os.path.lexists(current):
+        return None
+    if not current.is_symlink():
+        raise OperationError("mcp_current_not_symlink")
+    _validate_current_release_target(current)
+    return os.readlink(current)
 
 
 def _validate_current_release_target(current: Path) -> tuple[Path, Path]:
