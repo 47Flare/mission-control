@@ -13,6 +13,8 @@ on:
       - "core/plugin_worker.py"
       - "core/assistant_action_policy_config.py"
       - "deploy/host_lifecycle/**"
+      - "dev/build_host_lifecycle_lab_package.py"
+      - "tests/test_host_lifecycle_lab_package.py"
       - "docs/core/HOST_BOOTSTRAP_LIFECYCLE_V1.md"
       - "deploy/mcp/host_runtime.py"
       - "deploy/mcp/caddy_routes.py"
@@ -47,6 +49,8 @@ on:
       - "core/plugin_worker.py"
       - "core/assistant_action_policy_config.py"
       - "deploy/host_lifecycle/**"
+      - "dev/build_host_lifecycle_lab_package.py"
+      - "tests/test_host_lifecycle_lab_package.py"
       - "docs/core/HOST_BOOTSTRAP_LIFECYCLE_V1.md"
       - "deploy/mcp/host_runtime.py"
       - "deploy/mcp/caddy_routes.py"
@@ -96,6 +100,8 @@ jobs:
           python -m unittest tests.test_audit_center tests.test_g63_local_auth
           tests.test_standalone_composition tests.test_standalone_identity_evolution
           -v
+      - name: Run disposable lab package contract tests
+        run: python -m unittest tests.test_host_lifecycle_lab_package -v
       - name: Run Core and policy writer lock regressions as root
         run: >-
           sudo -E env PATH="$PATH" python -m unittest

@@ -32,7 +32,8 @@ from deploy.host_lifecycle.bootstrap_contract import (  # noqa: E402
     BOOTSTRAP_TARGETS, GLOBAL_LOCK_TMPFILES_LINE, BootstrapManifest,
 )
 from deploy.host_lifecycle.mcp_adapter import (  # noqa: E402
-    MCP_030_BUNDLE_SHA256, MCP_030_RELEASE,
+    MCP_030_BUNDLE_SHA256, MCP_030_RELEASE, MCP_M2_PREDECESSOR,
+    MCP_M2_WHEEL_SHA256,
 )
 
 MANIFEST_ID = "host-bootstrap-v1-2026-12"
@@ -82,6 +83,29 @@ def _core_operation(action: str, release_id: str, artifact_sha256: str) -> dict:
         "release_id": release_id, "artifact_sha256": artifact_sha256,
         "permission": "admin:host-lifecycle:" + action, "policy_revision": 1,
     }
+
+
+def _lab_core_operations() -> list[dict]:
+    """Authorize only the tested M3 lifecycle and its verified M2 rollback."""
+    zero_sha = "0" * 64
+    return [
+        _core_operation("install", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256),
+        _core_operation("verify", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256),
+        _core_operation("rollback", MCP_M2_PREDECESSOR, MCP_M2_WHEEL_SHA256),
+        _core_operation("verify", MCP_M2_PREDECESSOR, MCP_M2_WHEEL_SHA256),
+        _core_operation("rollback", "mcp-empty", zero_sha),
+        _core_operation("verify", "mcp-empty", zero_sha),
+        _core_operation("recover", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256),
+    ]
+
+
+def _lab_mcp_service_environment(secret: str) -> bytes:
+    """Keep the package's MCP listener on loopback in the isolated CT."""
+    return ("MCP_PUBLIC_URL=https://mc.47flare.com\n"
+            "MCP_CORE_URL=https://core.47flare.com\n"
+            "MCP_OAUTH_ISSUER=https://mc.47flare.com\n"
+            f"MCP_INTROSPECTION_SECRET={secret}\n"
+            "MCP_BIND_HOST=127.0.0.1\nMCP_BIND_PORT=18771\n").encode("ascii")
 
 
 def build_lab_package(bundle_path: Path, output: Path) -> dict:
@@ -144,15 +168,7 @@ def build_lab_package(bundle_path: Path, output: Path) -> dict:
         serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     gateway_fp, host_fp, core_fp = map(fp, (gateway_cert, host_cert, core_cert))
     secret = secrets.token_urlsafe(48)
-    zero_sha = "0" * 64
-    zero_commit = "0" * 40
-    operations = [
-        _core_operation("install", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256),
-        _core_operation("verify", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256),
-        _core_operation("rollback", "mcp-empty", zero_sha),
-        _core_operation("verify", "mcp-empty", zero_sha),
-        _core_operation("recover", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256),
-    ]
+    operations = _lab_core_operations()
     core_doc = {
         "format": 1, "gateway_id": GATEWAY_ID, "key_id": "lab-core-lease-1",
         "signing_key_file": "/etc/47flare/host-lifecycle/core-lease.key",
@@ -203,11 +219,7 @@ def build_lab_package(bundle_path: Path, output: Path) -> dict:
     core_env = ("CORE_EXTERNAL_OAUTH_ISSUER=https://mc.47flare.com\n"
         "CORE_MCP_RESOURCE_URI=https://mc.47flare.com/mcp\n"
         f"CORE_MCP_INTROSPECTION_SECRET={secret}\n").encode("ascii")
-    mcp_env = ("MCP_PUBLIC_URL=https://mc.47flare.com\n"
-        "MCP_CORE_URL=https://core.47flare.com\n"
-        "MCP_OAUTH_ISSUER=https://mc.47flare.com\n"
-        f"MCP_INTROSPECTION_SECRET={secret}\n"
-        "MCP_BIND_HOST=192.168.1.100\nMCP_BIND_PORT=18771\n").encode("ascii")
+    mcp_env = _lab_mcp_service_environment(secret)
 
     def json_bytes(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
