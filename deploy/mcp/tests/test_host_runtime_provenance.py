@@ -521,6 +521,7 @@ class InstallStagingFailureTests(unittest.TestCase):
 
 
 class CurrentSymlinkSwitchTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "symlink replacement behavior is verified on Linux")
     def test_failed_atomic_replace_removes_only_new_link_and_preserves_current(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -532,7 +533,8 @@ class CurrentSymlinkSwitchTests(unittest.TestCase):
             new_release.mkdir()
             current = root / "current"
             current_new = root / ".current-new"
-            current.write_text("old current link", encoding="utf-8")
+            current.symlink_to(old_release, target_is_directory=True)
+            old_target = os.readlink(current)
 
             def create_link_file(target, link_path):
                 Path(link_path).write_text(str(target), encoding="utf-8")
@@ -543,7 +545,8 @@ class CurrentSymlinkSwitchTests(unittest.TestCase):
                     host_runtime._switch_current_symlink(current_new, current, new_release)
 
             self.assertFalse(os.path.lexists(current_new))
-            self.assertEqual(current.read_text(encoding="utf-8"), "old current link")
+            self.assertTrue(current.is_symlink())
+            self.assertEqual(os.readlink(current), old_target)
 
 
 @unittest.skipUnless(os.name == "posix", "install rollback filesystem behavior is verified on Linux")
