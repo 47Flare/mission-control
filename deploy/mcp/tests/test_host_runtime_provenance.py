@@ -680,6 +680,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             mcp_root = root / "mcp"
             releases = mcp_root / "releases"
             releases.mkdir(parents=True)
+            releases.chmod(0o711)
             release, _, _, _ = self.make_release(releases)
             current = mcp_root / "current"
             current.symlink_to(release, target_is_directory=True)
@@ -705,6 +706,8 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             root = Path(directory)
             mcp_root = root / "mcp"
             releases = mcp_root / "releases"
+            releases.mkdir(parents=True)
+            releases.chmod(0o711)
             first = releases / "mcp-1111111"
             second = releases / "mcp-2222222"
             first.mkdir(parents=True)
@@ -736,6 +739,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             mcp_root = root / "mcp"
             releases = mcp_root / "releases"
             releases.mkdir(parents=True)
+            releases.chmod(0o711)
             release, _, _, _ = self.make_release(releases)
             receipt_path = host_runtime._receipt_path(release)
             receipt_path.write_text("{invalid json", encoding="utf-8")
@@ -760,6 +764,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             releases = mcp_root / "releases"
             release = releases / "mcp-9999999"
             release.mkdir(parents=True)
+            releases.chmod(0o711)
             (mcp_root / "current").symlink_to(release, target_is_directory=True)
 
             with contextlib.ExitStack() as stack:
