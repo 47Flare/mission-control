@@ -38,6 +38,9 @@ MCP_UNIT = Path("/etc/systemd/system/47flare-mission-control-mcp.service")
 BACKUPS = ROOT / "private-backups" / "mcp-host"
 # Serialize MCP runtime/configuration changes with Core and plugin deployments.
 LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
+# Private in-process capability used only when the root-owned generic host
+# lifecycle dispatcher already holds LOCK. It is never exposed by the CLI.
+_HOST_LIFECYCLE_LOCK_TOKEN = object()
 BACKUP_RE = re.compile(r"mcp-host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
 RELEASE_RE = re.compile(r"mcp-[0-9a-f]{7,40}\Z")
 MAX_BUNDLE = 100 * 1024 * 1024
@@ -113,7 +116,10 @@ def _sha(data: bytes) -> str:
 
 
 @contextlib.contextmanager
-def _lock():
+def _lock(lock_token=None):
+    if lock_token is _HOST_LIFECYCLE_LOCK_TOKEN:
+        yield
+        return
     import fcntl
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -1002,8 +1008,11 @@ def _verify_release_receipt(release_dir: Path, expected_release: str) -> dict:
 
 
 @contextlib.contextmanager
-def _shared_existing_lock():
+def _shared_existing_lock(lock_token=None):
     """Read-only deployment lock; never creates a directory or lock file."""
+    if lock_token is _HOST_LIFECYCLE_LOCK_TOKEN:
+        yield
+        return
     import fcntl
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -1023,10 +1032,10 @@ def _shared_existing_lock():
         os.close(fd)
 
 
-def verify_installed() -> dict:
+def verify_installed(*, _lock_token=None) -> dict:
     """Read-only verification of the currently selected MCP release and receipt."""
     _require_root()
-    with _shared_existing_lock():
+    with _shared_existing_lock(_lock_token):
         current = MCP_ROOT / "current"
         target, raw_target = _validate_current_release_target(current)
         release_dir = target
@@ -1036,7 +1045,7 @@ def verify_installed() -> dict:
         return receipt
 
 
-def install(bundle_path: str, expected_sha: str, release: str) -> str:
+def install(bundle_path: str, expected_sha: str, release: str, *, _lock_token=None) -> str:
     _require_root()
     if not RELEASE_RE.fullmatch(release) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
         raise OperationError("mcp_install_arguments_invalid")
@@ -1044,7 +1053,7 @@ def install(bundle_path: str, expected_sha: str, release: str) -> str:
     if approved is None or approved["bundle_sha256"] != expected_sha:
         raise OperationError("mcp_release_not_approved")
     bundle = Path(bundle_path)
-    with _lock():
+    with _lock(_lock_token):
         if _recovery_pending():
             raise OperationError("mcp_recovery_required")
         current = MCP_ROOT / "current"
@@ -1548,19 +1557,31 @@ def _recovery_pending() -> bool:
     return os.path.lexists(MCP_ROOT / RECOVERY_MARKER)
 
 
-def rollback_install(backup_id: str, release: str):
+def rollback_install(backup_id: str, release: str, *, _lock_token=None):
     _require_root()
     if not RELEASE_RE.fullmatch(release):
         raise OperationError("mcp_release_invalid")
-    with _lock():
+    with _lock(_lock_token):
         journal = _recover_install_transaction(backup_id, release)
         if journal["status"] != "recovered":
             raise OperationError("mcp_recovery_required")
+        return {"status": "recovered", "backup_id": backup_id,
+                "previous_release": _release_id_from_previous_target(journal.get("previous_target"))}
 
 
-def recovery_state(backup_id: str | None = None) -> dict:
+def _release_id_from_previous_target(value: object) -> str | None:
+    if value is None:
+        return None
+    prefix = str(RELEASES) + "/"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    candidate = value[len(prefix):]
+    return candidate if RELEASE_RE.fullmatch(candidate) else None
+
+
+def recovery_state(backup_id: str | None = None, *, _lock_token=None) -> dict:
     _require_root()
-    with _shared_existing_lock():
+    with _shared_existing_lock(_lock_token):
         if backup_id is None:
             marker = MCP_ROOT / RECOVERY_MARKER
             if marker.is_symlink() or not marker.is_file():
@@ -1569,16 +1590,17 @@ def recovery_state(backup_id: str | None = None) -> dict:
         journal = _read_recovery_journal(backup_id)
         result = {key: journal[key] for key in (
             "backup_id", "release", "phase", "status", "original_failure", "recovery_failure")}
+        result["previous_release"] = _release_id_from_previous_target(journal.get("previous_target"))
         if _recovery_pending() and result["status"] == "in_progress":
             result["status"] = "recovery_required"
         return result
 
 
-def recover_install(backup_id: str, release: str) -> dict:
+def recover_install(backup_id: str, release: str, *, _lock_token=None) -> dict:
     _require_root()
     if not RELEASE_RE.fullmatch(release):
         raise OperationError("mcp_release_invalid")
-    with _lock():
+    with _lock(_lock_token):
         return _recover_install_transaction(backup_id, release)
 
 

@@ -1,0 +1,134 @@
+import unittest
+
+from deploy.host_lifecycle.mcp_adapter import (
+    MCP_030_BUNDLE_PATH,
+    MCP_030_BUNDLE_SHA256,
+    MCP_030_RELEASE,
+    Mcp030RuntimeAdapter,
+    mcp_030_approved_release,
+    mcp_rollback_target_release,
+)
+from deploy.mcp import host_runtime
+from deploy.host_lifecycle.service import HostOperationIntent, LifecycleError
+
+
+class FakeRuntime:
+    def __init__(self):
+        self._HOST_LIFECYCLE_LOCK_TOKEN = object()
+        self.APPROVED_MCP_RELEASES = {MCP_030_RELEASE: {
+            "source_commit": "f7a1c379c924e046742b0286a3a5c979fdd80095",
+            "mcp_wheel_source_commit": "07b618f7906622cc89cd8e084188eaa9c4c5c649",
+            "bundle_sha256": MCP_030_BUNDLE_SHA256,
+            "mcp_wheel_sha256": "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d",
+        }}
+        self.calls = []
+        self._state = {"status": "recovery_required", "release": MCP_030_RELEASE,
+                       "backup_id": "mcp-host-20261205T010203Z-abcdef01",
+                       "previous_release": "mcp-legacy123"}
+
+    def install(self, bundle_path, sha, release, *, _lock_token=None):
+        self.calls.append(("install", bundle_path, sha, release, _lock_token))
+        return "mcp-host-20261205T010203Z-abcdef01"
+
+    def verify_installed(self, *, _lock_token=None):
+        self.calls.append(("verify", _lock_token))
+        return {"release": MCP_030_RELEASE, "archive_hash_attested": False,
+                "inventory_sha256": "e" * 64}
+
+    def recovery_state(self, backup_id=None, *, _lock_token=None):
+        self.calls.append(("recovery_state", backup_id, _lock_token))
+        return dict(self._state)
+
+    def rollback_install(self, backup_id, release, *, _lock_token=None):
+        self.calls.append(("rollback", backup_id, release, _lock_token))
+        return {"status": "recovered", "backup_id": backup_id,
+                "previous_release": "mcp-legacy123"}
+
+    def recover_install(self, backup_id, release, *, _lock_token=None):
+        self.calls.append(("recover", backup_id, release, _lock_token))
+        return {"status": "recovered", "backup_id": backup_id}
+
+
+def intent(action, release_id=MCP_030_RELEASE, sha=MCP_030_BUNDLE_SHA256,
+           reference=None):
+    value = {
+        "component_id": "mission-control-mcp", "action": action,
+        "release_id": release_id, "artifact_sha256": sha,
+        "idempotency_key": "mcp-operation-key-0001", "request_id": "1" * 32,
+        "desired_generation": 1,
+    }
+    if reference:
+        value["referenced_operation_id"] = reference
+    return HostOperationIntent.parse(value)
+
+
+class McpAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = FakeRuntime()
+        self.adapter = Mcp030RuntimeAdapter(self.runtime)
+        self.approved = mcp_030_approved_release(self.runtime)
+
+    def test_candidate_pins_and_fixed_bundle_path(self):
+        result = self.adapter.execute(intent("install"), self.approved,
+                                      "a" * 32, None)
+        self.assertEqual(result["status"], "installed")
+        self.assertFalse(result["archive_hash_attested"])
+        self.assertEqual(self.runtime.calls[0][1], str(MCP_030_BUNDLE_PATH))
+        self.assertEqual(self.runtime.calls[0][2], MCP_030_BUNDLE_SHA256)
+        self.assertIs(self.runtime.calls[0][4], self.runtime._HOST_LIFECYCLE_LOCK_TOKEN)
+
+    def test_verify_returns_receipt_digest_without_claiming_archive_attestation(self):
+        result = self.adapter.execute(intent("verify"), self.approved,
+                                      "b" * 32, None)
+        self.assertEqual(result["status"], "verified")
+        self.assertRegex(result["receipt_sha256"], r"^[0-9a-f]{64}$")
+        self.assertFalse(result["archive_hash_attested"])
+
+    def test_rollback_requires_catalogued_target_and_matching_backup(self):
+        self.runtime.APPROVED_MCP_RELEASES["mcp-legacy123"] = {
+            "source_commit": "1" * 40,
+            "bundle_sha256": "b" * 64,
+        }
+        target = mcp_rollback_target_release(
+            self.runtime, release_id="mcp-legacy123")
+        prior = {"component_id": "mission-control-mcp", "action": "install",
+                 "release_id": MCP_030_RELEASE, "status": "succeeded",
+                 "result": {"backup_id": "mcp-host-20261205T010203Z-abcdef01"}}
+        result = self.adapter.execute(
+            intent("rollback", "mcp-legacy123", "b" * 64, "2" * 32), target,
+            "c" * 32, prior)
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(result["release_id"], "mcp-legacy123")
+        self.assertFalse(result["archive_hash_attested"])
+        self.assertEqual(self.runtime.calls[-1][0], "rollback")
+
+    def test_rollback_release_cannot_be_fabricated_outside_host_approval(self):
+        with self.assertRaisesRegex(LifecycleError, "mcp_rollback_target_not_approved"):
+            mcp_rollback_target_release(self.runtime, release_id="mcp-unreviewed")
+
+    def test_recover_uses_only_marked_transaction_and_referenced_install(self):
+        prior = {"component_id": "mission-control-mcp", "action": "install",
+                 "release_id": MCP_030_RELEASE, "status": "recovery_required", "result": {}}
+        result = self.adapter.execute(
+            intent("recover", MCP_030_RELEASE, MCP_030_BUNDLE_SHA256, "3" * 32),
+            self.approved, "d" * 32, prior)
+        self.assertEqual(result["status"], "recovered")
+        self.assertEqual(self.runtime.calls[-1][0], "recover")
+
+    def test_unapproved_bundle_pin_is_denied(self):
+        runtime = FakeRuntime()
+        runtime.APPROVED_MCP_RELEASES[MCP_030_RELEASE]["bundle_sha256"] = "0" * 64
+        with self.assertRaisesRegex(LifecycleError, "mcp_host_approval_pins_mismatch"):
+            mcp_030_approved_release(runtime)
+
+    def test_internal_mcp_api_reuses_dispatcher_lock_without_reopening_it(self):
+        token = host_runtime._HOST_LIFECYCLE_LOCK_TOKEN
+        with host_runtime._lock(token):
+            with host_runtime._lock(token):
+                pass
+        with host_runtime._shared_existing_lock(token):
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main()

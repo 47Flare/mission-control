@@ -1,0 +1,141 @@
+"""First fixed-component adapter: MCP 0.3.0 receipt-v2 runtime."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+from typing import Any, Mapping
+
+from .service import ApprovedRelease, HostOperationIntent, LifecycleError
+
+
+MCP_030_RELEASE = "mcp-07b618f"
+MCP_030_BUNDLE_SHA256 = "a51f01d4e52c1770ab9bd108569287187a021446c666851af1a77887f406fc85"
+MCP_030_BUNDLE_SOURCE = "f7a1c379c924e046742b0286a3a5c979fdd80095"
+MCP_030_WHEEL_SHA256 = "8a87ace43c9bc156322e817680208fce15fec49f86500a03267846268bc56a8d"
+MCP_030_WHEEL_SOURCE = "07b618f7906622cc89cd8e084188eaa9c4c5c649"
+MCP_030_BUNDLE_PATH = Path("/var/lib/47flare/host-lifecycle/artifacts/mcp-actions-a.tar.gz")
+_BACKUP_ID = re.compile(r"mcp-host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
+
+
+class Mcp030RuntimeAdapter:
+    """Maps typed actions to the fixed MCP helper API.
+
+    `runtime` is imported by trusted host composition from the already
+    provisioned helper. The artifact location is a host constant; the Gateway
+    request carries only the release id and approved digest.
+    """
+
+    def __init__(self, runtime: Any):
+        self._runtime = runtime
+
+    def execute(self, intent: HostOperationIntent, release: ApprovedRelease,
+                operation_id: str,
+                referenced_operation: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        token = self._runtime._HOST_LIFECYCLE_LOCK_TOKEN
+        if intent.action == "install":
+            _require_mcp_030_release(release)
+            backup_id = self._runtime.install(
+                str(MCP_030_BUNDLE_PATH), MCP_030_BUNDLE_SHA256, MCP_030_RELEASE,
+                _lock_token=token)
+            if not isinstance(backup_id, str) or not _BACKUP_ID.fullmatch(backup_id):
+                raise LifecycleError("mcp_install_receipt_invalid")
+            return {"status": "installed", "release_id": MCP_030_RELEASE,
+                    "backup_id": backup_id, "archive_hash_attested": False}
+        if intent.action == "verify":
+            _require_mcp_030_release(release)
+            receipt = self._runtime.verify_installed(_lock_token=token)
+            if (not isinstance(receipt, dict) or receipt.get("release") != MCP_030_RELEASE
+                    or receipt.get("archive_hash_attested") is not False):
+                raise LifecycleError("mcp_installed_receipt_invalid")
+            digest = hashlib.sha256(json.dumps(
+                receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            return {"status": "verified", "release_id": MCP_030_RELEASE,
+                    "receipt_sha256": digest, "archive_hash_attested": False}
+        if intent.action == "rollback":
+            if ("rollback" not in release.actions or release.release_id != intent.release_id
+                    or release.artifact_sha256 != intent.artifact_sha256):
+                raise LifecycleError("mcp_rollback_target_not_approved")
+            prior = _prior_install(referenced_operation)
+            backup_id = prior["result"].get("backup_id")
+            candidate_release = prior["release_id"]
+            if not isinstance(backup_id, str) or not _BACKUP_ID.fullmatch(backup_id):
+                raise LifecycleError("mcp_rollback_backup_missing")
+            state = self._runtime.recovery_state(backup_id, _lock_token=token)
+            if state.get("previous_release") != intent.release_id:
+                raise LifecycleError("mcp_rollback_target_mismatch")
+            result = self._runtime.rollback_install(backup_id, candidate_release,
+                                                    _lock_token=token)
+            if result.get("status") != "recovered" or result.get("previous_release") != intent.release_id:
+                raise LifecycleError("mcp_rollback_recovery_required")
+            return {"status": "rolled_back", "release_id": intent.release_id,
+                    "backup_id": backup_id, "archive_hash_attested": False}
+        if intent.action == "recover":
+            _require_mcp_030_release(release)
+            prior = _prior_install(referenced_operation, recovery=True)
+            state = self._runtime.recovery_state(_lock_token=token)
+            if state.get("status") != "recovery_required" or state.get("release") != prior["release_id"]:
+                raise LifecycleError("mcp_recovery_reference_mismatch")
+            result = self._runtime.recover_install(
+                state["backup_id"], state["release"], _lock_token=token)
+            if result.get("status") != "recovered":
+                raise LifecycleError("mcp_recovery_required")
+            return {"status": "recovered", "release_id": state["previous_release"],
+                    "backup_id": state["backup_id"], "archive_hash_attested": False}
+        raise LifecycleError("mcp_action_not_supported")
+
+
+def _prior_install(prior: Mapping[str, Any] | None, *, recovery: bool = False) -> dict[str, Any]:
+    required_state = "recovery_required" if recovery else "succeeded"
+    if (not isinstance(prior, Mapping) or prior.get("component_id") != "mission-control-mcp"
+            or prior.get("action") != "install" or prior.get("status") != required_state
+            or prior.get("release_id") != MCP_030_RELEASE
+            or not isinstance(prior.get("result"), Mapping)):
+        raise LifecycleError("mcp_operation_reference_invalid")
+    return dict(prior)
+
+
+def mcp_030_approved_release(runtime: Any) -> ApprovedRelease:
+    """Build the host-owned release entry from receipt-v2 pins, not request data."""
+    approval = runtime.APPROVED_MCP_RELEASES.get(MCP_030_RELEASE)
+    if (not isinstance(approval, dict)
+            or approval.get("bundle_sha256") != MCP_030_BUNDLE_SHA256
+            or approval.get("source_commit") != MCP_030_BUNDLE_SOURCE
+            or approval.get("mcp_wheel_sha256") != MCP_030_WHEEL_SHA256
+            or approval.get("mcp_wheel_source_commit") != MCP_030_WHEEL_SOURCE):
+        raise LifecycleError("mcp_host_approval_pins_mismatch")
+    return ApprovedRelease(
+        release_id=MCP_030_RELEASE, artifact_sha256=MCP_030_BUNDLE_SHA256,
+        source_commit=MCP_030_BUNDLE_SOURCE, adapter=Mcp030RuntimeAdapter(runtime),
+        actions=frozenset({"install", "verify", "recover"}),
+    )
+
+
+def mcp_rollback_target_release(runtime: Any, *, release_id: str) -> ApprovedRelease:
+    """Bind a rollback target from the host-owned predecessor approval catalog.
+
+    The release must already have an independent host-owned approval record.
+    Hashes are read from that record rather than supplied as factory arguments.
+    The active predecessor receipt/approval must be imported and reviewed
+    before this entry is created.
+    """
+    if release_id == MCP_030_RELEASE:
+        raise LifecycleError("mcp_rollback_target_invalid")
+    approval = runtime.APPROVED_MCP_RELEASES.get(release_id)
+    if (not isinstance(approval, dict)
+            or not isinstance(approval.get("bundle_sha256"), str)
+            or not isinstance(approval.get("source_commit"), str)):
+        raise LifecycleError("mcp_rollback_target_not_approved")
+    return ApprovedRelease(
+        release_id=release_id, artifact_sha256=approval["bundle_sha256"],
+        source_commit=approval["source_commit"], adapter=Mcp030RuntimeAdapter(runtime),
+        actions=frozenset({"rollback"}),
+    )
+
+
+def _require_mcp_030_release(release: ApprovedRelease) -> None:
+    if (release.release_id != MCP_030_RELEASE
+            or release.artifact_sha256 != MCP_030_BUNDLE_SHA256
+            or release.source_commit != MCP_030_BUNDLE_SOURCE):
+        raise LifecycleError("mcp_release_not_approved")
