@@ -254,3 +254,18 @@ Isto não altera o gate M2.5 (provider Caddy/Certbot real e ACL Linux) nem o est
 O commit candidato atual é `4bc710175ee5a2d955bf180fce60ace8583d2282` na branch local `feature/ssl-manager`; worktree limpa e sem upstream. Tentei consultar `origin/feature/ssl-manager` com `git ls-remote` e publicar com `git push --set-upstream origin feature/ssl-manager`, sem force. Ambos falharam antes de autenticar: o Git Credential Helper/`gh.exe` não iniciou (`NtCreateDirectoryObject ... 0xC0000022`) e GitHub recusou leitura sem username. A pesquisa de branches pelo conector GitHub também não encontrou `feature/ssl-manager`. Logo, a branch não está confirmada nem publicada remotamente; os commits ficam preservados localmente e não usei API alternativa para reconstruir publicação.
 
 O vertical candidato continua sintético e foi executado 1/1 em Windows. Não existe evidência Linux para este SHA. `wsl --list --quiet` falhou com `Wsl/E_ACCESSDENIED`, Docker não está instalado e este checkout não contém workflow `.github/workflows` para correr o teste num runner Linux. Não tentei contornar estas limitações. O teste ainda depende do checkout Core MCP candidate; nenhuma instalação/ativação do catálogo foi feita.
+
+## Compatibilidade do Core context lease-bound — 06-12-2026
+
+Testei a fixture SSL contra Core `873ca148eb8fc6d738a7e5b91972ea3bb99471fe` numa worktree temporária isolada. O vertical foi skipped porque esse Core não exporta `AssistantActionPolicy` em `core.contracts`, import necessário pelo harness; portanto **não há compatibilidade demonstrada com `873ca14`**. Removi depois a worktree temporária sem tocar no checkout Core concorrente. Contra o checkout local `mcp-plugin-action-context` (HEAD `4cad3d30cf2e79f998262db95558ca7f49a70227`, worktree modificada), o vertical passou 1/1; isto é evidência candidate local, não uma validação limpa/pinned do commit nem compatibilidade DEV.
+
+Comando PowerShell reproduzível a partir da raiz da worktree SSL, quando está disponível um checkout Core candidate compatível (incluindo os módulos AssistantActionBroker/Policy, Runtime, Store e PluginActionContext esperados):
+
+```powershell
+$core = (Resolve-Path ..\mcp-plugin-action-context).Path
+$env:SSL_MCP_CORE_CANDIDATE = $core
+$env:PYTHONPATH = "$PWD;$core;$core\tests;$PWD\plugins\ssl_manager"
+.\.venv\Scripts\python.exe -m unittest discover -s plugins/ssl_manager/integration_tests -p 'test_*.py'
+```
+
+Este comando foi executado com sucesso em Windows. Linux continua por executar; não declarar CI/runner Linux concluído.
