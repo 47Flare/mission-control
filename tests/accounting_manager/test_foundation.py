@@ -151,11 +151,13 @@ class StorageMigrationTests(unittest.TestCase):
     def test_migration_is_explicit_sequential_and_versioned(self):
         store = AccountingStore.for_testing(self.path)
         self.assertFalse(self.path.exists())
-        self.assertEqual(store.migrate(), 11)
+        self.assertEqual(store.migrate(), 12)
         with closing(store._storage.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
             self.assertIsNotNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
+            self.assertIsNotNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='accounting_assistant_action_receipts'").fetchone())
 
     def test_migration_preserves_010_data(self):
         store = AccountingStore.for_testing(self.path)
@@ -170,7 +172,7 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
             db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 11)
+        self.assertEqual(upgraded.migrate(), 12)
         loaded = AccountingService(upgraded).list_entries(scope)
         self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
 
@@ -203,7 +205,7 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("PRAGMA user_version=10")
 
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 11)
+        self.assertEqual(upgraded.migrate(), 12)
         with closing(upgraded._storage.connect()) as db:
             policy = db.execute("""SELECT enabled FROM accounting_reminder_policies
                 WHERE policy_id='legacy-admin-d3'""").fetchone()
@@ -352,9 +354,24 @@ class OperationalLedgerRegressionTests(OperationalLedgerTests):
                 amount=Money(12000), reported_date=date(2026, 12, 4), actor_ref="synthetic-client",
                 idempotency_key="payment-report-too-large")
         payment = self.service.confirm_payment_report(self.scope, report_id,
-            actor_ref="synthetic-admin", event_service_id="synthetic-service")
-        self.assertEqual(self.service.confirm_payment_report(self.scope, report_id,
-            actor_ref="synthetic-admin", event_service_id="synthetic-service"), payment)
+            actor_ref="synthetic-admin", event_service_id="synthetic-service",
+            idempotency_key="assistant-confirm-report-0001")
+        # Model a committed payment whose response was lost: retry the exact
+        # domain operation after reopening storage and recover the same result.
+        recovered_service = AccountingService(AccountingStore.for_testing(
+            self.store._storage.database))
+        recovered_service.store.migrate()
+        self.assertEqual(recovered_service.confirm_payment_report(self.scope, report_id,
+            actor_ref="synthetic-admin", event_service_id="synthetic-service",
+            idempotency_key="assistant-confirm-report-0001"), payment)
+        with self.assertRaises(IdempotencyConflict):
+            recovered_service.confirm_payment_report(self.scope, report_id,
+                actor_ref="another-admin", event_service_id="synthetic-service",
+                idempotency_key="assistant-confirm-report-0001")
+        with self.assertRaises(IdempotencyConflict):
+            recovered_service.confirm_payment_report(self.scope, report_id,
+                actor_ref="synthetic-admin", event_service_id="rebound-service",
+                idempotency_key="assistant-confirm-report-0001")
         self.assertEqual(self.service.outstanding(self.scope, as_of=date(2026, 12, 5))[0]["outstanding_minor"], 10000)
         self.assertEqual(len([row for row in self.service.list_entries(self.scope)
                               if row["kind"] == "payment"]), 1)
@@ -370,7 +387,24 @@ class OperationalLedgerRegressionTests(OperationalLedgerTests):
             invoice_entry_id=invoice, amount=Money(5000), reported_date=date(2026, 12, 3),
             actor_ref="synthetic-client", idempotency_key="payment-report-reject")
         self.service.reject_payment_report(self.scope, report_id,
-            actor_ref="synthetic-admin", reason="synthetic review")
+            actor_ref="synthetic-admin", reason="synthetic review",
+            idempotency_key="assistant-reject-report-0001")
+        # Reopen the store to prove the bounded receipt survives a worker/process
+        # restart and returns success after the report is no longer pending.
+        recovered_service = AccountingService(AccountingStore.for_testing(
+            self.store._storage.database))
+        recovered_service.store.migrate()
+        recovered_service.reject_payment_report(self.scope, report_id,
+            actor_ref="synthetic-admin", reason="synthetic review",
+            idempotency_key="assistant-reject-report-0001")
+        with self.assertRaises(IdempotencyConflict):
+            recovered_service.reject_payment_report(self.scope, report_id,
+                actor_ref="synthetic-admin", reason="different request",
+                idempotency_key="assistant-reject-report-0001")
+        with self.assertRaises(IdempotencyConflict):
+            recovered_service.reject_payment_report(self.scope, report_id,
+                actor_ref="another-admin", reason="synthetic review",
+                idempotency_key="assistant-reject-report-0001")
         self.assertEqual(self.service.payment_reports(self.scope, state="reported"), [])
         self.assertEqual([row["kind"] for row in self.service.list_entries(self.scope)], ["revenue"])
         another = self.service.submit_payment_report(self.scope,

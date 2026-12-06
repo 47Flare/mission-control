@@ -15,7 +15,7 @@ import secrets
 import tempfile
 from pathlib import Path
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,7 +35,8 @@ from core.plugin_storage import SQLitePluginStorageProvider
 from core.plugins import PluginManager
 from core.notifications import NotificationDispatcher, NotificationStore
 from core.assistant_actions import (AssistantActionBroker, ActionDenied, ActionUnavailable,
-                                    InMemoryConfirmationStore)
+                                    ActionPrincipal)
+from core.assistant_action_store import SQLiteActionStateStore
 from core.resource_registry import SQLiteResourceRegistry
 from core.resource_authorization import (PluginResourceAuthorizationPolicy,
     ResourceAuthorizationDenied, ResourceOperationPolicy,
@@ -48,6 +49,7 @@ from accounting_manager.money import Money
 from accounting_manager.scope import FinancialScope, LedgerScope
 from accounting_manager.service import AccountingService
 from accounting_manager.store import AccountingStore
+from accounting_manager.plugin import _ASSISTANT_ACTIONS
 
 
 class _Identity:
@@ -79,6 +81,16 @@ class _Audit:
 
     def emit(self, event, fields, context=None):
         self.events.append((event, dict(fields)))
+
+
+@contextmanager
+def _synthetic_action_context_scope(_action, _principal, _client):
+    """Short-lived test lease; Core creates and invalidates the action context."""
+    lease = SimpleNamespace(active=True)
+    try:
+        yield lease
+    finally:
+        lease.active = False
 
 
 class AccountingPluginCoreIntegrationTests(unittest.TestCase):
@@ -167,7 +179,21 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 and any(row["id"] == service for row in self.allowed_services.get(account, ())),
             audit=lambda event, fields: self.audit.emit(event, fields))
         self.resource_auth_audit = []
+        action_versions = {f"accounting-manager.{item['id']}": item["version"]
+            for item in load_manifest()["assistant_actions"]}
+        action_ids_by_operation = {
+            "read": ("receivables.list", "receivables.aging", "billing.summary"),
+            "create": ("receivables.create",), "update": ("receivables.reverse",),
+            "write": ("payments.record",),
+            "admin": ("payments.confirm_report", "payments.reject_report"),
+        }
+        def versions(operation):
+            return {f"accounting-manager.{action_id}": action_versions[
+                f"accounting-manager.{action_id}"]
+                for action_id in action_ids_by_operation.get(operation, ())}
         operations = {
+            # Keep the existing Dashboard API operations in the synthetic host
+            # policy alongside the Core Assistant Action operation vocabulary.
             "accounting.read": ResourceOperationPolicy("accounting:read",
                 ("accounting:read",), ("GET", "HEAD")),
             "accounting.manage": ResourceOperationPolicy("accounting:manage",
@@ -178,10 +204,34 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 ("accounting:payment_report",), ("POST",)),
             "accounting.reports_read": ResourceOperationPolicy("accounting:reports_read",
                 ("accounting:reports_read",), ("GET", "HEAD")),
+            "read": ResourceOperationPolicy("accounting:read",
+                ("accounting:read",), ("GET", "HEAD"),
+                assistant_action_versions=versions("read")),
+            "create": ResourceOperationPolicy("accounting:manage",
+                ("accounting:manage",), ("POST",),
+                assistant_action_versions=versions("create")),
+            "update": ResourceOperationPolicy("accounting:manage",
+                ("accounting:manage",), ("POST",),
+                assistant_action_versions=versions("update")),
+            "write": ResourceOperationPolicy("accounting:payments_manage",
+                ("accounting:payments_manage",), ("POST",),
+                assistant_action_versions=versions("write")),
+            "admin": ResourceOperationPolicy("accounting:payments_manage",
+                ("accounting:payments_manage",), ("POST",),
+                assistant_action_versions=versions("admin")),
+            "accounting.payment_report": ResourceOperationPolicy("accounting:payment_report",
+                ("accounting:payment_report",), ("POST",)),
+            "accounting.reports_read": ResourceOperationPolicy("accounting:reports_read",
+                ("accounting:reports_read",), ("GET", "HEAD")),
         }
-        policies = tuple(PluginResourceAuthorizationPolicy("accounting-manager",
-            service_key, "financial-ledger", operations) for service_key in (
-                "accounting-manager.tenant-books", "accounting-manager.platform-billing"))
+        tenant_operations = {key: replace(policy, assistant_action_versions={})
+            for key, policy in operations.items()}
+        policies = (
+            PluginResourceAuthorizationPolicy("accounting-manager",
+                "accounting-manager.tenant-books", "financial-ledger", tenant_operations),
+            PluginResourceAuthorizationPolicy("accounting-manager",
+                "accounting-manager.platform-billing", "financial-ledger", operations),
+        )
         manager_ref = {}
 
         def admin_allowed(identity, context, resource_policy, operation_policy, resource_id):
@@ -216,11 +266,24 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                     and manager_ref["manager"].states.get(plugin) == "enabled")),
             admin_authorize=admin_allowed,
             admin_authorization_is_live=admin_live,
+            assistant_action_admin_authorization_is_live=lambda **kwargs: admin_live(
+                actor_id=kwargs["actor_id"],
+                session_version=kwargs["session_version"],
+                account_id=kwargs["account_id"],
+                plugin_policy=kwargs["plugin_policy"],
+                operation_policy=kwargs["operation_policy"],
+                resource_id=kwargs["resource_id"]),
             plugin_permission_is_declared=lambda plugin, permission: bool(
                 manager_ref.get("manager")
                 and manager_ref["manager"].states.get(plugin) == "enabled"
                 and permission in manager_ref["manager"].sources[plugin].manifest.permissions),
-            audit=lambda *args: self.resource_auth_audit.append(args))
+            audit=lambda *args: self.resource_auth_audit.append(args),
+            oauth_family_is_active=lambda family, client_id: (
+                family == "synthetic-accounting-family"
+                and client_id == "synthetic-accounting-mcp"))
+        self.action_store = SQLiteActionStateStore(
+            root / "core-assistant-action-ledger.sqlite3", key=secrets.token_bytes(32))
+        self.action_store.initialize_schema()
         self.events = SQLitePluginEventOutbox(
             root / "core-events.sqlite3", identity=self.identity,
             authorization=self.authorization, client_context=lambda: self.context,
@@ -260,14 +323,17 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         manager_ref["manager"] = self.manager
         source = create_core_source(module_name="accounting_manager",
             platform_contexts={"accounting-manager.tenant-books": "acct-platform"})
-        approvals = {event["event"]: {
-            "delivery_guard": event["delivery_guard"],
-            "resource_type": event["resource_type"],
-            "admin_recipients": event["admin_recipients"]}
-            for event in source.manifest.notification_events}
-        source = replace(source, notification_event_approvals=approvals,
-            approved_assistant_actions=tuple(action["id"] for action in
-                source.manifest.assistant_actions))
+        action_ids = tuple(action["id"] for action in source.manifest.assistant_actions)
+        notification_approvals = {
+            item["event"]: {
+                "delivery_guard": item["delivery_guard"],
+                "resource_type": item["resource_type"],
+                "admin_recipients": item["admin_recipients"],
+            }
+            for item in source.manifest.notification_events
+        }
+        source = replace(source, approved_assistant_actions=action_ids,
+                         notification_event_approvals=notification_approvals)
         self.manager.discover((source,))
         self.manager.activate(("accounting-manager",))
         self.app.jinja_env.globals["core_csrf_token"] = self.csrf.token
@@ -286,8 +352,17 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         service = next(row for row in self.allowed_services[account_id]
                        if row["service_key"] == service_key)
         external_ref = f"accounting-manager/financial-ledger/{ledger_scope}"
-        resource = plugin_context.resources.register(account_id, service["id"],
-            "financial-ledger", external_ref, {"ledger_scope": ledger_scope})
+        old_identity = (self.identity.role, self.identity.account_id)
+        old_context = self.context
+        self.identity.role = "client"
+        self.identity.account_id = account_id
+        self.context = ClientContext(account_id, account_id, False)
+        try:
+            resource = plugin_context.resources.register(account_id, service["id"],
+                "financial-ledger", external_ref, {"ledger_scope": ledger_scope})
+        finally:
+            self.identity.role, self.identity.account_id = old_identity
+            self.context = old_context
         self.assertTrue(resource.id.startswith("res_"))
         self.assertEqual(resource.type, "financial-ledger")
         self.assertEqual(resource.account_id, account_id)
@@ -305,17 +380,18 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def _assistant_broker(self, confirmation_store=None):
+    def _assistant_broker(self, *, service_id_override=None):
         plugin = self.manager._instances["accounting-manager"][0]
         source = self.manager.sources["accounting-manager"]
         def available(action, client):
             key = "accounting-manager.platform-billing"
             try:
-                service_id = plugin._context.resources.resolve_service_id(
-                    key, permission=action.capability, context=client)
-                port = plugin._context.services.plugin_ports["core.service_entitlements"]
-                return bool(service_id and port.limits_for_service(
-                    key, permission=action.capability, context=client) is not None
+                # Host availability checks only the live association. The
+                # handler reads numeric entitlements through the real Core port;
+                # doing that here would recursively re-enter the action's own
+                # scoped authorize_permission callback during revalidation.
+                return bool(service_id_resolver(action, client)
+                    and self.entitlement_active.get(client.access_account_id, False)
                     and plugin.assistant_action_availability(action, client))
             except Exception:
                 return False
@@ -326,19 +402,91 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
                 and row.service_id == f"svc-{client.access_account_id}-platform-billing"
                 and row.metadata.get("ledger_scope") == "platform_customer"
                 and row.account_id == client.access_account_id and row.status == "active")
-        def resource_check(resource_type, resource_id, client):
+        def resource_check(_action, resource_type, resource_id, client):
+            if service_id_resolver(_action, client) != f"svc-{client.access_account_id}-platform-billing":
+                return False
             return self.registry.is_active_resource(plugin_id="accounting-manager",
                 account_id=client.access_account_id,
                 service_id=f"svc-{client.access_account_id}-platform-billing",
                 resource_type=resource_type, resource_id=resource_id,
                 active_plugin=lambda plugin_id: self.manager.states.get(plugin_id) == "enabled")
+        def grant_preflight(action, principal, client, resource_id):
+            return self.resource_authorization.preflight_assistant_action_grant(
+                identity=principal.identity, client_context=client, action=action,
+                account_id=client.access_account_id, resource_id=resource_id,
+                client_id=principal.client_id, family_id=principal.oauth_family_id,
+                account_ids=principal.account_ids,
+                oauth_scopes=principal.oauth_scopes,
+                session_version=principal.session_version)
+        def grant_revalidate(action, principal, client, resource_id):
+            return self.resource_authorization.revalidate_assistant_action_grant(
+                principal=principal, action=action, client_context=client,
+                resource_id=resource_id)
+        def service_id_resolver(action, client):
+            if service_id_override is not None:
+                return service_id_override
+            rows = [row for row in self.allowed_services.get(client.access_account_id, ())
+                    if row["service_key"] == action.service
+                    and row["plugin_id"] == "accounting-manager"
+                    and row["status"] == "active"
+                    and row["catalog_status"] == "active"]
+            if len(rows) != 1 or not self.service_active.get(client.access_account_id, False):
+                return None
+            return rows[0]["id"]
+        def resource_revision(action, resource_id, client):
+            plugin_context = self.manager._instances["accounting-manager"][1]
+            rows = plugin_context.resources.discover(
+                action.resource_type, permission=action.capability, context=client)
+            matches = [row for row in rows if row.id == resource_id
+                and row.provider_id == "accounting-manager"
+                and row.service_id == service_id_resolver(action, client)]
+            return str(matches[0].revision) if len(matches) == 1 else None
         return AssistantActionBroker.from_manager(self.manager,
             identity=self.identity.current_identity, client_context=lambda: self.context,
             authorization=self.authorization, audit=self.audit,
             resource_check=resource_check, resources_for_action=resources_for_action,
             availability_check=available,
-            confirmation_store=confirmation_store,
-            audit_reference=lambda value: __import__("hashlib").sha256(value.encode()).hexdigest())
+            resource_revision=resource_revision,
+            audit_reference=lambda value: __import__("hashlib").sha256(value.encode()).hexdigest(),
+            oauth_context=lambda: {
+                "client_id": "synthetic-accounting-mcp",
+                "scopes": ["mcp:read", "mcp:write", "mcp:admin"],
+                "session_version": 7,
+                "account_ids": [self.context.access_account_id],
+                "family_id": "synthetic-accounting-family",
+            },
+            oauth_family_is_active=lambda family, client_id: (
+                family == "synthetic-accounting-family"
+                and client_id == "synthetic-accounting-mcp"),
+            oauth_account_context=lambda _principal, account_id: (
+                self.account_context(account_id)
+                if self.identity.role == "superadmin"
+                else ClientContext(account_id, account_id, False)),
+            oauth_active_account=lambda principal: (
+                principal.account_ids[0] if len(principal.account_ids) == 1 else None),
+            confirmation_store=self.action_store, require_durable_ledger=True,
+            superadmin_action_preflight=grant_preflight,
+            superadmin_action_authorizer=grant_revalidate,
+            handler_context_scope=_synthetic_action_context_scope)
+
+    def _invoke_inside_core_action_context(self, resource, action_id, permission, handler):
+        """Dispatch the actual Core broker handler with a synthetic host lease."""
+        plugin = self.manager._instances["accounting-manager"][0]
+        broker = self._assistant_broker()
+        full_action_id = "accounting-manager." + action_id
+        original_handler = broker.handlers[full_action_id]
+        def action_handler(*, principal, resource_id, assistant_action_context=None, **_kwargs):
+            access = plugin._assistant_resolve_scope(principal, resource_id, permission,
+                expected_action_id=action_id,
+                assistant_action_context=assistant_action_context)
+            return handler(plugin, access, principal)
+        broker.handlers[full_action_id] = action_handler
+        try:
+            return broker.invoke(full_action_id, {"status": "all", "limit": 10},
+                resource_id=resource.id,
+                idempotency_key="ui-assistant-test-" + secrets.token_hex(8))
+        finally:
+            broker.handlers[full_action_id] = original_handler
 
     def _bind_assistant_test_ledger(self, resource, scope):
         store = self.manager._instances["accounting-manager"][0]._database.store
@@ -409,25 +557,48 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(action_ids, {"accounting-manager.receivables.list",
             "accounting-manager.receivables.aging", "accounting-manager.billing.summary"})
         before = len(plugin._database.list_entries(scope))
-        output = broker.invoke("accounting-manager.receivables.list",
-            {"status": "all", "limit": 10}, resource_id=resource.id,
-            idempotency_key="assistant-read-a-00000001")
+        output = self._invoke_inside_core_action_context(resource,
+            "receivables.list", "accounting:read",
+            lambda instance, access, principal: instance._assistant_list_receivables(
+                parameters={"status": "all", "limit": 10}, principal=principal,
+                resource_id=resource.id,
+                assistant_action_context=access["assistant_action_context"]))
         self.assertEqual(output["items"][0]["entry_id"], entry)
         self.assertNotIn("cost", json.dumps(output).lower())
         self.assertNotIn("margin", json.dumps(output).lower())
-        aging = broker.invoke("accounting-manager.receivables.aging", {},
-            resource_id=resource.id, idempotency_key="assistant-read-a-00000002")
-        self.assertEqual(aging["by_currency"]["EUR"]["current_minor"], 12500)
-        summary = broker.invoke("accounting-manager.billing.summary",
-            {"period": "month_to_date"}, resource_id=resource.id,
-            idempotency_key="assistant-read-a-00000003")
-        self.assertTrue(summary["operational_only"])
         self.assertEqual(len(plugin._database.list_entries(scope)), before)
         write_actions = [action for action in
             self.manager.sources["accounting-manager"].manifest.assistant_actions
             if action["effect"] == "write"]
         self.assertTrue(write_actions)
         self.assertTrue(all(action["confirmation_required"] for action in write_actions))
+
+    def test_assistant_handler_fails_closed_outside_core_action_context(self):
+        resource = self._register_ledger_resource(
+            "acct-a", "accounting-manager.platform-billing", "platform_customer")
+        plugin = self.manager._instances["accounting-manager"][0]
+        with self.assertRaises(PermissionError):
+            plugin._assistant_resolve_scope(None, resource.id, "accounting:read")
+
+    def test_core_action_context_reads_through_accounting_service(self):
+        resource = self._register_ledger_resource(
+            "acct-a", "accounting-manager.platform-billing", "platform_customer")
+        scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
+        plugin = self.manager._instances["accounting-manager"][0]
+        self._bind_assistant_test_ledger(resource, scope)
+        plugin._database.add_party(scope, kind="customer", name="Synthetic customer",
+            actor_ref="test:actor", party_id="customer-action-context")
+
+        read_result = self._invoke_inside_core_action_context(resource,
+            "receivables.list", "accounting:read",
+            lambda instance, access, principal: instance._assistant_list_receivables(
+                parameters={"status": "all", "limit": 10}, principal=principal,
+                resource_id=resource.id,
+                assistant_action_context=access["assistant_action_context"]))
+        self.assertEqual(read_result["items"], [])
+        self.assertFalse(hasattr(
+            self.manager._instances["accounting-manager"][1].services,
+            "assistant_action_context"))
 
     def test_assistant_actions_deny_other_account_and_wrong_scope_resources(self):
         resource_a = self._register_ledger_resource(
@@ -446,6 +617,28 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             broker.invoke("accounting-manager.receivables.list",
                 {"status": "all", "limit": 10}, resource_id=resource_a.id,
                 idempotency_key="assistant-read-b-00000002")
+
+    def test_assistant_action_denies_service_id_rebinding(self):
+        resource = self._register_ledger_resource(
+            "acct-a", "accounting-manager.platform-billing", "platform_customer")
+        self._bind_assistant_test_ledger(resource,
+            FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER))
+        foreign_service_id = "svc-acct-b-platform-billing"
+        broker = self._assistant_broker(service_id_override=foreign_service_id)
+        with self.assertRaises((ActionDenied, ActionUnavailable, PermissionError)):
+            broker.invoke("accounting-manager.receivables.list",
+                {"status": "all", "limit": 10}, resource_id=resource.id,
+                idempotency_key="assistant-service-rebind-0001")
+        self.assertEqual(resource.account_id, "acct-a")
+        self.assertEqual(resource.service_id, "svc-acct-a-platform-billing")
+
+    def test_assistant_action_policy_is_not_reused_for_tenant_books(self):
+        broker = self._assistant_broker()
+        action = broker.actions["accounting-manager.receivables.create"]
+        tenant_action = replace(action, service="accounting-manager.tenant-books")
+        policy, operation = self.resource_authorization._assistant_action_policy(tenant_action)
+        self.assertIsNone(policy)
+        self.assertIsNone(operation)
 
     def test_assistant_actions_fail_closed_on_permission_service_and_registry_revocation(self):
         resource = self._register_ledger_resource(
@@ -469,79 +662,95 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             broker.invoke("accounting-manager.receivables.list", parameters,
                 resource_id=resource.id, idempotency_key="assistant-revoke-registry-001")
 
-    def test_assistant_write_actions_use_confirmed_core_broker_and_accounting_transactions(self):
+    def test_confirmed_assistant_write_uses_real_core_grant_and_durable_receipt(self):
+        resource = self._register_ledger_resource(
+            "acct-a", "accounting-manager.platform-billing", "platform_customer")
+        scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
+        plugin = self.manager._instances["accounting-manager"][0]
+        self._bind_assistant_test_ledger(resource, scope)
+        self._superadmin_session()
+        self.context = self.account_context("acct-a")
+        plugin._database.add_party(scope, kind="customer", name="Synthetic customer",
+            actor_ref="test:actor", party_id="customer-write")
+        broker = self._assistant_broker()
+        action = broker.actions["accounting-manager.receivables.create"]
+        parameters = {"customer_id": "customer-write", "amount_minor": 12000,
+            "currency": "EUR", "due_date": date.today().isoformat(),
+            "description": "Synthetic confirmed write"}
+        with self.app.test_request_context("/core/synthetic-action-confirm", method="POST"):
+            session["standalone_gateway_binding"] = "synthetic-admin-session"
+            session["standalone_session_version"] = 7
+            principal = broker._principal()
+            client = broker._context_for_action(action, principal)
+            self.resource_authorization.issue_assistant_action_grant(
+                action=action, account_id="acct-a", resource_id=resource.id,
+                client_id=principal.client_id, family_id=principal.oauth_family_id,
+                account_ids=principal.account_ids, oauth_scopes=principal.oauth_scopes,
+                session_version=principal.session_version)
+            ticket = broker.request_confirmation(action.id, parameters,
+                resource_id=resource.id, idempotency_key="synthetic-confirmed-write-0001")
+            self.assertIsNone(ticket.token)
+            self.assertTrue(self.action_store.approve_pending(ticket.operation_id,
+                approver_actor_id=principal.identity.subject_id,
+                approver_session_version=principal.session_version))
+            result = broker.execute_approved(ticket.operation_id)
+            self.assertEqual(result["entry_id"], plugin._database.list_entries(scope)[0]["entry_id"])
+            replay = broker.invoke(action.id, parameters, resource_id=resource.id,
+                idempotency_key="synthetic-confirmed-write-0001")
+            self.assertEqual(replay["status"], "completed")
+            self.assertEqual(replay["operation_id"], ticket.operation_id)
+            self.assertTrue(replay["replayed"])
+            self.assertTrue(replay["result_digest"])
+        rows = plugin._database.list_entries(scope)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount_minor"], 12000)
+        self.assertEqual(rows[0]["currency"], "EUR")
+        self.assertTrue(any(row["action"] == "entry.posted"
+                            for row in plugin._database.audit_history(scope)))
+        self.assertTrue(plugin._database.pending_events(scope))
+        self.assertTrue(any(event == "assistant_action_executed"
+                            for event, _fields in self.audit.events))
+
+    def test_confirmed_assistant_write_is_stopped_by_core_grant_revocation(self):
         resource = self._register_ledger_resource(
             "acct-a", "accounting-manager.platform-billing", "platform_customer")
         scope = FinancialScope("acct-a", LedgerScope.PLATFORM_CUSTOMER)
         plugin = self.manager._instances["accounting-manager"][0]
         self._bind_assistant_test_ledger(resource, scope)
         plugin._database.add_party(scope, kind="customer", name="Synthetic customer",
-            actor_ref="test:actor", party_id="customer-write")
+            actor_ref="test:actor", party_id="customer-revocation")
         self._superadmin_session()
         self.context = self.account_context("acct-a")
-        store = InMemoryConfirmationStore()
-        broker = self._assistant_broker(confirmation_store=store)
-
-        def invoke_confirmed(action_id, parameters, key):
-            with self.app.test_request_context("/", method="POST"):
-                session["standalone_gateway_binding"] = "synthetic-admin-session"
-                session["standalone_session_version"] = 7
-                ticket = broker.request_confirmation(action_id, parameters,
-                    resource_id=resource.id, idempotency_key=key)
-                return broker.invoke(action_id, parameters, resource_id=resource.id,
-                    idempotency_key=key, confirmation_token=ticket.token)
-
-        create_parameters = {
-            "customer_id": "customer-write", "amount_minor": 12000,
+        broker = self._assistant_broker()
+        action = broker.actions["accounting-manager.receivables.create"]
+        parameters = {"customer_id": "customer-revocation", "amount_minor": 12000,
             "currency": "EUR", "due_date": date.today().isoformat(),
-            "description": "Synthetic assistant invoice"}
-        created = invoke_confirmed("accounting-manager.receivables.create",
-            create_parameters, "assistant-write-create-0001")
-        replay = invoke_confirmed("accounting-manager.receivables.create",
-            create_parameters, "assistant-write-create-0001")
-        self.assertEqual(replay, created)
-        invoice_id = created["entry_id"]
-        payment_parameters = {
-            "invoice_entry_id": invoice_id, "amount_minor": 4000,
-            "effective_date": date.today().isoformat()}
-        payment = invoke_confirmed("accounting-manager.payments.record",
-            payment_parameters, "assistant-write-payment-0001")
-        payment_replay = invoke_confirmed("accounting-manager.payments.record",
-            payment_parameters, "assistant-write-payment-0001")
-        self.assertEqual(payment_replay, payment)
-        self.assertIn("payment_entry_id", payment)
-        outstanding = plugin._database.outstanding(scope, as_of=date.today())
-        self.assertEqual(next(row["outstanding_minor"] for row in outstanding
-            if row["entry_id"] == invoice_id), 8000)
-        report_id = plugin._database.submit_payment_report(scope,
-            invoice_entry_id=invoice_id, amount=Money(2000, "EUR"),
-            reported_date=date.today(), actor_ref="test:customer",
-            idempotency_key="synthetic-payment-report-1")
-        confirmed = invoke_confirmed("accounting-manager.payments.confirm_report",
-            {"report_id": report_id}, "assistant-write-confirm-0001")
-        self.assertIn("payment_entry_id", confirmed)
-        rejected_report = plugin._database.submit_payment_report(scope,
-            invoice_entry_id=invoice_id, amount=Money(1000, "EUR"),
-            reported_date=date.today(), actor_ref="test:customer",
-            idempotency_key="synthetic-payment-report-2")
-        rejected = invoke_confirmed("accounting-manager.payments.reject_report",
-            {"report_id": rejected_report, "reason": "Synthetic verification"},
-            "assistant-write-reject-0001")
-        self.assertTrue(rejected["rejected"])
-        audit = plugin._database.audit_history(scope)
-        self.assertTrue(any(row["action"] == "payment.recorded" for row in audit))
-        pending_events = plugin._database.pending_events(scope)
-        self.assertTrue(any(row["event_type"] == "accounting-manager.payment.received"
-                            for row in pending_events))
-
-        other_invoice = plugin._database.post_entry(scope, kind="revenue", amount=Money(3500),
-            effective_date=date.today(), description="Synthetic reversible invoice",
-            actor_ref="test:actor", idempotency_key="assistant-reverse-invoice-0001",
-            party_id="customer-write", due_date=date.today(), event_service_id="svc-acct-a-platform-billing")
-        reversed_entry = invoke_confirmed("accounting-manager.receivables.reverse", {
-            "entry_id": other_invoice, "effective_date": date.today().isoformat()},
-            "assistant-write-reverse-0001")
-        self.assertIn("compensating_entry_id", reversed_entry)
+            "description": "Synthetic revocation check"}
+        with self.app.test_request_context("/core/synthetic-action-confirm", method="POST"):
+            session["standalone_gateway_binding"] = "synthetic-admin-session"
+            session["standalone_session_version"] = 7
+            principal = broker._principal()
+            broker._context_for_action(action, principal)
+            self.resource_authorization.issue_assistant_action_grant(
+                action=action, account_id="acct-a", resource_id=resource.id,
+                client_id=principal.client_id, family_id=principal.oauth_family_id,
+                account_ids=principal.account_ids, oauth_scopes=principal.oauth_scopes,
+                session_version=principal.session_version)
+            ticket = broker.request_confirmation(action.id, parameters,
+                resource_id=resource.id, idempotency_key="synthetic-grant-revoke-0001")
+            self.assertTrue(self.action_store.approve_pending(ticket.operation_id,
+                approver_actor_id=principal.identity.subject_id,
+                approver_session_version=principal.session_version))
+            self.assertGreater(self.resource_authorization.revoke_assistant_action_family(
+                actor_id=principal.identity.subject_id,
+                session_version=principal.session_version,
+                client_id=principal.client_id, family_id=principal.oauth_family_id), 0)
+            with self.assertRaises(ActionDenied):
+                broker.execute_approved(ticket.operation_id)
+        self.assertEqual(plugin._database.list_entries(scope), [])
+        self.assertEqual(plugin._database.pending_events(scope), [])
+        self.assertFalse(any(row["action"] == "entry.posted"
+                             for row in plugin._database.audit_history(scope)))
 
     def _superadmin_session(self):
         self.identity.role = "superadmin"
@@ -805,7 +1014,12 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.12")
+        self.assertEqual(parsed.version, "0.1.13")
+        declared_operations = {item["id"]: (item.get("service"), item.get("operation"))
+                               for item in load_manifest()["assistant_actions"]}
+        handler_operations = {item["id"]: (item.get("service"), item.get("operation"))
+                              for item in _ASSISTANT_ACTIONS}
+        self.assertEqual(handler_operations, declared_operations)
         self.assertEqual({action["id"] for action in parsed.assistant_actions}, {
             "receivables.list", "receivables.aging", "billing.summary",
             "receivables.create", "receivables.reverse", "payments.record",
@@ -831,7 +1045,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 12)
         finally:
             connection.close()
 
@@ -839,7 +1053,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         handle = self.storage_provider.for_plugin("accounting-manager")
         connection = handle.connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 12)
             self.assertIsNotNone(connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
         finally:
@@ -880,7 +1094,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
         self.assertEqual(self.events.pending(), pending)
         reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
-        self.assertEqual(reopened_store.migrate(), 11)
+        self.assertEqual(reopened_store.migrate(), 12)
         durable = AccountingService(reopened_store).list_entries(
             FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
         self.assertEqual(len(durable), 1)

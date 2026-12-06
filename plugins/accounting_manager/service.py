@@ -31,6 +31,50 @@ class AccountingService:
         value = value.strip()
         return value or None
 
+    @staticmethod
+    def _assistant_action_digest(action_id, request):
+        encoded = json.dumps({"action_id": action_id, **request}, sort_keys=True,
+            separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @staticmethod
+    def _read_assistant_action_receipt(db, tenant, ledger, action_id,
+                                       idempotency_key, request_digest):
+        if idempotency_key is None:
+            return None
+        if (not isinstance(idempotency_key, str) or not idempotency_key.strip()
+                or len(idempotency_key) > 200):
+            raise ValueError("a bounded idempotency key is required")
+        row = db.execute("""SELECT request_digest,result_json
+            FROM accounting_assistant_action_receipts
+            WHERE tenant_account_id=? AND ledger_scope=? AND action_id=?
+              AND idempotency_key=?""",
+            (tenant, ledger, action_id, idempotency_key)).fetchone()
+        if row is None:
+            return None
+        if row["request_digest"] != request_digest:
+            raise IdempotencyConflict("idempotency key was used for another request")
+        try:
+            result = json.loads(row["result_json"])
+        except (TypeError, ValueError):
+            raise RuntimeError("assistant action receipt is invalid") from None
+        if not isinstance(result, dict):
+            raise RuntimeError("assistant action receipt is invalid")
+        return result
+
+    @staticmethod
+    def _write_assistant_action_receipt(db, tenant, ledger, action_id,
+                                        idempotency_key, request_digest, result):
+        if idempotency_key is None:
+            return
+        result_json = json.dumps(result, sort_keys=True, separators=(",", ":"))
+        if len(result_json) > 4096:
+            raise ValueError("assistant action receipt is too large")
+        db.execute("""INSERT INTO accounting_assistant_action_receipts
+            (tenant_account_id,ledger_scope,action_id,idempotency_key,request_digest,result_json)
+            VALUES(?,?,?,?,?,?)""",
+            (tenant, ledger, action_id, idempotency_key, request_digest, result_json))
+
     @classmethod
     def _payment_metadata(cls, method, reference, note, document_reference):
         method = cls._optional_text(method, 32, "payment method")
@@ -1154,17 +1198,32 @@ class AccountingService:
             return [dict(row) for row in db.execute(sql, args).fetchall()]
 
     def confirm_payment_report(self, scope: FinancialScope, report_id: str, *,
-                               actor_ref: str, event_service_id: str | None = None) -> str:
+                               actor_ref: str, event_service_id: str | None = None,
+                               idempotency_key: str | None = None) -> str:
         """Admin confirms a client report; report state and payment post atomically."""
         tenant, ledger = self.store.validate_scope(scope)
+        request_digest = self._assistant_action_digest("payments.confirm_report",
+            {"report_id": report_id, "actor_ref": actor_ref,
+             "event_service_id": event_service_id})
         with self.store.transaction() as db:
+            prior = self._read_assistant_action_receipt(db, tenant, ledger,
+                "payments.confirm_report", idempotency_key, request_digest)
+            if prior is not None:
+                payment_id = prior.get("payment_entry_id")
+                if not isinstance(payment_id, str) or not payment_id:
+                    raise RuntimeError("assistant action receipt is invalid")
+                return payment_id
             report = db.execute("""SELECT * FROM accounting_payment_reports
                 WHERE tenant_account_id=? AND ledger_scope=? AND report_id=?""",
                 (tenant, ledger, report_id)).fetchone()
             if report is None:
                 raise KeyError("payment report not found")
             if report["state"] == "confirmed" and report["payment_entry_id"]:
-                return report["payment_entry_id"]
+                payment_id = report["payment_entry_id"]
+                self._write_assistant_action_receipt(db, tenant, ledger,
+                    "payments.confirm_report", idempotency_key, request_digest,
+                    {"payment_entry_id": payment_id})
+                return payment_id
             if report["state"] != "reported":
                 raise ValueError("payment report is no longer pending")
             invoice = db.execute("""SELECT e.amount_minor,e.currency,e.party_id,e.kind,e.status,
@@ -1215,13 +1274,37 @@ class AccountingService:
                  "allocation_count": 1}, event_service_id=event_service_id)
             self._audit(db, scope, actor_ref, "payment.report.confirmed", report_id,
                 {"payment_entry_id": payment_id})
+            self._write_assistant_action_receipt(db, tenant, ledger,
+                "payments.confirm_report", idempotency_key, request_digest,
+                {"payment_entry_id": payment_id})
             return payment_id
 
     def reject_payment_report(self, scope: FinancialScope, report_id: str, *,
-                              actor_ref: str, reason: str = "") -> None:
+                              actor_ref: str, reason: str = "",
+                              idempotency_key: str | None = None) -> None:
         reason = self._optional_text(reason, 500, "rejection reason")
         tenant, ledger = self.store.validate_scope(scope)
+        request_digest = self._assistant_action_digest("payments.reject_report",
+            {"report_id": report_id, "reason": reason, "actor_ref": actor_ref})
         with self.store.transaction() as db:
+            prior = self._read_assistant_action_receipt(db, tenant, ledger,
+                "payments.reject_report", idempotency_key, request_digest)
+            if prior is not None:
+                if prior != {"rejected": True}:
+                    raise RuntimeError("assistant action receipt is invalid")
+                return
+            report = db.execute("""SELECT state FROM accounting_payment_reports
+                WHERE tenant_account_id=? AND ledger_scope=? AND report_id=?""",
+                (tenant, ledger, report_id)).fetchone()
+            if report is None:
+                raise KeyError("payment report not found")
+            if report["state"] == "rejected":
+                self._write_assistant_action_receipt(db, tenant, ledger,
+                    "payments.reject_report", idempotency_key, request_digest,
+                    {"rejected": True})
+                return
+            if report["state"] != "reported":
+                raise KeyError("pending payment report not found")
             cursor = db.execute("""UPDATE accounting_payment_reports SET state='rejected',
                 resolved_at=CURRENT_TIMESTAMP WHERE tenant_account_id=? AND ledger_scope=?
                 AND report_id=? AND state='reported'""", (tenant, ledger, report_id))
@@ -1229,6 +1312,9 @@ class AccountingService:
                 raise KeyError("pending payment report not found")
             self._audit(db, scope, actor_ref, "payment.report.rejected", report_id,
                 {"reason": reason or "unspecified"})
+            self._write_assistant_action_receipt(db, tenant, ledger,
+                "payments.reject_report", idempotency_key, request_digest,
+                {"rejected": True})
 
     def account_balance(self, scope: FinancialScope, party_id: str) -> dict[str, int]:
         tenant, ledger = self.store.validate_scope(scope)

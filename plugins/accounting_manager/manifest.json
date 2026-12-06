@@ -1,6 +1,6 @@
 {
   "name": "accounting-manager",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "entrypoint": "accounting_manager:create_plugin",
@@ -105,7 +105,9 @@
       "resource_type": "financial-ledger",
       "risk": "low",
       "effect": "read",
-      "confirmation_required": false
+      "confirmation_required": false,
+      "service": "accounting-manager.platform-billing",
+      "operation": "read"
     },
     {
       "id": "receivables.aging",
@@ -139,7 +141,9 @@
       "resource_type": "financial-ledger",
       "risk": "low",
       "effect": "read",
-      "confirmation_required": false
+      "confirmation_required": false,
+      "service": "accounting-manager.platform-billing",
+      "operation": "read"
     },
     {
       "id": "billing.summary",
@@ -179,7 +183,9 @@
       "resource_type": "financial-ledger",
       "risk": "low",
       "effect": "read",
-      "confirmation_required": false
+      "confirmation_required": false,
+      "service": "accounting-manager.platform-billing",
+      "operation": "read"
     },
     {
       "id": "receivables.create",
@@ -244,7 +250,9 @@
       "resource_type": "financial-ledger",
       "risk": "high",
       "effect": "write",
-      "confirmation_required": true
+      "confirmation_required": true,
+      "service": "accounting-manager.platform-billing",
+      "operation": "create"
     },
     {
       "id": "receivables.reverse",
@@ -286,7 +294,9 @@
       "resource_type": "financial-ledger",
       "risk": "critical",
       "effect": "write",
-      "confirmation_required": true
+      "confirmation_required": true,
+      "service": "accounting-manager.platform-billing",
+      "operation": "update"
     },
     {
       "id": "payments.record",
@@ -334,7 +344,9 @@
       "resource_type": "financial-ledger",
       "risk": "critical",
       "effect": "write",
-      "confirmation_required": true
+      "confirmation_required": true,
+      "service": "accounting-manager.platform-billing",
+      "operation": "write"
     },
     {
       "id": "payments.confirm_report",
@@ -370,7 +382,9 @@
       "resource_type": "financial-ledger",
       "risk": "critical",
       "effect": "write",
-      "confirmation_required": true
+      "confirmation_required": true,
+      "service": "accounting-manager.platform-billing",
+      "operation": "admin"
     },
     {
       "id": "payments.reject_report",
@@ -412,7 +426,9 @@
       "resource_type": "financial-ledger",
       "risk": "high",
       "effect": "write",
-      "confirmation_required": true
+      "confirmation_required": true,
+      "service": "accounting-manager.platform-billing",
+      "operation": "admin"
     }
   ],
   "notification_events": [

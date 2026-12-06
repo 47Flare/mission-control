@@ -15,7 +15,7 @@ import json
 from .scope import FinancialScope
 
 
-_SCHEMA_VERSION = 11
+_SCHEMA_VERSION = 12
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -307,10 +307,25 @@ def _migration_11(db):
         WHERE recipient_type='admin' AND state='pending'""")
 
 
+def _migration_12(db):
+    """Persist bounded results for replay-safe assistant payment-report decisions."""
+    _run_sql(db, """
+        CREATE TABLE IF NOT EXISTS accounting_assistant_action_receipts (
+            tenant_account_id TEXT NOT NULL, ledger_scope TEXT NOT NULL,
+            action_id TEXT NOT NULL CHECK(action_id IN
+                ('payments.confirm_report','payments.reject_report')),
+            idempotency_key TEXT NOT NULL,
+            request_digest TEXT NOT NULL CHECK(length(request_digest)=64),
+            result_json TEXT NOT NULL CHECK(length(result_json)<=4096),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(tenant_account_id,ledger_scope,action_id,idempotency_key));
+    """)
+
+
 MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3,
               4: _migration_4, 5: _migration_5, 6: _migration_6,
               7: _migration_7, 8: _migration_8, 9: _migration_9,
-              10: _migration_10, 11: _migration_11}
+              10: _migration_10, 11: _migration_11, 12: _migration_12}
 
 
 class _LocalTestStorage:

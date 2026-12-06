@@ -49,9 +49,28 @@ _NOTICE_DIAGNOSTIC_ERROR_CODES = frozenset({
     "publish_failed", "receivable_settled", "service_inactive",
 })
 
+
+def _register_notice_delivery_guards(context, handler):
+    """Require the Core guard contract; never load notices unguarded."""
+    if not _NOTICE_EVENT_SPECS:
+        return
+    register_guard = getattr(context, "register_notification_delivery_guard", None)
+    if not callable(register_guard):
+        raise RuntimeError("notification_delivery_guard_api_unavailable")
+    for event_type in _NOTICE_EVENT_SPECS:
+        try:
+            register_guard(event_type, handler)
+        except ValueError as exc:
+            # A host may intentionally leave this notification inactive until
+            # its exact event policy is approved. Other registration failures
+            # indicate an incompatible or invalid host contract and must abort.
+            if str(exc) != "notification_delivery_guard_not_approved":
+                raise
+
 _ASSISTANT_ACTIONS = (
     {
         "id": "receivables.list",
+        "service": "accounting-manager.platform-billing", "operation": "read",
         "name": {"pt": "Consultar cobranças", "en": "List receivables"},
         "description": {"pt": "Consulta cobranças pendentes da conta ativa.",
                         "en": "Lists open receivables for the active account."},
@@ -69,6 +88,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "receivables.aging",
+        "service": "accounting-manager.platform-billing", "operation": "read",
         "name": {"pt": "Antiguidade de cobranças", "en": "Receivables aging"},
         "description": {"pt": "Resume cobranças pendentes por antiguidade.",
                         "en": "Summarizes open receivables by age."},
@@ -84,6 +104,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "billing.summary",
+        "service": "accounting-manager.platform-billing", "operation": "read",
         "name": {"pt": "Resumo de faturação", "en": "Billing summary"},
         "description": {"pt": "Resume faturação operacional da conta ativa.",
                         "en": "Summarizes operational billing for the active account."},
@@ -100,6 +121,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "receivables.create",
+        "service": "accounting-manager.platform-billing", "operation": "create",
         "name": {"pt": "Criar cobrança", "en": "Create receivable"},
         "description": {"pt": "Regista uma cobrança no livro da conta selecionada.",
                         "en": "Records a receivable in the selected account ledger."},
@@ -119,6 +141,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "receivables.reverse",
+        "service": "accounting-manager.platform-billing", "operation": "update",
         "name": {"pt": "Corrigir cobrança", "en": "Reverse receivable"},
         "description": {"pt": "Cria um movimento compensatório para uma cobrança.",
                         "en": "Creates a compensating entry for a receivable."},
@@ -134,6 +157,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "payments.record",
+        "service": "accounting-manager.platform-billing", "operation": "write",
         "name": {"pt": "Registar pagamento", "en": "Record payment"},
         "description": {"pt": "Regista e aloca um pagamento a uma cobrança pendente.",
                         "en": "Records and allocates a payment to an open receivable."},
@@ -151,6 +175,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "payments.confirm_report",
+        "service": "accounting-manager.platform-billing", "operation": "admin",
         "name": {"pt": "Confirmar pagamento reportado", "en": "Confirm reported payment"},
         "description": {"pt": "Confirma um pagamento reportado pelo cliente.",
                         "en": "Confirms a payment reported by the customer."},
@@ -165,6 +190,7 @@ _ASSISTANT_ACTIONS = (
     },
     {
         "id": "payments.reject_report",
+        "service": "accounting-manager.platform-billing", "operation": "admin",
         "name": {"pt": "Rejeitar pagamento reportado", "en": "Reject reported payment"},
         "description": {"pt": "Rejeita um pagamento reportado pelo cliente.",
                         "en": "Rejects a payment reported by the customer."},
@@ -246,14 +272,7 @@ class AccountingManagerPlugin:
         for action in _ASSISTANT_ACTIONS:
             context.register_assistant_action(action["id"], self._assistant_action_handler(action["id"]))
         context.register_periodic_task("deliver-domain-events", self.flush_domain_events)
-        register_guard = getattr(context, "register_notification_delivery_guard", None)
-        if callable(register_guard):
-            for event_type in _NOTICE_EVENT_SPECS:
-                try:
-                    register_guard(event_type, self._notification_delivery_guard)
-                except ValueError as exc:
-                    if str(exc) != "notification_delivery_guard_not_approved":
-                        raise
+        _register_notice_delivery_guards(context, self._notification_delivery_guard)
 
     def _assistant_action_handler(self, action_id):
         handlers = {
@@ -274,113 +293,130 @@ class AccountingManagerPlugin:
             return False
         return True
 
-    def _assistant_resolve_scope(self, principal, resource_id, permission="accounting:read"):
-        """Revalidate the live principal, service, entitlement and Registry binding."""
-        from core.contracts import AuthorizationRequest
+    @staticmethod
+    def _assistant_require_current(action_context):
+        require_current = getattr(action_context, "require_current", None)
+        if not callable(require_current):
+            raise PermissionError("live assistant action context required")
+        if require_current() is False:
+            raise PermissionError("assistant action authorization is no longer live")
+
+    def _assistant_domain_call(self, access, method, *args, **kwargs):
+        """Revalidate the ephemeral Core lease immediately before domain access."""
+        self._assistant_require_current(access["assistant_action_context"])
+        return method(*args, **kwargs)
+
+    def _assistant_resolve_scope(self, principal, resource_id, permission="accounting:read",
+                                 expected_action_id=None, assistant_action_context=None):
+        """Bind handler work to the explicit, Core-minted call-scoped capability."""
         if self._database is None:
             raise PermissionError("accounting service unavailable")
+        action_context = assistant_action_context
+        self._assistant_require_current(action_context)
+        expected_version = next((item["version"] for item in _ASSISTANT_ACTIONS
+            if item["id"] == expected_action_id), None)
+        if (not isinstance(expected_action_id, str) or not expected_action_id
+                or action_context.plugin_id != "accounting-manager"
+                or action_context.action_id != "accounting-manager." + expected_action_id
+                or action_context.action_version != expected_version):
+            raise PermissionError("live assistant action context required")
+        if (action_context.service_key != "accounting-manager.platform-billing"
+                or action_context.capability != permission
+                or action_context.client is None):
+            raise PermissionError("live assistant action context required")
+        # Core v1 deliberately exposes the actor through the broker's principal,
+        # while the ephemeral context carries only the selected account and
+        # action binding. Do not expect identity or service_id on that context.
         identity = getattr(principal, "identity", None)
-        client = getattr(principal, "client", None)
-        if identity is None or identity.authenticated is not True:
-            raise PermissionError("authenticated identity required")
-        if identity.role == "superadmin":
-            account_resolver = self._context.services.plugin_ports.get("core.account_context")
-            if client is None or not callable(account_resolver):
-                raise PermissionError("selected account context required")
-            resolved = account_resolver(client.access_account_id)
-            if (resolved is None or resolved != client
-                    or resolved.owner_account_id != resolved.access_account_id):
-                raise PermissionError("selected account is unavailable")
-            client = resolved
-        elif (identity.role != "client" or client is None
-                or client.owner_account_id != identity.account_id
-                or client.access_account_id != identity.account_id or client.delegated is not False):
+        client = action_context.client
+        if (identity is None or identity.authenticated is not True
+                or not isinstance(getattr(client, "owner_account_id", None), str)
+                or not isinstance(getattr(client, "access_account_id", None), str)):
+            raise PermissionError("action principal does not match Core context")
+        if (identity.role not in {"client", "superadmin"}
+                or client.owner_account_id != client.access_account_id
+                or (identity.role == "client" and
+                    (client.delegated is not False
+                     or identity.account_id != client.access_account_id))):
             raise PermissionError("active account context required")
         scope = FinancialScope(client.access_account_id, LedgerScope.PLATFORM_CUSTOMER)
         service_key = "accounting-manager.platform-billing"
-        resources = self._context.resources
-        ports = self._context.services.plugin_ports
-        entitlements = ports.get("core.service_entitlements")
+        entitlements = self._context.services.plugin_ports.get("core.service_entitlements")
+        if (action_context.service_key != service_key
+                or action_context.resource_type != "financial-ledger"
+                or action_context.resource_id != resource_id):
+            raise PermissionError("billing service unavailable")
         try:
-            service_id = resources.resolve_service_id(service_key,
-                permission=permission, context=client)
+            self._assistant_require_current(action_context)
+            resources = self._context.services.resources
+            service_id = resources.resolve_service_id(
+                service_key, permission=permission, context=client)
+            self._assistant_require_current(action_context)
+            registered_resource = resources.get(
+                resource_id, permission=permission, context=client)
+            self._assistant_require_current(action_context)
             limits = entitlements.limits_for_service(service_key,
                 permission=permission, context=client)
         except Exception as exc:
             raise PermissionError("billing service unavailable") from exc
-        if not service_id or not isinstance(limits, Mapping):
+        if (not isinstance(service_id, str) or not service_id
+                or registered_resource is None
+                or getattr(registered_resource, "account_id", None)
+                    != client.access_account_id
+                or getattr(registered_resource, "provider_id", None)
+                    != "accounting-manager"
+                or getattr(registered_resource, "service_id", None) != service_id
+                or getattr(registered_resource, "type", None) != "financial-ledger"
+                or getattr(registered_resource, "status", None) != "active"
+                or getattr(registered_resource, "metadata", {}).get("ledger_scope")
+                    != "platform_customer"
+                or not isinstance(limits, Mapping)):
             raise PermissionError("billing service unavailable")
-        decision = self._context.services.authorization.authorize(AuthorizationRequest(
-            identity=identity, permission=permission, client=client,
-            resource_id=service_id, resource_type="service"))
-        if getattr(decision, "allowed", False) is not True:
-            raise PermissionError("billing permission denied")
-        try:
-            expected_id = self._resolve_financial_ledger_resource(resources,
-                client.access_account_id, service_id, LedgerScope.PLATFORM_CUSTOMER,
-                permission, client)
-        except Exception as exc:
-            raise PermissionError("billing ledger is unavailable") from exc
-        if resource_id != expected_id:
+        # Core resolves and authorizes the Registry resource for the selected
+        # account and permission. The call-scoped capability rechecks the
+        # action/reference binding before each subsequent domain operation.
+        expected_id = resource_id
+        if not isinstance(expected_id, str) or not expected_id.startswith("res_"):
             raise PermissionError("billing ledger does not match the active account")
-        binding = self._database.store.ledger_binding(scope)
+        binding = self._assistant_domain_call(access={
+            "assistant_action_context": action_context},
+            method=self._database.store.ledger_binding, scope=scope)
         if (not binding or binding.get("state") != "active"
                 or binding.get("resource_id") != expected_id
                 or binding.get("service_key") != service_key
                 or binding.get("service_id") != service_id):
             raise PermissionError("billing ledger binding is inactive")
-        grant = None
-        if identity.role == "superadmin":
-            resource_auth = ports.get("core.resource_authorization")
-            operation = permission.replace(":", ".")
-            try:
-                grant = resource_auth.authorize(account_id=client.access_account_id,
-                    resource_type="financial-ledger", resource_id=expected_id,
-                    operation=operation, service_key=service_key, ttl_seconds=60)
-            except Exception as exc:
-                raise PermissionError("resource authorization denied") from exc
-            if not getattr(grant, "authorization_ref", None):
-                raise PermissionError("resource authorization denied")
-        elif permission != "accounting:read":
+        if identity.role == "client" and permission != "accounting:read":
             raise PermissionError("customer cannot modify platform billing records")
         return {"scope": scope, "client": client, "service_id": service_id,
                 "service_key": service_key, "resource_id": expected_id,
-                "permission": permission, "grant": grant,
+                "permission": permission,
+                "assistant_action_context": action_context,
                 "actor_ref": self._actor_ref(identity), "identity": identity}
 
+    def _assistant_finish_authorization(self, access):
+        """Require the Core action/service/resource binding to remain live."""
+        self._assistant_require_current(access["assistant_action_context"])
+
     def _assistant_finish_write(self, access):
-        grant = access["grant"]
-        if grant is None:
-            raise PermissionError("privileged resource grant is required")
-        resource_auth = self._context.services.plugin_ports["core.resource_authorization"]
-        valid = resource_auth.revalidate(grant.authorization_ref,
-            operation=access["permission"].replace(":", "."),
-            resource_id=access["resource_id"], service_key=access["service_key"],
-            resource_type="financial-ledger")
-        resource_auth.revoke(grant.authorization_ref)
-        if valid is not True:
-            raise PermissionError("resource authorization was revoked")
+        self._assistant_finish_authorization(access)
 
     def _assistant_finish_read(self, access):
-        grant = access["grant"]
-        if grant is not None:
-            resource_auth = self._context.services.plugin_ports["core.resource_authorization"]
-            valid = resource_auth.revalidate(grant.authorization_ref,
-                operation=access["permission"].replace(":", "."),
-                resource_id=access["resource_id"], service_key=access["service_key"],
-                resource_type="financial-ledger")
-            resource_auth.revoke(grant.authorization_ref)
-            if valid is not True:
-                raise PermissionError("resource authorization was revoked")
+        self._assistant_finish_authorization(access)
 
-    def _assistant_list_receivables(self, *, parameters, principal, resource_id, **_kwargs):
-        access = self._assistant_resolve_scope(principal, resource_id)
+    def _assistant_list_receivables(self, *, parameters, principal, resource_id,
+                                    assistant_action_context=None, **_kwargs):
+        access = self._assistant_resolve_scope(principal, resource_id,
+            expected_action_id="receivables.list",
+            assistant_action_context=assistant_action_context)
         scope = access["scope"]
         today = date.today()
         parties = {row["party_id"]: row["name"] for row in
-                   self._database.list_parties(scope, kind="customer")}
+                   self._assistant_domain_call(access, self._database.list_parties,
+                       scope, kind="customer")}
         rows = []
-        for item in self._database.outstanding(scope, as_of=today):
+        for item in self._assistant_domain_call(access, self._database.outstanding,
+                scope, as_of=today):
             due = date.fromisoformat(item["due_date"])
             days = (due - today).days
             status = "overdue" if days < 0 else ("due_soon" if days <= 10 else "open")
@@ -397,14 +433,18 @@ class AccountingManagerPlugin:
         self._assistant_finish_read(access)
         return {"as_of": today.isoformat(), "items": rows}
 
-    def _assistant_receivables_aging(self, *, parameters, principal, resource_id, **_kwargs):
+    def _assistant_receivables_aging(self, *, parameters, principal, resource_id,
+                                     assistant_action_context=None, **_kwargs):
         from collections import defaultdict
-        access = self._assistant_resolve_scope(principal, resource_id)
+        access = self._assistant_resolve_scope(principal, resource_id,
+            expected_action_id="receivables.aging",
+            assistant_action_context=assistant_action_context)
         scope = access["scope"]
         as_of = date.fromisoformat(parameters["as_of"]) if parameters.get("as_of") else date.today()
         buckets = defaultdict(lambda: {"current_minor": 0, "days_1_30_minor": 0,
             "days_31_60_minor": 0, "days_61_90_minor": 0, "over_90_minor": 0})
-        for item in self._database.outstanding(scope, as_of=as_of):
+        for item in self._assistant_domain_call(access, self._database.outstanding,
+                scope, as_of=as_of):
             days = (as_of - date.fromisoformat(item["due_date"])).days
             key = ("current_minor" if days <= 0 else "days_1_30_minor" if days <= 30
                    else "days_31_60_minor" if days <= 60 else
@@ -413,16 +453,20 @@ class AccountingManagerPlugin:
         self._assistant_finish_read(access)
         return {"as_of": as_of.isoformat(), "by_currency": dict(buckets)}
 
-    def _assistant_billing_summary(self, *, parameters, principal, resource_id, **_kwargs):
+    def _assistant_billing_summary(self, *, parameters, principal, resource_id,
+                                   assistant_action_context=None, **_kwargs):
         from calendar import monthrange
-        access = self._assistant_resolve_scope(principal, resource_id)
+        access = self._assistant_resolve_scope(principal, resource_id,
+            expected_action_id="billing.summary",
+            assistant_action_context=assistant_action_context)
         scope = access["scope"]
         today = date.today()
         if parameters["period"] == "month_to_date":
             start = date(today.year, today.month, 1)
         else:
             start = date(today.year, 1, 1)
-        result = ManagementReports(self._database).customer_billing_projection(
+        result = self._assistant_domain_call(access,
+            ManagementReports(self._database).customer_billing_projection,
             scope, start=start, end=today, as_of=today)
         # Return only aggregate billing figures; never internal cost or margin data.
         self._assistant_finish_read(access)
@@ -434,16 +478,20 @@ class AccountingManagerPlugin:
             "operational_only": True}
 
     def _assistant_create_receivable(self, *, parameters, principal, resource_id,
-                                     idempotency_key, **_kwargs):
-        access = self._assistant_resolve_scope(principal, resource_id, "accounting:manage")
+                                     idempotency_key, assistant_action_context=None, **_kwargs):
+        access = self._assistant_resolve_scope(principal, resource_id, "accounting:manage",
+            expected_action_id="receivables.create",
+            assistant_action_context=assistant_action_context)
         scope = access["scope"]
-        party = next((row for row in self._database.list_parties(scope, kind="customer")
+        party = next((row for row in self._assistant_domain_call(access,
+                      self._database.list_parties, scope, kind="customer")
                       if row["party_id"] == parameters["customer_id"]), None)
         if party is None:
             raise ValueError("customer is unavailable in this ledger")
         due = date.fromisoformat(parameters["due_date"])
         self._assistant_finish_write(access)
-        entry_id = self._database.post_entry(scope, kind="revenue",
+        entry_id = self._assistant_domain_call(access, self._database.post_entry,
+            scope, kind="revenue",
             amount=Money(parameters["amount_minor"], parameters["currency"]),
             effective_date=date.today(), due_date=due, description=parameters["description"],
             party_id=party["party_id"], actor_ref=access["actor_ref"],
@@ -452,35 +500,44 @@ class AccountingManagerPlugin:
         return {"entry_id": entry_id}
 
     def _assistant_reverse_receivable(self, *, parameters, principal, resource_id,
-                                      idempotency_key, **_kwargs):
-        access = self._assistant_resolve_scope(principal, resource_id, "accounting:manage")
+                                      idempotency_key, assistant_action_context=None, **_kwargs):
+        access = self._assistant_resolve_scope(principal, resource_id, "accounting:manage",
+            expected_action_id="receivables.reverse",
+            assistant_action_context=assistant_action_context)
         scope = access["scope"]
-        entry = next((row for row in self._database.list_entries(scope)
+        entry = next((row for row in self._assistant_domain_call(access,
+                      self._database.list_entries, scope)
                       if row["entry_id"] == parameters["entry_id"]
                       and row["kind"] == "revenue"), None)
         if entry is None:
             raise ValueError("receivable is unavailable in this ledger")
         self._assistant_finish_write(access)
-        reversal = self._database.reverse_entry(scope, entry["entry_id"],
+        reversal = self._assistant_domain_call(access, self._database.reverse_entry,
+            scope, entry["entry_id"],
             actor_ref=access["actor_ref"], idempotency_key=idempotency_key,
             effective_date=date.fromisoformat(parameters["effective_date"]))
         self._record_assistant_audit(access, "assistant.receivable.reversed")
         return {"compensating_entry_id": reversal}
 
     def _assistant_record_payment(self, *, parameters, principal, resource_id,
-                                  idempotency_key, **_kwargs):
-        access = self._assistant_resolve_scope(principal, resource_id, "accounting:payments_manage")
+                                  idempotency_key, assistant_action_context=None, **_kwargs):
+        access = self._assistant_resolve_scope(principal, resource_id, "accounting:payments_manage",
+            expected_action_id="payments.record",
+            assistant_action_context=assistant_action_context)
         scope = access["scope"]
-        invoice = next((row for row in self._database.list_entries(scope, kind="revenue")
+        invoice = next((row for row in self._assistant_domain_call(access,
+                        self._database.list_entries, scope, kind="revenue")
                         if row["entry_id"] == parameters["invoice_entry_id"]), None)
-        outstanding = next((row for row in self._database.outstanding(scope, as_of=date.today())
+        outstanding = next((row for row in self._assistant_domain_call(access,
+                            self._database.outstanding, scope, as_of=date.today())
                             if row["entry_id"] == parameters["invoice_entry_id"]), None)
         amount = parameters["amount_minor"]
         if (invoice is None or outstanding is None or amount > outstanding["outstanding_minor"]
                 or not invoice.get("party_id")):
             raise ValueError("payment does not match an open receivable")
         self._assistant_finish_write(access)
-        payment = self._database.record_payment(scope, party_id=invoice["party_id"],
+        payment = self._assistant_domain_call(access, self._database.record_payment,
+            scope, party_id=invoice["party_id"],
             amount=Money(amount, invoice["currency"]),
             effective_date=date.fromisoformat(parameters["effective_date"]),
             actor_ref=access["actor_ref"], idempotency_key=idempotency_key,
@@ -489,26 +546,33 @@ class AccountingManagerPlugin:
         return {"payment_entry_id": payment}
 
     def _assistant_confirm_payment_report(self, *, parameters, principal, resource_id,
-                                          idempotency_key, **_kwargs):
+                                          idempotency_key, assistant_action_context=None, **_kwargs):
         access = self._assistant_resolve_scope(principal, resource_id,
-            "accounting:payments_manage")
+            "accounting:payments_manage", expected_action_id="payments.confirm_report",
+            assistant_action_context=assistant_action_context)
         self._assistant_finish_write(access)
-        payment = self._database.confirm_payment_report(access["scope"], parameters["report_id"],
-            actor_ref=access["actor_ref"], event_service_id=access["service_id"])
+        payment = self._assistant_domain_call(access,
+            self._database.confirm_payment_report, access["scope"], parameters["report_id"],
+            actor_ref=access["actor_ref"], event_service_id=access["service_id"],
+            idempotency_key=idempotency_key)
         self._record_assistant_audit(access, "assistant.payment_report.confirmed")
         return {"payment_entry_id": payment}
 
     def _assistant_reject_payment_report(self, *, parameters, principal, resource_id,
-                                         idempotency_key, **_kwargs):
+                                         idempotency_key, assistant_action_context=None, **_kwargs):
         access = self._assistant_resolve_scope(principal, resource_id,
-            "accounting:payments_manage")
+            "accounting:payments_manage", expected_action_id="payments.reject_report",
+            assistant_action_context=assistant_action_context)
         self._assistant_finish_write(access)
-        self._database.reject_payment_report(access["scope"], parameters["report_id"],
-            actor_ref=access["actor_ref"], reason=parameters["reason"])
+        self._assistant_domain_call(access,
+            self._database.reject_payment_report, access["scope"], parameters["report_id"],
+            actor_ref=access["actor_ref"], reason=parameters["reason"],
+            idempotency_key=idempotency_key)
         self._record_assistant_audit(access, "assistant.payment_report.rejected")
         return {"rejected": True}
 
     def _record_assistant_audit(self, access, operation):
+        self._assistant_require_current(access["assistant_action_context"])
         self._context.services.audit.emit("financial_operation", {
             "category": "operations", "result": "success", "severity": "info",
             "metadata": {"operation": operation,

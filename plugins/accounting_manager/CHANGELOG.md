@@ -1,3 +1,12 @@
+## 0.1.13
+
+- Bind Assistant Actions to the Core request-scoped OAuth action context.
+- Declare platform-billing service and exact Core operation/OAuth scope metadata (`mcp:read` and `mcp:write`).
+- Keep host approval disabled; writes remain subject to durable Core confirmation and local Accounting transactions.
+- Document the boundary between Core action receipts and plugin financial receipts; no cross-store atomicity or exactly-once claim.
+- Use Core's canonical action service ID and typed Registry reference, then validate the local ledger binding before domain operations.
+- Verify confirmed write, receipt replay, independent service policy, account/service rebinding denial, and grant revocation with disposable Core action-state and Accounting stores.
+
 ## 0.1.12
 
 - Add three read actions and five Superadmin write mappings for receivables, payment allocation and payment-report decisions.
