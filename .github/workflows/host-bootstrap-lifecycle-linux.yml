@@ -15,6 +15,7 @@ on:
       - "core/plugin_artifact_executor.py"
       - "core/plugin_worker.py"
       - "core/assistant_action_policy_config.py"
+      - "core/assistant_actions.py"
       - "deploy/host_lifecycle/**"
       - "dev/build_host_lifecycle_lab_package.py"
       - "tests/test_host_lifecycle_lab_package.py"
@@ -37,6 +38,7 @@ on:
       - "tests/test_core_plugin_operation_lock.py"
       - "tests/test_plugin_worker_lock_retry.py"
       - "tests/test_assistant_action_policy_config.py"
+      - "tests/test_assistant_action_runtime.py"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   push:
     branches:
@@ -52,6 +54,7 @@ on:
       - "core/plugin_artifact_executor.py"
       - "core/plugin_worker.py"
       - "core/assistant_action_policy_config.py"
+      - "core/assistant_actions.py"
       - "deploy/host_lifecycle/**"
       - "dev/build_host_lifecycle_lab_package.py"
       - "tests/test_host_lifecycle_lab_package.py"
@@ -74,6 +77,7 @@ on:
       - "tests/test_core_plugin_operation_lock.py"
       - "tests/test_plugin_worker_lock_retry.py"
       - "tests/test_assistant_action_policy_config.py"
+      - "tests/test_assistant_action_runtime.py"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   workflow_dispatch:
 
@@ -99,10 +103,11 @@ jobs:
         run: sudo useradd --system --gid flarecore --home-dir /nonexistent --shell /usr/sbin/nologin flarecore || getent passwd flarecore >/dev/null
       - name: Run Host Lifecycle suite as root with POSIX gates enabled
         run: sudo -E env PATH="$PATH" python -m unittest discover -s deploy/host_lifecycle/tests -p 'test_*.py' -v
-      - name: Run Core auth, audit, and composition regressions
+      - name: Run Core auth, audit, broker, and composition regressions
         run: >-
           python -m unittest tests.test_audit_center tests.test_g63_local_auth
-          tests.test_standalone_composition tests.test_standalone_identity_evolution
+          tests.test_assistant_action_runtime tests.test_standalone_composition
+          tests.test_standalone_identity_evolution
           -v
       - name: Run disposable lab package contract tests
         run: python -m unittest tests.test_host_lifecycle_lab_package -v
