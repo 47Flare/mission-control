@@ -198,7 +198,9 @@ class CoreWriteTests(unittest.TestCase):
             "id": "remote-new-box", "type": "individual", "emails": [address],
             "quota": 512 * 1024**2,
         }
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "devdata") as tempdir:
+        # Use the platform temp root: clean checkouts do not include the ignored
+        # repository-local devdata directory.
+        with tempfile.TemporaryDirectory() as tempdir:
             storage = SQLitePluginStorageProvider(tempdir).for_plugin("maily")
             storage.migrate(MIGRATIONS)
             with storage.transaction() as db:
