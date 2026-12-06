@@ -81,7 +81,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: 8d0af6616f51740b0f12dd5534e29253e6e922c3
+          ref: a3dbaefcd5450d031e66b8965c5abe6cf8847712
           path: .candidates/sql-manager
           fetch-depth: 1
           persist-credentials: false
@@ -108,7 +108,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: bbb9b2342ec784dbd9b20bc93f3b4574b65a2e6d
+          ref: 8f8b4b487ae014033258d21074083d3e78634f0f
           path: .candidates/maily
           fetch-depth: 1
           persist-credentials: false
@@ -136,10 +136,10 @@ jobs:
       - name: Verify pinned plugin source revisions
         run: |
           test "$(git -C .candidates/servers-manager rev-parse HEAD)" = 082668a057f365cc354bc9481f6cd86abf6bec17
-          test "$(git -C .candidates/sql-manager rev-parse HEAD)" = 8d0af6616f51740b0f12dd5534e29253e6e922c3
+          test "$(git -C .candidates/sql-manager rev-parse HEAD)" = a3dbaefcd5450d031e66b8965c5abe6cf8847712
           test "$(git -C .candidates/domain-watcher rev-parse HEAD)" = 121c907977f011c7a23e4267608b0396aedc41a9
           test "$(git -C .candidates/ticker rev-parse HEAD)" = 0b603ade221d5a826511f4fd06dc3588423cc55a
-          test "$(git -C .candidates/maily rev-parse HEAD)" = bbb9b2342ec784dbd9b20bc93f3b4574b65a2e6d
+          test "$(git -C .candidates/maily rev-parse HEAD)" = 8f8b4b487ae014033258d21074083d3e78634f0f
 
       - name: Run pinned Servers Manager vertical
         env:
