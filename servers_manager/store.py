@@ -44,8 +44,7 @@ ACCOUNT_EDGE_ACTION_BINDINGS = MappingProxyType({
         "command_kind": "resource_account_edge.attach",
         "relation_type": "servers-manager.account-association.v1",
     })
-    for kind in ("server", "virtual_machine", "container", "hosting", "site",
-                 "directory", "database_service", "database")
+    for kind in ("hosting", "site")
 })
 
 

@@ -8,7 +8,9 @@ import unittest
 from types import SimpleNamespace
 
 from servers_manager.application import InventoryApplication
-from servers_manager.store import InventoryStore, InventoryValidationError
+from servers_manager.store import (
+    ACCOUNT_EDGE_ACTION_BINDINGS, InventoryStore, InventoryValidationError,
+)
 from servers_manager.assistant_action_mutations import (
     build_mutation_action_handlers, mutation_action_declarations,
 )
@@ -262,7 +264,9 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
 
     def test_account_association_declarations_are_resource_scoped_attach_only(self):
         declarations = {item["id"]: item for item in mutation_action_declarations()}
-        for kind in ("hosting", "site", "database"):
+        self.assertNotIn("servers-manager.database.associate_account",
+                         ACCOUNT_EDGE_ACTION_BINDINGS)
+        for kind in ("hosting", "site"):
             action = declarations[f"{kind}.associate_account"]
             self.assertEqual(action["scope"], "resource")
             self.assertEqual(action["resource_type"], kind)
@@ -319,7 +323,7 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         self.assertEqual(replay, result)
         self.assertEqual(self._rows(), ([], []))
 
-    def test_site_and_database_associations_use_the_same_host_capability(self):
+    def test_hosting_and_site_associations_use_the_same_host_capability(self):
         identity = SimpleNamespace(authenticated=True, role="superadmin",
                                    subject_id="synthetic-superadmin")
         client = SimpleNamespace(access_account_id="acct_b")
@@ -330,7 +334,7 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=app))
 
-        for index, kind in enumerate(("site", "database"), start=1):
+        for index, kind in enumerate(("hosting", "site"), start=1):
             resource_ref = f"registry-{kind}-synthetic-a"
             receipt = {"status": "already_associated"}
 
@@ -347,7 +351,7 @@ class ResourceAccountEdgeCommandTests(unittest.TestCase):
                 resource_account_edge_command=EdgeCommand())
             self.assertEqual(result, {"status": "already_associated"})
 
-        self.assertEqual(calls, [("site", (), {}), ("database", (), {})])
+        self.assertEqual(calls, [("hosting", (), {}), ("site", (), {})])
         self.assertEqual(self._rows(), ([], []))
 
     def test_target_override_and_missing_host_capability_fail_closed(self):

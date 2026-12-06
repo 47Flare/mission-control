@@ -707,7 +707,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
     def test_candidate_write_schemas_match_core_resource_reference_contract(self):
         from core.assistant_actions import parse_assistant_action
         declarations = mutation_action_declarations()
-        self.assertEqual(len(declarations), 27)
+        self.assertEqual(len(declarations), 26)
         manifest = json.loads((Path(__file__).parents[1] / "servers_manager" /
                                "manifest.json").read_text(encoding="utf-8"))
         resource_types = tuple(item["id"] for item in manifest["resource_registry"]["types"])
@@ -719,8 +719,7 @@ class CoreCandidateReadActionTests(unittest.TestCase):
         association_ids = {item["id"] for item in declarations
                            if item["id"].endswith(".associate_account")}
         self.assertEqual(association_ids, {
-            "hosting.associate_account", "site.associate_account",
-            "database.associate_account"})
+            "hosting.associate_account", "site.associate_account"})
         self.assertEqual({item["id"] for item in manifest["assistant_actions"]}, association_ids)
 
 

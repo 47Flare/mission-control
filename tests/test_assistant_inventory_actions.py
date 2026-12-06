@@ -88,8 +88,7 @@ class AssistantInventoryActionTests(unittest.TestCase):
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual({item["id"] for item in manifest["assistant_actions"]}, {
-            "hosting.associate_account", "site.associate_account",
-            "database.associate_account"})
+            "hosting.associate_account", "site.associate_account"})
         self.assertEqual(manifest["permissions"], ["servers-manager:inventory.associate"])
         self.assertEqual(set(self.handlers), {item["id"] for item in action_declarations()})
         for action in action_declarations():
@@ -133,7 +132,7 @@ class AssistantInventoryActionTests(unittest.TestCase):
         handlers = build_mutation_action_handlers(SimpleNamespace(
             _store=self.store, _application=object()))
         association_handlers = {f"{kind}.associate_account" for kind in (
-            "hosting", "site", "database")}
+            "hosting", "site")}
         self.assertEqual(set(handlers), {
             "server.create", "database_service.create", *association_handlers})
         manifest_path = Path(__file__).parents[1] / "servers_manager" / "manifest.json"

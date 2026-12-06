@@ -212,7 +212,7 @@ def mutation_action_declarations():
         actions.append(_action(f"{kind}.archive", f"Arquivar {kind} e pedir revogação Registry.",
             _object({"resource_ref": target}, ("resource_ref",)), _MUTATION_RESULT,
             capability="servers-manager:inventory.archive", operation="admin", risk="critical"))
-        if kind in {"hosting", "site", "database"}:
+        if kind in {"hosting", "site"}:
             actions.append(_action(f"{kind}.associate_account",
                 f"Associar a conta selecionada a {kind}; as associações existentes serão preservadas. A remoção não está disponível.",
                 _object({"resource_ref": target}, ("resource_ref",)),
@@ -457,7 +457,7 @@ def build_mutation_action_handlers(plugin):
             plugin._store, "database_service", "create", application)
         # Additive account associations are delegated only to the host-owned
         # Resource Registry command capability. Detach is not declared.
-        for kind in ("hosting", "site", "database"):
+        for kind in ("hosting", "site"):
             result[f"{kind}.associate_account"] = _handler(
                 plugin._store, kind, "associate", application)
         return result
