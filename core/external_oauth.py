@@ -1362,16 +1362,51 @@ class MCPReadAdapter:
         self.action_runtime = AssistantActionRuntime(broker)
 
     def _action_resource_view(self, action):
+        from types import SimpleNamespace
         plugin_id = action.id.split(".", 1)[0]
         source = self.plugin_manager.sources.get(plugin_id)
         if source is None or self.plugin_manager.states.get(plugin_id) != "enabled":
             raise RuntimeError("assistant_action_plugin_unavailable")
-        manifest = source.manifest
-        types = tuple(item["id"] for item in manifest.resource_types)
-        relations = tuple(item["id"] for item in manifest.resource_relations)
+        # The broker's action view is narrower than both the MCP-wide reader
+        # and the plugin's general Registry view: it can inspect only the exact
+        # resource type bound to this action. Cross-plugin types must also be
+        # present in this consumer's host-owned read allowlist.
+        resource_type = getattr(action, "resource_type", None)
+        own_types = {item["id"] for item in source.manifest.resource_types}
+        approved_types = set(getattr(source, "resource_read_types", ()))
+        if resource_type is None:
+            readable_types = set()
+        elif resource_type in own_types or resource_type in approved_types:
+            readable_types = {resource_type}
+        else:
+            raise RuntimeError("assistant_action_resource_type_not_approved")
+        # The broker currently needs only get/discover/revision for the bound
+        # source resource. Relation traversal is not part of this view.
+        readable_relations = set()
+
+        types_by_id = {}
+        relations_by_id = {}
+        for provider_id, provider_source in self.plugin_manager.sources.items():
+            if self.plugin_manager.states.get(provider_id) != "enabled":
+                continue
+            for item in provider_source.manifest.resource_types:
+                if item["id"] not in readable_types:
+                    continue
+                previous = types_by_id.get(item["id"])
+                if previous is not None and previous != item:
+                    raise RuntimeError("mcp_resource_type_conflict")
+                types_by_id[item["id"]] = item
+        if not readable_types.issubset(types_by_id):
+            raise RuntimeError("assistant_action_resource_schema_unavailable")
+        manifest = SimpleNamespace(
+            name=plugin_id,
+            permissions=source.manifest.permissions,
+            services=source.manifest.services,
+            resource_types=tuple(types_by_id.values()),
+            resource_relations=tuple(relations_by_id.values()))
         return self.resource_registry.for_plugin(
-            plugin_id, manifest, readable_types=types,
-            readable_relations=relations, identity=self.identity_service,
+            plugin_id, manifest, readable_types=tuple(sorted(readable_types)),
+            readable_relations=tuple(sorted(readable_relations)), identity=self.identity_service,
             client_context=self.client_context, authorization=self.authorization,
             active_plugin=lambda name: self.plugin_manager.states.get(name) == "enabled",
             account_context_resolver=self._resolve_admin_context)

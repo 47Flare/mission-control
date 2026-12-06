@@ -330,6 +330,96 @@ class CoreExternalOAuthTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "mcp_resource_type_conflict"):
             adapter._resource_view()
 
+    def test_action_registry_view_uses_only_consumer_host_read_scopes(self):
+        from types import SimpleNamespace
+
+        class Registry:
+            def for_plugin(self, plugin_id, manifest, **kwargs):
+                self.plugin_id = plugin_id
+                self.manifest = manifest
+                self.kwargs = kwargs
+                return object()
+
+        site = {"id": "site", "version": "1.0.0",
+                "metadata": {"name": "string"}}
+        archive = {"id": "backup.archive", "version": "1.0.0",
+                   "metadata": {"name": "string"}}
+        consumer = self._resource_source(
+            "backup-manager", (archive,), readable_types=("site",))
+        provider = self._resource_source(
+            "servers-manager", (site, {"id": "database", "version": "1.0.0",
+                "metadata": {"database_name": "string"}}))
+        manager = SimpleNamespace(
+            sources={"backup-manager": consumer, "servers-manager": provider},
+            states={"backup-manager": "enabled", "servers-manager": "enabled"})
+        registry = Registry()
+        adapter = MCPReadAdapter.__new__(MCPReadAdapter)
+        adapter.plugin_manager = manager
+        adapter.resource_registry = registry
+        adapter.identity_service = object()
+        adapter.client_context = object()
+        adapter.authorization = object()
+        adapter._resolve_admin_context = lambda _account_id: None
+
+        adapter._action_resource_view(SimpleNamespace(
+            id="backup-manager.archives.create", resource_type="site"))
+
+        self.assertEqual(registry.plugin_id, "backup-manager")
+        self.assertEqual(registry.kwargs["readable_types"], ("site",))
+        self.assertEqual(registry.kwargs["readable_relations"], ())
+        self.assertEqual({item["id"] for item in registry.manifest.resource_types},
+                         {"site"})
+        self.assertEqual({item["id"] for item in registry.manifest.resource_relations},
+                         set())
+        self.assertEqual(registry.manifest.permissions, ("backup-manager:view",))
+
+    def test_action_registry_view_fails_closed_for_missing_or_conflicting_host_schema(self):
+        from types import SimpleNamespace
+
+        class Registry:
+            def for_plugin(self, *_args, **_kwargs):
+                raise AssertionError("must not construct an incomplete view")
+
+        consumer = self._resource_source(
+            "backup-manager", (), readable_types=("site",))
+        missing_manager = SimpleNamespace(
+            sources={"backup-manager": consumer},
+            states={"backup-manager": "enabled"})
+        adapter = MCPReadAdapter.__new__(MCPReadAdapter)
+        adapter.plugin_manager = missing_manager
+        adapter.resource_registry = Registry()
+        with self.assertRaisesRegex(
+                RuntimeError, "assistant_action_resource_schema_unavailable"):
+            adapter._action_resource_view(SimpleNamespace(
+                id="backup-manager.archives.create", resource_type="site"))
+
+        denied_consumer = self._resource_source("backup-manager", (), readable_types=())
+        adapter.plugin_manager = SimpleNamespace(
+            sources={"backup-manager": denied_consumer,
+                     "provider": self._resource_source("provider", ({
+                         "id": "site", "version": "1.0.0",
+                         "metadata": {"name": "string"}},))},
+            states={"backup-manager": "enabled", "provider": "enabled"})
+        with self.assertRaisesRegex(
+                RuntimeError, "assistant_action_resource_type_not_approved"):
+            adapter._action_resource_view(SimpleNamespace(
+                id="backup-manager.archives.create", resource_type="site"))
+
+        consumer = self._resource_source("backup-manager", (), readable_types=("site",))
+        provider_a = self._resource_source("provider-a", ({
+            "id": "site", "version": "1.0.0", "metadata": {"name": "string"}},))
+        provider_b = self._resource_source("provider-b", ({
+            "id": "site", "version": "1.0.0", "metadata": {"label": "string"}},))
+        conflict_manager = SimpleNamespace(
+            sources={"backup-manager": consumer, "provider-a": provider_a,
+                     "provider-b": provider_b},
+            states={"backup-manager": "enabled", "provider-a": "enabled",
+                    "provider-b": "enabled"})
+        adapter.plugin_manager = conflict_manager
+        with self.assertRaisesRegex(RuntimeError, "mcp_resource_type_conflict"):
+            adapter._action_resource_view(SimpleNamespace(
+                id="backup-manager.archives.create", resource_type="site"))
+
     @staticmethod
     def _challenge(verifier):
         import base64
