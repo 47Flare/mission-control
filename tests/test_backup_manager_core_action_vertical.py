@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 
@@ -37,6 +38,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             AssistantActionBroker)
         from core.assistant_action_store import SQLiteActionStateStore
         from core.account_directory import OAuthAccountResolver
+        from core.authorization_coordinator import CoreAuthorizationCoordinator
         from core.contracts import (AuthorizationDecision, AuthorizationRequest,
             ClientContext, CoreServices, Identity)
         from core.csrf import SessionCSRF
@@ -290,6 +292,8 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             action_store = SQLiteActionStateStore(
                 temp / "assistant-actions.sqlite3", key=b"synthetic-action-ledger-key-32bytes!")
             action_store.initialize_schema()
+            coordinator = CoreAuthorizationCoordinator(
+                temp / "assistant-action-coordinator.sqlite3")
             broker = AssistantActionBroker.from_manager(
                 manager,
                 identity=live.current_identity,
@@ -318,6 +322,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                     str(resource["revision"]) if (resource := host_resource_row(
                         client.access_account_id, action.resource_type,
                         resource_id)) is not None else None),
+                authorization_coordinator=coordinator,
                 handler_context_scope=synthetic_handler_context_scope,
                 require_durable_ledger=True)
 
@@ -605,8 +610,13 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 account_directory=OAuthAccountDirectory(),
                 oauth_account_resolver=oauth_account_resolver, account_context=object(),
                 audit=audit, csrf=oauth_csrf,
-                action_store_key=b"synthetic-action-store-key-32b!!")
+                action_store_key=b"synthetic-action-store-key-32b!!",
+                authorization_coordinator=coordinator)
             self.assertIsNotNone(oauth_adapter.action_runtime)
+            self.assertIs(oauth_adapter.action_runtime.broker.authorization_coordinator,
+                          coordinator)
+            self.assertIn("backup-manager.archives.create",
+                          oauth_adapter.action_runtime.broker.receipt_resolvers)
             exercise_dashboard_routes()
 
             def authorize_synthetic_client(account):
@@ -678,7 +688,8 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 return dashboard.post("/oauth/mcp/v1/actions/backup-manager." + action_suffix,
                                      headers=headers, json=payload)
 
-            def confirm_and_execute(headers, account, site_id, key):
+            def confirm_and_execute(headers, account, site_id, key,
+                                    *, simulate_lost_ack=False):
                 live.account = account
                 before_ids = {row["id"] for row in store.list_metadata(
                     account_id=account, cleanup=False)}
@@ -701,8 +712,64 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                                           data={"csrf": confirmation_csrf})
                 self.assertEqual(approved.status_code, 303,
                                  approved.get_data(as_text=True))
-                completed = dashboard.post("/oauth/mcp/v1/actions/execute-approved",
-                    headers=headers, json={"operation_id": operation_id})
+                execute_url = "/oauth/mcp/v1/actions/execute-approved"
+                if simulate_lost_ack:
+                    original_create = plugin._create_single_archive
+                    effect_calls = 0
+
+                    def lose_handler_ack(*args, **kwargs):
+                        nonlocal effect_calls
+                        original_create(*args, **kwargs)
+                        effect_calls += 1
+                        raise RuntimeError("synthetic_response_lost_after_archive_commit")
+
+                    with patch.object(plugin, "_create_single_archive",
+                                      side_effect=lose_handler_ack):
+                        interrupted = dashboard.post(execute_url,
+                            headers=headers, json={"operation_id": operation_id})
+                    self.assertIn(interrupted.status_code, (500, 502, 503),
+                                  interrupted.get_json())
+                    state_db = oauth_adapter.action_store._connect()
+                    try:
+                        operation_state = state_db.execute(
+                            "SELECT state FROM assistant_action_invocations "
+                            "WHERE operation_id=?", (operation_id,)).fetchone()
+                    finally:
+                        state_db.close()
+                    self.assertIsNotNone(operation_state)
+                    self.assertEqual(operation_state["state"], "uncertain")
+                    authorization_claim = coordinator.claim_for_request(operation_id)
+                    self.assertIsNotNone(authorization_claim)
+                    self.assertNotIn(authorization_claim.command_id,
+                                     interrupted.get_data(as_text=True))
+                    after_effect_ids = {row["id"] for row in store.list_metadata(
+                        account_id=account, cleanup=False)}
+                    self.assertEqual(len(after_effect_ids - before_ids), 1)
+                    # The next approved execution resolves the durable plugin receipt;
+                    # it must not dispatch the archive handler a second time.
+                    resolver_calls = 0
+                    original_resolver = store.assistant_action_receipt
+
+                    def count_resolver_call(**kwargs):
+                        nonlocal resolver_calls
+                        resolver_calls += 1
+                        return original_resolver(**kwargs)
+
+                    with patch.object(store, "assistant_action_receipt",
+                                      side_effect=count_resolver_call):
+                        completed = dashboard.post(execute_url, headers=headers,
+                            json={"operation_id": operation_id})
+                    self.assertEqual(effect_calls, 1)
+                    self.assertEqual(resolver_calls, 1)
+                    self.assertEqual(after_effect_ids, {row["id"] for row in
+                        store.list_metadata(account_id=account, cleanup=False)})
+                    self.assertNotIn(authorization_claim.command_id,
+                                     completed.get_data(as_text=True))
+                    self.assertNotIn(authorization_claim.binding_digest,
+                                     completed.get_data(as_text=True))
+                else:
+                    completed = dashboard.post(execute_url,
+                        headers=headers, json={"operation_id": operation_id})
                 self.assertEqual(completed.status_code, 200, completed.get_json())
                 self.assertEqual(completed.json["status"], "completed")
                 return completed.json["result"], confirmation_csrf
@@ -735,7 +802,8 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             self.assertEqual(cross_account_action.status_code, 403,
                              cross_account_action.get_json())
             result_a_core, core_csrf = confirm_and_execute(
-                headers_a, "acct-a", sites["acct-a"], "synthetic_core_confirm_a_0001")
+                headers_a, "acct-a", sites["acct-a"], "synthetic_core_confirm_a_0001",
+                simulate_lost_ack=True)
             oauth_artifact_a_id = result_a_core["id"]
             self.assertEqual(result_a_core["state"], "created")
             artifacts_a_before_replay = len(store.list_metadata(

@@ -43,7 +43,7 @@ class PrivateArtifactStore:
                 size_bytes INTEGER NOT NULL, reserved_bytes INTEGER NOT NULL,
                 created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
                 storage_resource_id TEXT, storage_revision INTEGER,
-                storage_service_id TEXT)""")
+                storage_service_id TEXT, content_sha256 TEXT)""")
             columns = {row[1] for row in db.execute("PRAGMA table_info(artifacts)")}
             if "bundle_json" not in columns:
                 db.execute("ALTER TABLE artifacts ADD COLUMN bundle_json TEXT")
@@ -53,6 +53,8 @@ class PrivateArtifactStore:
                 db.execute("ALTER TABLE artifacts ADD COLUMN storage_revision INTEGER")
             if "storage_service_id" not in columns:
                 db.execute("ALTER TABLE artifacts ADD COLUMN storage_service_id TEXT")
+            if "content_sha256" not in columns:
+                db.execute("ALTER TABLE artifacts ADD COLUMN content_sha256 TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS artifacts_account ON artifacts(account_id,state,expires_at)")
             db.execute("""CREATE TABLE IF NOT EXISTS action_requests (
                 account_id TEXT NOT NULL, key_hash TEXT NOT NULL, binding_hash TEXT NOT NULL,
@@ -65,7 +67,8 @@ class PrivateArtifactStore:
             for name, declaration in (
                     ("command_hash", "TEXT"),
                     ("command_binding_digest", "TEXT"),
-                    ("result_json", "TEXT")):
+                    ("result_json", "TEXT"),
+                    ("pending_result_json", "TEXT")):
                 if name not in action_columns:
                     db.execute(f"ALTER TABLE action_requests ADD COLUMN {name} {declaration}")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS action_requests_command "
@@ -271,8 +274,7 @@ class PrivateArtifactStore:
                     raise ArtifactStoreError("artifact_zip_crc_invalid")
             if callable(before_publish):
                 before_publish()
-            os.replace(temporary, final)
-            self._check_private(final, directory=False)
+            content_sha256 = self._file_sha256(temporary)
             receipt_json = None
             if action_command_id is not None:
                 receipt = receipt_result_factory({
@@ -289,13 +291,38 @@ class PrivateArtifactStore:
                     raise ArtifactStoreError("artifact_action_receipt_invalid") from None
                 if len(receipt_json) > 8192:
                     raise ArtifactStoreError("artifact_action_receipt_invalid")
+            # Persist the validated archive digest and intended result only after
+            # the final live authorization check, but before publishing the file.
+            # This checkpoint lets a receipt resolver finish an interrupted
+            # atomic rename without dispatching the archive operation again.
+            with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                changed = db.execute(
+                    "UPDATE artifacts SET size_bytes=?,content_sha256=? "
+                    "WHERE id=? AND state='writing'",
+                    (written, content_sha256, artifact_id)).rowcount
+                if changed != 1:
+                    raise ArtifactStoreError("artifact_action_receipt_invalid")
+                if key_hash is not None:
+                    changed = db.execute(
+                        "UPDATE action_requests SET pending_result_json=? "
+                        "WHERE account_id=? AND key_hash=? AND state='pending' "
+                        "AND archive_id=? AND command_hash IS ? "
+                        "AND command_binding_digest IS ?",
+                        (receipt_json, account_id, key_hash, artifact_id,
+                         command_hash, action_binding_digest)).rowcount
+                    if changed != 1:
+                        raise ArtifactStoreError("artifact_action_receipt_invalid")
+                db.commit()
+            os.replace(temporary, final)
+            self._check_private(final, directory=False)
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("UPDATE artifacts SET state='ready',size_bytes=?,reserved_bytes=? WHERE id=? AND state='writing'",
                            (written, written, artifact_id))
                 if key_hash is not None:
                     db.execute("UPDATE action_requests SET state='completed',expires_at=9223372036854775807,"
-                               "result_json=? "
+                               "result_json=?,pending_result_json=NULL "
                                "WHERE account_id=? "
                                "AND key_hash=? AND state='pending' AND archive_id=? "
                                "AND command_hash IS ? AND command_binding_digest IS ?",
@@ -329,25 +356,125 @@ class PrivateArtifactStore:
             raise ArtifactStoreError("artifact_action_receipt_invalid")
         command_hash = hashlib.sha256(command_id.encode("utf-8")).hexdigest()
         with closing(self._connect()) as db:
-            row = db.execute("SELECT state,command_binding_digest,result_json "
-                             "FROM action_requests WHERE command_hash=?",
-                             (command_hash,)).fetchone()
-        if row is None:
-            return {"status": "pending", "binding_digest": binding_digest}
-        if row["command_binding_digest"] != binding_digest:
-            raise ArtifactStoreError("artifact_action_receipt_binding_mismatch")
-        if row["state"] == "completed":
-            try:
-                result = json.loads(row["result_json"])
-            except (TypeError, ValueError):
-                raise ArtifactStoreError("artifact_action_receipt_invalid") from None
-            if not isinstance(result, dict):
-                raise ArtifactStoreError("artifact_action_receipt_invalid")
-            return {"status": "completed", "binding_digest": binding_digest,
-                    "result": result}
-        if row["state"] in {"pending", "failed"}:
-            return {"status": row["state"], "binding_digest": binding_digest}
-        raise ArtifactStoreError("artifact_action_receipt_invalid")
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT ar.state,ar.account_id,ar.key_hash,
+                ar.command_binding_digest,ar.result_json,ar.pending_result_json,
+                ar.archive_id,a.id AS artifact_id,a.filename,a.state AS artifact_state,
+                a.database_ids,a.size_bytes,a.reserved_bytes,a.content_sha256,
+                a.created_at,a.expires_at
+                FROM action_requests ar LEFT JOIN artifacts a ON a.id=ar.archive_id
+                WHERE ar.command_hash=?""", (command_hash,)).fetchone()
+            if row is None:
+                db.commit()
+                return {"status": "pending", "binding_digest": binding_digest}
+            if row["command_binding_digest"] != binding_digest:
+                db.rollback()
+                raise ArtifactStoreError("artifact_action_receipt_binding_mismatch")
+            if row["state"] == "completed":
+                try:
+                    result = json.loads(row["result_json"])
+                except (TypeError, ValueError):
+                    db.rollback()
+                    raise ArtifactStoreError("artifact_action_receipt_invalid") from None
+                if not isinstance(result, dict):
+                    db.rollback()
+                    raise ArtifactStoreError("artifact_action_receipt_invalid")
+                db.commit()
+                return {"status": "completed", "binding_digest": binding_digest,
+                        "result": result}
+            if row["state"] == "pending" and row["artifact_state"] == "writing":
+                result = self._recover_published_action_archive(row)
+                if result is not None:
+                    changed = db.execute(
+                        "UPDATE artifacts SET state='ready',reserved_bytes=size_bytes "
+                        "WHERE id=? AND state='writing' AND content_sha256=?",
+                        (row["artifact_id"], row["content_sha256"])).rowcount
+                    changed_request = db.execute(
+                        "UPDATE action_requests SET state='completed',"
+                        "expires_at=9223372036854775807,result_json=?,"
+                        "pending_result_json=NULL WHERE command_hash=? "
+                        "AND command_binding_digest=? AND state='pending' "
+                        "AND archive_id=?",
+                        (row["pending_result_json"], command_hash,
+                         binding_digest, row["archive_id"])).rowcount
+                    if changed != 1 or changed_request != 1:
+                        db.rollback()
+                        raise ArtifactStoreError("artifact_action_receipt_invalid")
+                    db.commit()
+                    return {"status": "completed", "binding_digest": binding_digest,
+                            "result": result}
+            if row["state"] in {"pending", "failed"}:
+                db.commit()
+                return {"status": row["state"], "binding_digest": binding_digest}
+            db.rollback()
+            raise ArtifactStoreError("artifact_action_receipt_invalid")
+
+    @staticmethod
+    def _file_sha256(path):
+        digest = hashlib.sha256()
+        with open(path, "rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    def _recover_published_action_archive(self, row):
+        artifact_id = row["artifact_id"]
+        expected_digest = row["content_sha256"]
+        expected_size = row["size_bytes"]
+        try:
+            pending_result = json.loads(row["pending_result_json"])
+            database_ids = json.loads(row["database_ids"])
+        except (TypeError, ValueError):
+            return None
+        if (not isinstance(pending_result, dict)
+                or not isinstance(database_ids, list)
+                or not database_ids
+                or not isinstance(expected_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
+                or type(expected_size) is not int or expected_size < 22
+                or row["filename"] != artifact_id + ".zip"
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", artifact_id)):
+            return None
+        final = self.root / row["filename"]
+        temporary = self.root / (artifact_id + ".partial")
+        if (final.parent != self.root or temporary.parent != self.root
+                or final.is_symlink() or temporary.is_symlink()
+                or final.exists() == temporary.exists()):
+            return None
+        candidate = final if final.exists() else temporary
+        try:
+            self._check_private(candidate, directory=False)
+            info = candidate.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_size != expected_size
+                    or info.st_size > row["reserved_bytes"]
+                    or self._file_sha256(candidate) != expected_digest):
+                return None
+            with zipfile.ZipFile(candidate, "r") as archive:
+                names = archive.namelist()
+                expected_databases = {"database/" + item + ".sql"
+                                      for item in database_ids
+                                      if isinstance(item, str) and item}
+                if (len(expected_databases) != len(database_ids)
+                        or not any(name.startswith("site/") for name in names)
+                        or not expected_databases.issubset(names)
+                        or any(not (name.startswith("site/") or name in expected_databases)
+                               for name in names)
+                        or len(names) != len(set(names))
+                        or archive.testzip() is not None):
+                    return None
+                for item in archive.infolist():
+                    mode = item.external_attr >> 16
+                    file_type = stat.S_IFMT(mode)
+                    if (stat.S_ISLNK(mode) or file_type not in
+                            (0, stat.S_IFREG, stat.S_IFDIR)
+                            or item.file_size > 512 * 1024 * 1024):
+                        return None
+        except (OSError, RuntimeError, zipfile.BadZipFile):
+            return None
+        if candidate == temporary:
+            os.replace(temporary, final)
+            self._check_private(final, directory=False)
+        return pending_result
 
     def metadata(self, artifact_id, *, account_id):
         if not isinstance(artifact_id, str) or not artifact_id:
