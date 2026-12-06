@@ -1,7 +1,7 @@
 # Maily assistant actions — Core candidate integration
 
 **Maily package:** 1.8.3 (local candidate)
-**Core reference:** `feature/mcp-plugin-action-context` at `4cad3d3`
+**Core reference:** `codex/mcp-operational-expansion-01` at `6be361d` (local candidate)
 **Status:** local and synthetic only; not published or enabled in DEV.
 
 ## Read actions
@@ -27,20 +27,15 @@ Mailbox creation, password reset, domain lifecycle, lists and other mutations re
 
 ## Validation
 
-- Maily focused suite: 181 tests passed across seven modules, including synthetic A/B isolation, manifest/handler parity, and the complete write-candidate verticals below.
-- Reproducible focused runner on Linux: `python3.12 -m venv .venv && . .venv/bin/activate && python -m pip install -r requirements-dev.txt && python -I tests/run_assistant_action_tests.py --core-path ../../mcp-plugin-action-context`. The Core path must point to a compatible candidate checkout. The runner loads the candidate Core package explicitly, uses disposable fixtures/fake providers, and blocks socket connections and child processes. Linux execution is pending; this workspace did not provide an accessible WSL or Docker runtime. The 181-test run here used the existing Windows Python 3.12 venv.
-- Revocation tests flip OAuth-family, permission, entitlement or resource authority after the inventory read; all leave the journal failed/refused and make zero provider mutations.
-- The Core-candidate vertical uses a disposable `PluginSource` and `PluginManager` action context and drives MCP catalog → action proposal → Core confirmation page → invalid CSRF rejection → valid session/CSRF approval → approved execution → Maily journal/provider fake. It verifies one quota mutation, audit and completed receipt replay without a second mutation, then revokes the OAuth family and confirms a new request is denied.
-- All five remaining mailbox candidates were exercised through the Core session/CSRF confirmation routes with synthetic resources: suspend, reactivate, alias create, alias delete and mailbox delete. The destructive delete was limited to the disposable mailbox and confirmed its Maily association/resource revocation. Each confirmed action's Maily journal and action audit were checked; replays did not call the provider again.
-- In addition, each of those five actions has its own isolated fixture and Core-approved catalog entry, with a separate disposable OAuth/confirmation ledger and Maily storage. Each isolated case covers A/B resource rejection, permission revocation after approval, CSRF confirmation, success/replay, uncertain provider outcome, and sanitized Core/Maily audit checks.
-- Privacy regression checks scan Core audit, Maily audit arguments, MCP success/denial/uncertain outcomes and errors for synthetic mailbox/alias addresses and a credential sentinel. None are emitted; mailbox list output uses only the canonical Registry reference. The adapter regression confirms opaque resource references are hashed before reaching the Core sink.
-- A separate approved-but-not-yet-executed action was denied after the Core capability was revoked. An uncertain provider timeout left the Maily journal `uncertain`; replay returned the Core receipt and did not issue another provider mutation. This state still requires normal Maily reconciliation and is never retried automatically.
-- The same end-to-end fixture uses a synthetic non-lab account/domain with the legacy browser write scope empty; the exact Core capability/resource authorization remains required.
-- Core candidate `4cad3d3`: 104 focused schema, contract, runtime, ledger, OAuth/CSRF and entitlement tests passed, 1 skipped. These are local candidate tests, not published-runtime evidence.
-- Core action audit plus the existing Maily operation journal were used; no parallel audit store or new email outbox was introduced. No real Stalwart endpoint, customer mailbox, DEV endpoint or remote mutation was used.
+- Maily focused suite against Core `6be361d`: 177 tests passed across seven modules on Windows Python 3.12. This run validates the current API shape and fail-closed behavior; it does not prove a successful Assistant Action write vertical.
+- Reproducible focused runner on Linux: `python3.12 -m venv .venv && . .venv/bin/activate && python -m pip install -r requirements-dev.txt && python -I tests/run_assistant_action_tests.py --core-path ../../mcp-plugin-action-context`. The Core path must point to a compatible candidate checkout. The runner loads the candidate Core package explicitly, uses disposable fixtures/fake providers, and blocks socket connections and child processes. Linux execution is pending; this workspace did not provide an accessible WSL or Docker runtime.
+- Existing synthetic Maily operation tests continue to cover the legacy web-write scope, journal/idempotency and provider behavior. The updated compatibility test verifies that Core `6be361d` does not expose a host-minted Maily `assistant_action_context` through `PluginServices`; Maily therefore refuses before a provider mutation.
+- The previous positive Assistant Action vertical tests targeted an older, incompatible Core API (`4cad3d3`) and are no longer presented as evidence for `6be361d`. Current Core 6be has OAuth action execution and session/CSRF confirmation, but its `PluginManager`/services interface does not expose the action-scoped context Maily requires to authorize its provider writes. No test fabricates that missing host authority.
+- Core candidate `6be361d`: not re-run as a Core test suite in this Maily harness task; its source/API was inspected locally. Linux execution remains unavailable in this environment.
+- The run used synthetic fixtures and mocked providers; no Stalwart endpoint, customer mailbox, DEV endpoint or remote mutation was used.
 
 ## Remaining gates
 
-1. Atlas must publish the Core action context and approve specific Maily action IDs plus confirmation/resource policy; do not enable a dynamic write catalog by default.
-2. The five additional candidate flows now have synthetic vertical coverage, but still require Atlas review and specific host allowlist/resource/confirmation policy before any activation.
+1. Core must publish a host-minted, action-scoped context in the Plugin SDK (including live permission, service entitlement and resource revalidation) before Maily Assistant Action writes can pass their fail-closed gate.
+2. The write candidates remain unavailable pending that contract and Atlas review of the exact host allowlist/resource/confirmation policy.
 3. Keep creation and password reset unavailable until Core provides a secure credential handoff.
