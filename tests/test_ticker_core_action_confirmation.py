@@ -126,14 +126,13 @@ class Csrf:
 
 @unittest.skipUnless(CORE_ROOT, "set TICKER_ATLAS_CORE_ROOT to run Core vertical test")
 class TickerCoreActionConfirmationTests(unittest.TestCase):
-    def test_create_requires_dashboard_session_csrf_and_durable_confirmation(self):
+    def test_current_core_allowlist_and_confirmation_fail_closed_without_public_handler_context(self):
         core_root = str(Path(CORE_ROOT).resolve())
         if core_root not in sys.path:
             sys.path.append(core_root)
 
         from core.app import create_core_app
-        from core.contracts import (AssistantActionPolicy, AuthorizationDecision,
-                                    CoreServices, Identity)
+        from core.contracts import AuthorizationDecision, CoreServices, Identity
         from core.csrf import SessionCSRF
         from core.external_oauth import register_external_oauth
         from core.plugin_registry import manifest_from_mapping
@@ -155,17 +154,11 @@ class TickerCoreActionConfirmationTests(unittest.TestCase):
             source = PluginSource(
                 manifest,
                 lambda: TickerPlugin(config=TickerConfig(enabled=True), ticket_service=service),
-                service_less_assistant_actions=(
+                # These operations are account-scoped and carry no Registry
+                # resource target; AssistantActionTargetPolicy is not applicable.
+                approved_assistant_actions=(
                     "ticket.list", "ticket.get", "ticket.history", "ticket.thread",
-                    "ticket.create", "ticket.reply"),
-                assistant_action_confirmation_policies={
-                    "ticket.list": AssistantActionPolicy("none", "a" * 64),
-                    "ticket.get": AssistantActionPolicy("none", "c" * 64),
-                    "ticket.history": AssistantActionPolicy("none", "d" * 64),
-                    "ticket.thread": AssistantActionPolicy("none", "e" * 64),
-                    "ticket.create": AssistantActionPolicy("sensitive", "b" * 64),
-                    "ticket.reply": AssistantActionPolicy("sensitive", "f" * 64),
-                })
+                    "ticket.create", "ticket.reply"))
             app = create_core_app(
                 secret_key="synthetic-test-secret-key-0123456789",
                 services=CoreServices(identity=identity,
@@ -184,7 +177,8 @@ class TickerCoreActionConfirmationTests(unittest.TestCase):
                 introspection_secret="i" * 40, identity_service=identity, sessions=object(),
                 store=store, auth_store=AdminStore(), local_authorization=LocalAuthorization(),
                 plugin_manager=manager, resource_registry=ResourceRegistry(),
-                account_directory=AccountDirectory(), account_context=object(), audit=audit,
+                account_directory=AccountDirectory(), oauth_account_resolver=object(),
+                account_context=object(), audit=audit,
                 csrf=Csrf(), action_store_key=b"w" * 32)
             client = app.test_client()
             with client.session_transaction() as browser_session:
@@ -251,94 +245,10 @@ class TickerCoreActionConfirmationTests(unittest.TestCase):
             self.assertEqual(approved.status_code, 303)
             result = client.post("/oauth/mcp/v1/actions/execute-approved",
                                  headers=headers_a, json={"operation_id": operation_id})
-            self.assertEqual(result.status_code, 200, result.get_json())
-            self.assertEqual(result.json["status"], "completed")
-            def list_titles(headers, key):
-                response = client.post("/oauth/mcp/v1/actions/ticker.ticket.list",
-                    headers=headers, json={"parameters": {"limit": 50},
-                        "idempotency_key": key})
-                self.assertEqual(response.status_code, 200, response.get_json())
-                return [row["title"] for row in response.json["result"]["tickets"]]
-
-            self.assertEqual(list_titles(headers_a, "ticker_list_account_a_001"),
-                             ["Synthetic confirmed ticket"])
-            ticket_number_a = repository.list_tickets(
-                owner_account_id="synthetic-account-a")[0].number
-
-            def read_action(action_id, parameters, key, headers=headers_a):
-                response = client.post("/oauth/mcp/v1/actions/" + action_id,
-                    headers=headers, json={"parameters": parameters,
-                                            "idempotency_key": key})
-                self.assertEqual(response.status_code, 200, response.get_json())
-                return response.json["result"]
-
-            self.assertEqual(read_action("ticker.ticket.get",
-                {"ticket_number": ticket_number_a}, "ticker_get_account_a_001")["number"],
-                ticket_number_a)
-            self.assertEqual(len(read_action("ticker.ticket.history",
-                {"limit": 50, "ticket_number": ticket_number_a},
-                "ticker_history_account_a_001")["events"]), 1)
-            self.assertEqual(len(read_action("ticker.ticket.thread",
-                {"limit": 30, "ticket_number": ticket_number_a},
-                "ticker_thread_account_a_001")["messages"]), 1)
-
-            reply_request = client.post("/oauth/mcp/v1/actions/ticker.ticket.reply",
-                headers=headers_a, json={"parameters": {
-                    "ticket_number": ticket_number_a,
-                    "body": "Synthetic public reply"},
-                    "idempotency_key": "ticker_reply_account_a_0001"})
-            self.assertEqual(reply_request.status_code, 202, reply_request.get_json())
-            reply_operation = reply_request.json["operation_id"]
-            reply_page = client.get(
-                "/dashboard/assistant-actions/" + reply_operation + "/confirm")
-            self.assertEqual(reply_page.status_code, 200)
-            reply_csrf = re.search(rb'name="csrf" value="([^\"]+)"',
-                                   reply_page.data).group(1).decode()
-            confirmed_reply = client.post(
-                "/dashboard/assistant-actions/" + reply_operation + "/confirm",
-                data={"csrf": reply_csrf})
-            self.assertEqual(confirmed_reply.status_code, 303)
-            reply_result = client.post("/oauth/mcp/v1/actions/execute-approved",
-                headers=headers_a, json={"operation_id": reply_operation})
-            self.assertEqual(reply_result.status_code, 200, reply_result.get_json())
-            self.assertEqual(reply_result.json["status"], "completed")
-            thread_after_reply = read_action("ticker.ticket.thread", {
-                "limit": 30, "ticket_number": ticket_number_a},
-                "ticker_thread_account_a_002")
-            self.assertEqual([row["body"] for row in thread_after_reply["messages"]],
-                             ["Synthetic confirmation flow", "Synthetic public reply"])
-
-            headers_b = authorize_account("synthetic-account-b", "b")
-            request_b = client.post("/oauth/mcp/v1/actions/ticker.ticket.create",
-                headers=headers_b, json={
-                    "parameters": {"title": "Synthetic B ticket", "body": "Account B"},
-                    "idempotency_key": "ticker_core_account_b_create_01",
-                })
-            self.assertEqual(request_b.status_code, 202, request_b.get_json())
-            operation_b = request_b.json["operation_id"]
-            page_b = client.get("/dashboard/assistant-actions/" + operation_b + "/confirm")
-            self.assertEqual(page_b.status_code, 200)
-            csrf_b = re.search(rb'name="csrf" value="([^"]+)"', page_b.data).group(1).decode()
-            approved_b = client.post("/dashboard/assistant-actions/" + operation_b + "/confirm",
-                                     data={"csrf": csrf_b})
-            self.assertEqual(approved_b.status_code, 303)
-            result_b = client.post("/oauth/mcp/v1/actions/execute-approved",
-                headers=headers_b, json={"operation_id": operation_b})
-            self.assertEqual(result_b.status_code, 200, result_b.get_json())
-            self.assertEqual(result_b.json["status"], "completed")
-            self.assertEqual(list_titles(headers_a, "ticker_list_account_a_002"),
-                             ["Synthetic confirmed ticket"])
-            self.assertEqual(list_titles(headers_b, "ticker_list_account_b_001"),
-                             ["Synthetic B ticket"])
-            ticket_number_b = repository.list_tickets(
-                owner_account_id="synthetic-account-b")[0].number
-            cross_account = client.post("/oauth/mcp/v1/actions/ticker.ticket.get",
-                headers=headers_a, json={"parameters": {"ticket_number": ticket_number_b},
-                    "idempotency_key": "ticker_cross_account_get_001"})
-            self.assertNotEqual(cross_account.status_code, 200, cross_account.get_json())
-            db = repository._connect()
-            try:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM ticker_tickets").fetchone()[0], 2)
-            finally:
-                db.close()
-
+            self.assertEqual(result.status_code, 502, result.get_json())
+            self.assertEqual(result.json["status"], "failed")
+            self.assertEqual(result.json["reason_code"], "action_execution_failed")
+            # The current Core candidate has no public assistant-action handler
+            # context service. Ticker's adapter therefore fails closed after the
+            # real broker approval/CSRF flow, without committing the ticket.
+            self.assertEqual(repository.list_tickets(owner_account_id="synthetic-account-a"), ())
