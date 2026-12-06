@@ -1380,6 +1380,11 @@ class MCPReadAdapter:
             readable_types = {resource_type}
         else:
             raise RuntimeError("assistant_action_resource_type_not_approved")
+        # A plugin may inspect its own declared resource type by default, but
+        # type names are not globally unique provider identities. Only the
+        # host-owned allowlist opens that type across providers.
+        readable_providers = (None if resource_type in approved_types
+                              else (plugin_id,))
         # The broker currently needs only get/discover/revision for the bound
         # source resource. Relation traversal is not part of this view.
         readable_relations = set()
@@ -1388,6 +1393,9 @@ class MCPReadAdapter:
         relations_by_id = {}
         for provider_id, provider_source in self.plugin_manager.sources.items():
             if self.plugin_manager.states.get(provider_id) != "enabled":
+                continue
+            if (readable_providers is not None
+                    and provider_id not in readable_providers):
                 continue
             for item in provider_source.manifest.resource_types:
                 if item["id"] not in readable_types:
@@ -1409,7 +1417,8 @@ class MCPReadAdapter:
             readable_relations=tuple(sorted(readable_relations)), identity=self.identity_service,
             client_context=self.client_context, authorization=self.authorization,
             active_plugin=lambda name: self.plugin_manager.states.get(name) == "enabled",
-            account_context_resolver=self._resolve_admin_context)
+            account_context_resolver=self._resolve_admin_context,
+            readable_providers=readable_providers)
 
     def _resource_view(self):
         from types import SimpleNamespace

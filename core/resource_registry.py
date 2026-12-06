@@ -607,12 +607,17 @@ class SQLiteResourceRegistry:
 
     def for_plugin(self, plugin_id, manifest, *, readable_types=(), identity,
                    readable_relations=(), client_context, authorization,
-                   active_plugin, account_context_resolver=None):
+                   active_plugin, account_context_resolver=None,
+                   readable_providers=None):
         if (not isinstance(plugin_id, str) or manifest.name != plugin_id
                 or not isinstance(readable_types, tuple)
                 or any(not isinstance(item, str) for item in readable_types)
                 or not isinstance(readable_relations, tuple)
                 or any(not isinstance(item, str) for item in readable_relations)
+                or (readable_providers is not None
+                    and (not isinstance(readable_providers, tuple)
+                         or any(not isinstance(item, str) or not item
+                                for item in readable_providers)))
                 or not callable(active_plugin)):
             raise ValueError("resource registry plugin scope is invalid")
         types = {item["id"]: item for item in manifest.resource_types}
@@ -623,7 +628,8 @@ class SQLiteResourceRegistry:
             self, plugin_id, types, relations, frozenset(readable_types),
             frozenset(readable_relations),
             frozenset(manifest.permissions), identity, client_context, authorization,
-            active_plugin, account_context_resolver, manifest.services)
+            active_plugin, account_context_resolver, manifest.services,
+            readable_providers)
 
     def _epoch(self, plugin_id, active_plugin):
         if active_plugin(plugin_id) is not True:
@@ -1373,7 +1379,8 @@ class PluginResourceRegistryView:
     def __init__(self, store, plugin_id, resource_types, relations, readable_types,
                  readable_relations,
                  permissions, identity, client_context, authorization,
-                 active_plugin, account_context_resolver=None, services=()):
+                 active_plugin, account_context_resolver=None, services=(),
+                 readable_providers=None):
         self._store = store
         self.plugin_id = plugin_id
         self._resource_types = resource_types
@@ -1381,6 +1388,8 @@ class PluginResourceRegistryView:
         self._relations = relations
         self._readable_types = readable_types
         self._readable_relations = readable_relations
+        self._readable_providers = (None if readable_providers is None
+                                    else frozenset(readable_providers))
         self._permissions = permissions
         self._identity = identity
         self._client_context = client_context
@@ -1702,6 +1711,8 @@ class PluginResourceRegistryView:
                 after_id = rows[-1]["id"]
                 for row in rows:
                     if (not row["active"] or row["epoch"] != row["provider_epoch"]
+                            or (self._readable_providers is not None
+                                and row["provider_id"] not in self._readable_providers)
                             or not self._active_plugin(row["provider_id"])
                             or self._store._service_is_active(
                                 account_id, row["access_service_id"],
@@ -1835,6 +1846,8 @@ class PluginResourceRegistryView:
         finally:
             db.close()
         if (row is None or row["resource_type"] not in self._readable_types
+                or (self._readable_providers is not None
+                    and row["provider_id"] not in self._readable_providers)
                 or not row["active"] or row["epoch"] != row["provider_epoch"]
                 or not self._active_plugin(row["provider_id"])
                 or self._store._service_is_active(account_id, row["access_service_id"],
@@ -1873,6 +1886,8 @@ class PluginResourceRegistryView:
                                   (source["provider_id"],)).fetchone()
             if (provider is None or not provider["active"]
                     or provider["epoch"] != source["provider_epoch"]
+                    or (self._readable_providers is not None
+                        and source["provider_id"] not in self._readable_providers)
                     or not self._active_plugin(source["provider_id"])
                     or source["resource_type"] not in self._readable_types
                     or self._store._service_is_active(account_id, source["access_service_id"],
@@ -1907,6 +1922,8 @@ class PluginResourceRegistryView:
         for row in rows:
             if (not row["active"] or row["epoch"] != row["provider_epoch"]
                     or row["resource_type"] not in self._readable_types
+                    or (self._readable_providers is not None
+                        and row["provider_id"] not in self._readable_providers)
                     or not self._active_plugin(row["provider_id"])
                     or self._store._service_is_active(account_id, row["access_service_id"],
                                                       row["provider_id"]) is not True):

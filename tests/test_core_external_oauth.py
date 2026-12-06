@@ -366,6 +366,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
 
         self.assertEqual(registry.plugin_id, "backup-manager")
         self.assertEqual(registry.kwargs["readable_types"], ("site",))
+        self.assertEqual(registry.kwargs["readable_providers"], None)
         self.assertEqual(registry.kwargs["readable_relations"], ())
         self.assertEqual({item["id"] for item in registry.manifest.resource_types},
                          {"site"})
@@ -419,6 +420,62 @@ class CoreExternalOAuthTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "mcp_resource_type_conflict"):
             adapter._action_resource_view(SimpleNamespace(
                 id="backup-manager.archives.create", resource_type="site"))
+
+    def test_action_registry_view_restricts_manifest_only_type_to_own_provider(self):
+        from types import SimpleNamespace
+
+        class Registry:
+            def for_plugin(self, _plugin_id, manifest, **kwargs):
+                self.manifest = manifest
+                self.kwargs = kwargs
+                return object()
+
+        consumer = self._resource_source("backup-manager", ({
+            "id": "site", "version": "1.0.0", "metadata": {"name": "string"}},))
+        provider = self._resource_source("servers-manager", ({
+            "id": "site", "version": "1.0.0", "metadata": {"label": "string"}},))
+        adapter = MCPReadAdapter.__new__(MCPReadAdapter)
+        adapter.plugin_manager = SimpleNamespace(
+            sources={"backup-manager": consumer, "servers-manager": provider},
+            states={"backup-manager": "enabled", "servers-manager": "enabled"})
+        adapter.resource_registry = Registry()
+        adapter.identity_service = object()
+        adapter.client_context = object()
+        adapter.authorization = object()
+        adapter._resolve_admin_context = lambda _account_id: None
+
+        adapter._action_resource_view(SimpleNamespace(
+            id="backup-manager.site.inspect", resource_type="site"))
+        self.assertEqual(adapter.resource_registry.kwargs["readable_providers"],
+                         ("backup-manager",))
+        self.assertEqual(adapter.resource_registry.manifest.resource_types[0]["metadata"],
+                         {"name": "string"})
+
+    def test_action_registry_view_host_approval_allows_cross_provider_type(self):
+        from types import SimpleNamespace
+
+        class Registry:
+            def for_plugin(self, _plugin_id, _manifest, **kwargs):
+                self.kwargs = kwargs
+                return object()
+
+        consumer = self._resource_source("backup-manager", ())
+        consumer.resource_read_types = ("site",)
+        provider = self._resource_source("servers-manager", ({
+            "id": "site", "version": "1.0.0", "metadata": {"name": "string"}},))
+        adapter = MCPReadAdapter.__new__(MCPReadAdapter)
+        adapter.plugin_manager = SimpleNamespace(
+            sources={"backup-manager": consumer, "servers-manager": provider},
+            states={"backup-manager": "enabled", "servers-manager": "enabled"})
+        adapter.resource_registry = Registry()
+        adapter.identity_service = object()
+        adapter.client_context = object()
+        adapter.authorization = object()
+        adapter._resolve_admin_context = lambda _account_id: None
+
+        adapter._action_resource_view(SimpleNamespace(
+            id="backup-manager.site.inspect", resource_type="site"))
+        self.assertIsNone(adapter.resource_registry.kwargs["readable_providers"])
 
     @staticmethod
     def _challenge(verifier):

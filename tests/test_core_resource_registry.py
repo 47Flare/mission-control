@@ -149,6 +149,39 @@ class ResourceRegistryTests(unittest.TestCase):
             account_context_resolver=self.account_context_resolver,
             active_plugin=lambda name: self.active.get(name) is True)
 
+    def test_provider_scoped_read_view_hides_same_type_from_other_provider(self):
+        shared_type = ({"id": "shared.record", "version": "1.0.0",
+                        "metadata": {"label": "string"}},)
+        consumer_manifest = manifest("consumer", permissions=("consumer:read",),
+                                     services=("consumer.inventory",),
+                                     resource_types=shared_type)
+        provider_manifest = manifest("provider", permissions=("provider:read",),
+                                    services=("provider.inventory",),
+                                    resource_types=shared_type)
+        self.active.update({"consumer": True, "provider": True})
+        self.registry.synchronize_lifecycle(self.active)
+        for plugin in ("consumer", "provider"):
+            self.service_map[("acct_a", plugin + "-acct_a")] = plugin
+        scoped = self.registry.for_plugin(
+            "consumer", consumer_manifest, readable_types=("shared.record",),
+            readable_providers=("consumer",), identity=self.identity,
+            client_context=self.client_context, authorization=self.auth,
+            active_plugin=lambda name: self.active.get(name) is True)
+        foreign = self.registry.for_plugin(
+            "provider", provider_manifest, readable_types=("shared.record",),
+            identity=self.identity, client_context=self.client_context,
+            authorization=self.auth,
+            active_plugin=lambda name: self.active.get(name) is True)
+        own_resource = scoped.register("acct_a", "consumer-acct_a", "shared.record",
+                                       "own", {"label": "own"})
+        foreign_resource = foreign.register("acct_a", "provider-acct_a", "shared.record",
+                                            "foreign", {"label": "foreign"})
+        self.allow("acct_a", "consumer:read", "*")
+
+        visible = scoped.discover("shared.record", permission="consumer:read")
+        self.assertEqual([item.id for item in visible], [own_resource.id])
+        self.assertIsNone(scoped.get(foreign_resource.id, permission="consumer:read"))
+
     def register(self, plugin, account, type_, ref, metadata):
         service = f"{plugin}-{account}"
         previous = self.identity.account
