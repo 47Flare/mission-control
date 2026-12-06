@@ -45,6 +45,12 @@ class FirewallProfileInstallTests(unittest.TestCase):
             "g63-core-standalone-firewall-reapply.nft": b"delete table inet g63_core_standalone\ntable inet g63_core_standalone {}\n",
             "47flare-core-standalone-firewall-apply": b"#!/bin/sh\nexit 0\n",
             "47flare-core-standalone-firewall.service": b"[Service]\nExecReload=/usr/local/sbin/47flare-core-standalone-firewall-apply\n",
+            "47flare-mission-control-mcp.service": b"[Service]\nTimeoutStartSec=90\n",
+        }
+        previously_installed = {
+            "g63-core-standalone-firewall.nft",
+            "47flare-core-standalone-firewall.service",
+            "47flare-mission-control-mcp.service",
         }
         self.targets = {}
         target_dirs = {
@@ -52,12 +58,14 @@ class FirewallProfileInstallTests(unittest.TestCase):
             "g63-core-standalone-firewall-reapply.nft": self.root / "etc" / "47flare-core-standalone",
             "47flare-core-standalone-firewall-apply": self.root / "usr" / "local" / "sbin",
             "47flare-core-standalone-firewall.service": self.root / "etc" / "systemd" / "system",
+            "47flare-mission-control-mcp.service": self.root / "etc" / "systemd" / "system",
         }
         for name, body in self.files.items():
             target_dirs[name].mkdir(parents=True, exist_ok=True)
             target = target_dirs[name] / name
-            target.write_bytes(b"previous:" + body)
-            target.chmod(0o755 if name.endswith("-apply") else 0o644)
+            if name in previously_installed:
+                target.write_bytes(b"previous:" + body)
+                target.chmod(0o755 if name.endswith("-apply") else 0o644)
             source = self.stage / name
             source.write_bytes(body)
             source.chmod(0o600)
@@ -130,7 +138,7 @@ class FirewallProfileInstallTests(unittest.TestCase):
                 promoter, "_verify_mcp_local_health"):
             result = promoter.install_firewall_profile(promoter.FIREWALL_PROFILE_ID)
         self.assertEqual(result["status"], "firewall_profile_installed")
-        self.assertEqual(result["files_verified"], 4)
+        self.assertEqual(result["files_verified"], 5)
         self.assertFalse(result["services_restarted"])
         for name, (target, expected, mode) in self.targets.items():
             self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), expected)
@@ -138,6 +146,10 @@ class FirewallProfileInstallTests(unittest.TestCase):
         backup = self.backups / result["backup_id"]
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
         self.assertEqual((backup / "manifest.json").stat().st_mode & 0o777, 0o600)
+        manifest = promoter.json.loads((backup / "manifest.json").read_text())
+        self.assertEqual(manifest["format"], 2)
+        self.assertFalse(manifest["files"]["g63-core-standalone-firewall-reapply.nft"]["exists"])
+        self.assertFalse(manifest["files"]["47flare-core-standalone-firewall-apply"]["exists"])
         self.assertFalse(any("restart" in call for call in self.run_calls))
         self.assertEqual(sum(call[:2] == ("systemctl", "reload") for call in self.run_calls), 1)
 
@@ -157,12 +169,28 @@ class FirewallProfileInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(promoter.DeployError, "firewall_profile_failed_recovered"):
                 promoter.install_firewall_profile(promoter.FIREWALL_PROFILE_ID)
         for name, (target, _expected, _mode) in self.targets.items():
-            self.assertEqual(target.read_bytes(), b"previous:" + self.files[name])
+            if name in ("g63-core-standalone-firewall-reapply.nft", "47flare-core-standalone-firewall-apply"):
+                self.assertFalse(target.exists())
+            else:
+                self.assertEqual(target.read_bytes(), b"previous:" + self.files[name])
         backups = list(self.backups.glob("mcp-firewall-*"))
         self.assertEqual(len(backups), 1)
         self.assertTrue((backups[0] / "manifest.json").is_file())
         self.assertFalse(any("restart" in call for call in self.run_calls))
         self.assertEqual(sum(call[:2] == ("systemctl", "reload") for call in self.run_calls), 1)
+
+    def test_explicit_backup_restore_removes_files_that_were_absent_before_install(self):
+        with patch.object(promoter, "_run", side_effect=self.fake_run), patch.object(
+                promoter, "_verify_mcp_local_health"):
+            result = promoter.install_firewall_profile(promoter.FIREWALL_PROFILE_ID)
+        backup = self.backups / result["backup_id"]
+        manifest = promoter.json.loads((backup / "manifest.json").read_text())
+        promoter._restore_firewall_backup(backup, manifest)
+        for name, (target, _expected, _mode) in self.targets.items():
+            if name in ("g63-core-standalone-firewall-reapply.nft", "47flare-core-standalone-firewall-apply"):
+                self.assertFalse(target.exists())
+            else:
+                self.assertEqual(target.read_bytes(), b"previous:" + self.files[name])
 
     def test_failed_recovery_is_explicit_and_preserves_backup(self):
         daemon_reloads = 0

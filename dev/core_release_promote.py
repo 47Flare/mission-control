@@ -1532,15 +1532,22 @@ def _save_firewall_backup(backup: Path) -> dict:
     entries = {}
     for name, (target, _approved_sha, _candidate_mode) in _firewall_file_map().items():
         _check_path_chain(target)
+        try:
+            target_info = target.lstat()
+        except FileNotFoundError:
+            entries[name] = {"exists": False}
+            continue
+        if not stat.S_ISREG(target_info.st_mode):
+            _fail("firewall_profile_target_invalid")
         body, info = _read_host_regular(target)
         if (info.st_uid != 0 or info.st_gid != 0
                 or stat.S_IMODE(info.st_mode) & 0o022):
             _fail("firewall_profile_target_invalid")
         saved = files_dir / name
         _atomic_host_file(saved, body, uid=0, gid=0, mode=0o600)
-        entries[name] = {"sha256": _sha256(body), "uid": info.st_uid, "gid": info.st_gid,
+        entries[name] = {"exists": True, "sha256": _sha256(body), "uid": info.st_uid, "gid": info.st_gid,
                          "mode": stat.S_IMODE(info.st_mode)}
-    manifest = {"format": 1, "profile": FIREWALL_PROFILE_ID,
+    manifest = {"format": 2, "profile": FIREWALL_PROFILE_ID,
                 "files": entries, "created_utc": datetime.now(timezone.utc).isoformat()}
     body = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     _atomic_host_file(backup / "manifest.json", body, uid=0, gid=0, mode=0o600)
@@ -1548,13 +1555,35 @@ def _save_firewall_backup(backup: Path) -> dict:
 
 
 def _restore_firewall_backup(backup: Path, manifest: dict) -> None:
+    if (manifest.get("format") != 2 or manifest.get("profile") != FIREWALL_PROFILE_ID
+            or set(manifest.get("files", {})) != set(_firewall_file_map())):
+        _fail("firewall_profile_backup_invalid")
     files_dir = backup / "files"
     _check_path_chain(files_dir, directory=True)
     if files_dir.stat().st_uid != 0 or stat.S_IMODE(files_dir.stat().st_mode) != 0o700:
         _fail("firewall_profile_backup_invalid")
     for name, (target, _approved_sha, _candidate_mode) in _firewall_file_map().items():
         item = manifest["files"].get(name)
-        if (not isinstance(item, dict) or set(item) != {"sha256", "uid", "gid", "mode"}
+        if not isinstance(item, dict) or not isinstance(item.get("exists"), bool):
+            _fail("firewall_profile_backup_invalid")
+        _check_path_chain(target)
+        if not item["exists"]:
+            if set(item) != {"exists"}:
+                _fail("firewall_profile_backup_invalid")
+            try:
+                current_info = target.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(current_info.st_mode) or current_info.st_uid != 0
+                    or current_info.st_gid != 0):
+                _fail("firewall_profile_backup_restore_mismatch")
+            current, _ = _read_host_regular(target)
+            if _sha256(current) != _approved_sha:
+                _fail("firewall_profile_backup_restore_mismatch")
+            target.unlink()
+            _fsync_directory(target.parent)
+            continue
+        if (set(item) != {"exists", "sha256", "uid", "gid", "mode"}
                 or not SAFE_SHA256.fullmatch(item["sha256"])
                 or any(not isinstance(item[field], int) for field in ("uid", "gid", "mode"))):
             _fail("firewall_profile_backup_invalid")
