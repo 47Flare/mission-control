@@ -140,14 +140,14 @@ class MailyPluginTests(unittest.TestCase):
             emit=lambda event,fields:events.append((event,fields)),
             emit_log=lambda event,fields:events.append((event,fields)) or True))
         self.assertTrue(adapter.record("operator", "remote_email_quota",
-                                       "person@example.test", "confirmed"))
+                                       "opaque-mailbox-resource-123", "confirmed"))
         event, fields=events[0]
         self.assertEqual(event, "mailbox.quota_changed")
         self.assertEqual(fields["category"], "administration")
         self.assertEqual(fields["result"], "updated")
         self.assertEqual(fields["metadata"]["resource_type"], "mailbox")
         self.assertRegex(fields["metadata"]["resource_hash"], r"^sha256/[a-f0-9]{64}$")
-        self.assertNotIn("person@example.test", repr(fields))
+        self.assertNotIn("opaque-mailbox-resource-123", repr(fields))
         self.assertNotIn("confirmed", repr(fields))
         self.assertTrue(adapter.technical("stalwart.communication_failed"))
         self.assertEqual(events[1][0], "stalwart.communication_failed")

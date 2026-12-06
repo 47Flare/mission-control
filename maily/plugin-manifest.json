@@ -1,6 +1,6 @@
 {
   "name": "maily",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
@@ -286,10 +286,10 @@
             "items": {
               "type": "object",
               "properties": {
-                "address": {
+                "mailbox_ref": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 254
+                  "maxLength": 256
                 },
                 "domain": {
                   "type": "string",
@@ -319,7 +319,7 @@
                 }
               },
               "required": [
-                "address",
+                "mailbox_ref",
                 "domain",
                 "state"
               ],
@@ -437,6 +437,480 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "parameters": {
+        "properties": {
+          "expected_address": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          },
+          "quota_bytes": {
+            "maximum": 1099511627776,
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "expected_address",
+          "quota_bytes"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "service": "maily.email",
+      "risk": "high",
+      "effect": "write",
+      "scope": "resource",
+      "name": {
+        "en": "Change mailbox quota",
+        "pt": "Alterar quota da caixa"
+      },
+      "version": "1.0.0",
+      "oauth_scope": "mcp:write",
+      "description": {
+        "en": "Candidate action; requires explicit Core approval and durable confirmation.",
+        "pt": "Ação candidata; requer aprovação explícita do Core e confirmação durável."
+      },
+      "operation": "update",
+      "resource_type": "maily.mailbox",
+      "confirmation_required": true,
+      "result_schema": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "refused",
+              "uncertain"
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "id": "mailbox.quota",
+      "result": {
+        "en": "Sanitized operation state and reference.",
+        "pt": "Estado e referência sanitizada da operação."
+      },
+      "capability": "email:manage"
+    },
+    {
+      "parameters": {
+        "properties": {
+          "expected_address": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_address"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "service": "maily.email",
+      "risk": "high",
+      "effect": "write",
+      "scope": "resource",
+      "name": {
+        "en": "Suspend mailbox",
+        "pt": "Suspender caixa"
+      },
+      "version": "1.0.0",
+      "oauth_scope": "mcp:write",
+      "description": {
+        "en": "Candidate action; requires explicit Core approval and durable confirmation.",
+        "pt": "Ação candidata; requer aprovação explícita do Core e confirmação durável."
+      },
+      "operation": "update",
+      "resource_type": "maily.mailbox",
+      "confirmation_required": true,
+      "result_schema": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "refused",
+              "uncertain"
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "id": "mailbox.suspend",
+      "result": {
+        "en": "Sanitized operation state and reference.",
+        "pt": "Estado e referência sanitizada da operação."
+      },
+      "capability": "email:manage"
+    },
+    {
+      "parameters": {
+        "properties": {
+          "expected_address": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_address"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "service": "maily.email",
+      "risk": "high",
+      "effect": "write",
+      "scope": "resource",
+      "name": {
+        "en": "Reactivate mailbox",
+        "pt": "Reativar caixa"
+      },
+      "version": "1.0.0",
+      "oauth_scope": "mcp:write",
+      "description": {
+        "en": "Candidate action; requires explicit Core approval and durable confirmation.",
+        "pt": "Ação candidata; requer aprovação explícita do Core e confirmação durável."
+      },
+      "operation": "update",
+      "resource_type": "maily.mailbox",
+      "confirmation_required": true,
+      "result_schema": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "refused",
+              "uncertain"
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "id": "mailbox.reactivate",
+      "result": {
+        "en": "Sanitized operation state and reference.",
+        "pt": "Estado e referência sanitizada da operação."
+      },
+      "capability": "email:manage"
+    },
+    {
+      "parameters": {
+        "properties": {
+          "expected_address": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          },
+          "alias": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_address",
+          "alias"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "service": "maily.email",
+      "risk": "high",
+      "effect": "write",
+      "scope": "resource",
+      "name": {
+        "en": "Create mailbox alias",
+        "pt": "Criar alias da caixa"
+      },
+      "version": "1.0.0",
+      "oauth_scope": "mcp:write",
+      "description": {
+        "en": "Candidate action; requires explicit Core approval and durable confirmation.",
+        "pt": "Ação candidata; requer aprovação explícita do Core e confirmação durável."
+      },
+      "operation": "create",
+      "resource_type": "maily.mailbox",
+      "confirmation_required": true,
+      "result_schema": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "refused",
+              "uncertain"
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "id": "mailbox.alias.create",
+      "result": {
+        "en": "Sanitized operation state and reference.",
+        "pt": "Estado e referência sanitizada da operação."
+      },
+      "capability": "email:manage"
+    },
+    {
+      "parameters": {
+        "properties": {
+          "expected_address": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          },
+          "alias": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_address",
+          "alias"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "service": "maily.email",
+      "risk": "high",
+      "effect": "write",
+      "scope": "resource",
+      "name": {
+        "en": "Delete mailbox alias",
+        "pt": "Eliminar alias da caixa"
+      },
+      "version": "1.0.0",
+      "oauth_scope": "mcp:delete",
+      "description": {
+        "en": "Candidate action; requires explicit Core approval and durable confirmation.",
+        "pt": "Ação candidata; requer aprovação explícita do Core e confirmação durável."
+      },
+      "operation": "delete",
+      "resource_type": "maily.mailbox",
+      "confirmation_required": true,
+      "result_schema": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "refused",
+              "uncertain"
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "id": "mailbox.alias.delete",
+      "result": {
+        "en": "Sanitized operation state and reference.",
+        "pt": "Estado e referência sanitizada da operação."
+      },
+      "capability": "email:manage"
+    },
+    {
+      "parameters": {
+        "properties": {
+          "expected_address": {
+            "minLength": 3,
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_address"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "service": "maily.email",
+      "risk": "critical",
+      "effect": "write",
+      "scope": "resource",
+      "name": {
+        "en": "Delete mailbox",
+        "pt": "Eliminar caixa"
+      },
+      "version": "1.0.0",
+      "oauth_scope": "mcp:delete",
+      "description": {
+        "en": "Candidate action; requires explicit Core approval and durable confirmation.",
+        "pt": "Ação candidata; requer aprovação explícita do Core e confirmação durável."
+      },
+      "operation": "delete",
+      "resource_type": "maily.mailbox",
+      "confirmation_required": true,
+      "result_schema": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "refused",
+              "uncertain"
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "id": "mailbox.delete",
+      "result": {
+        "en": "Sanitized operation state and reference.",
+        "pt": "Estado e referência sanitizada da operação."
+      },
+      "capability": "email:manage"
     }
   ],
   "entrypoint": "maily.plugin:create_plugin",

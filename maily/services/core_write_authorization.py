@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from collections.abc import Mapping
 from flask import g, has_request_context
@@ -32,9 +33,9 @@ class WriteAuthorizationDenied(PermissionError):
         super().__init__(code)
 
 
-# The only live mutations this M6.3 path may authorize. Keeping the action
-# names granular makes password, quota, suspension, alias and deletion grants
-# independent. Domain lifecycle and mailing-list mutations remain unavailable.
+# Granular action names bound to the existing Stalwart adapter request gate.
+# Browser flows still require the M6.3 named lab scope; assistant flows require
+# a live Core PluginActionContext grant for the exact account and resource.
 LAB_WRITE_ACTIONS = frozenset({
     "domain.create", "mailbox.create", "mailbox.quota", "mailbox.password",
     "mailbox.suspend", "mailbox.reactivate", "mailbox.delete",
@@ -105,7 +106,112 @@ def configured_write_scope(action):
     return parsed if parsed and action in parsed[3] else None
 
 
+_ASSISTANT_ACTION_IDS = {
+    "mailbox.quota": "mailbox.quota",
+    "mailbox.suspend": "mailbox.suspend",
+    "mailbox.reactivate": "mailbox.reactivate",
+    "mailbox.alias.create": "alias.create",
+    "mailbox.alias.delete": "alias.delete",
+    "mailbox.delete": "mailbox.delete",
+}
+
+
+def _plugin_action_services():
+    plugin_context = getattr(core, "plugin_context", None)
+    services = getattr(plugin_context, "services", None)
+    if services is None:
+        raise WriteAuthorizationDenied("assistant_action_context_unavailable")
+    return services
+
+
+def _current_assistant_action_context():
+    try:
+        services = _plugin_action_services()
+        action_context = getattr(services, "assistant_action_context", None)
+    except Exception:
+        return None, None
+    return services, action_context
+
+
+def _reauthorize_action_context(action_context, services, *, action_id,
+                                 resource_id, resource_type, client):
+    """Use only Core's call-scoped OAuth callbacks; never trust a plugin role flag."""
+    identity_service = getattr(services, "identity", None)
+    authorization = getattr(services, "authorization", None)
+    client_resolver = getattr(services, "client_context", None)
+    identity = identity_service.current_identity() if identity_service else None
+    current_client = client_resolver() if callable(client_resolver) else None
+    required_class = ("destructive" if action_id in {
+        "mailbox.alias.delete", "mailbox.delete"} else None)
+    confirmation_class = getattr(action_context, "confirmation_class", None)
+    policy_version = getattr(action_context, "confirmation_policy_version", None)
+    if (getattr(action_context, "plugin_id", None) != "maily"
+            or getattr(action_context, "action_id", None) != "maily." + action_id
+            or getattr(action_context, "service_key", None) != SERVICE_KEY
+            or getattr(action_context, "service_id", None) is None
+            or getattr(action_context, "capability", None) != LIMIT_PERMISSION
+            or getattr(action_context, "client", None) != client
+            or current_client != client
+            or getattr(action_context, "identity", None) != identity
+            or not isinstance(getattr(identity, "subject_id", None), str)
+            or not identity.subject_id or identity.authenticated is not True
+            or LIMIT_PERMISSION not in getattr(action_context, "permissions", ())
+            or (resource_type == "maily.mailbox" and ("maily.mailbox", resource_id) not in
+                getattr(action_context, "resource_refs", ()))
+            or not callable(getattr(action_context, "authorize", None))
+            or not callable(getattr(action_context, "authorize_permission", None))
+            or required_class and confirmation_class != required_class
+            or not required_class and confirmation_class not in {"sensitive", "privileged"}
+            or not isinstance(policy_version, str)
+            or re.fullmatch(r"[0-9a-f]{64}", policy_version) is None
+            or policy_version == "0" * 64
+            or not callable(getattr(authorization, "authorize", None))):
+        raise WriteAuthorizationDenied("assistant_action_context_denied")
+    try:
+        from core.contracts import AuthorizationRequest
+        decision = authorization.authorize(AuthorizationRequest(
+            identity=identity, permission=LIMIT_PERMISSION, client=client,
+            resource_id=resource_id, resource_type=resource_type))
+        if getattr(decision, "allowed", False) is not True:
+            raise WriteAuthorizationDenied("assistant_action_resource_denied")
+        if action_context.authorize_permission(
+                LIMIT_PERMISSION, action_context.service_id) is not True:
+            raise WriteAuthorizationDenied("assistant_action_entitlement_denied")
+    except WriteAuthorizationDenied:
+        raise
+    except Exception:
+        raise WriteAuthorizationDenied("assistant_action_authorization_unavailable") from None
+    return action_context
+
+
+def host_action_context(action_id, resource_id, client):
+    """Resolve and revalidate the host-owned assistant context for a write call."""
+    if action_id not in _ASSISTANT_ACTION_IDS or not isinstance(resource_id, str) or not resource_id:
+        raise WriteAuthorizationDenied("assistant_action_context_denied")
+    services, action_context = _current_assistant_action_context()
+    if services is None or action_context is None:
+        raise WriteAuthorizationDenied("assistant_action_context_unavailable")
+    return _reauthorize_action_context(
+        action_context, services, action_id=action_id, resource_id=resource_id,
+        resource_type="maily.mailbox", client=client)
+
+
+def _authorize_assistant_resource(action_id, resource_id, resource_type, client):
+    services, action_context = _current_assistant_action_context()
+    if services is None or action_context is None:
+        raise WriteAuthorizationDenied("assistant_action_context_unavailable")
+    return _reauthorize_action_context(
+        action_context, services, action_id=action_id,
+        resource_id=resource_id, resource_type=resource_type, client=client)
+
+
 def _account_context(account_id):
+    services, action_context = _current_assistant_action_context()
+    if action_context is not None:
+        client = getattr(action_context, "client", None)
+        if getattr(client, "access_account_id", None) != account_id:
+            raise WriteAuthorizationDenied("assistant_action_context_denied")
+        return client
     identity = core.identity.current_identity()
     if identity is None or identity.authenticated is not True:
         raise WriteAuthorizationDenied("identity_required")
@@ -120,7 +226,8 @@ def _account_context(account_id):
     return context
 
 
-def owned_resource_is_active(registry, resource_id, *, context):
+def owned_resource_is_active(registry, resource_id, *, context, connection=None,
+                             assistant_action_id=None, resource_type=None):
     """Validate a provider-owned reference without misusing consumer ``get``.
 
     ResourceRegistry ``get`` derives a client context from the current session
@@ -132,6 +239,17 @@ def owned_resource_is_active(registry, resource_id, *, context):
     """
     if not isinstance(resource_id, str) or not resource_id.strip():
         return False
+    services, action_context = _current_assistant_action_context()
+    if action_context is not None:
+        if assistant_action_id is None or resource_type not in {
+                "maily.domain", "maily.mailbox"}:
+            return False
+        try:
+            _authorize_assistant_resource(assistant_action_id, resource_id,
+                                          resource_type, context)
+            return True
+        except WriteAuthorizationDenied:
+            return False
     identity = core.identity.current_identity()
     if identity is None or identity.authenticated is not True:
         return False
@@ -172,11 +290,20 @@ def _resolve(domain, action, *, mailbox=None):
             raise WriteAuthorizationDenied("email_domain_not_associated")
         account_id = domain_link["account_id"]
         context = _account_context(account_id)
-        if not _is_maily_lab_account(account_id):
+        services, action_context = _current_assistant_action_context()
+        action_id = next((candidate for candidate, operation in
+                          _ASSISTANT_ACTION_IDS.items() if operation == action), None)
+        if action_context is not None and action_id is None:
+            raise WriteAuthorizationDenied("assistant_action_not_supported")
+        if action_context is None and not _is_maily_lab_account(account_id):
             raise WriteAuthorizationDenied("email_lab_account_mismatch")
         service = service_snapshot(core, permission=LIMIT_PERMISSION, context=context)
         if service.service_id != domain_link["service_id"]:
             raise WriteAuthorizationDenied("email_service_association_changed")
+        if action_context is not None and (
+                service.service_id != getattr(action_context, "service_id", None)
+                or getattr(action_context, "client", None) != context):
+            raise WriteAuthorizationDenied("assistant_action_service_mismatch")
         registry = core.resource_context
         owned = registry.own_services(permission=LIMIT_PERMISSION, context=context)
         if not any(item.get("id") == service.service_id
@@ -184,7 +311,9 @@ def _resolve(domain, action, *, mailbox=None):
             raise WriteAuthorizationDenied("email_service_revoked")
         domain_resource_id = domain_link["resource_id"]
         if not owned_resource_is_active(registry, domain_resource_id,
-                                        context=context):
+                                        context=context, connection=db,
+                                        assistant_action_id=action_id,
+                                        resource_type="maily.domain"):
             raise WriteAuthorizationDenied("email_domain_resource_revoked")
         mailbox_values = (None, None, None, None)
         if mailbox is not None:
@@ -202,14 +331,23 @@ def _resolve(domain, action, *, mailbox=None):
                 raise WriteAuthorizationDenied("email_mailbox_not_associated")
             mailbox_resource_id = mailbox_link["resource_id"]
             if not owned_resource_is_active(registry, mailbox_resource_id,
-                                            context=context):
+                                            context=context,
+                                            assistant_action_id=action_id,
+                                            resource_type="maily.mailbox"):
                 raise WriteAuthorizationDenied("email_mailbox_resource_revoked")
             mailbox_values = (mailbox_link["association_id"], mailbox_resource_id,
                              mailbox_link["remote_id"], mailbox_link["address"])
-        scope = _parse_scope(core.configuration.get("STALWART_WRITE_SCOPE", None))
-        if (scope is None or scope[0] != account_id or scope[1] != service.service_id
-                or scope[2] != domain.casefold() or action not in scope[3]):
-            raise WriteAuthorizationDenied("email_write_scope_disabled")
+        if action_context is not None:
+            mailbox_resource_id = mailbox_values[1]
+            _reauthorize_action_context(
+                action_context, services, action_id=action_id,
+                resource_id=mailbox_resource_id, resource_type="maily.mailbox",
+                client=context)
+        else:
+            scope = _parse_scope(core.configuration.get("STALWART_WRITE_SCOPE", None))
+            if (scope is None or scope[0] != account_id or scope[1] != service.service_id
+                    or scope[2] != domain.casefold() or action not in scope[3]):
+                raise WriteAuthorizationDenied("email_write_scope_disabled")
         result = AuthorizedMailScope(
             context=context, account_id=account_id, service_id=service.service_id,
             domain=domain.casefold(), domain_association_id=domain_link["association_id"],
@@ -227,6 +365,9 @@ def authorize_domain_operation(domain, action):
 def authorize_domain_creation(domain, action="domain.create", *, connection=None,
                               allow_linked=False):
     """Resolve a trusted configured account/service for first-time domain creation."""
+    _services, action_context = _current_assistant_action_context()
+    if action_context is not None:
+        raise WriteAuthorizationDenied("assistant_domain_create_unavailable")
     identity = core.identity.current_identity()
     if (identity is None or identity.authenticated is not True
             or identity.role != "superadmin"
@@ -282,8 +423,16 @@ def authorize_domain_creation(domain, action="domain.create", *, connection=None
 
 
 def authorize_mailbox_operation(domain, remote_id, address, action):
-    if not isinstance(address, str) or address.casefold() != LAB_MAILBOX_ADDRESS:
-        raise WriteAuthorizationDenied("email_lab_mailbox_mismatch")
+    _services, action_context = _current_assistant_action_context()
+    if action_context is None:
+        if not isinstance(address, str) or address.casefold() != LAB_MAILBOX_ADDRESS:
+            raise WriteAuthorizationDenied("email_lab_mailbox_mismatch")
+    else:
+        expected_action = next((action_id for action_id, operation in
+                                _ASSISTANT_ACTION_IDS.items() if operation == action), None)
+        if (expected_action is None
+                or getattr(action_context, "action_id", None) != "maily." + expected_action):
+            raise WriteAuthorizationDenied("assistant_action_context_denied")
     return _resolve(domain, action, mailbox=(remote_id, address))
 
 

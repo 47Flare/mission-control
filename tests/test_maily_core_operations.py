@@ -117,6 +117,39 @@ class CoreWriteTests(unittest.TestCase):
                  "maily-test@meireles.47flare.com", "account-lab", "svc-lab",
                  "mailbox-resource"))
 
+    def install_action_context(self, principal, *, action_id="mailbox.quota",
+                               resource_id="mailbox-resource", client=None,
+                               service_id="svc-lab", flags=None):
+        client = client or self.context
+        flags = flags or {"family": True, "permission": True,
+                          "entitlement": True, "resource": True}
+        core_identity = SimpleNamespace(
+            subject_id=principal.identity.subject_id,
+            role=principal.identity.role, authenticated=True)
+        action_context = SimpleNamespace(
+            plugin_id="maily", action_id="maily." + action_id,
+            service_key="maily.email", service_id=service_id,
+            capability="email:manage", identity=core_identity, client=client,
+            permissions=frozenset({"email:view", "email:manage"}),
+            resource_refs=(("maily.mailbox", resource_id),),
+            confirmation_class=("destructive" if action_id in {
+                "mailbox.alias.delete", "mailbox.delete"} else "sensitive"),
+            confirmation_policy_version="a" * 64,
+            authorize=lambda _request: SimpleNamespace(
+                allowed=all(flags[key] for key in ("family", "permission", "resource"))),
+            authorize_permission=lambda permission, service_id: (
+                permission == "email:manage" and service_id == action_context.service_id
+                and flags["family"] and flags["permission"] and flags["entitlement"]),
+        )
+        host_services = SimpleNamespace(
+            assistant_action_context=action_context,
+            identity=SimpleNamespace(current_identity=lambda: core_identity),
+            client_context=lambda: client,
+            authorization=SimpleNamespace(authorize=action_context.authorize),
+        )
+        self.services.plugin_context = SimpleNamespace(services=host_services)
+        return flags, action_context
+
     def test_authorized_scoped_operation_reaches_jmap_adapter(self):
         from maily.adapters import stalwart_write
 
@@ -263,6 +296,170 @@ class CoreWriteTests(unittest.TestCase):
                 "mailbox.password", domain="meireles.47flare.com"))
             self.assertFalse(request_write_authorized(
                 "mailbox.quota", domain="other.example.test"))
+
+    def test_oauth_action_context_reuses_mailbox_scope_without_web_session(self):
+        from flask import g
+        from maily.services.core_write_authorization import _account_context
+
+        principal = SimpleNamespace(identity=SimpleNamespace(
+            subject_id="synthetic-oauth-superadmin", role="superadmin", authenticated=True))
+        with self.app.test_request_context():
+            g.maily_services = self.services
+            self.install_action_context(principal)
+            self.assertEqual(_account_context("account-lab"), self.context)
+            scope = authorize_mailbox_operation(
+                "meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "mailbox.quota")
+            self.assertEqual(scope.account_id, "account-lab")
+            self.assertEqual(scope.mailbox_resource_id, "mailbox-resource")
+            with self.assertRaises(WriteAuthorizationDenied):
+                _account_context("account-other")
+
+    def test_assistant_quota_candidate_uses_journal_and_replays_without_second_write(self):
+        from flask import g
+        from maily.assistant_actions import handlers_for_services
+
+        principal = SimpleNamespace(identity=SimpleNamespace(
+            subject_id="synthetic-oauth-superadmin", role="superadmin", authenticated=True))
+        handler = handlers_for_services(self.services)["mailbox.quota"]
+        self.install_action_context(principal)
+        self.provider.read_only_inventory.return_value = {
+            "domains": [{"id": "domain-remote", "name": "meireles.47flare.com"}],
+            "accounts": [{"id": "remote-box", "name": "maily-test@meireles.47flare.com",
+                          "domain": "meireles.47flare.com", "quota": 100,
+                          "usedQuota": 10}],
+        }
+        self.provider.set_quota.return_value = {"state": "confirmed"}
+        kwargs = {
+            "parameters": {"expected_address": "maily-test@meireles.47flare.com",
+                           "quota_bytes": 200},
+            "principal": principal, "client": self.context,
+            "resource_id": "mailbox-resource", "idempotency_key": "synthetic-mcp-key-01",
+        }
+        with self.app.test_request_context(), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            g.maily_services = self.services
+            first = handler(**kwargs)
+            replay = handler(**kwargs)
+        self.assertEqual(first["state"], "confirmed")
+        self.assertEqual(replay["state"], "confirmed")
+        self.assertTrue(replay["replayed"])
+        self.provider.set_quota.assert_called_once_with(
+            "maily-test@meireles.47flare.com", "remote-box", 200)
+        with self.storage.transaction() as db:
+            states = [row[0] for row in db.execute(
+                "SELECT state FROM maily_remote_operations ORDER BY created_at")]
+        self.assertEqual(states, ["confirmed"])
+
+    def test_assistant_write_candidate_rejects_account_b_before_provider_call(self):
+        from flask import g
+        from maily.assistant_actions import AssistantActionRefused, handlers_for_services
+
+        client_b = ClientContext("account-b", "account-b", False)
+        with self.storage.transaction() as db:
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,
+                 resource_id,resource_revision,registry_state,state,created_at)
+                VALUES(?,?,?,?,?,?,?,1,'active','active','now')""",
+                ("mailbox-assoc-b", "other.example.test", "remote-box-b",
+                 "box@other.example.test", "account-b", "svc-b", "mailbox-resource-b"))
+        principal = SimpleNamespace(identity=SimpleNamespace(
+            subject_id="synthetic-oauth-superadmin", role="superadmin", authenticated=True))
+        handler = handlers_for_services(self.services)["mailbox.quota"]
+        self.install_action_context(principal)
+        with self.app.test_request_context(), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            g.maily_services = self.services
+            with self.assertRaises(AssistantActionRefused) as refused:
+                handler(parameters={"expected_address": "box@other.example.test",
+                                    "quota_bytes": 200},
+                        principal=principal, client=client_b,
+                        resource_id="mailbox-resource-b",
+                        idempotency_key="synthetic-mcp-key-02")
+        self.assertEqual(getattr(refused.exception, "reason_code", None),
+                         "authorization_denied")
+        self.provider.set_quota.assert_not_called()
+
+    def test_assistant_write_uses_exact_host_grant_for_non_lab_customer_resource(self):
+        from flask import g
+        from maily.assistant_actions import handlers_for_services
+
+        address = "support@mail.customer.example"
+        domain = "mail.customer.example"
+        resource_id = "customer-mailbox-resource"
+        client = ClientContext("account-customer", "account-customer", False)
+        service_id = "svc-customer"
+        with self.storage.transaction() as db:
+            db.execute("""INSERT INTO maily_domain_service_links
+                (domain,account_id,service_id,resource_id,created_at,association_id,
+                 resource_revision,state,registry_state)
+                VALUES(?,?,?,?,?,? ,1,'active','active')""",
+                (domain, "account-customer", service_id, "customer-domain-resource",
+                 "now", "customer-domain-assoc"))
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,
+                 resource_id,resource_revision,registry_state,state,created_at)
+                VALUES(?,?,?,?,?,?,?,1,'active','active','now')""",
+                ("customer-mailbox-assoc", domain, "customer-remote-id", address,
+                 "account-customer", service_id, resource_id))
+        self.resources.service_id = service_id
+        principal = SimpleNamespace(identity=SimpleNamespace(
+            subject_id="synthetic-oauth-superadmin", role="superadmin", authenticated=True))
+        self.install_action_context(principal, resource_id=resource_id, client=client,
+                                    service_id=service_id)
+        self.provider.read_only_inventory.return_value = {
+            "domains": [{"id": "customer-domain-remote", "name": domain}],
+            "accounts": [{"id": "customer-remote-id", "name": address,
+                          "domain": domain, "quota": 100, "usedQuota": 10}],
+        }
+        self.provider.set_quota.return_value = {"state": "confirmed"}
+        handler = handlers_for_services(self.services)["mailbox.quota"]
+        with self.app.test_request_context(), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            g.maily_services = self.services
+            result = handler(parameters={"expected_address": address, "quota_bytes": 200},
+                principal=principal, client=client, resource_id=resource_id,
+                idempotency_key="synthetic-customer-quota-01")
+        self.assertEqual(result["state"], "confirmed")
+        self.provider.set_quota.assert_called_once_with(address, "customer-remote-id", 200)
+
+    def test_assistant_action_revocations_during_inventory_block_provider_write(self):
+        from flask import g
+        from maily.assistant_actions import handlers_for_services
+
+        principal = SimpleNamespace(identity=SimpleNamespace(
+            subject_id="synthetic-oauth-superadmin", role="superadmin", authenticated=True))
+        handler = handlers_for_services(self.services)["mailbox.quota"]
+        for revoked in ("family", "permission", "entitlement", "resource"):
+            with self.subTest(revoked=revoked):
+                self.provider.reset_mock()
+                flags, _ctx = self.install_action_context(principal)
+                self.provider.read_only_inventory.side_effect = lambda selected=revoked: (
+                    flags.__setitem__(selected, False) or {
+                        "domains": [{"id": "domain-remote", "name": "meireles.47flare.com"}],
+                        "accounts": [{"id": "remote-box",
+                                      "name": "maily-test@meireles.47flare.com",
+                                      "domain": "meireles.47flare.com", "quota": 100,
+                                      "usedQuota": 10}],
+                    })
+                with self.app.test_request_context(), \
+                     patch.object(email_manager, "_write_adapter", return_value=self.provider):
+                    g.maily_services = self.services
+                    result = handler(parameters={
+                        "expected_address": "maily-test@meireles.47flare.com",
+                        "quota_bytes": 200,
+                    }, principal=principal, client=self.context,
+                       resource_id="mailbox-resource",
+                       idempotency_key="synthetic-revoke-key-" + revoked)
+                self.assertEqual(result["state"], "refused")
+                self.assertEqual(result["reason_code"], "authorization_denied")
+                self.provider.set_quota.assert_not_called()
+                with self.storage.transaction() as db:
+                    state = db.execute(
+                        "SELECT state FROM maily_remote_operations ORDER BY created_at DESC LIMIT 1"
+                    ).fetchone()[0]
+                self.assertEqual(state, "failed")
+                self.provider.read_only_inventory.side_effect = None
 
     def test_superadmin_scope_uses_active_owned_link_not_consumer_resource_get(self):
         self.config["STALWART_WRITE_SCOPE"] = json.dumps({

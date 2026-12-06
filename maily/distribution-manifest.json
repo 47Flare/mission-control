@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -37,13 +37,15 @@
     "Stalwart adapters",
     "plugin-manifest.json",
     "namespaced templates under maily/templates/maily",
-    "Read-only typed assistant actions against the Core MCP candidate; host-approved only, not enabled in DEV"
+    "Typed read actions against the Core MCP candidate; host-approved only, not enabled in DEV",
+    "Candidate OAuth assistant mailbox operations use the existing journal and remain unavailable until explicitly approved by Core"
   ],
   "not_included": [
     "Core or Dashboard implementation",
     "Ticker or Support Center",
     "root compatibility facades",
-    "credentials, OAuth files, operational databases or customer data"
+    "credentials, OAuth files, operational databases or customer data",
+    "Assistant write actions are not enabled in the host allowlist or DEV"
   ],
   "operational_defaults": {
     "stalwart_writes": false,

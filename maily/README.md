@@ -74,13 +74,13 @@ Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
 MVP.
 
 The legacy `ai_actions` field remains descriptive metadata only. In the local
-1.8.2 candidate, the optional typed `assistant_actions` extension registers
-three read-only handlers (`domains.list`, `mailboxes.list`, and
-`domain.diagnostics`) against the Core MCP candidate. They are exposed only if
-the trusted host approves their IDs and the Core authorizes the active account
-and service. No assistant write action is declared; see
-`docs/maily-assistant-actions.md` for the precise compatibility and security
-limits. This candidate is not published or enabled in DEV.
+1.8.3 candidate, the optional typed `assistant_actions` extension includes
+three read handlers and six write-action candidates for mailbox quota, state,
+aliases and guarded deletion. Each write requires Core host approval, an exact
+resource grant, durable confirmation and current service entitlements; the host
+allowlist and DEV were not changed. See `docs/maily-assistant-actions.md` for
+the precise compatibility and security limits. This candidate is not published
+or enabled in DEV.
 
 The verified Core loader does not promise `__file__` for imported modules;
 Maily resolves templates and packaged metadata through `importlib.resources`.
