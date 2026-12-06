@@ -1458,17 +1458,21 @@ def _verify_firewall_live_rules() -> None:
         r'iifname "eth1" ip daddr 192\.168\.1\.100 ip saddr 192\.168\.1\.101 tcp dport 8766 counter(?: packets \d+ bytes \d+)? accept',
         r'ip daddr 192\.168\.1\.100 tcp dport 8766 counter(?: packets \d+ bytes \d+)? drop',
     )
-    positions = []
+    positions = {}
     for pattern in required:
         matches = list(re.finditer(pattern, output))
         if len(matches) != 1:
             _fail("firewall_profile_live_rule_mismatch")
-        positions.append(matches[0].start())
-    if positions != sorted(positions):
-        _fail("firewall_profile_live_rule_order_mismatch")
+        positions[pattern] = matches[0].start()
     loopback_accept = r'iifname "lo" .*tcp dport 18771 counter(?: packets \d+ bytes \d+)? accept'
-    if len(re.findall(loopback_accept, output)) != 1:
+    loopback_matches = list(re.finditer(loopback_accept, output))
+    if len(loopback_matches) != 1:
         _fail("firewall_profile_loopback_rule_mismatch")
+    if loopback_matches[0].start() >= positions[required[5]]:
+        _fail("firewall_profile_loopback_rule_order_mismatch")
+    for accept_index, drop_index in ((2, 3), (4, 5), (6, 7)):
+        if positions[required[accept_index]] >= positions[required[drop_index]]:
+            _fail("firewall_profile_external_rule_order_mismatch")
 
 
 def _verify_mcp_local_health() -> None:

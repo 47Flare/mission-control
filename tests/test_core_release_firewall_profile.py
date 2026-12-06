@@ -12,8 +12,8 @@ import dev.core_release_promote as promoter
 
 RULES = """table inet g63_core_standalone {
  chain lan_guard {
-  meta nfproto ipv6 tcp dport 22 counter packets 0 bytes 0 drop
   iifname \"lo\" ip saddr 192.168.1.100 ip daddr 192.168.1.100 tcp dport 18771 counter packets 0 bytes 0 accept
+  meta nfproto ipv6 tcp dport 22 counter packets 0 bytes 0 drop
   iifname \"eth1\" ip daddr 192.168.1.100 ip saddr 192.168.1.101 tcp dport 18770 counter packets 0 bytes 0 accept
   ip daddr 192.168.1.100 tcp dport 18770 counter packets 0 bytes 0 drop
   iifname \"eth1\" ip daddr 192.168.1.100 ip saddr 192.168.1.101 tcp dport 18771 counter packets 0 bytes 0 accept
@@ -120,6 +120,10 @@ class FirewallProfileInstallTests(unittest.TestCase):
         if property_name == "--property=ExecStop":
             return ""
         raise AssertionError(property_name)
+
+    def test_live_verifier_accepts_existing_temp_rule_before_ipv6_drop(self):
+        with patch.object(promoter, "_run", side_effect=self.fake_run):
+            promoter._verify_firewall_live_rules()
 
     def test_installs_exact_fixed_profile_without_restarting_core_or_mcp(self):
         with patch.object(promoter, "_run", side_effect=self.fake_run), patch.object(
