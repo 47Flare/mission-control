@@ -51,9 +51,26 @@ class TicketAssistantActions:
             raise PermissionError('superadmin_service_grant_unavailable')
 
     def _authorize_action(self, actor, permission, *, resource_id=None,
-                          resource_type=None, account_id=None):
-        """Use the request-scoped Core action context when called by its broker."""
-        context = None
+                          resource_type=None, account_id=None,
+                          assistant_action_context=None, action_id=None):
+        """Validate the ephemeral broker lease or a legacy request-scoped view."""
+        context = assistant_action_context
+        if context is not None:
+            require_current = getattr(context, 'require_current', None)
+            if not callable(require_current):
+                return False
+            try:
+                current = require_current()
+                if current is False:
+                    return False
+                if action_id is not None:
+                    declaration = self.actions_by_id.get(action_id)
+                    if (declaration is None
+                            or declaration.get('capability') != permission):
+                        return False
+                return True
+            except Exception:
+                return False
         if callable(self.action_context_provider):
             try:
                 context = self.action_context_provider()
@@ -131,7 +148,7 @@ class TicketAssistantActions:
         }
 
     def list_tickets(self, *, parameters, principal, client=None, resource_id=None,
-                     idempotency_key=None):
+                     idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.list')
         status, priority, query = (parameters.get('status'), parameters.get('priority'),
@@ -143,7 +160,9 @@ class TicketAssistantActions:
         if query is not None and (not isinstance(query, str) or len(query) > 120):
             raise ValueError('invalid_query')
         limit = max(1, min(int(parameters.get('limit', 50)), 50))
-        if not self._authorize_action(actor, 'ticker:view'):
+        if not self._authorize_action(actor, 'ticker:view',
+                                       assistant_action_context=assistant_action_context,
+                                       action_id='ticket.list'):
             raise PermissionError('authorization_denied')
         # The broker-selected account is the entire listing scope, including for
         # administrators. Cross-account discovery requires a separate Core grant.
@@ -153,19 +172,23 @@ class TicketAssistantActions:
         return {'tickets': [self.summary(ticket) for ticket in rows]}
 
     def read_ticket(self, *, parameters, principal, client=None, resource_id=None,
-                    idempotency_key=None):
+                    idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.get')
-        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:view')
+        ticket = self._authorized_account_ticket(
+            actor, parameters, 'ticker:view', action_id='ticket.get',
+            assistant_action_context=assistant_action_context)
         if ticket is None:
             raise LookupError('ticket_not_found')
         return self.summary(ticket)
 
     def history(self, *, parameters, principal, client=None, resource_id=None,
-                idempotency_key=None):
+                idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.history')
-        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:view')
+        ticket = self._authorized_account_ticket(
+            actor, parameters, 'ticker:view', action_id='ticket.history',
+            assistant_action_context=assistant_action_context)
         if ticket is None:
             raise LookupError('ticket_not_found')
         events = self.service.repository.events(ticket.id, include_internal=False)
@@ -177,10 +200,12 @@ class TicketAssistantActions:
         ]}
 
     def thread(self, *, parameters, principal, client=None, resource_id=None,
-               idempotency_key=None):
+               idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.thread')
-        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:view')
+        ticket = self._authorized_account_ticket(
+            actor, parameters, 'ticker:view', action_id='ticket.thread',
+            assistant_action_context=assistant_action_context)
         if ticket is None:
             raise LookupError('ticket_not_found')
         messages = self.service.repository.messages(ticket.id, include_internal=False)
@@ -194,7 +219,7 @@ class TicketAssistantActions:
         ][-limit:]}
 
     def create_ticket(self, *, parameters, principal, client=None, resource_id=None,
-                      idempotency_key=None):
+                      idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.create')
         subject = self.service._text(parameters.get('title'), MAX_SUBJECT)
@@ -206,13 +231,17 @@ class TicketAssistantActions:
         if priority not in PRIORITIES:
             raise ValueError('invalid_priority')
         if not actor.account_id or not self._authorize_action(
-                actor, 'ticker:create'):
+                actor, 'ticker:create', assistant_action_context=assistant_action_context,
+                action_id='ticket.create'):
             raise PermissionError('authorization_denied')
         payload = {'subject': subject, 'body': body, 'service': service_name,
                    'priority': priority, 'resource_id': None}
 
         def operation(db):
-            if not self._authorize_action(actor, 'ticker:create', account_id=actor.account_id):
+            if not self._authorize_action(
+                    actor, 'ticker:create', account_id=actor.account_id,
+                    assistant_action_context=assistant_action_context,
+                    action_id='ticket.create'):
                 raise PermissionError('authorization_revoked')
             number = db.execute('SELECT COALESCE(MAX(number),0)+1 FROM ticker_tickets').fetchone()[0]
             ticket_id, now = uuid.uuid4().hex, _now()
@@ -238,18 +267,23 @@ class TicketAssistantActions:
         return {'number': result['number'], 'status': result['status']}
 
     def reply(self, *, parameters, principal, client=None, resource_id=None,
-              idempotency_key=None):
+              idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.reply')
         if actor.is_superadmin:
             raise PermissionError('client_reply_only')
-        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:reply')
+        ticket = self._authorized_account_ticket(
+            actor, parameters, 'ticker:reply', action_id='ticket.reply',
+            assistant_action_context=assistant_action_context)
         if ticket is None:
             raise LookupError('ticket_not_found')
         if ticket.status == 'closed':
             raise ValueError('ticket_closed')
         permission = 'ticker:reply'
-        if not self._authorize_action(actor, permission, account_id=ticket.owner_account_id):
+        if not self._authorize_action(
+                actor, permission, account_id=ticket.owner_account_id,
+                assistant_action_context=assistant_action_context,
+                action_id='ticket.reply'):
             raise PermissionError('authorization_denied')
         body = self.service._text(parameters.get('body'), MAX_BODY)
         payload = {'ticket_number': ticket.number, 'body': body}
@@ -260,7 +294,9 @@ class TicketAssistantActions:
             if row is None or row['owner_account_id'] != ticket.owner_account_id:
                 raise PermissionError('ticket_unavailable')
             if not self._authorize_action(actor, permission,
-                                          account_id=ticket.owner_account_id):
+                                          account_id=ticket.owner_account_id,
+                                          assistant_action_context=assistant_action_context,
+                                          action_id='ticket.reply'):
                 raise PermissionError('authorization_revoked')
             if row['status'] == 'closed':
                 raise ValueError('ticket_closed')
@@ -287,20 +323,25 @@ class TicketAssistantActions:
                 'delivery': result['delivery']}
 
     def reply_to_customer(self, *, parameters, principal, client=None, resource_id=None,
-                          idempotency_key=None):
+                          idempotency_key=None, assistant_action_context=None):
         """Commit an admin reply, then idempotently enqueue it via the gateway."""
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.reply_to_customer')
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:admin', 'ticket')
+        ticket = self._authorized_ticket(
+            actor, resource_id, 'ticker:admin', 'ticket',
+            assistant_action_context=assistant_action_context,
+            action_id='ticket.reply_to_customer')
         if ticket is None:
             raise LookupError('ticket_not_found')
         if ticket.status == 'closed':
             raise ValueError('ticket_closed')
         if not self._authorize_action(actor, 'ticker:admin', resource_id=resource_id,
                                       resource_type='ticket',
-                                      account_id=ticket.owner_account_id):
+                                      account_id=ticket.owner_account_id,
+                                      assistant_action_context=assistant_action_context,
+                                      action_id='ticket.reply_to_customer'):
             raise PermissionError('authorization_denied')
         body = self.service._text(parameters.get('body'), MAX_BODY)
         payload = {'resource_id': ticket.id, 'body': body}
@@ -312,7 +353,9 @@ class TicketAssistantActions:
                 raise PermissionError('ticket_unavailable')
             if not self._authorize_action(actor, 'ticker:admin', resource_id=resource_id,
                                           resource_type='ticket',
-                                          account_id=ticket.owner_account_id):
+                                          account_id=ticket.owner_account_id,
+                                          assistant_action_context=assistant_action_context,
+                                          action_id='ticket.reply_to_customer'):
                 raise PermissionError('authorization_revoked')
             if row['status'] == 'closed':
                 raise ValueError('ticket_closed')
@@ -343,7 +386,9 @@ class TicketAssistantActions:
                 if not self._authorize_action(actor, 'ticker:admin',
                                               resource_id=resource_id,
                                               resource_type='ticket',
-                                              account_id=ticket.owner_account_id):
+                                              account_id=ticket.owner_account_id,
+                                              assistant_action_context=assistant_action_context,
+                                              action_id='ticket.reply_to_customer'):
                     return {'number': result['number'], 'created_at': result['created_at'],
                             'email_queue_status': 'authorization_revoked'}
                 # Retry enqueue after committed action replay; the gateway queue
@@ -355,17 +400,21 @@ class TicketAssistantActions:
                 'email_queue_status': queue_status}
 
     def update(self, *, parameters, principal, client=None, resource_id=None,
-               idempotency_key=None):
+               idempotency_key=None, assistant_action_context=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.update')
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage', 'ticket')
+        ticket = self._authorized_ticket(
+            actor, resource_id, 'ticker:manage', 'ticket',
+            assistant_action_context=assistant_action_context, action_id='ticket.update')
         if ticket is None:
             raise LookupError('ticket_not_found')
         if not self._authorize_action(actor, 'ticker:manage', resource_id=resource_id,
                                       resource_type='ticket',
-                                      account_id=ticket.owner_account_id):
+                                      account_id=ticket.owner_account_id,
+                                      assistant_action_context=assistant_action_context,
+                                      action_id='ticket.update'):
             raise PermissionError('authorization_denied')
         status, priority = parameters.get('status'), parameters.get('priority')
         if status is None and priority is None:
@@ -383,7 +432,9 @@ class TicketAssistantActions:
                 raise PermissionError('ticket_unavailable')
             if not self._authorize_action(actor, 'ticker:manage', resource_id=resource_id,
                                           resource_type='ticket',
-                                          account_id=ticket.owner_account_id):
+                                          account_id=ticket.owner_account_id,
+                                          assistant_action_context=assistant_action_context,
+                                          action_id='ticket.update'):
                 raise PermissionError('authorization_revoked')
             new_status = status if status is not None else row['status']
             new_priority = priority if priority is not None else row['priority']
@@ -422,28 +473,32 @@ class TicketAssistantActions:
                 'priority': result['priority']}
 
     def assign_to_self(self, *, parameters, principal, client=None, resource_id=None,
-                       idempotency_key=None):
+                       idempotency_key=None, assistant_action_context=None):
         return self._set_assignee(parameters, principal, client, resource_id,
-                                  idempotency_key, assign=True)
+                                  idempotency_key, assistant_action_context, assign=True)
 
     def unassign(self, *, parameters, principal, client=None, resource_id=None,
-                 idempotency_key=None):
+                 idempotency_key=None, assistant_action_context=None):
         return self._set_assignee(parameters, principal, client, resource_id,
-                                  idempotency_key, assign=False)
+                                  idempotency_key, assistant_action_context, assign=False)
 
     def _set_assignee(self, parameters, principal, client, resource_id,
-                      idempotency_key, *, assign):
+                      idempotency_key, assistant_action_context, *, assign):
         actor = self.actor(principal, client)
         action_id = 'ticket.assign_to_self' if assign else 'ticket.unassign'
         self._require_action_actor(actor, action_id)
         if not actor.is_superadmin or not resource_id:
             raise PermissionError('administrative_ticket_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:manage', 'ticket')
+        ticket = self._authorized_ticket(
+            actor, resource_id, 'ticker:manage', 'ticket',
+            assistant_action_context=assistant_action_context, action_id=action_id)
         if ticket is None:
             raise LookupError('ticket_not_found')
         if not self._authorize_action(actor, 'ticker:manage', resource_id=resource_id,
                                       resource_type='ticket',
-                                      account_id=ticket.owner_account_id):
+                                      account_id=ticket.owner_account_id,
+                                      assistant_action_context=assistant_action_context,
+                                      action_id=action_id):
             raise PermissionError('authorization_denied')
         next_ref = self.service._identity_ref(actor.user_id) if assign else None
         payload = {'resource_id': ticket.id, 'assignee_ref': next_ref}
@@ -455,7 +510,9 @@ class TicketAssistantActions:
                 raise PermissionError('ticket_unavailable')
             if not self._authorize_action(actor, 'ticker:manage', resource_id=resource_id,
                                           resource_type='ticket',
-                                          account_id=ticket.owner_account_id):
+                                          account_id=ticket.owner_account_id,
+                                          assistant_action_context=assistant_action_context,
+                                          action_id=action_id):
                 raise PermissionError('authorization_revoked')
             previous = row['assignee_ref']
             now = _now()
@@ -489,7 +546,8 @@ class TicketAssistantActions:
         return once(actor.user_id, account_id or actor.account_id, action_id,
                     idempotency_key, payload, operation)
 
-    def _authorized_ticket(self, actor, resource_id, permission, resource_type):
+    def _authorized_ticket(self, actor, resource_id, permission, resource_type, *,
+                           assistant_action_context=None, action_id=None):
         resolver = getattr(self.service.repository, 'resolve_resource_reference', None)
         if not callable(resolver):
             return None
@@ -503,16 +561,21 @@ class TicketAssistantActions:
             raise PermissionError('authorization_denied')
         if not self._authorize_action(actor, permission, resource_id=resource_id,
                                       resource_type=resource_type,
-                                      account_id=ticket.owner_account_id):
+                                      account_id=ticket.owner_account_id,
+                                      assistant_action_context=assistant_action_context,
+                                      action_id=action_id):
             raise PermissionError('authorization_denied')
         return ticket
 
-    def _authorized_account_ticket(self, actor, parameters, permission):
+    def _authorized_account_ticket(self, actor, parameters, permission, *, action_id,
+                                   assistant_action_context=None):
         """Resolve public number inside the broker-selected account; never trust a ref from input."""
         number = parameters.get('ticket_number')
         if isinstance(number, bool) or not isinstance(number, int) or number < 1:
             raise ValueError('invalid_ticket_number')
-        if not self._authorize_action(actor, permission, account_id=actor.account_id):
+        if not self._authorize_action(
+                actor, permission, account_id=actor.account_id,
+                assistant_action_context=assistant_action_context, action_id=action_id):
             raise PermissionError('authorization_denied')
         ticket = self.service.repository.get_ticket_by_number(number, actor.account_id)
         if ticket is None:
@@ -530,11 +593,13 @@ ACTION_IDS = (
 
 
 def register_assistant_actions(context, service, gateway=None):
-    """Register safe service-less account actions; bind all others to a service.
+    """Register declared account actions and wait for Core's ephemeral lease.
 
     Atlas permits client/account-scoped actions without a service association.
     Resource-scoped actions require a service; Superadmin handlers independently
     fail closed until an action has a canonical service for family-bound grants.
+    The broker must pass ``assistant_action_context`` to each invocation; Ticker
+    never retains a Core authorization context between requests.
     """
     register = getattr(context, 'register_assistant_action', None)
     if not callable(register) or service is None:
@@ -545,20 +610,8 @@ def register_assistant_actions(context, service, gateway=None):
     declared = {item['id']: item for item in manifest.get('assistant_actions', ())}
     core_services = getattr(context, 'services', None)
 
-    def action_context():
-        # Core exposes a request-scoped view only while the approved broker is
-        # executing this handler. Outside that lease the property is None.
-        return getattr(core_services, 'assistant_action_context', None)
-
-    def request_factory(**fields):
-        # AuthorizationRequest is part of the public Core contract, not an
-        # implementation import. Resolve lazily for standalone packaging.
-        from core.contracts import AuthorizationRequest
-        return AuthorizationRequest(**fields)
-
     handlers = TicketAssistantActions(
-        service, gateway, action_context_provider=action_context,
-        request_factory=request_factory, require_action_context=True).handlers()
+        service, gateway, require_action_context=True).handlers()
     accepted = []
     for action_id in ACTION_IDS:
         action = declared.get(action_id, {})

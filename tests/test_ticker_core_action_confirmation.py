@@ -245,9 +245,9 @@ class TickerCoreActionConfirmationTests(unittest.TestCase):
             self.assertEqual(approved.status_code, 303)
             result = client.post("/oauth/mcp/v1/actions/execute-approved",
                                  headers=headers_a, json={"operation_id": operation_id})
-            self.assertEqual(result.status_code, 502, result.get_json())
-            self.assertEqual(result.json["status"], "failed")
-            self.assertEqual(result.json["reason_code"], "action_execution_failed")
+            self.assertEqual(result.status_code, 403, result.get_json())
+            self.assertEqual(result.json["status"], "denied")
+            self.assertEqual(result.json["reason_code"], "authorization_denied")
             # The current Core candidate has no public assistant-action handler
             # context service. Ticker's adapter therefore fails closed after the
             # real broker approval/CSRF flow, without committing the ticket.

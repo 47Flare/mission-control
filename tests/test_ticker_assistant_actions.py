@@ -32,6 +32,18 @@ def principal(user_id, account_id, role='client'):
     )
 
 
+class SyntheticActionLease:
+    """Structural fixture for the Core-owned, ephemeral handler kwarg."""
+    def __init__(self, *, allowed_calls=None):
+        self.allowed_calls = allowed_calls
+        self.calls = 0
+
+    def require_current(self):
+        self.calls += 1
+        if self.allowed_calls is not None and self.calls > self.allowed_calls:
+            raise PermissionError('synthetic_action_lease_expired')
+
+
 class AssistantActionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -105,6 +117,65 @@ class AssistantActionTests(unittest.TestCase):
                 parameters={'title': 'must not persist', 'body': 'no Core lease'},
                 principal=self.client_a,
                 idempotency_key='no-core-context-create-001')
+        self.assertEqual(self.repo.list_tickets(owner_account_id='account-a'), ())
+
+    def test_account_read_actions_use_ephemeral_core_handler_lease(self):
+        ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
+                                     'lease read', 'first public message')
+        self.service.reply(TicketActor('admin-1', 'account-a', True), ticket.id,
+                           'private note', internal=True)
+        actions = TicketAssistantActions(self.service, require_action_context=True)
+        lease = SyntheticActionLease()
+        self.assertEqual(len(actions.list_tickets(
+            parameters={}, principal=self.client_a,
+            assistant_action_context=lease)['tickets']), 1)
+        self.assertEqual(actions.read_ticket(
+            parameters={'ticket_number': ticket.number}, principal=self.client_a,
+            assistant_action_context=lease)['number'], ticket.number)
+        self.assertEqual(len(actions.history(
+            parameters={'ticket_number': ticket.number}, principal=self.client_a,
+            assistant_action_context=lease)['events']), 1)
+        thread = actions.thread(
+            parameters={'ticket_number': ticket.number}, principal=self.client_a,
+            assistant_action_context=lease)
+        self.assertEqual([item['body'] for item in thread['messages']],
+                         ['first public message'])
+        self.assertEqual(lease.calls, 4)
+
+    def test_create_and_reply_revalidate_ephemeral_lease_and_receipt_replay(self):
+        actions = TicketAssistantActions(self.service, require_action_context=True)
+        create_lease = SyntheticActionLease()
+        args = dict(parameters={'title': 'lease write', 'body': 'opening'},
+                    principal=self.client_a,
+                    idempotency_key='lease-create-replay-0001',
+                    assistant_action_context=create_lease)
+        created = actions.create_ticket(**args)
+        self.assertEqual(create_lease.calls, 2)  # preflight and inside transaction
+        replayed_create = actions.create_ticket(**args)
+        self.assertEqual(replayed_create, created)
+        self.assertEqual(create_lease.calls, 3)  # revalidated before receipt replay
+        ticket = self.repo.get_ticket_by_number(created['number'], 'account-a')
+
+        reply_lease = SyntheticActionLease()
+        reply_args = dict(
+            parameters={'ticket_number': ticket.number, 'body': 'public answer'},
+            principal=self.client_a, idempotency_key='lease-reply-replay-0001',
+            assistant_action_context=reply_lease)
+        first = actions.reply(**reply_args)
+        self.assertEqual(reply_lease.calls, 3)
+        self.assertEqual(actions.reply(**reply_args), first)
+        self.assertEqual(reply_lease.calls, 5)
+        self.assertEqual([item.body for item in self.repo.messages(
+            ticket.id, include_internal=False)], ['opening', 'public answer'])
+
+    def test_expired_ephemeral_lease_rolls_back_write(self):
+        actions = TicketAssistantActions(self.service, require_action_context=True)
+        with self.assertRaisesRegex(PermissionError, 'authorization_revoked'):
+            actions.create_ticket(
+                parameters={'title': 'expired lease', 'body': 'must rollback'},
+                principal=self.client_a,
+                idempotency_key='lease-expiry-create-0001',
+                assistant_action_context=SyntheticActionLease(allowed_calls=1))
         self.assertEqual(self.repo.list_tickets(owner_account_id='account-a'), ())
 
     def test_core_reply_rechecks_permission_inside_atomic_write(self):
