@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import zipfile
+from datetime import datetime, timezone
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -192,6 +193,50 @@ class AutonomousBackupTests(unittest.TestCase):
             store.create(chunks=(payload,), **options)
         self.assertEqual(store.count(account_id="acct-a"), 0)
 
+    def test_action_receipt_replays_after_post_commit_failure_without_second_zip(self):
+        store = PrivateArtifactStore(self.tmp / "assistant-receipt-store")
+        payload = make_zip()
+        digest = "a" * 64
+        binding = {"action": "backup-manager.archives.create", "actor_id": "user-a",
+                   "account_id": "acct-a", "service_id": "svc-a", "site_id": "site-a",
+                   "database_ids": ["db-a"]}
+        options = dict(account_id="acct-a", service_id="svc-a", site_id="site-a",
+            database_ids=["db-a"], expires_at=int(time.time()) + 3600,
+            max_archive_bytes=len(payload), max_account_bytes=2 * len(payload),
+            max_global_bytes=2 * len(payload), max_artifacts=4,
+            idempotency_key="synthetic_receipt_request_0001", idempotency_binding=binding,
+            action_command_id="synthetic-command-0001", action_binding_digest=digest,
+            receipt_result_factory=lambda fields: {
+                "id": fields["id"], "type": "individual", "state": "created",
+                "size_bytes": fields["size_bytes"],
+                "created_at": datetime.fromtimestamp(fields["created_at"], timezone.utc).isoformat(),
+                "expires_at": datetime.fromtimestamp(fields["expires_at"], timezone.utc).isoformat(),
+                "download_requires_dashboard_authorization": True,
+            })
+
+        created = store.create(chunks=(payload,), **options)
+        # Model a process failure after the ZIP and its receipt committed but
+        # before the broker received the handler response.
+        with self.assertRaisesRegex(RuntimeError, "synthetic_handler_response_lost"):
+            raise RuntimeError("synthetic_handler_response_lost")
+
+        receipt = store.assistant_action_receipt(
+            command_id="synthetic-command-0001", binding_digest=digest)
+        self.assertEqual(receipt["status"], "completed")
+        self.assertEqual(receipt["result"]["id"], created)
+        consumed = []
+
+        def duplicate_chunks():
+            consumed.append(True)
+            yield payload
+
+        duplicate = store.create(chunks=duplicate_chunks(), **options)
+        self.assertEqual(duplicate, created)
+        self.assertEqual(consumed, [])
+        self.assertEqual(store.count(account_id="acct-a"), 1)
+        self.assertEqual(store.assistant_action_receipt(
+            command_id="synthetic-command-0001", binding_digest=digest), receipt)
+
     def test_store_rejects_zip_slip_and_unlisted_database(self):
         store = PrivateArtifactStore(self.tmp / "archive-store")
         payload = io.BytesIO()
@@ -312,8 +357,15 @@ class AutonomousBackupTests(unittest.TestCase):
             "foreign-database", {"name": "Foreign database"})
         servers_manager.relate(foreign_hosting.id, "servers-manager.hosting.contains_site", foreign_site.id)
         servers_manager.relate(foreign_site.id, "servers-manager.site.uses_database", foreign_database.id)
-        backup_manifest = manifest_from_mapping(json.loads(
-            (ROOT / "plugins" / "backup_manager" / "manifest.json").read_text(encoding="utf-8")))
+        manifest_data = json.loads(
+            (ROOT / "plugins" / "backup_manager" / "manifest.json").read_text(encoding="utf-8"))
+        # The local Core fixture parser predates assistant-action service and
+        # receipt-result schema extensions; those are validated by the vertical
+        # candidate-Core test.
+        for action in manifest_data["assistant_actions"]:
+            action.pop("service", None)
+            action.pop("result_schema", None)
+        backup_manifest = manifest_from_mapping(manifest_data)
         resources = registry.for_plugin("backup-manager", backup_manifest,
             readable_types=("server", "hosting", "site", "database"),
             readable_relations=("servers-manager.server.hosts_hosting",
@@ -373,7 +425,8 @@ class AutonomousBackupTests(unittest.TestCase):
             plugin_ports={"core.customer_storage": customer_storage}), resources=resources,
             settings=Settings(), add_blueprint=lambda bp, policies:
                 (permissions.update(policies), app.register_blueprint(bp)),
-            add_menu_item=lambda _item: None, register_periodic_task=lambda *_: None)
+            add_menu_item=lambda _item: None, add_permission=lambda _permission: None,
+            register_periodic_task=lambda *_: None)
         store = PrivateArtifactStore(self.tmp / "customer-store")
         plugin = BackupManagerPlugin(store=store)
         plugin.register(context)

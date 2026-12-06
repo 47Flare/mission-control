@@ -91,6 +91,7 @@ class BackupAuditContractTests(unittest.TestCase):
         context = SimpleNamespace(services=services, settings=settings, resources=None,
                                   add_blueprint=lambda bp, policies: self.app.register_blueprint(bp),
                                   add_menu_item=lambda _item: None,
+                                  add_permission=lambda _permission: None,
                                   register_periodic_task=lambda *_args: None)
         self.plugin.register(context)
         self.http = self.app.test_client()

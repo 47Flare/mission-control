@@ -101,6 +101,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             owner_by_resource = {}
             services = {}
             inactive_services = set()
+            create_grants = {("user-a", "acct-a"), ("user-a", "acct-b")}
             requests = []
             def authorize(self, request):
                 self.requests.append(request)
@@ -110,13 +111,16 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 if (request.permission == "backup:manage"
                         and request.identity.role == "superadmin"):
                     return AuthorizationDecision(True, "allowed")
-                if (request.permission != "backup:view"
+                if (request.permission not in {"backup:view", "backup:create"}
                         or request.identity.role != "client"
                         or not request.identity.authenticated
                         or request.client is None
                         or request.client.access_account_id != request.identity.account_id):
                     return AuthorizationDecision(False, "synthetic_policy_denied")
                 account = request.client.access_account_id
+                if (request.permission == "backup:create"
+                        and (request.identity.subject_id, account) not in self.create_grants):
+                    return AuthorizationDecision(False, "synthetic_create_grant_missing")
                 if request.resource_type == "account":
                     allowed = request.resource_id == account
                 elif request.resource_type == "service":
@@ -333,6 +337,13 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                     correlation_id=hashlib.sha256(key.encode()).hexdigest()[:32])
 
             # Service-inactive and revoked-target paths fail before the handler.
+            auth.create_grants.remove(("user-a", "acct-a"))
+            existing_a = store.count(account_id="acct-a")
+            with self.assertRaises(ActionDenied):
+                run_create("acct-a", sites["acct-a"], "synthetic_view_only_0001")
+            self.assertEqual(store.count(account_id="acct-a"), existing_a)
+            auth.create_grants.add(("user-a", "acct-a"))
+
             service_b = "archives-acct-b"
             auth.inactive_services.add(("acct-b", service_b))
             with self.assertRaises(ActionUnavailable):
@@ -529,7 +540,11 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
 
                 def has_permission(self, subject, account_id, permission, resource_id=None):
                     if (account_id not in self.accounts_for_subject(subject)
-                            or permission not in {"backup:view", "backup:manage"}):
+                            or permission not in {"backup:view", "backup:create",
+                                                  "backup:manage"}):
+                        return False
+                    if (permission == "backup:create"
+                            and (subject, account_id) not in auth.create_grants):
                         return False
                     if resource_id is None:
                         return True

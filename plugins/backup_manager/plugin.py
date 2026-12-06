@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from importlib.resources import files
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -84,6 +85,10 @@ class BackupManagerPlugin:
         self._executor_map = self._read_executor_map(context)
         if not callable(getattr(context.services.identity, "current_identity", None)):
             raise RuntimeError("backup_core_identity_unavailable")
+        add_permission = getattr(context, "add_permission", None)
+        if not callable(add_permission):
+            raise RuntimeError("backup_create_permission_registration_unavailable")
+        add_permission("backup:create")
         bp = Blueprint("backup_manager", __name__, template_folder="templates",
                        root_path=str(files(__package__)))
 
@@ -409,7 +414,30 @@ class BackupManagerPlugin:
             "archives.create": lambda **call: self._action_create_site(context, **call),
         }
         for action_id, handler in handlers.items():
+            if action_id == "archives.create":
+                try:
+                    signature = inspect.signature(register)
+                    supports_receipts = (
+                        "receipt_resolver" in signature.parameters
+                        or any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+                               for parameter in signature.parameters.values()))
+                except (TypeError, ValueError):
+                    supports_receipts = False
+                if supports_receipts:
+                    register(action_id, handler,
+                             receipt_resolver=self._resolve_assistant_action_receipt)
+                else:
+                    # Older SDK loaders can still register the experimental
+                    # handler, but cannot reconcile an uncertain durable write.
+                    register(action_id, handler)
+                continue
             register(action_id, handler)
+
+    def _resolve_assistant_action_receipt(self, *, command_id, binding_digest):
+        resolver = getattr(self._store, "assistant_action_receipt", None)
+        if not callable(resolver):
+            raise RuntimeError("backup_action_receipt_unavailable")
+        return resolver(command_id=command_id, binding_digest=binding_digest)
 
     @staticmethod
     def _action_parameters(parameters, resource_id, *, expected_keys, resource_required=False):
@@ -420,7 +448,7 @@ class BackupManagerPlugin:
 
     def _action_scope(self, context, principal, *, client=None, resource_id=None,
                       resource_type=None, required_service_key=None,
-                      required_action_id=None):
+                      required_action_id=None, required_permission=None):
         candidate_client = client
         scope = _identity_scope(context)
         if scope is None:
@@ -455,9 +483,12 @@ class BackupManagerPlugin:
                     or getattr(supplied_client, "delegated", None) != client.delegated))):
             raise PermissionError("backup_action_context_changed")
         self._authorize(context, identity, client, "backup:view", resource_id, resource_type)
+        if required_permission is not None and required_permission != "backup:view":
+            self._authorize(context, identity, client, required_permission,
+                            resource_id, resource_type)
         action_context = getattr(context.services, "assistant_action_context", None)
         if action_context is None:
-            if oauth_scopes is not None:
+            if oauth_scopes is not None or required_action_id is not None:
                 raise PermissionError("assistant_action_context_unavailable")
         else:
             if (getattr(action_context, "plugin_id", None) != "backup-manager"
@@ -472,10 +503,11 @@ class BackupManagerPlugin:
                 authorize_permission = getattr(action_context, "authorize_permission", None)
                 if not callable(resolve_service_id) or not callable(authorize_permission):
                     raise PermissionError("backup_action_service_authorization_unavailable")
+                service_permission = required_permission or "backup:view"
                 service_id = resolve_service_id(required_service_key,
-                                                permission="backup:view")
+                                                permission=service_permission)
                 if (not isinstance(service_id, str) or not service_id
-                        or authorize_permission("backup:view", service_id) is not True):
+                        or authorize_permission(service_permission, service_id) is not True):
                     raise PermissionError("backup_action_service_denied")
         if _identity_scope(context) != scope:
             raise PermissionError("backup_action_context_changed")
@@ -531,7 +563,8 @@ class BackupManagerPlugin:
             raise
 
     def _action_create_site(self, context, *, parameters, principal, resource_id,
-                            idempotency_key, client=None, correlation_id=None):
+                            idempotency_key, client=None, correlation_id=None,
+                            command_id=None, binding_digest=None):
         del correlation_id
         self._action_parameters(parameters, resource_id,
                                 expected_keys={"archive_contents"}, resource_required=True)
@@ -541,13 +574,20 @@ class BackupManagerPlugin:
             raise ValueError("backup_action_idempotency_invalid")
         if parameters["archive_contents"] != "site_files_and_associated_sql":
             raise ValueError("backup_action_contents_invalid")
+        if ((command_id is None) != (binding_digest is None)
+                or (command_id is not None and (
+                    not isinstance(command_id, str) or not 1 <= len(command_id) <= 256
+                    or not isinstance(binding_digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", binding_digest)))):
+            raise ValueError("backup_action_receipt_binding_invalid")
         acquired = False
         try:
             scope = self._action_scope(context, principal, client=client,
                                        resource_id=resource_id,
                                        resource_type="site",
                                        required_service_key="backup-manager.archives",
-                                       required_action_id="backup-manager.archives.create")
+                                       required_action_id="backup-manager.archives.create",
+                                       required_permission="backup:create")
             if not isinstance(resource_id, str) or not _ID.fullmatch(resource_id):
                 raise LookupError("site_not_found")
             acquired = self._slots.acquire(blocking=False)
@@ -557,7 +597,9 @@ class BackupManagerPlugin:
                                   resource_id=resource_id)
                 raise ArtifactStoreError("artifact_concurrency_limit")
             record = self._create_single_archive(context, resource_id, scope,
-                                                 idempotency_key=idempotency_key)
+                                                 idempotency_key=idempotency_key,
+                                                 command_id=command_id,
+                                                 binding_digest=binding_digest)
             return self._action_archive_result(record, backup_type="individual")
         except Exception as exc:
             self._audit_action_failure("backup.failed", "backup:create", exc,
@@ -567,7 +609,8 @@ class BackupManagerPlugin:
             if acquired:
                 self._slots.release()
 
-    def _create_single_archive(self, context, site_id, scope, *, idempotency_key=None):
+    def _create_single_archive(self, context, site_id, scope, *, idempotency_key=None,
+                               command_id=None, binding_digest=None):
         chunks = None
         try:
             self._cleanup_task(measure_pending=False)
@@ -605,7 +648,13 @@ class BackupManagerPlugin:
                     "service_id": site.service_id,
                     "site_id": site.id,
                     "database_ids": sorted(database_ids),
-                } if idempotency_key is not None else None))
+                } if idempotency_key is not None else None),
+                action_command_id=command_id,
+                action_binding_digest=binding_digest,
+                receipt_result_factory=(
+                    (lambda fields: self._action_archive_result(
+                        fields, backup_type="individual"))
+                    if command_id is not None else None))
             # A replay can reuse an existing ready artefact. Re-check the live Registry
             # graph after either path so the replay never revives stale authorization.
             self._resolve_site(context, site_id, expected_database_ids=set(database_ids),

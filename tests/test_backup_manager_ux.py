@@ -60,7 +60,8 @@ class BackupManagerUXTests(unittest.TestCase):
         plugin = BackupManagerPlugin(store=HistoryStore(rows))
         context = SimpleNamespace(services=services, settings=settings,
             add_blueprint=lambda blueprint, policies: app.register_blueprint(blueprint),
-            add_menu_item=lambda _item: None, register_periodic_task=lambda *_args: None)
+            add_menu_item=lambda _item: None, add_permission=lambda _permission: None,
+            register_periodic_task=lambda *_args: None)
         plugin.register(context)
         plugin._eligible_sites = lambda _context: []
 
