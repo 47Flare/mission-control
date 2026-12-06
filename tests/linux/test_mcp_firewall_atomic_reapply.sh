@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-trap 'status=$?; trap - EXIT; printf "MCP_FIREWALL_TEST_FAILED status=%s\\n" "$status" >&2; exit "$status"' EXIT
+trap 'status=$?; trap - EXIT; if [ "$status" -ne 0 ]; then printf "MCP_FIREWALL_TEST_FAILED status=%s\\n" "$status" >&2; fi; exit "$status"' EXIT
 
 ROOT=/src
 DEPLOY="$ROOT/deploy/standalone"
