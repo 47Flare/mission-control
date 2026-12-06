@@ -120,12 +120,11 @@ class TicketAssistantActions:
     def handlers(self):
         return {
             'ticket.list': self.list_tickets,
-            'ticket.read': self.read_ticket,
+            'ticket.get': self.read_ticket,
             'ticket.history': self.history,
             'ticket.thread': self.thread,
             'ticket.create': self.create_ticket,
             'ticket.reply': self.reply,
-            'ticket.reply_to_customer': self.reply_to_customer,
             'ticket.update': self.update,
             'ticket.assign_to_self': self.assign_to_self,
             'ticket.unassign': self.unassign,
@@ -156,10 +155,8 @@ class TicketAssistantActions:
     def read_ticket(self, *, parameters, principal, client=None, resource_id=None,
                     idempotency_key=None):
         actor = self.actor(principal, client)
-        self._require_action_actor(actor, 'ticket.read')
-        if not resource_id:
-            raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view', 'ticket')
+        self._require_action_actor(actor, 'ticket.get')
+        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:view')
         if ticket is None:
             raise LookupError('ticket_not_found')
         return self.summary(ticket)
@@ -168,9 +165,7 @@ class TicketAssistantActions:
                 idempotency_key=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.history')
-        if not resource_id:
-            raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view', 'ticket')
+        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:view')
         if ticket is None:
             raise LookupError('ticket_not_found')
         events = self.service.repository.events(ticket.id, include_internal=False)
@@ -185,9 +180,7 @@ class TicketAssistantActions:
                idempotency_key=None):
         actor = self.actor(principal, client)
         self._require_action_actor(actor, 'ticket.thread')
-        if not resource_id:
-            raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:view', 'ticket_thread')
+        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:view')
         if ticket is None:
             raise LookupError('ticket_not_found')
         messages = self.service.repository.messages(ticket.id, include_internal=False)
@@ -250,28 +243,23 @@ class TicketAssistantActions:
         self._require_action_actor(actor, 'ticket.reply')
         if actor.is_superadmin:
             raise PermissionError('client_reply_only')
-        if not resource_id:
-            raise ValueError('ticket_resource_required')
-        ticket = self._authorized_ticket(actor, resource_id, 'ticker:reply', 'ticket')
+        ticket = self._authorized_account_ticket(actor, parameters, 'ticker:reply')
         if ticket is None:
             raise LookupError('ticket_not_found')
         if ticket.status == 'closed':
             raise ValueError('ticket_closed')
         permission = 'ticker:reply'
-        if not self._authorize_action(actor, permission, resource_id=resource_id,
-                                      resource_type='ticket',
-                                      account_id=ticket.owner_account_id):
+        if not self._authorize_action(actor, permission, account_id=ticket.owner_account_id):
             raise PermissionError('authorization_denied')
         body = self.service._text(parameters.get('body'), MAX_BODY)
-        payload = {'resource_id': ticket.id, 'body': body}
+        payload = {'ticket_number': ticket.number, 'body': body}
 
         def operation(db):
             row = db.execute('SELECT owner_account_id,status FROM ticker_tickets WHERE id=?',
                              (ticket.id,)).fetchone()
             if row is None or row['owner_account_id'] != ticket.owner_account_id:
                 raise PermissionError('ticket_unavailable')
-            if not self._authorize_action(actor, permission, resource_id=resource_id,
-                                          resource_type='ticket',
+            if not self._authorize_action(actor, permission,
                                           account_id=ticket.owner_account_id):
                 raise PermissionError('authorization_revoked')
             if row['status'] == 'closed':
@@ -519,10 +507,24 @@ class TicketAssistantActions:
             raise PermissionError('authorization_denied')
         return ticket
 
+    def _authorized_account_ticket(self, actor, parameters, permission):
+        """Resolve public number inside the broker-selected account; never trust a ref from input."""
+        number = parameters.get('ticket_number')
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError('invalid_ticket_number')
+        if not self._authorize_action(actor, permission, account_id=actor.account_id):
+            raise PermissionError('authorization_denied')
+        ticket = self.service.repository.get_ticket_by_number(number, actor.account_id)
+        if ticket is None:
+            return None
+        if ticket.owner_account_id != actor.account_id:
+            raise LookupError('ticket_not_found')
+        return ticket
+
 
 ACTION_IDS = (
-    'ticket.list', 'ticket.read', 'ticket.history', 'ticket.thread', 'ticket.create',
-    'ticket.reply', 'ticket.reply_to_customer', 'ticket.update',
+    'ticket.list', 'ticket.get', 'ticket.history', 'ticket.thread', 'ticket.create',
+    'ticket.reply', 'ticket.update',
     'ticket.assign_to_self', 'ticket.unassign',
 )
 
@@ -539,14 +541,14 @@ def register_assistant_actions(context, service, gateway=None):
         return ()
     from importlib.resources import files
     manifest = json.loads(files(__package__).joinpath('manifest.json').read_text(encoding='utf-8'))
-    services = set(manifest.get('services', ()))
+    manifest_services = set(manifest.get('services', ()))
     declared = {item['id']: item for item in manifest.get('assistant_actions', ())}
-    services = getattr(context, 'services', None)
+    core_services = getattr(context, 'services', None)
 
     def action_context():
         # Core exposes a request-scoped view only while the approved broker is
         # executing this handler. Outside that lease the property is None.
-        return getattr(services, 'assistant_action_context', None)
+        return getattr(core_services, 'assistant_action_context', None)
 
     def request_factory(**fields):
         # AuthorizationRequest is part of the public Core contract, not an
@@ -562,7 +564,12 @@ def register_assistant_actions(context, service, gateway=None):
         action = declared.get(action_id, {})
         action_service = action.get('service')
         if action_service:
-            if action_service not in services:
+            if action_service not in manifest_services:
+                continue
+            if (isinstance(core_services, dict) and action_service not in core_services):
+                continue
+            if (core_services is not None and not isinstance(core_services, dict)
+                    and getattr(core_services, action_service, None) is None):
                 continue
         elif action.get('scope') != 'account':
             continue

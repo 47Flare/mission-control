@@ -65,6 +65,7 @@ class TicketRepository(Protocol):
                       message_id: str | None = None, in_reply_to: str | None = None,
                       references: tuple[str, ...] = ()) -> Ticket: ...
     def get_ticket(self, ticket_id: str) -> Ticket | None: ...
+    def get_ticket_by_number(self, number: int, owner_account_id: str) -> Ticket | None: ...
     def list_tickets(self, owner_account_id: str | None = None,
                      status: str | None = None, priority: str | None = None,
                      query: str | None = None, limit: int = 100,
@@ -700,6 +701,17 @@ class SQLiteTicketRepository:
         try:
             return self._ticket(db.execute('SELECT * FROM ticker_tickets WHERE id=?', (ticket_id,)).fetchone())
         finally: db.close()
+
+    def get_ticket_by_number(self, number, owner_account_id):
+        """Resolve a public ticket number only within its trusted account scope."""
+        db = self._connect()
+        try:
+            row = db.execute(
+                'SELECT * FROM ticker_tickets WHERE number=? AND owner_account_id=?',
+                (int(number), str(owner_account_id))).fetchone()
+            return self._ticket(row)
+        finally:
+            db.close()
 
     def list_tickets(self, owner_account_id=None, status=None, priority=None, query=None, limit=100,
                      include_internal_search=False, assignee_ref=None, unassigned=False):

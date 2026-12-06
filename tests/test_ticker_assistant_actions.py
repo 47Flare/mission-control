@@ -42,7 +42,7 @@ class AssistantActionTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_create_list_read_reply_history_and_isolation(self):
+    def test_create_list_get_reply_history_and_isolation(self):
         created = self.actions.create_ticket(
             parameters={'title': 'synthetic', 'body': 'fixture body'},
             principal=self.client_a, idempotency_key='create-key-000001')
@@ -54,22 +54,25 @@ class AssistantActionTests(unittest.TestCase):
             parameters={}, principal=self.client_a,
             client=SimpleNamespace(access_account_id='account-a'))['tickets']), 1)
         self.assertEqual(self.actions.read_ticket(
-            parameters={'view': 'summary'}, principal=self.client_a,
-            resource_id='reg-ticket-a')['number'], created['number'])
+            parameters={'ticket_number': created['number']},
+            principal=self.client_a)['number'], created['number'])
         reply = self.actions.reply(
-            parameters={'body': 'synthetic reply'}, principal=self.client_a,
-            resource_id='reg-ticket-a', idempotency_key='reply-key-000001')
+            parameters={'ticket_number': created['number'], 'body': 'synthetic reply'},
+            principal=self.client_a, idempotency_key='reply-key-000001')
         self.assertEqual(reply['delivery'], 'dashboard_thread_only')
         self.assertEqual(len(self.actions.history(
-            parameters={}, principal=self.client_a, resource_id='reg-ticket-a')['events']), 2)
+            parameters={'ticket_number': created['number']},
+            principal=self.client_a)['events']), 2)
         self.assertEqual(len(self.actions.thread(
-            parameters={}, principal=self.client_a, resource_id='reg-thread-a')['messages']), 2)
+            parameters={'ticket_number': created['number']},
+            principal=self.client_a)['messages']), 2)
         with self.assertRaises(LookupError):
-            self.actions.read_ticket(parameters={'view': 'summary'},
-                                     principal=self.client_b, resource_id='reg-ticket-a')
+            self.actions.read_ticket(parameters={'ticket_number': created['number']},
+                                     principal=self.client_b)
         with self.assertRaises(LookupError):
-            self.actions.reply(parameters={'body': 'cross account'},
-                               principal=self.client_b, resource_id='reg-ticket-a',
+            self.actions.reply(parameters={'ticket_number': created['number'],
+                                           'body': 'cross account'},
+                               principal=self.client_b,
                                idempotency_key='reply-key-000002')
 
     def test_core_supplied_client_context_is_used_when_principal_has_none(self):
@@ -88,7 +91,6 @@ class AssistantActionTests(unittest.TestCase):
     def test_core_reply_rechecks_permission_inside_atomic_write(self):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
                                      'synthetic', 'initial')
-        self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
         checks = []
         context = SimpleNamespace(
             identity=SimpleNamespace(subject_id='client-a', account_id='account-a',
@@ -96,17 +98,17 @@ class AssistantActionTests(unittest.TestCase):
             client=SimpleNamespace(access_account_id='account-a'),
             authorize=lambda request: (checks.append(request) or SimpleNamespace(
                 allowed=(len(checks) < 3 and request.permission == 'ticker:reply'
-                         and request.resource_id == 'reg-ticket-a'
-                         and request.resource_type == 'ticket'))))
+                         and request.resource_id == 'account-a'
+                         and request.resource_type == 'account'))))
         actions = TicketAssistantActions(
             self.service, action_context_provider=lambda: context,
             request_factory=lambda **fields: SimpleNamespace(**fields),
             require_action_context=True)
         identity_only = SimpleNamespace(identity=context.identity)
         with self.assertRaisesRegex(PermissionError, 'authorization_revoked'):
-            actions.reply(parameters={'body': 'must not be committed'},
+            actions.reply(
                           principal=identity_only, client=context.client,
-                          resource_id='reg-ticket-a',
+                          parameters={'ticket_number': ticket.number, 'body': 'must not be committed'},
                           idempotency_key='revoked-during-write-001')
         self.assertEqual(len(checks), 3)
         self.assertEqual([item.body for item in self.repo.messages(
@@ -165,7 +167,9 @@ class AssistantActionTests(unittest.TestCase):
                            'private note', internal=True)
         with self.assertRaises(PermissionError):
             self.actions.thread(parameters={}, principal=self.admin, resource_id='reg-thread-a')
-        result = self.actions.thread(parameters={}, principal=self.client_a, resource_id='reg-thread-a')
+        result = self.actions.thread(
+            parameters={'ticket_number': self.repo.list_tickets(owner_account_id='account-a')[0].number},
+            principal=self.client_a)
         self.assertEqual([item['body'] for item in result['messages']], ['public'])
 
     def test_concurrent_replay_commits_one_reply_and_rejects_changed_payload(self):
@@ -173,8 +177,9 @@ class AssistantActionTests(unittest.TestCase):
                                      'synthetic', 'initial')
         self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
         def invoke(_):
-            return self.actions.reply(parameters={'body': 'one reply'}, principal=self.client_a,
-                                      resource_id='reg-ticket-a',
+            return self.actions.reply(
+                                      parameters={'ticket_number': ticket.number, 'body': 'one reply'},
+                                      principal=self.client_a,
                                       idempotency_key='concurrent-key-0001')
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(invoke, range(16)))
@@ -182,8 +187,9 @@ class AssistantActionTests(unittest.TestCase):
         self.assertEqual(len(self.repo.messages(ticket.id, include_internal=True)), 2)
         self.assertEqual(self.repo.list_outbox(), ())
         with self.assertRaisesRegex(ValueError, 'assistant_idempotency_conflict'):
-            self.actions.reply(parameters={'body': 'different'}, principal=self.client_a,
-                               resource_id='reg-ticket-a',
+            self.actions.reply(
+                               parameters={'ticket_number': ticket.number, 'body': 'different'},
+                               principal=self.client_a,
                                idempotency_key='concurrent-key-0001')
 
     def test_unknown_handler_result_replay_does_not_duplicate_committed_reply(self):
@@ -205,8 +211,9 @@ class AssistantActionTests(unittest.TestCase):
                 return result
 
         self.service.repository = CommitThenLoseResult(self.repo)
-        kwargs = dict(parameters={'body': 'one committed reply'}, principal=self.client_a,
-                      resource_id='reg-ticket-a', idempotency_key='unknown-result-key-0001')
+        kwargs = dict(parameters={'ticket_number': ticket.number,
+                                  'body': 'one committed reply'}, principal=self.client_a,
+                      idempotency_key='unknown-result-key-0001')
         with self.assertRaisesRegex(TimeoutError, 'synthetic_result_unknown_after_commit'):
             self.actions.reply(**kwargs)
         replay = self.actions.reply(**kwargs)
@@ -274,8 +281,10 @@ class AssistantActionTests(unittest.TestCase):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
                                      'synthetic', 'initial')
         self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
-        result = self.actions.reply(parameters={'body': 'dashboard response'},
-                                    principal=self.client_a, resource_id='reg-ticket-a',
+        result = self.actions.reply(
+                                    parameters={'ticket_number': ticket.number,
+                                                'body': 'dashboard response'},
+                                    principal=self.client_a,
                                     idempotency_key='dashboard-key-00001')
         self.assertEqual(result['delivery'], 'dashboard_thread_only')
         self.assertEqual([m.body for m in self.repo.messages(ticket.id, include_internal=False)],
@@ -286,8 +295,8 @@ class AssistantActionTests(unittest.TestCase):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
                                      'synthetic', 'initial')
         self.repo.bind_resource_reference('reg-ticket-a', 'ticket', 'account-a', ticket.id)
-        kwargs = dict(parameters={'body': 'reply'}, principal=self.client_a,
-                      resource_id='reg-ticket-a', idempotency_key='revocation-key-0001')
+        kwargs = dict(parameters={'ticket_number': ticket.number, 'body': 'reply'},
+                      principal=self.client_a, idempotency_key='revocation-key-0001')
         self.actions.reply(**kwargs)
         self.authorization.denied.add(('client-a', 'ticker:reply', 'account-a'))
         with self.assertRaises(PermissionError):
@@ -300,9 +309,9 @@ class AssistantActionTests(unittest.TestCase):
         self.repo.bind_resource_reference('reg-thread-a', 'ticket_thread', 'account-a', ticket.id)
         self.assertIsNone(self.repo.resolve_resource_reference('reg-ticket-a', 'ticket', 'account-b'))
         self.assertIsNone(self.repo.resolve_resource_reference('reg-thread-a', 'ticket', 'account-a'))
-        with self.assertRaises(LookupError):
-            self.actions.read_ticket(parameters={'view': 'summary'}, principal=self.client_a,
-                                     resource_id=ticket.id)
+        with self.assertRaises(ValueError):
+            self.actions.read_ticket(parameters={'ticket_number': ticket.id},
+                                     principal=self.client_a)
 
     def test_action_context_revalidates_exact_resource_before_public_reply_enqueue(self):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
@@ -379,11 +388,15 @@ class AssistantActionTests(unittest.TestCase):
                 self.registered = {}
             def register_assistant_action(self, action_id, handler):
                 self.registered[action_id] = handler
-                return action_id in {'ticket.list', 'ticket.create'}
+                return action_id in {'ticket.list', 'ticket.get', 'ticket.history',
+                                     'ticket.thread', 'ticket.create', 'ticket.reply'}
         context = HostContext()
         self.assertEqual(register_assistant_actions(context, self.service),
-                         ('ticket.list', 'ticket.create'))
-        self.assertEqual(set(context.registered), {'ticket.list', 'ticket.create'})
+                         ('ticket.list', 'ticket.get', 'ticket.history', 'ticket.thread',
+                          'ticket.create', 'ticket.reply'))
+        self.assertEqual(set(context.registered), {
+            'ticket.list', 'ticket.get', 'ticket.history', 'ticket.thread',
+            'ticket.create', 'ticket.reply'})
 
     def test_plugin_does_not_register_actions_when_disabled(self):
         from ticker_gateway.configuration import TickerConfig
@@ -415,12 +428,15 @@ class AssistantActionTests(unittest.TestCase):
         context = Context()
         plugin = TickerPlugin(config=TickerConfig(enabled=True), ticket_service=self.service)
         plugin.register(context)
-        self.assertEqual(context.registrations, ['ticket.list', 'ticket.create'])
-        self.assertEqual(plugin.assistant_actions_registered, ('ticket.list', 'ticket.create'))
+        expected = ['ticket.list', 'ticket.get', 'ticket.history', 'ticket.thread',
+                    'ticket.create', 'ticket.reply']
+        self.assertEqual(context.registrations, expected)
+        self.assertEqual(plugin.assistant_actions_registered, tuple(expected))
 
     def test_manifest_uses_candidate_operation_scopes_strict_schemas_and_no_fabricated_service(self):
         import json
         from pathlib import Path
+        from ticker_gateway.assistant_actions import ACTION_IDS
         manifest = json.loads((Path(__file__).parents[1] / 'ticker_gateway' / 'manifest.json')
                               .read_text(encoding='utf-8'))
         self.assertEqual(manifest['services'], [])
@@ -437,7 +453,13 @@ class AssistantActionTests(unittest.TestCase):
             self.assertNotIn('message_id', action['result_schema'].get('properties', {}))
         account_actions = {action['id'] for action in manifest['assistant_actions']
                            if action['scope'] == 'account'}
-        self.assertEqual(account_actions, {'ticket.list', 'ticket.create'})
+        self.assertEqual(account_actions, {
+            'ticket.list', 'ticket.get', 'ticket.history', 'ticket.thread',
+            'ticket.create', 'ticket.reply'})
+        self.assertNotIn('ticket.reply_to_customer', {item['id'] for item in manifest['assistant_actions']})
+        declared_ids = {item['id'] for item in manifest['assistant_actions']}
+        self.assertEqual(set(ACTION_IDS), declared_ids)
+        self.assertEqual(set(TicketAssistantActions(self.service).handlers()), declared_ids)
 
 
 if __name__ == '__main__':
