@@ -1,16 +1,17 @@
-"""Fail-closed compatibility checks for the current host action-context API.
+"""Fail-closed tests for the proposed Core-owned handler kwarg contract.
 
-Core 6be361d provides OAuth/action execution and confirmation, but does not
-expose a host-minted ``assistant_action_context`` through PluginServices. These
-tests intentionally prove that Maily cannot reach a provider write until that
-contract is available; they do not manufacture a host grant in test code.
+No test fabricates a successful host lease. Until the Core implementation is
+available, this module verifies that absent, mismatched and revoked contexts
+are rejected before any Stalwart adapter mutation.
 """
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
-from flask import g
-from core.plugins import _PluginServicesView
-from maily.services import core_write_authorization as maily_auth
+from core.contracts import ClientContext
+from maily.services.core_write_authorization import (
+    WriteAuthorizationDenied, host_action_context,
+)
 from test_maily_core_operations import CoreWriteTests
 
 
@@ -23,34 +24,45 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
     def tearDown(self):
         self.fixture.tearDown()
 
-    def test_current_core_plugin_services_do_not_forge_maily_action_context(self):
-        """The unsupported Core contract stays closed before any provider call."""
-        from core.contracts import ClientContext
-
-        identity = SimpleNamespace(subject_id="synthetic-user", authenticated=True,
-                                   role="client", account_id="account-lab")
-        base_services = SimpleNamespace(
-            identity=SimpleNamespace(current_identity=lambda: identity),
-            client_context=lambda: ClientContext("account-lab", "account-lab", False),
-            authorization=SimpleNamespace(authorize=lambda _request: None),
-        )
-        self.services.plugin_context = SimpleNamespace(
-            services=_PluginServicesView(base_services, "maily", {}))
-
-        with self.app.test_request_context():
-            g.maily_services = self.services
-            services, action_context = maily_auth._current_assistant_action_context()
-            self.assertIsNotNone(services)
-            self.assertIsNone(action_context)
-            with self.assertRaises(maily_auth.WriteAuthorizationDenied) as raised:
-                maily_auth.host_action_context(
-                    "mailbox.quota", "opaque-synthetic-mailbox-ref",
-                    ClientContext("account-lab", "account-lab", False))
-            self.assertEqual(str(raised.exception),
-                             "assistant_action_context_unavailable")
-
+    def test_absent_context_fails_closed_before_any_provider_write(self):
+        with self.assertRaises(WriteAuthorizationDenied) as raised:
+            host_action_context(None, "mailbox.quota", "opaque-mailbox-ref",
+                                ClientContext("account-lab", "account-lab", False))
+        self.assertEqual(raised.exception.code, "assistant_action_context_unavailable")
         self.provider.set_quota.assert_not_called()
-        self.provider.create_account.assert_not_called()
+        self.provider.suspend_account.assert_not_called()
+        self.provider.delete_account.assert_not_called()
+
+    def test_mismatched_metadata_fails_before_revalidation(self):
+        require_current = Mock()
+        lease = SimpleNamespace(
+            plugin_id="maily", action_id="maily.mailbox.quota",
+            action_version="1.0.0", capability="email:manage",
+            resource_type="maily.mailbox", resource_id="mailbox-ref-a",
+            client=ClientContext("account-a", "account-a", False),
+            service_id="service-a", require_current=require_current)
+        with self.assertRaises(WriteAuthorizationDenied) as raised:
+            host_action_context(lease, "mailbox.quota", "mailbox-ref-b",
+                                lease.client)
+        self.assertEqual(raised.exception.code, "assistant_action_context_denied")
+        require_current.assert_not_called()
+        self.provider.set_quota.assert_not_called()
+
+    def test_host_lease_revocation_is_fail_closed(self):
+        require_current = Mock(side_effect=PermissionError("revoked"))
+        client = ClientContext("account-a", "account-a", False)
+        lease = SimpleNamespace(
+            plugin_id="maily", action_id="maily.mailbox.quota",
+            action_version="1.0.0", capability="email:manage",
+            resource_type="maily.mailbox", resource_id="mailbox-ref-a",
+            client=client, service_id="service-a", require_current=require_current)
+        with self.assertRaises(WriteAuthorizationDenied) as raised:
+            host_action_context(lease, "mailbox.quota", "mailbox-ref-a", client,
+                                service_id="service-a")
+        self.assertEqual(raised.exception.code, "assistant_action_context_denied")
+        require_current.assert_called_once_with()
+        self.provider.set_quota.assert_not_called()
+        self.provider.suspend_account.assert_not_called()
         self.provider.delete_account.assert_not_called()
 
 

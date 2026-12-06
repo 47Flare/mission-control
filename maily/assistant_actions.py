@@ -41,21 +41,20 @@ _MAILBOX_WRITE_ACTIONS = {
 }
 
 
-def _require_write_execution(action_id, resource_id, principal, client):
+def _require_write_execution(action_id, resource_id, principal, client,
+                             assistant_action_context):
     from maily.services.core_write_authorization import (
         WriteAuthorizationDenied, host_action_context,
     )
     try:
-        action_context = host_action_context(action_id, resource_id, client)
+        action_context = host_action_context(
+            assistant_action_context, action_id, resource_id, client)
     except WriteAuthorizationDenied:
         raise AssistantActionRefused("authorization_denied") from None
-    host_identity = action_context.identity
     supplied_identity = getattr(principal, "identity", None)
-    if (not isinstance(getattr(host_identity, "subject_id", None), str)
-            or not host_identity.subject_id or host_identity.authenticated is not True
-            or supplied_identity is None
-            or supplied_identity.subject_id != host_identity.subject_id
-            or supplied_identity.role != host_identity.role
+    if (supplied_identity is None
+            or not isinstance(getattr(supplied_identity, "subject_id", None), str)
+            or not supplied_identity.subject_id
             or not isinstance(resource_id, str) or not resource_id):
         raise AssistantActionRefused("authorization_denied")
     return action_context
@@ -241,8 +240,9 @@ def read_domain_diagnostics(*, parameters, principal, client, resource_id,
 
 
 def _write_mailbox(action_id, *, parameters, principal, client, resource_id,
-                   idempotency_key):
-    execution = _require_write_execution(action_id, resource_id, principal, client)
+                   idempotency_key, assistant_action_context=None):
+    execution = _require_write_execution(action_id, resource_id, principal, client,
+                                         assistant_action_context)
     if not isinstance(idempotency_key, str) or not 16 <= len(idempotency_key) <= 128:
         raise AssistantActionRefused("idempotency_key_invalid")
     operation, authorization_action = _MAILBOX_WRITE_ACTIONS[action_id]
@@ -257,23 +257,27 @@ def _write_mailbox(action_id, *, parameters, principal, client, resource_id,
 
     # Resolve the canonical Registry resource before touching the adapter.
     context, _scope, domain, remote_id, canonical_address = _resolve_action_mailbox(
-        resource_id, client, authorization_action, address)
+        resource_id, client, authorization_action, address,
+        assistant_action_context)
     if context != execution.client or canonical_address != address.casefold():
         raise AssistantActionRefused("mailbox_scope_changed")
     try:
-        scope = authorize_mailbox_operation(domain, remote_id, canonical_address,
-                                            authorization_action)
+        scope = authorize_mailbox_operation(
+            domain, remote_id, canonical_address, authorization_action,
+            assistant_action_context=assistant_action_context)
     except (WriteAuthorizationDenied, PermissionError, RuntimeError):
         raise AssistantActionRefused("mailbox_operation_not_authorized") from None
     provider = _write_adapter()
 
     def pre_write(operation_id=None):
         fresh_context, fresh_scope, fresh_domain, fresh_id, fresh_address = (
-            _resolve_action_mailbox(resource_id, client, authorization_action, address))
+            _resolve_action_mailbox(resource_id, client, authorization_action, address,
+                                    assistant_action_context))
         # authorize_mailbox_operation rebinds the request gate immediately before
         # the adapter mutation; the operation journal also persists this scope.
         fresh_scope = authorize_mailbox_operation(
-            fresh_domain, fresh_id, fresh_address, authorization_action)
+            fresh_domain, fresh_id, fresh_address, authorization_action,
+            assistant_action_context=assistant_action_context)
         if (fresh_context != context or fresh_domain != domain or fresh_id != remote_id
                 or fresh_address != canonical_address
                 or fresh_scope.account_id != scope.account_id
@@ -290,7 +294,8 @@ def _write_mailbox(action_id, *, parameters, principal, client, resource_id,
         # Revalidate through the host-owned callbacks at the last point before
         # the operation engine invokes the provider mutation.
         from maily.services.core_write_authorization import host_action_context
-        host_action_context(action_id, resource_id, client)
+        host_action_context(assistant_action_context, action_id, resource_id, client,
+                            service_id=scope.service_id)
 
     key = hashlib.sha256(
         ("maily-assistant:" + action_id + ":" + idempotency_key).encode("utf-8")
@@ -359,7 +364,8 @@ def _write_mailbox(action_id, *, parameters, principal, client, resource_id,
             "operation_id": result["id"], "replayed": result.get("replayed") is True}
 
 
-def _resolve_action_mailbox(resource_id, client, operation, expected_address):
+def _resolve_action_mailbox(resource_id, client, operation, expected_address,
+                            assistant_action_context):
     from maily.services.core_write_authorization import (
         WriteAuthorizationDenied, authorize_mailbox_operation,
     )
@@ -379,7 +385,8 @@ def _resolve_action_mailbox(resource_id, client, operation, expected_address):
     row = rows[0]
     try:
         scope = authorize_mailbox_operation(row["domain"], row["remote_id"],
-                                            row["address"], operation)
+                                            row["address"], operation,
+                                            assistant_action_context=assistant_action_context)
     except (WriteAuthorizationDenied, PermissionError, RuntimeError):
         raise AssistantActionRefused("mailbox_operation_not_authorized") from None
     if scope.mailbox_resource_id != resource_id or scope.account_id != account_id:
