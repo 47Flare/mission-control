@@ -14,6 +14,8 @@ on:
       - core/plugin_sources.py
       - core/plugin_registry.py
       - plugins/mission_control_mcp/**
+      - plugins/ssl_manager/**
+      - plugins/backup_manager/**
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
@@ -35,6 +37,8 @@ on:
       - core/plugin_sources.py
       - core/plugin_registry.py
       - plugins/mission_control_mcp/**
+      - plugins/ssl_manager/**
+      - plugins/backup_manager/**
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
@@ -113,6 +117,24 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Checkout pinned SSL Manager candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: d23fef93e7fc6104044417220fec5fb7a60ea1ee
+          path: .candidates/ssl-manager
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout pinned Backup Manager candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: 30e5ce5ca7126f8ea948c1cc4169250701a43ab6
+          path: .candidates/backuper
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Install test dependencies
         run: |
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
@@ -140,6 +162,8 @@ jobs:
           test "$(git -C .candidates/domain-watcher rev-parse HEAD)" = 121c907977f011c7a23e4267608b0396aedc41a9
           test "$(git -C .candidates/ticker rev-parse HEAD)" = 0b603ade221d5a826511f4fd06dc3588423cc55a
           test "$(git -C .candidates/maily rev-parse HEAD)" = 0950e707d394f9b3d9513d3dd5a4c9d2a9f7a7ed
+          test "$(git -C .candidates/ssl-manager rev-parse HEAD)" = d23fef93e7fc6104044417220fec5fb7a60ea1ee
+          test "$(git -C .candidates/backuper rev-parse HEAD)" = 30e5ce5ca7126f8ea948c1cc4169250701a43ab6
 
       - name: Run pinned Servers Manager vertical
         env:
@@ -180,3 +204,21 @@ jobs:
         run: |
           python -I .candidates/maily/tests/run_assistant_action_tests.py \
             --core-path "$GITHUB_WORKSPACE"
+
+      - name: Run pinned SSL Manager Core/MCP vertical
+        env:
+          SSL_MCP_CORE_CANDIDATE: ${{ github.workspace }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/ssl-manager/plugins/ssl_manager:$GITHUB_WORKSPACE/.candidates/ssl-manager/plugins:$PYTHONPATH"
+          python -m pytest -q \
+            .candidates/ssl-manager/plugins/ssl_manager/tests \
+            .candidates/ssl-manager/plugins/ssl_manager/integration_tests
+
+      - name: Run pinned Backup Manager Core/MCP vertical
+        env:
+          MC_CORE_CANDIDATE_ROOT: ${{ github.workspace }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/backuper/plugins:$PYTHONPATH"
+          python -m pytest -q \
+            .candidates/backuper/tests/test_backup_manager_assistant_actions.py \
+            .candidates/backuper/tests/test_backup_manager_core_action_vertical.py
