@@ -138,7 +138,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: c28c139eabc26a4a5b64f0dc040cabd01d7b71b9
+          ref: f06114e3d1314f9294caca53a471d753c1a924bf
           path: .candidates/backuper
           fetch-depth: 1
           persist-credentials: false
@@ -194,7 +194,7 @@ jobs:
           test "$(git -C .candidates/ticker rev-parse HEAD)" = 0b603ade221d5a826511f4fd06dc3588423cc55a
           test "$(git -C .candidates/maily rev-parse HEAD)" = 0950e707d394f9b3d9513d3dd5a4c9d2a9f7a7ed
           test "$(git -C .candidates/ssl-manager rev-parse HEAD)" = d23fef99281ce536b5d03e1aaa20f60bf2a1ac28
-          test "$(git -C .candidates/backuper rev-parse HEAD)" = c28c139eabc26a4a5b64f0dc040cabd01d7b71b9
+          test "$(git -C .candidates/backuper rev-parse HEAD)" = f06114e3d1314f9294caca53a471d753c1a924bf
           test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = 4d4829a66aa101580172bb64caea77d221d9a318
           test "$(git -C .candidates/vhost-manager rev-parse HEAD)" = 204a540082df3e5cf5c423f9e584b69fe1d636e6
 
@@ -254,6 +254,7 @@ jobs:
           export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/backuper/plugins:$PYTHONPATH"
           python -m pytest -q \
             .candidates/backuper/tests/test_backup_manager_assistant_actions.py \
+            .candidates/backuper/tests/test_backup_manager_artifact_receipt_recovery.py \
             .candidates/backuper/tests/test_backup_manager_core_action_vertical.py
 
       - name: Run pinned SFTP Manager Core/MCP inventory vertical

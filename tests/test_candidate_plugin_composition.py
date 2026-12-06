@@ -85,7 +85,10 @@ class CandidatePluginCompositionTests(unittest.TestCase):
             # The probe isolates host composition. It does not claim that
             # placeholder handlers implement the plugin's real business logic.
             probe_manifest = replace(
-                manifest, dependencies=(), permissions=(), navigation=(),
+                # Keep the declared permission set so the Core's real manifest
+                # validator can validate each action capability. The probe
+                # never dispatches plugin code or exercises those permissions.
+                manifest, dependencies=(), navigation=(),
                 notification_events=(), periodic_tasks=(), integration_contract=False)
             sources.append(PluginSource(
                 manifest=probe_manifest,

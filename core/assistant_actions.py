@@ -914,6 +914,11 @@ class AssistantActionBroker:
         self._authorize_parameter_references(action, parameters, client)
         # Re-evaluate current identity, account, resource and grants on every call.
         target_digest = getattr(authorized_targets, "binding_digest", None)
+        plugin_receipt_action = (
+            principal.oauth_scopes is not None
+            and action.effect == "write"
+            and action_id in self.receipt_resolvers
+            and action_id not in self.host_receipt_resolvers)
         if authorized_targets is not None:
             from .resource_authorization import AuthorizedActionTargets
             if not isinstance(authorized_targets, AuthorizedActionTargets):
@@ -922,6 +927,9 @@ class AssistantActionBroker:
                     or not callable(self.receipt_resolvers.get(action_id))):
                 raise ActionUnavailable(
                     "multi-target action receipt reconciliation is unavailable")
+        if plugin_receipt_action and self.authorization_coordinator is None:
+            raise ActionUnavailable(
+                "Core action receipt coordination is unavailable")
         request_digest = sha256(json.dumps(
             parameters, ensure_ascii=False, sort_keys=True,
             separators=(",", ":"), allow_nan=False).encode()).hexdigest()
@@ -973,7 +981,7 @@ class AssistantActionBroker:
                             })
                         except Exception:
                             raise ActionUnavailable("durable audit is unavailable") from None
-                    if (authorized_targets is None or self.authorization_coordinator is None
+                    if (self.authorization_coordinator is None
                             or action_id not in self.receipt_resolvers):
                         raise AssistantActionError(
                             "operation outcome requires reconciliation") from None
@@ -1017,119 +1025,136 @@ class AssistantActionBroker:
                 except Exception:
                     pass
                 raise
-            if authorized_targets is not None:
-                coordinator = self.authorization_coordinator
-                if coordinator is None:
-                    try:
-                        self.confirmation_store.finish(claim.operation_id, success=False,
-                            error_code="authorization_coordinator_unavailable")
-                    except Exception:
-                        pass
-                    raise ActionUnavailable(
-                        "multi-target action authorization is unavailable") from None
-                policy_revision_resolver = self.authorization_claim_policy_revision
+        if authorized_targets is not None or plugin_receipt_action:
+            coordinator = self.authorization_coordinator
+            if coordinator is None:
                 try:
-                    policy_revision = (policy_revision_resolver(action)
-                                       if callable(policy_revision_resolver) else None)
+                    self.confirmation_store.finish(claim.operation_id, success=False,
+                        error_code="authorization_coordinator_unavailable")
                 except Exception:
-                    policy_revision = None
-                if (not isinstance(policy_revision, str) or not policy_revision
-                        or len(policy_revision) > 64):
-                    try:
-                        self.confirmation_store.finish(claim.operation_id, success=False,
-                            error_code="authorization_policy_revision_unavailable")
-                    except Exception:
-                        pass
-                    raise ActionUnavailable(
-                        "host action policy revision is unavailable") from None
-                from .authorization_coordinator import (
-                    AuthorizationClaimConflict, AuthorizationClaimUnavailable)
-                coordinator_binding = {
-                    "actor_ref": self.audit_reference(current.identity.subject_id),
-                    "client_ref": self.audit_reference(current.client_id or ""),
-                    "family_ref": self.audit_reference(current.oauth_family_id or ""),
-                    "account_ref": self.audit_reference(current_client.access_account_id),
-                    "action_id": action.id, "action_version": action.version,
-                    "policy_target_digest": target_digest,
-                    "policy_revision": policy_revision,
-                    "operation": action.operation,
-                    "payload_digest": binding.parameters_hash,
-                    "idempotency_key_ref": self.audit_reference(idempotency_key),
-                    "resource_revision": binding.resource_revision,
-                    "scope_digest": binding.oauth_scope_hash,
-                }
-
-                def validate_at_linearization():
-                    try:
-                        live = self._principal()
-                        live_client = self._context_for_action(action, live)
-                        if (live.identity.subject_id != current.identity.subject_id
-                                or live.client_id != current.client_id
-                                or live.oauth_family_id != current.oauth_family_id
-                                or live.session_version != current.session_version
-                                or live_client != current_client):
-                            return False
-                        self._authorize_parameter_references(action, parameters, live_client)
-                        self._authorize(action, live, resource_id, live_client,
-                            authorized_targets=authorized_targets,
-                            request_digest=request_digest,
-                            idempotency_key=idempotency_key)
-                        return True
-                    except Exception:
-                        return False
-
+                    pass
+                raise ActionUnavailable(
+                    "Core action receipt coordination is unavailable") from None
+            policy_revision_resolver = self.authorization_claim_policy_revision
+            try:
+                policy_revision = (
+                    policy_revision_resolver(action)
+                    if authorized_targets is not None
+                    and callable(policy_revision_resolver) else None)
+            except Exception:
+                policy_revision = None
+            if (authorized_targets is not None
+                    and (not isinstance(policy_revision, str) or not policy_revision
+                         or len(policy_revision) > 64)):
                 try:
-                    authorization_claim = coordinator.claim(
-                        claim.operation_id, coordinator_binding,
-                        validate_at_linearization)
-                    authorization_binding_digest = authorization_claim.binding_digest
-                    if not authorization_claim.created:
-                        if authorization_claim.state == "completed":
-                            if claim.state == "uncertain":
-                                digest = authorization_claim.outcome_digest
-                                if (not isinstance(digest, str) or len(digest) != 64
-                                        or not callable(getattr(
-                                            self.confirmation_store,
-                                            "complete_reconciled", None))):
-                                    raise ActionUnavailable(
-                                        "operation requires receipt reconciliation")
-                                try:
-                                    self.confirmation_store.complete_reconciled(
-                                        claim.operation_id, result_digest=digest)
-                                except Exception:
-                                    raise ActionUnavailable(
-                                        "operation requires receipt reconciliation") from None
-                            return {"operation_id": claim.operation_id,
-                                    "status": "completed", "replayed": True,
-                                    "result_digest": authorization_claim.outcome_digest}
-                        if authorization_claim.state not in {"dispatched", "uncertain"}:
-                            raise ActionUnavailable(
-                                "operation requires receipt reconciliation")
-                        result = self._reconcile_command_receipt(
-                            action, claim, authorization_claim,
-                            authorization_binding_digest, {
-                                "plugin": action_id.split(".", 1)[0],
-                                "action": action.id,
-                                "actor_ref": self.audit_reference(current.identity.subject_id),
-                                "account_ref": self.audit_reference(
-                                    current_client.access_account_id),
-                                "correlation_id": correlation_id,
-                            })
-                        return {"status": "completed", "replayed": True,
-                                "result_digest": self.confirmation_store.digest_result(result)}
-                except AuthorizationClaimConflict:
-                    raise AssistantActionError(
-                        "operation binding conflicts with an earlier claim") from None
-                except AuthorizationClaimUnavailable as exc:
-                    try:
-                        self.confirmation_store.finish(claim.operation_id, success=False,
-                            error_code="authorization_claim_denied")
-                    except Exception:
-                        pass
-                    raise ActionUnavailable(
-                        "authorization changed before the operation was claimed") from exc
-        elif self.require_durable_ledger:
-            raise ActionUnavailable("durable action ledger is required")
+                    self.confirmation_store.finish(claim.operation_id, success=False,
+                        error_code="authorization_policy_revision_unavailable")
+                except Exception:
+                    pass
+                raise ActionUnavailable(
+                    "host action policy revision is unavailable") from None
+            from .authorization_coordinator import (
+                AuthorizationClaimConflict, AuthorizationClaimUnavailable)
+            coordinator_binding = {
+                "actor_ref": self.audit_reference(current.identity.subject_id),
+                "client_ref": self.audit_reference(current.client_id or ""),
+                "family_ref": self.audit_reference(current.oauth_family_id or ""),
+                "account_ref": self.audit_reference(current_client.access_account_id),
+                "plugin_id": action.id.split(".", 1)[0],
+                "action_id": action.id, "action_version": action.version,
+                "service_key": action.service,
+                "capability": action.capability,
+                "oauth_scope": action.oauth_scope,
+                "scope": action.scope,
+                "resource_type": action.resource_type,
+                "resource_ref": (self.audit_reference(resource_id)
+                                 if resource_id is not None else None),
+                "effect": action.effect, "risk": action.risk,
+                "confirmation_required": action.confirmation_required,
+                "policy_target_digest": target_digest,
+                "policy_revision": policy_revision,
+                "operation": action.operation,
+                "payload_digest": binding.parameters_hash,
+                "idempotency_key_ref": self.audit_reference(idempotency_key),
+                "resource_revision": binding.resource_revision,
+                "scope_digest": binding.oauth_scope_hash,
+            }
+
+            def validate_at_linearization():
+                try:
+                    live = self._principal()
+                    live_client = self._context_for_action(action, live)
+                    if (live.identity.subject_id != current.identity.subject_id
+                            or live.client_id != current.client_id
+                            or live.oauth_family_id != current.oauth_family_id
+                            or live.session_version != current.session_version
+                            or live_client != current_client):
+                        return False
+                    self._authorize_parameter_references(action, parameters, live_client)
+                    self._authorize(action, live, resource_id, live_client,
+                        authorized_targets=authorized_targets,
+                        request_digest=request_digest,
+                        idempotency_key=idempotency_key)
+                    return True
+                except Exception:
+                    return False
+
+            try:
+                authorization_claim = coordinator.claim(
+                    claim.operation_id, coordinator_binding,
+                    validate_at_linearization)
+                authorization_binding_digest = authorization_claim.binding_digest
+                if not authorization_claim.created:
+                    if authorization_claim.state == "completed":
+                        if claim.state == "uncertain":
+                            digest = authorization_claim.outcome_digest
+                            if (not isinstance(digest, str) or len(digest) != 64
+                                    or not callable(getattr(
+                                        self.confirmation_store,
+                                        "complete_reconciled", None))):
+                                raise ActionUnavailable(
+                                    "operation requires receipt reconciliation")
+                            try:
+                                self.confirmation_store.complete_reconciled(
+                                    claim.operation_id, result_digest=digest)
+                            except Exception:
+                                raise ActionUnavailable(
+                                    "operation requires receipt reconciliation") from None
+                        return {"operation_id": claim.operation_id,
+                                "status": "completed", "replayed": True,
+                                "result_digest": authorization_claim.outcome_digest}
+                    if authorization_claim.state not in {"dispatched", "uncertain"}:
+                        raise ActionUnavailable(
+                            "operation requires receipt reconciliation")
+                    result = self._reconcile_command_receipt(
+                        action, claim, authorization_claim,
+                        authorization_binding_digest, {
+                            "plugin": action_id.split(".", 1)[0],
+                            "action": action.id,
+                            "actor_ref": self.audit_reference(current.identity.subject_id),
+                            "account_ref": self.audit_reference(
+                                current_client.access_account_id),
+                            "correlation_id": correlation_id,
+                        })
+                    if plugin_receipt_action and authorized_targets is None:
+                        # The resolver has already validated the result schema
+                        # and immutable command binding. Return the original
+                        # action result so response-loss recovery is
+                        # observationally idempotent.
+                        return result
+                    return {"status": "completed", "replayed": True,
+                            "result_digest": self.confirmation_store.digest_result(result)}
+            except AuthorizationClaimConflict:
+                raise AssistantActionError(
+                    "operation binding conflicts with an earlier claim") from None
+            except AuthorizationClaimUnavailable as exc:
+                try:
+                    self.confirmation_store.finish(claim.operation_id, success=False,
+                        error_code="authorization_claim_denied")
+                except Exception:
+                    pass
+                raise ActionUnavailable(
+                    "authorization changed before the operation was claimed") from exc
         if action.confirmation_required:
             if self.confirmation_store is None:
                 raise ActionUnavailable("confirmation store is not configured")
