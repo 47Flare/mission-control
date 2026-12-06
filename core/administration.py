@@ -3684,6 +3684,7 @@ class AdministrationStore:
     def account_package_entitlements(self, account_id):
         """Project active package entitlements for one already-authorized account."""
         import json
+        from .service_entitlements import normalize_service_limits
         account_id = _text(account_id, 64)
         now = _now()
         db = self._connect()
@@ -3719,6 +3720,8 @@ class AdministrationStore:
                                           for item in entitlements),
                     "features": tuple(sorted({value for value in
                         definition.get("features", []) if isinstance(value, str)})),
+                    "service_limits": normalize_service_limits(
+                        definition.get("service_limits", {})),
                 })
             return tuple(result)
         finally:

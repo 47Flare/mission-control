@@ -41,7 +41,8 @@ class Core2DomainFoundationTests(unittest.TestCase):
     def test_account_package_entitlement_projection_is_account_scoped_and_minimal(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Account"})
         self.store.create_package(self.actor, "Synthetic Package", "private description",
-                                  ["servers:view"])
+            ["servers:view"], service_limits={"servers.inventory": {
+                "sites": {"value": 3, "unit": "count"}}})
         self.store.assign_package(self.actor, account,
             self.store.snapshot()["packages"][0]["id"])
         rows = self.store.account_package_entitlements(account)
@@ -50,6 +51,8 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.assertEqual(rows[0]["version"], 1)
         self.assertEqual(rows[0]["entitlements"], ({
             "capability": "servers:view", "resource_type": "*"},))
+        self.assertEqual(rows[0]["service_limits"], {
+            "servers.inventory": {"sites": {"unit": "count", "value": 3}}})
         self.assertNotIn("account_id", rows[0])
         self.assertNotIn("package_id", rows[0])
         self.assertNotIn("private description", repr(rows))
