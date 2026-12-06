@@ -33,10 +33,10 @@ def run_ui_suite(core: Path, tree: Path) -> tuple[int, str]:
     env = os.environ.copy()
     plugin_root = tree / "plugins"
     env["PYTHONPATH"] = os.pathsep.join(
-        [str(tree), str(plugin_root), env.get("PYTHONPATH", "")]
+        [str(core), str(tree), str(plugin_root), env.get("PYTHONPATH", "")]
     )
     proc = subprocess.run(
-        [sys.executable, "-m", "unittest", "tests.accounting_manager.test_plugin_ui", "-v"],
+        [sys.executable, str(tree / "tests/accounting_manager/test_plugin_ui.py")],
         cwd=core,
         env=env,
         text=True,

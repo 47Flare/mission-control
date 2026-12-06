@@ -40,14 +40,23 @@ jobs:
           --baseline-tree baseline
           --candidate-tree candidate
           --core-tree core
-      - name: Run Accounting Assistant Actions and Core broker verticals
+      - name: Run Assistant Action context contract
         working-directory: core
         env:
-          PYTHONPATH: ${{ github.workspace }}/candidate:${{ github.workspace }}/candidate/plugins
-        run: >-
-          python -m unittest
-          tests.accounting_manager.test_assistant_action_context_contract
-          tests.accounting_manager.test_core_broker_vertical
-          tests.accounting_manager.test_notification_guard_contract
-          tests.accounting_manager.test_foundation
-          -v
+          PYTHONPATH: ${{ github.workspace }}/core:${{ github.workspace }}/candidate/plugins
+        run: python ../candidate/tests/accounting_manager/test_assistant_action_context_contract.py
+      - name: Run Core broker vertical
+        working-directory: core
+        env:
+          PYTHONPATH: ${{ github.workspace }}/core:${{ github.workspace }}/candidate/plugins
+        run: python ../candidate/tests/accounting_manager/test_core_broker_vertical.py
+      - name: Run notification guard contract
+        working-directory: core
+        env:
+          PYTHONPATH: ${{ github.workspace }}/core:${{ github.workspace }}/candidate/plugins
+        run: python ../candidate/tests/accounting_manager/test_notification_guard_contract.py
+      - name: Run Accounting foundation tests
+        working-directory: core
+        env:
+          PYTHONPATH: ${{ github.workspace }}/core:${{ github.workspace }}/candidate/plugins
+        run: python ../candidate/tests/accounting_manager/test_foundation.py
