@@ -45,7 +45,7 @@ Estado do candidato `codex/mcp-operational-expansion-01` sobre `979f48aba1d07f7a
 | Capacidade | Estado neste candidato |
 |---|---|
 | Pesquisa de contas/clientes | Implementada como `search_accounts`, apenas para Superadmin com `mcp:admin`, sobre contas já consentidas; nomes sem IDs. Criação de clientes não exposta. |
-| Packages e entitlements | Não há ferramenta MCP de leitura detalhada de packages/entitlements. `effective_permissions` e filtros de serviço existentes não substituem esta consulta. |
+| Packages e entitlements | `account_entitlements` implementada para Superadmin na conta selecionada, com `mcp:admin` e revalidação live de `admin:accounts:view`. Devolve package/version, capabilities, features e limites numéricos de serviço normalizados; não devolve IDs. |
 | Serviços | `available_services` lista serviços ativos já autorizados no contexto selecionado. |
 | Permissões efetivas | `effective_permissions` revalida permissões no Core. |
 | Recursos | Descoberta existente mais pesquisa/paginação e resolução segura por Registry; sem enumeração cross-account. |
@@ -61,7 +61,7 @@ Estado do candidato `codex/mcp-operational-expansion-01` sobre `979f48aba1d07f7a
 - **Candidatas de associação com owner/action identificados:** 4 (hosting, site, database via SQL Manager, domain). Isso não equivale a ferramentas executáveis no host.
 - **Outros plugins nesta matriz:** candidatos não contam como disponíveis até source limpo, handler real, CI Linux e tuple/policy aprovados.
 
-Os testes locais desta tranche não consultaram recursos reais. `archive_hash_attested=false` e a separação Core → Gateway → Host Lifecycle são independentes: este branch não implementa nem substitui Host Lifecycle, não instala MCP 0.3.0 e não altera CT100/CT47000.
+Validação Linux do SHA `6be361d72a5bff3f5ddad6d08fdb88005d45c34c` (run 47591854285): Core/MCP 237 testes + 21 subtestes; Servers Manager 29; SQL Manager 27; Domain Watcher 13. Os SHAs dos três candidates foram verificados antes dos verticais. A suite local Core neste checkout passou 234, ignorou 3 e passou 21 subtestes. Nenhum teste consultou recursos reais. `archive_hash_attested=false` e a separação Core → Gateway → Host Lifecycle são independentes: este branch não implementa nem substitui Host Lifecycle, não instala MCP 0.3.0 e não altera CT100/CT47000.
 
 ## Fronteira Host Lifecycle
 
