@@ -104,6 +104,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Checkout pinned Maily candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: bbb9b2342ec784dbd9b20bc93f3b4574b65a2e6d
+          path: .candidates/maily
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Install test dependencies
         run: |
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
@@ -130,6 +139,7 @@ jobs:
           test "$(git -C .candidates/sql-manager rev-parse HEAD)" = 8d0af6616f51740b0f12dd5534e29253e6e922c3
           test "$(git -C .candidates/domain-watcher rev-parse HEAD)" = 121c907977f011c7a23e4267608b0396aedc41a9
           test "$(git -C .candidates/ticker rev-parse HEAD)" = a217228164d36c3ac6ae36c210e8923d9920b274
+          test "$(git -C .candidates/maily rev-parse HEAD)" = bbb9b2342ec784dbd9b20bc93f3b4574b65a2e6d
 
       - name: Run pinned Servers Manager vertical
         env:
@@ -165,3 +175,8 @@ jobs:
         run: |
           export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/ticker:$PYTHONPATH"
           python -m pytest -q .candidates/ticker/tests/test_ticker*.py
+
+      - name: Run pinned Maily Core/MCP verticals
+        run: |
+          python -I .candidates/maily/tests/run_assistant_action_tests.py \
+            --core-path "$GITHUB_WORKSPACE"
