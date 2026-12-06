@@ -29,6 +29,7 @@ on:
       - tests/test_candidate_plugin_composition.py
       - requirements-dev.txt
       - .github/workflows/mcp-operational-expansion-linux.yml
+      - .github/workflows/host-bootstrap-lifecycle-linux.yml
   pull_request:
     branches:
       - codex/mcp-operational-expansion-01
@@ -56,6 +57,7 @@ on:
       - tests/test_candidate_plugin_composition.py
       - requirements-dev.txt
       - .github/workflows/mcp-operational-expansion-linux.yml
+      - .github/workflows/host-bootstrap-lifecycle-linux.yml
 
 permissions:
   contents: read
