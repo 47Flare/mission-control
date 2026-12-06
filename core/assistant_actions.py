@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import inspect
 import re
 import secrets
 import threading
@@ -253,6 +254,86 @@ class ActionAuthorization(Protocol):
     def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision: ...
 
 
+class _ActionContextLease:
+    """Mutable host-only lifetime shared with an in-flight plugin action."""
+
+    def __init__(self):
+        self._active = True
+        self._lock = threading.RLock()
+
+    def active(self):
+        with self._lock:
+            return self._active
+
+    def invalidate(self):
+        with self._lock:
+            self._active = False
+
+
+class _AssistantActionContext:
+    """Ephemeral, exact-action view minted by Core for one handler call.
+
+    The context deliberately exposes no authorization service or arbitrary
+    permission callback. ``require_current`` re-runs the broker's existing
+    policy checks for the action and references already bound to this call.
+    Every public read is lease-checked; the broker invalidates the lease before
+    leaving the handler scope, including on exceptions.
+    """
+
+    __slots__ = ("_lease", "_host_lease", "_revalidate", "_values")
+    _PUBLIC_FIELDS = frozenset({
+        "plugin_id", "action_id", "action_version", "capability", "scope",
+        "client", "service_key", "resource_type", "resource_id", "resource_refs",
+        "require_current",
+    })
+
+    def __init__(self, *, lease, host_lease, revalidate, values):
+        if not isinstance(lease, _ActionContextLease) or not callable(revalidate):
+            raise TypeError("assistant_action_context_invalid")
+        if not isinstance(values, Mapping):
+            raise TypeError("assistant_action_context_invalid")
+        object.__setattr__(self, "_lease", lease)
+        object.__setattr__(self, "_host_lease", host_lease)
+        object.__setattr__(self, "_revalidate", revalidate)
+        object.__setattr__(self, "_values", dict(values))
+
+    def __setattr__(self, _name, _value):
+        raise AttributeError("assistant action context is read-only")
+
+    def __getattribute__(self, name):
+        if name in object.__getattribute__(self, "_PUBLIC_FIELDS"):
+            object.__getattribute__(self, "require_current")()
+            if name == "require_current":
+                return object.__getattribute__(self, name)
+            return object.__getattribute__(self, "_values")[name]
+        return object.__getattribute__(self, name)
+
+    def _active(self):
+        lease = object.__getattribute__(self, "_lease")
+        host_lease = object.__getattribute__(self, "_host_lease")
+        if not lease.active():
+            return False
+        # The OAuth host context is itself a mutable lease. Require it to be
+        # active when present; test brokers may provide no extra host lease.
+        if host_lease is None:
+            return True
+        return getattr(host_lease, "active", False) is True
+
+    def require_current(self):
+        if not self._active():
+            raise ActionDenied("assistant action context is no longer active")
+        try:
+            allowed = object.__getattribute__(self, "_revalidate")() is True
+        except Exception:
+            allowed = False
+        if not allowed or not self._active():
+            raise ActionDenied("assistant action context is no longer authorized")
+        return True
+
+    def _invalidate(self):
+        object.__getattribute__(self, "_lease").invalidate()
+
+
 class AssistantActionBroker:
     """Experimental broker; the host supplies current identity/context and policies."""
     def __init__(self, *, actions: Mapping[str, AssistantAction], handlers: Mapping[str, Callable],
@@ -346,6 +427,21 @@ class AssistantActionBroker:
                 raise ActionUnavailable("action outcome requires reconciliation")
             return status, None
         raise ActionUnavailable("action outcome requires reconciliation")
+
+    @staticmethod
+    def _handler_declares_action_context(handler):
+        """Only an explicit parameter opts a handler into the host context API."""
+        try:
+            parameter = inspect.signature(handler).parameters.get(
+                "assistant_action_context")
+        except (TypeError, ValueError):
+            return False
+        if parameter is None:
+            return False
+        if parameter.kind not in {inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                  inspect.Parameter.KEYWORD_ONLY}:
+            raise ActionUnavailable("handler action context signature is invalid")
+        return True
 
     def _reconcile_command_receipt(self, action, claim, authorization_claim,
                                    authorization_binding_digest, fields, *,
@@ -1105,6 +1201,13 @@ class AssistantActionBroker:
             is_host_edge_action = (
                 authorized_targets is not None
                 and action_id in self.host_receipt_resolvers)
+            handler = self.handlers[action_id]
+            handler_uses_action_context = self._handler_declares_action_context(handler)
+            if handler_uses_action_context and is_host_edge_action:
+                raise ActionUnavailable(
+                    "edge handlers use the dedicated no-argument capability")
+            if handler_uses_action_context and not callable(self.handler_context_scope):
+                raise ActionUnavailable("host action context is unavailable")
             # Registry edge commands are Core-owned. Their private command ID
             # and binding digest stay in the Core capability/resolver closure;
             # the plugin receives only the short-lived no-argument capability.
@@ -1134,16 +1237,91 @@ class AssistantActionBroker:
                 target_command["resource_account_edge_command"] = edge_command
             from contextlib import ExitStack
             with ExitStack() as scopes:
+                host_lease = None
                 if callable(self.handler_context_scope):
-                    scopes.enter_context(self.handler_context_scope(
+                    host_lease = scopes.enter_context(self.handler_context_scope(
                         action, principal, client))
-                result = handler(parameters=dict(parameters), principal=principal,
-                                 client=client, resource_id=resource_id,
-                                 idempotency_key=idempotency_key,
-                                 **target_command,
-                                 **({"authorized_targets": authorized_targets}
-                                    if authorized_targets is not None
-                                    and not is_host_edge_action else {}))
+                handler_kwargs = {
+                    "parameters": dict(parameters), "principal": principal,
+                    "client": client, "resource_id": resource_id,
+                    "idempotency_key": idempotency_key, **target_command,
+                    **({"authorized_targets": authorized_targets}
+                       if authorized_targets is not None
+                       and not is_host_edge_action else {}),
+                }
+                action_context = None
+                if handler_uses_action_context:
+                    if host_lease is None:
+                        raise ActionUnavailable("host action context is unavailable")
+                    context_lease = _ActionContextLease()
+
+                    def revalidate_bound_action():
+                        try:
+                            if (not context_lease.active()
+                                    or getattr(host_lease, "active", False) is not True):
+                                return False
+                            live = self._principal()
+                            live_client = self._context_for_action(action, live)
+                            bound_identity = principal.identity
+                            live_identity = live.identity
+                            same_identity = (
+                                live_identity.subject_id == bound_identity.subject_id
+                                and live_identity.role == bound_identity.role
+                                and live_identity.authenticated is True
+                                and bound_identity.authenticated is True
+                                and live_identity.account_id in {
+                                    None, client.access_account_id}
+                                and bound_identity.account_id in {
+                                    None, client.access_account_id})
+                            same_oauth_binding = (
+                                live.client_id == principal.client_id
+                                and live.oauth_scopes == principal.oauth_scopes
+                                and live.session_version == principal.session_version
+                                and live.account_ids == principal.account_ids
+                                and live.oauth_family_id == principal.oauth_family_id)
+                            if (not same_identity or not same_oauth_binding
+                                    or live_client != client):
+                                return False
+                            self._authorize_parameter_references(
+                                action, parameters, live_client)
+                            self._authorize(action, live, resource_id, live_client,
+                                request_digest=request_digest,
+                                idempotency_key=idempotency_key)
+                            if self._confirmation_policy(action) != (
+                                    binding.confirmation_class,
+                                    binding.confirmation_policy_revision):
+                                return False
+                            return (context_lease.active()
+                                    and getattr(host_lease, "active", False) is True)
+                        except Exception:
+                            return False
+
+                    refs = list(iter_resource_references(action.parameters, parameters))
+                    if resource_id is not None and action.resource_type is not None:
+                        refs.append((action.resource_type, resource_id))
+                    action_context = _AssistantActionContext(
+                        lease=context_lease, host_lease=host_lease,
+                        revalidate=revalidate_bound_action,
+                        values={
+                            "plugin_id": action.id.split(".", 1)[0],
+                            "action_id": action.id,
+                            "action_version": action.version,
+                            "capability": action.capability,
+                            "scope": action.scope,
+                            "client": client,
+                            "service_key": action.service,
+                            "resource_type": action.resource_type,
+                            "resource_id": resource_id,
+                            "resource_refs": tuple(dict.fromkeys(refs)),
+                        })
+                    handler_kwargs["assistant_action_context"] = action_context
+                try:
+                    if action_context is not None:
+                        action_context.require_current()
+                    result = handler(**handler_kwargs)
+                finally:
+                    if action_context is not None:
+                        action_context._invalidate()
             if action.result_schema is not None:
                 validate_parameters(action.result_schema, result)
             if (authorization_claim is not None

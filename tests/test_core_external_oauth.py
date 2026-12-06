@@ -16,7 +16,7 @@ from unittest.mock import patch
 from flask import Flask, Response, request
 
 from core.account_directory import OAuthAccountResolver
-from core.assistant_actions import ConfirmationBinding
+from core.assistant_actions import ActionDenied, ConfirmationBinding
 from core.authorization_coordinator import CoreAuthorizationCoordinator
 from core.contracts import (AuthorizationDecision, AuthorizationRequest,
                             ClientContext, Identity)
@@ -808,10 +808,15 @@ class CoreExternalOAuthTests(unittest.TestCase):
         manager.assistant_actions = {"fixture.fixture.lookup": metadata}
         observed_contexts = []
         copied_contexts = []
+        action_contexts = []
 
-        def lookup_handler(parameters, **_kwargs):
+        def lookup_handler(parameters, *, assistant_action_context, **_kwargs):
             observed_contexts.append((self.adapter.client_context(),
                                       self.adapter.identity_service.current_identity()))
+            self.assertTrue(assistant_action_context.require_current())
+            self.assertEqual(assistant_action_context.plugin_id, "fixture")
+            self.assertEqual(assistant_action_context.capability, "servers:view")
+            action_contexts.append(assistant_action_context)
             copied_contexts.append(copy_context())
             if parameters.get("query") == "raise":
                 raise RuntimeError("synthetic handler failure")
@@ -844,6 +849,11 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(action_client, ClientContext("account-a", "account-a"))
         self.assertEqual(action_identity.role, "client")
         self.assertEqual(action_identity.account_id, "account-a")
+        self.assertEqual(len(action_contexts), 1)
+        with self.assertRaises(ActionDenied):
+            action_contexts[0].require_current()
+        with self.assertRaises(ActionDenied):
+            copied_contexts[0].run(action_contexts[0].require_current)
         # The account binding exists only for the handler lease.
         self.assertIsNone(self.adapter.client_context())
         self.assertIsNone(self.adapter.identity_service.current_identity())
@@ -865,6 +875,11 @@ class CoreExternalOAuthTests(unittest.TestCase):
                 "idempotency_key": "core_runtime_request_0002"})
         self.assertEqual(failed.status_code, 502)
         self.assertEqual(len(copied_contexts), 2)
+        self.assertEqual(len(action_contexts), 2)
+        with self.assertRaises(ActionDenied):
+            action_contexts[1].require_current()
+        with self.assertRaises(ActionDenied):
+            copied_contexts[1].run(action_contexts[1].require_current)
         self.assertIsNone(copied_contexts[1].run(self.adapter.client_context))
         self.assertIsNone(copied_contexts[1].run(
             self.adapter.identity_service.current_identity))

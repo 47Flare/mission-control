@@ -7,6 +7,7 @@ RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.1.0"
 PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
 DOMAIN_OWNERSHIP_CONTRACT_VERSION = "1.0.0"
 NOTIFICATION_DELIVERY_GUARD_CONTRACT_VERSION = "1.1.0"
+ASSISTANT_ACTION_CONTEXT_CONTRACT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,22 @@ class ClientContext:
     owner_account_id: str
     access_account_id: str
     delegated: bool = False
+
+
+class AssistantActionContext(Protocol):
+    """Host-minted view bound to one live assistant action handler call."""
+    plugin_id: str
+    action_id: str
+    action_version: str
+    capability: str
+    scope: Literal["user", "account", "resource"]
+    client: ClientContext | None
+    service_key: str | None
+    resource_type: str | None
+    resource_id: str | None
+    resource_refs: Sequence[tuple[str, str]]
+
+    def require_current(self) -> bool: ...
 
 
 @dataclass(frozen=True)

@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: a217228164d36c3ac6ae36c210e8923d9920b274
+          ref: 0b603ade221d5a826511f4fd06dc3588423cc55a
           path: .candidates/ticker
           fetch-depth: 1
           persist-credentials: false
@@ -138,7 +138,7 @@ jobs:
           test "$(git -C .candidates/servers-manager rev-parse HEAD)" = 082668a057f365cc354bc9481f6cd86abf6bec17
           test "$(git -C .candidates/sql-manager rev-parse HEAD)" = 8d0af6616f51740b0f12dd5534e29253e6e922c3
           test "$(git -C .candidates/domain-watcher rev-parse HEAD)" = 121c907977f011c7a23e4267608b0396aedc41a9
-          test "$(git -C .candidates/ticker rev-parse HEAD)" = a217228164d36c3ac6ae36c210e8923d9920b274
+          test "$(git -C .candidates/ticker rev-parse HEAD)" = 0b603ade221d5a826511f4fd06dc3588423cc55a
           test "$(git -C .candidates/maily rev-parse HEAD)" = bbb9b2342ec784dbd9b20bc93f3b4574b65a2e6d
 
       - name: Run pinned Servers Manager vertical
@@ -172,9 +172,9 @@ jobs:
       - name: Run pinned Ticker Core/MCP verticals
         env:
           TICKER_ATLAS_CORE_ROOT: ${{ github.workspace }}
+        working-directory: ./.candidates/ticker
         run: |
-          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/ticker:$PYTHONPATH"
-          python -m pytest -q .candidates/ticker/tests/test_ticker*.py
+          python -m pytest -q tests/test_ticker*.py
 
       - name: Run pinned Maily Core/MCP verticals
         run: |

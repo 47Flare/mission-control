@@ -34,6 +34,7 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Email comum/templates para plugins | Apenas especificado | `email_integrations` e `email_templates` são metadata; mailer de convites é privado ao host; bloqueia integração de email comum, não plugins sem email |
 | Eventos comuns | Apenas especificado | `events` é reconhecido como metadata; não existe event bus genérico |
 | Ações de IA / assistentes | Parcial/experimental | `ai_actions` v1 continua metadata; `assistant_actions` tipado, aprovação host e broker sintético em `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`; API REST, confirmação persistente, idempotência e handoff da pesquisa ainda não existem |
+| Contexto efémero de ação do plugin | Candidate experimental v1.0 | `AssistantActionContext` explícito, Core-minted, lease-bound e ligado à revalidação da action existente; não é serviço persistente nem API de autorização paralela. Ver `PLUGIN_ASSISTANT_ACTION_CONTEXT_V1.md`; publicação DEV pendente. |
 | Instalação/atualização/remoção | Parcial, exercitada no standalone DEV | operação de package é host-side; Plugin Manager gere ativação persistente, não instalação web |
 | Plugin opcional no standalone DEV | Exercitado com `core2-reference` | allowlist privada de `PluginDistributionSpec`; relatório `releases/atlas-reference-plugin-standalone.md` |
 

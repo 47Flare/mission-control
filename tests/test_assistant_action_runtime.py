@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import concurrent.futures
+from contextlib import contextmanager
 import threading
 import unittest
 from contextvars import copy_context
@@ -88,6 +89,147 @@ class AssistantActionRuntimeTests(unittest.TestCase):
                      if event == "assistant_action_executed"]
         self.assertEqual(len(execution), 1)
         self.assertEqual(execution[0]["correlation_id"], result["correlation_id"])
+
+    def test_handler_action_context_is_exact_and_expires_after_return(self):
+        selected = action()
+        audit = Audit()
+        captured = []
+        copied = []
+
+        class HostLease:
+            active = True
+
+        @contextmanager
+        def handler_scope(_action, _principal, _client):
+            lease = HostLease()
+            try:
+                yield lease
+            finally:
+                lease.active = False
+
+        def handler(*, assistant_action_context, **_kwargs):
+            captured.append(assistant_action_context)
+            copied.append(copy_context())
+            self.assertEqual(assistant_action_context.action_id, selected.id)
+            self.assertEqual(assistant_action_context.action_version, "1.0.0")
+            self.assertEqual(assistant_action_context.capability, "fixture:view")
+            self.assertTrue(assistant_action_context.require_current())
+            return {"matches": ["synthetic"]}
+
+        broker = AssistantActionBroker(
+            actions={selected.id: selected}, handlers={selected.id: handler},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-actor", "synthetic-account", "client"),
+            client_context=lambda: ClientContext("synthetic-account", "synthetic-account"),
+            authorization=Authorization(True), audit=audit,
+            availability_check=lambda _action, _context: True,
+            audit_reference=lambda value: "synthetic-ref-" + value,
+            handler_context_scope=handler_scope)
+        result = broker.invoke(selected.id, {"query": "synthetic"},
+            idempotency_key="action_context_request_01")
+
+        self.assertEqual(result, {"matches": ["synthetic"]})
+        with self.assertRaises(ActionDenied):
+            captured[0].require_current()
+        with self.assertRaises(ActionDenied):
+            _ = captured[0].action_id
+        with self.assertRaises(ActionDenied):
+            copied[0].run(captured[0].require_current)
+
+    def test_handler_action_context_expires_after_handler_exception(self):
+        selected = action()
+        captured = []
+
+        class HostLease:
+            active = True
+
+        @contextmanager
+        def handler_scope(_action, _principal, _client):
+            lease = HostLease()
+            try:
+                yield lease
+            finally:
+                lease.active = False
+
+        def handler(*, assistant_action_context, **_kwargs):
+            captured.append(assistant_action_context)
+            self.assertTrue(assistant_action_context.require_current())
+            raise RuntimeError("synthetic handler failure")
+
+        broker = AssistantActionBroker(
+            actions={selected.id: selected}, handlers={selected.id: handler},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-actor", "synthetic-account", "client"),
+            client_context=lambda: ClientContext("synthetic-account", "synthetic-account"),
+            authorization=Authorization(True), audit=Audit(),
+            availability_check=lambda _action, _context: True,
+            audit_reference=lambda value: "synthetic-ref-" + value,
+            handler_context_scope=handler_scope)
+        with self.assertRaises(RuntimeError):
+            broker.invoke(selected.id, {"query": "synthetic"},
+                idempotency_key="action_context_request_02")
+        with self.assertRaises(ActionDenied):
+            captured[0].require_current()
+
+    def test_handler_action_context_rechecks_live_core_authorization(self):
+        selected = action()
+        authorization = Authorization(True)
+        observed = []
+
+        class HostLease:
+            active = True
+
+        @contextmanager
+        def handler_scope(_action, _principal, _client):
+            lease = HostLease()
+            try:
+                yield lease
+            finally:
+                lease.active = False
+
+        def handler(*, assistant_action_context, **_kwargs):
+            self.assertTrue(assistant_action_context.require_current())
+            authorization.allowed = False
+            with self.assertRaises(ActionDenied):
+                assistant_action_context.require_current()
+            observed.append("revocation observed")
+            return {"matches": ["synthetic"]}
+
+        broker = AssistantActionBroker(
+            actions={selected.id: selected}, handlers={selected.id: handler},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-actor", "synthetic-account", "client"),
+            client_context=lambda: ClientContext("synthetic-account", "synthetic-account"),
+            authorization=authorization, audit=Audit(),
+            availability_check=lambda _action, _context: True,
+            audit_reference=lambda value: "synthetic-ref-" + value,
+            handler_context_scope=handler_scope)
+        result = broker.invoke(selected.id, {"query": "synthetic"},
+            idempotency_key="action_context_request_03")
+        self.assertEqual(result, {"matches": ["synthetic"]})
+        self.assertEqual(observed, ["revocation observed"])
+
+    def test_handler_action_context_fails_closed_without_host_scope(self):
+        selected = action()
+        calls = []
+
+        def handler(*, assistant_action_context, **_kwargs):
+            calls.append(assistant_action_context)
+            return {"matches": ["synthetic"]}
+
+        broker = AssistantActionBroker(
+            actions={selected.id: selected}, handlers={selected.id: handler},
+            plugin_states={"fixture": "enabled"},
+            identity=lambda: Identity("synthetic-actor", "synthetic-account", "client"),
+            client_context=lambda: ClientContext("synthetic-account", "synthetic-account"),
+            authorization=Authorization(True), audit=Audit(),
+            availability_check=lambda _action, _context: True,
+            audit_reference=lambda value: "synthetic-ref-" + value)
+
+        with self.assertRaises(ActionUnavailable):
+            broker.invoke(selected.id, {"query": "synthetic"},
+                idempotency_key="action_context_missing_scope_01")
+        self.assertEqual(calls, [])
 
     def test_privileged_edge_action_requires_exact_host_class_and_factory(self):
         def edge_action(risk="critical", confirmation=True):

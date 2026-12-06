@@ -12,6 +12,8 @@ O broker só considera ações registadas por um plugin ativo, aprovadas pelo ho
 
 Um plugin deve voltar a validar propriedade, estado e limites do recurso dentro do handler. A autorização do Core não substitui validação funcional do plugin.
 
+Para handlers que precisam repetir a verificação de autorização imediatamente antes de uma operação de negócio, o broker pode injetar `assistant_action_context` como argumento nomeado, apenas quando o handler declarar explicitamente esse parâmetro. É uma vista Core-owned efémera e lease-bound; não é adicionada a `PluginServices`, ao contexto persistente do plugin ou aos parâmetros MCP. Consulte [Contexto efémero de ação do plugin v1](PLUGIN_ASSISTANT_ACTION_CONTEXT_V1.md) para a API estreita e os requisitos de lifecycle. O contexto revalida apenas a action/versão/capability/conta/serviço/recursos já vinculados à chamada e não fornece `AuthorizationService` nem callbacks de permissão arbitrária.
+
 ## Manifesto
 
 `assistant_actions` é uma lista opcional. Exemplo ilustrativo, sem integração com Stalwart:

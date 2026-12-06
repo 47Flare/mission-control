@@ -124,6 +124,8 @@ O campo histórico `ai_actions` continua a ser uma lista de identificadores desc
 
 Uma ação declara schema de parâmetros estrito, capability, scope, resource type, risco, efeito, confirmação e resultado esperado PT/EN. A capability tem de existir em `permissions`; declarar uma ação não a concede. O host aprova IDs de ações em `PluginSource.approved_assistant_actions`. O plugin regista o handler através de `context.register_assistant_action(...)`; ações não aprovadas não aparecem. O Core/broker revalida identidade, conta, autorização e recurso em cada execução.
 
+Quando um handler precisar de repetir a autorização exata da action durante a execução, pode declarar o argumento explícito `assistant_action_context`; a composição Core injeta uma vista lease-bound só para essa invocação. A extensão não é um serviço persistente nem um mecanismo de autorização paralelo. API, campos, revalidação e ciclo de vida: [Contexto efémero de ação do plugin v1](PLUGIN_ASSISTANT_ACTION_CONTEXT_V1.md).
+
 Este contrato ainda é experimental: não há endpoint REST, confirmação persistente, ledger idempotente, integração operacional de pacote/serviço nem handoff da pesquisa. O store em memória só serve a testes. Não adicionar IA ou chamada externa ao Core e não assumir que a declaração torna a ação operacional.
 
 ## Configuração declarativa administrada pelo Core
