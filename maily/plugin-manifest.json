@@ -208,7 +208,7 @@
                     "not_determined"
                   ],
                   "minLength": 5,
-                  "maxLength": 13
+                  "maxLength": 14
                 },
                 "mailbox_count": {
                   "type": "integer",
@@ -305,7 +305,7 @@
                     "not_determined"
                   ],
                   "minLength": 5,
-                  "maxLength": 13
+                  "maxLength": 14
                 },
                 "used_bytes": {
                   "type": "integer",

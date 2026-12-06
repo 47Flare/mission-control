@@ -90,7 +90,8 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
                                            encoding="utf-8-sig"))
             manifest = manifest_from_mapping(raw_manifest)
             source = PluginSource(manifest, loader=object(),
-                                  approved_assistant_actions=("mailbox.quota",))
+                                  approved_assistant_actions=(
+                                      "mailbox.quota", "mailboxes.list"))
             manager.sources = {"maily": source}
             manager.states = {"maily": "enabled"}
             manager.permissions = set(manifest.permissions)
@@ -107,7 +108,7 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
             maily.services.account_context = lambda _account: maily.context
             core_fixture.store.has_permission = lambda subject, account, permission, _resource=None: (
                 subject == "user-1" and account == "account-a"
-                and permission == "email:manage")
+                and permission in {"email:manage", "email:view"})
             core_fixture.store.resource_service_id_for_key = lambda account, key, plugin: (
                 "service-a" if account == "account-a" and key == "maily.email"
                 and plugin == "maily" else None)
@@ -129,7 +130,7 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
                         @staticmethod
                         def discover(resource_type, *, permission, context=None):
                             if (resource_type == "maily.mailbox"
-                                    and permission == "email:manage"
+                                    and permission in {"email:manage", "email:view"}
                                     and getattr(context, "access_account_id", None) == "account-a"):
                                 return (SimpleNamespace(id="mailbox-resource",
                                     type="maily.mailbox", revision=1),)
@@ -139,7 +140,12 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
             core_fixture.adapter.resource_registry = SyntheticRegistry()
             calls = []
             handler_errors = []
-            maily_handler = handlers_for_services(maily.services)["mailbox.quota"]
+            read_results = []
+            maily_handlers = handlers_for_services(maily.services)
+            maily_handler = maily_handlers["mailbox.quota"]
+            maily_read_handler = maily_handlers["mailboxes.list"]
+            maily.provider.read_only_inventory.return_value["accounts"][0][
+                "domain"] = "meireles.47flare.com"
 
             def invoke_maily(parameters, *, assistant_action_context, **kwargs):
                 ctx = assistant_action_context
@@ -157,7 +163,18 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
                     handler_errors.append((type(exc).__name__, str(exc)))
                     raise
 
+            def invoke_maily_read(**kwargs):
+                g.maily_services = maily.services
+                try:
+                    result = maily_read_handler(**kwargs)
+                    read_results.append(result)
+                    return result
+                except Exception as exc:
+                    handler_errors.append((type(exc).__name__, str(exc)))
+                    raise
+
             action_id = "maily.mailbox.quota"
+            read_action_id = "maily.mailboxes.list"
             import maily.services.core_write_authorization as maily_write_auth
             context_checks = []
             real_host_action_context = maily_write_auth.host_action_context
@@ -170,7 +187,8 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
                     context_checks.append((type(exc).__name__,
                                            getattr(exc, "code", str(exc))))
                     raise
-            manager.assistant_action_handlers = {action_id: invoke_maily}
+            manager.assistant_action_handlers = {
+                action_id: invoke_maily, read_action_id: invoke_maily_read}
             manager.assistant_actions = {"maily." + row["id"]: row
                                          for row in metadata["assistant_actions"]}
             core_fixture.adapter.configure_action_runtime(core_fixture.root, b"m" * 32)
@@ -202,6 +220,19 @@ class MailyActionContextCompatibilityTests(unittest.TestCase):
                 account_ids=["account-a"], scope="mcp:read mcp:write")
             tokens = core_fixture._token(client_id, code, verifier)
             headers = {"Authorization": "Bearer " + tokens["access_token"]}
+            with patch.object(email_manager, "adapter", return_value=maily.provider):
+                read = core_fixture.client.post(
+                    "/oauth/mcp/v1/actions/" + read_action_id, headers=headers,
+                    json={"parameters": {"association_filter": "active"},
+                          "idempotency_key": "maily-context-read-0001"})
+            self.assertEqual(read.status_code, 200,
+                             (read.get_json(), handler_errors, auth_errors, scope_errors,
+                              read_results))
+            self.assertEqual(read.json["status"], "completed")
+            self.assertEqual(len(read.json["result"]["mailboxes"]), 1)
+            self.assertEqual(read.json["result"]["mailboxes"][0]["mailbox_ref"],
+                             "mailbox-resource")
+            self.assertNotIn("maily-test@meireles.47flare.com", repr(read.json))
             proposal = core_fixture.client.post(
                 "/oauth/mcp/v1/actions/" + action_id, headers=headers,
                 json={"resource_id": "mailbox-resource", "parameters": {

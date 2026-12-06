@@ -27,11 +27,11 @@ Mailbox creation, password reset, domain lifecycle, lists and other mutations re
 
 ## Validation
 
-- Maily focused suite against the Core candidate with `AssistantActionContext`: 157 tests passed across seven Maily modules on Windows Python 3.12, including a real Core OAuth/MCP broker → session/CSRF confirmation → Maily mailbox quota handler → fake JMAP provider → operation journal/audit vertical.
+- Maily focused suite against Core candidate `873ca14` with `AssistantActionContext`: 157 tests passed across seven Maily modules on Windows Python 3.12. The vertical covers Core OAuth/MCP → Maily mailbox inventory read, plus session/CSRF confirmation → Maily mailbox quota handler → fake JMAP provider → operation journal/audit. The read fixture exposed and fixed a manifest bound: `not_determined` is 14 characters.
 - Reproducible focused runner on Linux: `python3.12 -m venv .venv && . .venv/bin/activate && python -m pip install -r requirements-dev.txt && python -I tests/run_assistant_action_tests.py --core-path ../../mcp-plugin-action-context`. The Core path must point to a compatible candidate checkout. The runner loads the candidate Core package explicitly, uses disposable fixtures/fake providers, and blocks socket connections and child processes. Linux execution is pending; this workspace did not provide an accessible WSL or Docker runtime.
 - Existing synthetic Maily operation tests continue to cover the legacy web-write scope, journal/idempotency and provider behavior. Assistant Action tests reject absent context, mismatched immutable metadata and a revoked lease before provider mutations. The success vertical receives the context minted by Core's real OAuth/MCP broker; it does not construct an authorized lease in Maily test code.
 - Core `test_assistant_action_runtime.py` and `test_core_external_oauth.py`: 65 passed, 1 skipped. These exercise the Core-owned lease, live revalidation, expiry and confirmation path. Core/Maily integration used an in-process OAuth client and fake Registry/provider only; no Stalwart, customer data or DEV resources were contacted.
-- Core candidate `6be361d`: not re-run as a Core test suite in this Maily harness task; its source/API was inspected locally. Linux execution remains unavailable in this environment.
+- Core candidate `873ca14`: its test suite was not run as part of this Maily harness task. Linux execution remains unavailable in this environment.
 - The run used synthetic fixtures and mocked providers; no Stalwart endpoint, customer mailbox, DEV endpoint or remote mutation was used.
 
 ## Remaining gates
