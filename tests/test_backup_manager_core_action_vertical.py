@@ -7,6 +7,7 @@ real hosting/database resources.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import io
@@ -35,8 +36,9 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
         from core.assistant_actions import (ActionDenied, ActionUnavailable,
             AssistantActionBroker)
         from core.assistant_action_store import SQLiteActionStateStore
+        from core.account_directory import OAuthAccountResolver
         from core.contracts import (AuthorizationDecision, AuthorizationRequest,
-            AssistantActionPolicy, ClientContext, CoreServices, Identity)
+            ClientContext, CoreServices, Identity)
         from core.csrf import SessionCSRF
         from core.customer_storage import SQLiteCustomerStorage
         from core.plugin_registry import manifest_from_mapping
@@ -97,10 +99,21 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             def shutdown(self, _context):
                 return None
 
+        @contextmanager
+        def synthetic_handler_context_scope(_action, _principal, _client):
+            class Lease:
+                active = True
+            lease = Lease()
+            try:
+                yield lease
+            finally:
+                lease.active = False
+
         class Auth:
             owner_by_resource = {}
             services = {}
             inactive_services = set()
+            create_grants = {("user-a", "acct-a"), ("user-a", "acct-b")}
             requests = []
             def authorize(self, request):
                 self.requests.append(request)
@@ -110,13 +123,16 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 if (request.permission == "backup:manage"
                         and request.identity.role == "superadmin"):
                     return AuthorizationDecision(True, "allowed")
-                if (request.permission != "backup:view"
+                if (request.permission not in {"backup:view", "backup:create"}
                         or request.identity.role != "client"
                         or not request.identity.authenticated
                         or request.client is None
                         or request.client.access_account_id != request.identity.account_id):
                     return AuthorizationDecision(False, "synthetic_policy_denied")
                 account = request.client.access_account_id
+                if (request.permission == "backup:create"
+                        and (request.identity.subject_id, account) not in self.create_grants):
+                    return AuthorizationDecision(False, "synthetic_create_grant_missing")
                 if request.resource_type == "account":
                     allowed = request.resource_id == account
                 elif request.resource_type == "service":
@@ -194,17 +210,17 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             server_manifest = registry_manifest(
                 "servers-manager", server_types, relation_defs,
                 ["servers-manager.inventory"])
-            admin_identity = Identity("synthetic-seeder", None, "superadmin", True)
             admin_view = registry.for_plugin(
-                "servers-manager", server_manifest, identity=type("I", (), {
-                    "current_identity": lambda _self: admin_identity})(),
-                client_context=lambda: None,
+                "servers-manager", server_manifest, identity=live,
+                client_context=live.client_context,
                 authorization=type("A", (), {"authorize": lambda *_args:
                     AuthorizationDecision(True)})(),
                 active_plugin=lambda _plugin: True)
             sites = {}
             server_ids = {}
             for account in ("acct-a", "acct-b"):
+                live.account = account
+                live.role = "client"
                 service_id = "inventory-" + account
                 ids = {}
                 for kind, external in (
@@ -223,6 +239,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 admin_view.relate(ids["site"], relation_defs[2]["id"], ids["database"])
                 sites[account] = ids["site"]
                 server_ids[account] = ids["server"]
+            live.account = "acct-a"
 
             plugin_manifest = manifest_from_mapping(json.loads(
                 (ROOT / "plugins" / "backup_manager" / "manifest.json").read_text(
@@ -247,11 +264,6 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 lambda: BackupManagerPlugin(store=store),
                 port_keys=("core.customer_storage",),
                 approved_assistant_actions=("sites.list", "archives.list", "archives.create"),
-                service_less_assistant_actions=("sites.list", "archives.list"),
-                assistant_action_confirmation_policies={"archives.create":
-                    AssistantActionPolicy("sensitive", "a" * 64),
-                    "sites.list": AssistantActionPolicy("none", "b" * 64),
-                    "archives.list": AssistantActionPolicy("none", "c" * 64)},
                 resource_read_types=("server", "hosting", "site", "database"),
                 resource_read_relations=tuple(item["id"] for item in relation_defs)),))
             states = manager.activate({"servers-manager", "backup-manager"})
@@ -289,12 +301,6 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                         if row["service_key"] == action.service), None)) is not None
                     and service_active(client.access_account_id, service_id,
                                        "backup-manager")),
-                service_id_resolver=lambda action, client: (
-                    next((row["id"] for row in service_rows[client.access_account_id]
-                          if row["service_key"] == action.service
-                          and service_active(client.access_account_id, row["id"],
-                                             "backup-manager")), None)
-                    if client is not None else None),
                 resource_check=lambda _action, _kind, rid, client: (
                     client is not None and
                     host_resource_row(client.access_account_id, _kind, rid) is not None),
@@ -312,7 +318,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                     str(resource["revision"]) if (resource := host_resource_row(
                         client.access_account_id, action.resource_type,
                         resource_id)) is not None else None),
-                plugin_action_context_scope=manager.assistant_action_context_scope,
+                handler_context_scope=synthetic_handler_context_scope,
                 require_durable_ledger=True)
 
             action_parameters = {"archive_contents": "site_files_and_associated_sql"}
@@ -338,6 +344,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
             with self.assertRaises(ActionUnavailable):
                 run_create("acct-b", sites["acct-b"], "synthetic_inactive_0001")
             auth.inactive_services.remove(("acct-b", service_b))
+            live.account = "acct-a"
             revoked_site = admin_view.update(sites["acct-a"], expected_revision=1,
                                              status="revoked")
             with self.assertRaises(ActionDenied):
@@ -529,7 +536,8 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
 
                 def has_permission(self, subject, account_id, permission, resource_id=None):
                     if (account_id not in self.accounts_for_subject(subject)
-                            or permission not in {"backup:view", "backup:manage"}):
+                            or permission not in {"backup:view", "backup:create",
+                                                  "backup:manage"}):
                         return False
                     if resource_id is None:
                         return True
@@ -574,6 +582,10 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                     return AuthorizationDecision(False, "admin_test_only")
 
             oauth_lab_store = OAuthLabStore()
+            oauth_account_resolver = OAuthAccountResolver(
+                OAuthLocalAuthorization(),
+                lambda account: {"id": account, "name": "Synthetic " + account},
+                oauth_lab_store.account_is_active)
             app.extensions["47flare.plugin_manager"] = manager
             dashboard = app.test_client()
             oauth_csrf = SessionCSRF(form_token_fields=("csrf", "csrf_token"))
@@ -590,7 +602,8 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 identity_service=live, sessions=object(), store=oauth_lab_store,
                 auth_store=OAuthAdminStore(), local_authorization=OAuthLocalAuthorization(),
                 plugin_manager=manager, resource_registry=registry,
-                account_directory=OAuthAccountDirectory(), account_context=object(),
+                account_directory=OAuthAccountDirectory(),
+                oauth_account_resolver=oauth_account_resolver, account_context=object(),
                 audit=audit, csrf=oauth_csrf,
                 action_store_key=b"synthetic-action-store-key-32b!!")
             self.assertIsNotNone(oauth_adapter.action_runtime)

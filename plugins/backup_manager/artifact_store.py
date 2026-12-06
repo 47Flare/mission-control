@@ -60,6 +60,16 @@ class PrivateArtifactStore:
                 archive_id TEXT, expires_at INTEGER NOT NULL,
                 PRIMARY KEY(account_id,key_hash))""")
             db.execute("CREATE INDEX IF NOT EXISTS action_requests_expiry ON action_requests(expires_at)")
+            action_columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(action_requests)")}
+            for name, declaration in (
+                    ("command_hash", "TEXT"),
+                    ("command_binding_digest", "TEXT"),
+                    ("result_json", "TEXT")):
+                if name not in action_columns:
+                    db.execute(f"ALTER TABLE action_requests ADD COLUMN {name} {declaration}")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS action_requests_command "
+                       "ON action_requests(command_hash) WHERE command_hash IS NOT NULL")
             db.commit()
         self._check_private(self.index, directory=False, allow_missing=False)
 
@@ -92,7 +102,9 @@ class PrivateArtifactStore:
                max_global_bytes=8 * 1024**3, max_service_bytes=2 * 1024**3,
                max_artifacts=8,
                before_publish=None, bundle=None, expected_layout=None,
-               idempotency_key=None, idempotency_binding=None):
+               idempotency_key=None, idempotency_binding=None,
+               action_command_id=None, action_binding_digest=None,
+               receipt_result_factory=None):
         if not all(isinstance(value, str) and value for value in (account_id, service_id, site_id)):
             raise ArtifactStoreError("artifact_scope_invalid")
         if (type(max_archive_bytes) is not int or max_archive_bytes < 1
@@ -105,7 +117,18 @@ class PrivateArtifactStore:
             raise ArtifactStoreError("artifact_expiry_invalid")
         if (idempotency_key is None) != (idempotency_binding is None):
             raise ArtifactStoreError("artifact_idempotency_invalid")
+        if ((action_command_id is None) != (action_binding_digest is None)
+                or (action_command_id is not None and (
+                    not isinstance(action_command_id, str)
+                    or not 1 <= len(action_command_id) <= 256
+                    or not isinstance(action_binding_digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", action_binding_digest)
+                    or not callable(receipt_result_factory)
+                    or idempotency_key is None))
+                or (action_command_id is None and receipt_result_factory is not None)):
+            raise ArtifactStoreError("artifact_action_receipt_invalid")
         key_hash = binding_hash = None
+        command_hash = None
         if idempotency_key is not None:
             if (not isinstance(idempotency_key, str) or not 16 <= len(idempotency_key) <= 128
                     or not isinstance(idempotency_binding, dict)):
@@ -117,6 +140,8 @@ class PrivateArtifactStore:
                 raise ArtifactStoreError("artifact_idempotency_invalid") from None
             key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
             binding_hash = hashlib.sha256(binding_json.encode("ascii")).hexdigest()
+        if action_command_id is not None:
+            command_hash = hashlib.sha256(action_command_id.encode("utf-8")).hexdigest()
         artifact_id = secrets.token_urlsafe(32)
         filename = artifact_id + ".zip"
         temporary = self.root / (artifact_id + ".partial")
@@ -134,11 +159,17 @@ class PrivateArtifactStore:
                 db.execute("DELETE FROM action_requests WHERE state!='completed' AND expires_at<=?",
                            (now,))
                 if key_hash is not None:
-                    prior = db.execute("SELECT binding_hash,state,archive_id FROM action_requests "
+                    prior = db.execute("SELECT binding_hash,state,archive_id,command_hash,"
+                                       "command_binding_digest FROM action_requests "
                                        "WHERE account_id=? AND key_hash=?",
                                        (account_id, key_hash)).fetchone()
                     if prior is not None:
                         if prior["binding_hash"] != binding_hash:
+                            db.rollback()
+                            raise ArtifactStoreError("artifact_idempotency_conflict")
+                        if action_command_id is not None and (
+                                prior["command_hash"] != command_hash
+                                or prior["command_binding_digest"] != action_binding_digest):
                             db.rollback()
                             raise ArtifactStoreError("artifact_idempotency_conflict")
                         if prior["state"] == "completed":
@@ -175,10 +206,11 @@ class PrivateArtifactStore:
                             max_archive_bytes, now, expires_at,
                             json.dumps(bundle, separators=(",", ":")) if bundle else None))
                 if key_hash is not None:
-                    db.execute("INSERT INTO action_requests(account_id,key_hash,binding_hash,state,archive_id,expires_at) "
-                               "VALUES(?,?,?,'pending',?,?)",
+                    db.execute("INSERT INTO action_requests(account_id,key_hash,binding_hash,state,archive_id,expires_at,"
+                               "command_hash,command_binding_digest) VALUES(?,?,?,'pending',?,?,?,?)",
                                (account_id, key_hash, binding_hash, artifact_id,
-                                max(expires_at, now + 86400)))
+                                max(expires_at, now + 86400), command_hash,
+                                action_binding_digest))
                 db.commit()
             finally:
                 db.close()
@@ -241,15 +273,36 @@ class PrivateArtifactStore:
                 before_publish()
             os.replace(temporary, final)
             self._check_private(final, directory=False)
+            receipt_json = None
+            if action_command_id is not None:
+                receipt = receipt_result_factory({
+                    "id": artifact_id, "size_bytes": written,
+                    "created_at": now, "expires_at": expires_at,
+                })
+                if not isinstance(receipt, dict):
+                    raise ArtifactStoreError("artifact_action_receipt_invalid")
+                try:
+                    receipt_json = json.dumps(receipt, sort_keys=True,
+                                              separators=(",", ":"),
+                                              ensure_ascii=True, allow_nan=False)
+                except (TypeError, ValueError):
+                    raise ArtifactStoreError("artifact_action_receipt_invalid") from None
+                if len(receipt_json) > 8192:
+                    raise ArtifactStoreError("artifact_action_receipt_invalid")
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("UPDATE artifacts SET state='ready',size_bytes=?,reserved_bytes=? WHERE id=? AND state='writing'",
                            (written, written, artifact_id))
                 if key_hash is not None:
-                    db.execute("UPDATE action_requests SET state='completed',expires_at=9223372036854775807 "
+                    db.execute("UPDATE action_requests SET state='completed',expires_at=9223372036854775807,"
+                               "result_json=? "
                                "WHERE account_id=? "
-                               "AND key_hash=? AND state='pending' AND archive_id=?",
-                               (account_id, key_hash, artifact_id))
+                               "AND key_hash=? AND state='pending' AND archive_id=? "
+                               "AND command_hash IS ? AND command_binding_digest IS ?",
+                               (receipt_json, account_id, key_hash, artifact_id,
+                                command_hash, action_binding_digest))
+                    if db.execute("SELECT changes()").fetchone()[0] != 1:
+                        raise ArtifactStoreError("artifact_action_receipt_invalid")
                 db.commit()
             return artifact_id
         except Exception:
@@ -259,11 +312,42 @@ class PrivateArtifactStore:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM artifacts WHERE id=?", (artifact_id,))
                 if key_hash is not None:
-                    db.execute("UPDATE action_requests SET state='failed' WHERE account_id=? "
+                    db.execute("UPDATE action_requests SET state='failed',"
+                               "expires_at=CASE WHEN command_hash IS NOT NULL THEN "
+                               "9223372036854775807 ELSE expires_at END "
+                               "WHERE account_id=? "
                                "AND key_hash=? AND state='pending' AND archive_id=?",
                                (account_id, key_hash, artifact_id))
                 db.commit()
             raise
+
+    def assistant_action_receipt(self, *, command_id, binding_digest):
+        """Return a closed, owner-private receipt shape for Core reconciliation."""
+        if (not isinstance(command_id, str) or not 1 <= len(command_id) <= 256
+                or not isinstance(binding_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", binding_digest)):
+            raise ArtifactStoreError("artifact_action_receipt_invalid")
+        command_hash = hashlib.sha256(command_id.encode("utf-8")).hexdigest()
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT state,command_binding_digest,result_json "
+                             "FROM action_requests WHERE command_hash=?",
+                             (command_hash,)).fetchone()
+        if row is None:
+            return {"status": "pending", "binding_digest": binding_digest}
+        if row["command_binding_digest"] != binding_digest:
+            raise ArtifactStoreError("artifact_action_receipt_binding_mismatch")
+        if row["state"] == "completed":
+            try:
+                result = json.loads(row["result_json"])
+            except (TypeError, ValueError):
+                raise ArtifactStoreError("artifact_action_receipt_invalid") from None
+            if not isinstance(result, dict):
+                raise ArtifactStoreError("artifact_action_receipt_invalid")
+            return {"status": "completed", "binding_digest": binding_digest,
+                    "result": result}
+        if row["state"] in {"pending", "failed"}:
+            return {"status": row["state"], "binding_digest": binding_digest}
+        raise ArtifactStoreError("artifact_action_receipt_invalid")
 
     def metadata(self, artifact_id, *, account_id):
         if not isinstance(artifact_id, str) or not artifact_id:

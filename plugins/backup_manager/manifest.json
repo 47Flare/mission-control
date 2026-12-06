@@ -11,6 +11,7 @@
   ],
   "permissions": [
     "backup:view",
+    "backup:create",
     "backup:manage"
   ],
   "services": [
@@ -50,9 +51,10 @@
       "name": {"pt": "Criar backup de um site", "en": "Create a site backup"},
       "description": {"pt": "Cria um ZIP de um site e das bases autorizadas associadas.", "en": "Creates a ZIP of one site and its authorized associated databases."},
       "result": {"pt": "Devolve estado e metadados mínimos do novo backup, sem conteúdo ou URL de download.", "en": "Returns status and minimal metadata for the new backup, without content or download URL."},
+      "result_schema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 64}, "type": {"type": "string", "minLength": 1, "maxLength": 16, "enum": ["individual"]}, "state": {"type": "string", "minLength": 1, "maxLength": 16, "enum": ["created"]}, "size_bytes": {"type": "integer", "minimum": 0, "maximum": 1073741824}, "created_at": {"type": "string", "minLength": 20, "maxLength": 40}, "expires_at": {"type": "string", "minLength": 20, "maxLength": 40}, "download_requires_dashboard_authorization": {"type": "boolean"}}, "required": ["id", "type", "state", "size_bytes", "created_at", "expires_at", "download_requires_dashboard_authorization"], "additionalProperties": false},
       "version": "1.0.0",
       "parameters": {"type": "object", "properties": {"archive_contents": {"type": "string", "minLength": 1, "maxLength": 64, "enum": ["site_files_and_associated_sql"]}}, "required": ["archive_contents"], "additionalProperties": false},
-      "capability": "backup:view",
+      "capability": "backup:create",
       "service": "backup-manager.archives",
       "scope": "resource",
       "resource_type": "site",
