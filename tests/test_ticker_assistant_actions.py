@@ -1,4 +1,9 @@
-"""Synthetic tests for protocol-neutral ticket assistant handlers."""
+"""Synthetic tests for protocol-neutral ticket assistant handlers.
+
+Direct calls with the synthetic authorization port verify local domain behavior;
+they do not imply Core catalog execution. The Core vertical records its separate
+fail-closed result when the current host does not expose a public action context.
+"""
 import os
 import tempfile
 import unittest
@@ -87,6 +92,20 @@ class AssistantActionTests(unittest.TestCase):
         self.assertEqual(result['status'], 'open')
         self.assertEqual(self.repo.list_tickets(owner_account_id='account-a')[0].subject,
                          'broker account context')
+
+    def test_registered_handler_fails_closed_without_live_core_action_context(self):
+        actions = TicketAssistantActions(
+            self.service, action_context_provider=lambda: None,
+            request_factory=lambda **fields: SimpleNamespace(**fields),
+            require_action_context=True)
+        with self.assertRaisesRegex(PermissionError, 'authorization_denied'):
+            actions.list_tickets(parameters={}, principal=self.client_a)
+        with self.assertRaisesRegex(PermissionError, 'authorization_denied'):
+            actions.create_ticket(
+                parameters={'title': 'must not persist', 'body': 'no Core lease'},
+                principal=self.client_a,
+                idempotency_key='no-core-context-create-001')
+        self.assertEqual(self.repo.list_tickets(owner_account_id='account-a'), ())
 
     def test_core_reply_rechecks_permission_inside_atomic_write(self):
         ticket = self.service.create(TicketActor('client-a', 'account-a'), 'account-a',
