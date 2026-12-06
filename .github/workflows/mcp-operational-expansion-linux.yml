@@ -17,6 +17,7 @@ on:
       - plugins/ssl_manager/**
       - plugins/backup_manager/**
       - plugins/sftp_manager/**
+      - plugins/vhost_manager/**
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
@@ -41,6 +42,7 @@ on:
       - plugins/ssl_manager/**
       - plugins/backup_manager/**
       - plugins/sftp_manager/**
+      - plugins/vhost_manager/**
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
@@ -146,6 +148,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Checkout pinned VHost Manager candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: 204a540082df3e5cf5c423f9e584b69fe1d636e6
+          path: .candidates/vhost-manager
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Install test dependencies
         run: |
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
@@ -176,6 +187,7 @@ jobs:
           test "$(git -C .candidates/ssl-manager rev-parse HEAD)" = d23fef99281ce536b5d03e1aaa20f60bf2a1ac28
           test "$(git -C .candidates/backuper rev-parse HEAD)" = c28c139eabc26a4a5b64f0dc040cabd01d7b71b9
           test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = 4d4829a66aa101580172bb64caea77d221d9a318
+          test "$(git -C .candidates/vhost-manager rev-parse HEAD)" = 204a540082df3e5cf5c423f9e584b69fe1d636e6
 
       - name: Run pinned Servers Manager vertical
         env:
@@ -244,3 +256,11 @@ jobs:
           python -m pytest -q \
             .candidates/sftp-manager/tests/test_sftp_assistant_actions.py \
             .candidates/sftp-manager/tests/vertical_sftp_core_v1_inventory.py
+
+      - name: Run pinned VHost Manager Core v1 vertical and unit suite
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/vhost-manager:$GITHUB_WORKSPACE:$PYTHONPATH"
+          cd .candidates/vhost-manager
+          python vhost_manager_tests/run_assistant_action_v1_vertical.py \
+            --core-root "$GITHUB_WORKSPACE"
+          python -m unittest discover -s vhost_manager_tests -p 'test_*.py'
