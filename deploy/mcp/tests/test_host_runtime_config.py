@@ -6,6 +6,40 @@ from deploy.mcp import host_runtime
 
 
 class HostRuntimeConfigTests(unittest.TestCase):
+    def test_oauth_discovery_preflight_is_fixed_for_public_and_loopback_hosts(self):
+        self.assertEqual(host_runtime._oauth_discovery_url("192.168.1.100"),
+                         host_runtime.PUBLIC_OAUTH_DISCOVERY)
+        self.assertEqual(host_runtime._oauth_discovery_url("127.0.0.1"),
+                         host_runtime.LOCAL_CORE_OAUTH_DISCOVERY)
+        with self.assertRaisesRegex(host_runtime.OperationError,
+                                    "mcp_runtime_config_contract_invalid"):
+            host_runtime._oauth_discovery_url("0.0.0.0")
+
+    def test_validate_runtime_config_accepts_only_the_two_fixed_bind_addresses(self):
+        core = {
+            "CORE_EXTERNAL_OAUTH_ISSUER": "https://mc.47flare.com",
+            "CORE_MCP_RESOURCE_URI": "https://mc.47flare.com/mcp",
+            "CORE_MCP_INTROSPECTION_SECRET": "synthetic-secret-value-long-enough",
+        }
+        mcp = {
+            "MCP_PUBLIC_URL": "https://mc.47flare.com",
+            "MCP_CORE_URL": "https://core.47flare.com",
+            "MCP_OAUTH_ISSUER": "https://mc.47flare.com",
+            "MCP_INTROSPECTION_SECRET": "synthetic-secret-value-long-enough",
+            "MCP_BIND_HOST": "127.0.0.1",
+            "MCP_BIND_PORT": "18771",
+        }
+        for bind_host in ("192.168.1.100", "127.0.0.1"):
+            mcp["MCP_BIND_HOST"] = bind_host
+            with patch("deploy.mcp.host_runtime._read_env_file", side_effect=[core, mcp]):
+                self.assertEqual(host_runtime._validate_runtime_config(), bind_host)
+
+        mcp["MCP_BIND_HOST"] = "0.0.0.0"
+        with patch("deploy.mcp.host_runtime._read_env_file", side_effect=[core, mcp]):
+            with self.assertRaisesRegex(host_runtime.OperationError,
+                                        "mcp_runtime_config_contract_invalid"):
+                host_runtime._validate_runtime_config()
+
     @patch("deploy.mcp.host_runtime.time.sleep")
     @patch("deploy.mcp.host_runtime._http_status", side_effect=[503, 0, 200])
     def test_wait_retries_transient_proxy_and_startup_failures(self, http_status, sleep):

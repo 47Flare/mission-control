@@ -216,6 +216,12 @@ def wait_healthy() -> bool:
 
 @contextlib.contextmanager
 def lock(path: Path, *, create: bool = True):
+    global_path = Path("/run/lock/47flare-plugin-deploy.lock")
+    if Path(path) == global_path:
+        from core.deployment_lock import deployment_lock
+        with deployment_lock("exclusive", timeout=0):
+            yield
+        return
     flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW
     if create:
         flags |= os.O_CREAT

@@ -1,0 +1,27 @@
+[Unit]
+Description=47Flare standalone Core Dashboard
+After=local-fs.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=flarecore
+Group=flarecore
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+Environment=PYTHONPATH=/opt/47flare-core-standalone/current/app
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m core.standalone serve --instance-root /opt/47flare-core-standalone/instance --port 18770
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/47flare-core-standalone/instance /run/lock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

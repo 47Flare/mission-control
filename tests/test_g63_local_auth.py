@@ -31,6 +31,10 @@ class LocalAuthTests(unittest.TestCase):
         self.store.initialize_schema()
         self.components = create_local_auth_components(
             self.db, rate_limit_key=RATE_KEY)
+        # Login checks both the local Superadmin and client identity stores,
+        # even when this fixture only creates an administrator. Initialize the
+        # synthetic client schema so the no-client path can be evaluated.
+        self.components.client_access.store.initialize_schema()
         self.app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"))
         self.app.secret_key = "synthetic-g63-session-secret-at-least-32-bytes"
         self.app.config.update(TESTING=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=4),

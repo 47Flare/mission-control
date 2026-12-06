@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/mcp-operational-expansion-01
+      - codex/mcp-expansion-host-lifecycle-integration
     paths:
       - core/assistant_action*.py
       - core/assistant_action*.json
@@ -25,11 +26,13 @@ on:
       - tests/test_core_resource_registry.py
       - tests/test_plugin_source_catalog.py
       - tests/test_standalone_composition.py
+      - tests/test_candidate_plugin_composition.py
       - requirements-dev.txt
       - .github/workflows/mcp-operational-expansion-linux.yml
   pull_request:
     branches:
       - codex/mcp-operational-expansion-01
+      - codex/mcp-expansion-host-lifecycle-integration
     paths:
       - core/assistant_action*.py
       - core/external_oauth.py
@@ -50,6 +53,7 @@ on:
       - tests/test_core_resource_registry.py
       - tests/test_plugin_source_catalog.py
       - tests/test_standalone_composition.py
+      - tests/test_candidate_plugin_composition.py
       - requirements-dev.txt
       - .github/workflows/mcp-operational-expansion-linux.yml
 
@@ -176,6 +180,11 @@ jobs:
             tests/test_plugin_source_catalog.py \
             tests/test_standalone_composition.py \
             plugins/mission_control_mcp/tests
+
+      - name: Compose all pinned action manifests in one PluginManager
+        env:
+          MCP_CANDIDATE_ROOT: ${{ github.workspace }}/.candidates
+        run: python -m unittest -v tests.test_candidate_plugin_composition
 
       - name: Verify pinned plugin source revisions
         run: |

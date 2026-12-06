@@ -688,6 +688,80 @@ class LocalAuthStore:
         finally:
             connection.close()
 
+    def emit_host_lifecycle_event(self, *, event_id: str, occurred_at: str,
+                                  event: str, actor_ref: str, result: str,
+                                  correlation_id: str, reason_code: str | None,
+                                  metadata_json: str) -> bool:
+        """Idempotently deliver one host outbox event to Core's audit source.
+
+        The delivery key and audit row commit in the same SQLite transaction,
+        so retry after a lost response cannot create duplicate Central entries.
+        """
+        if (not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id)
+                or not isinstance(correlation_id, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", correlation_id)
+                or not isinstance(event, str)
+                or event not in {"host_lifecycle.operation_accepted",
+                                 "host_lifecycle.operation_succeeded",
+                                 "host_lifecycle.operation_failed",
+                                 "host_lifecycle.operation_recovery_required"}
+                or not isinstance(actor_ref, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", actor_ref)
+                or not isinstance(result, str)
+                or result not in {"pending", "success", "failed", "uncertain"}
+                or reason_code is not None and
+                    (not isinstance(reason_code, str)
+                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", reason_code))
+                or not isinstance(occurred_at, str) or len(occurred_at) > 40
+                or not isinstance(metadata_json, str) or len(metadata_json) > 512):
+            raise ValueError("host_lifecycle_audit_event_invalid")
+        import json as _json
+        try:
+            metadata = _json.loads(metadata_json)
+        except (TypeError, _json.JSONDecodeError):
+            raise ValueError("host_lifecycle_audit_metadata_invalid") from None
+        if (not isinstance(metadata, dict) or set(metadata) != {"operation", "target"}
+                or not all(isinstance(value, str)
+                           and re.fullmatch(r"[a-z][a-z0-9:._-]{0,95}", value)
+                           for value in metadata.values())):
+            raise ValueError("host_lifecycle_audit_metadata_invalid")
+        payload = _json.dumps({
+            "event": event, "actor_ref": actor_ref,
+            "result": result, "correlation_id": correlation_id,
+            "reason_code": reason_code, "metadata_json": metadata_json,
+        }, sort_keys=True, separators=(",", ":"))
+        payload_digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("""CREATE TABLE IF NOT EXISTS host_lifecycle_audit_delivery (
+                event_id TEXT PRIMARY KEY, payload_sha256 TEXT NOT NULL, created_at TEXT NOT NULL)""")
+            existing = connection.execute(
+                "SELECT payload_sha256 FROM host_lifecycle_audit_delivery WHERE event_id=?",
+                (event_id,)).fetchone()
+            if existing is not None:
+                if existing["payload_sha256"] != payload_digest:
+                    raise ValueError("host_lifecycle_audit_event_conflict")
+                connection.commit()
+                return False
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result,stream,"
+                "source_plugin,category,severity,account_ref,correlation_id,reason_code,metadata_json) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (occurred_at, event, actor_ref, result, "audit", None, "operations",
+                 "warning" if result in {"failed", "uncertain"} else "info",
+                 None, correlation_id, reason_code, metadata_json))
+            connection.execute(
+                "INSERT INTO host_lifecycle_audit_delivery(event_id,payload_sha256,created_at) "
+                "VALUES(?,?,?)", (event_id, payload_digest, occurred_at))
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
 
 class _LocalIdentity:
     def __init__(self, store: LocalAuthStore, client_access=None):

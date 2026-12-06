@@ -504,8 +504,10 @@ class InstallStagingFailureTests(unittest.TestCase):
                 }, clear=True))
                 stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
-                stack.enter_context(patch("deploy.mcp.host_runtime._http_status", return_value=200))
-                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config"))
+                discovery = stack.enter_context(patch(
+                    "deploy.mcp.host_runtime._http_status", return_value=200))
+                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config",
+                                          return_value="127.0.0.1"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._validate_installer_tool"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
                                           return_value=(manifest, bundle_files)))
@@ -531,6 +533,7 @@ class InstallStagingFailureTests(unittest.TestCase):
             self.assertEqual(list(staging.iterdir()), [])
             run.assert_not_called()
             restore.assert_not_called()
+            discovery.assert_called_once_with(host_runtime.LOCAL_CORE_OAUTH_DISCOVERY)
 
 
 class CurrentSymlinkSwitchTests(unittest.TestCase):
@@ -604,6 +607,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 "requirements_lock_sha256": "4" * 64,
                 "installer_lock_sha256": host_runtime.INSTALLER_LOCK_SHA256,
                 "installer_wheel_sha256": host_runtime.INSTALLER_WHEEL_SHA256,
+                "console_scripts": {},
                 "service_unit_sha256": hashlib.sha256(expected_unit).hexdigest(),
             }}
             manifest = {"release": release, "source_commit": "2" * 40}
@@ -640,7 +644,8 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 stack.enter_context(patch("deploy.mcp.host_runtime._require_root"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._lock", return_value=contextlib.nullcontext()))
                 stack.enter_context(patch("deploy.mcp.host_runtime._http_status", return_value=200))
-                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._validate_runtime_config",
+                                          return_value="127.0.0.1"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._validate_installer_tool"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._manifest_and_files",
                                           return_value=(manifest, bundle_files)))
@@ -652,6 +657,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
                 stack.enter_context(patch("deploy.mcp.host_runtime._write_recovery_journal"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._create_venv", side_effect=create_fake_venv))
                 stack.enter_context(patch("deploy.mcp.host_runtime._run"))
+                stack.enter_context(patch("deploy.mcp.host_runtime._install_bootstrap_pip"))
                 # The fake venv has no executable pip; installer-version probing is outside this rollback test.
                 stack.enter_context(patch("deploy.mcp.host_runtime._verify_installer_version"))
                 stack.enter_context(patch("deploy.mcp.host_runtime._verify_effective_systemd_unit"))
@@ -679,6 +685,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             mcp_root = root / "mcp"
             releases = mcp_root / "releases"
             releases.mkdir(parents=True)
+            releases.chmod(0o711)
             release, _, _, _ = self.make_release(releases)
             current = mcp_root / "current"
             current.symlink_to(release, target_is_directory=True)
@@ -704,6 +711,8 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             root = Path(directory)
             mcp_root = root / "mcp"
             releases = mcp_root / "releases"
+            releases.mkdir(parents=True)
+            releases.chmod(0o711)
             first = releases / "mcp-1111111"
             second = releases / "mcp-2222222"
             first.mkdir(parents=True)
@@ -735,6 +744,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             mcp_root = root / "mcp"
             releases = mcp_root / "releases"
             releases.mkdir(parents=True)
+            releases.chmod(0o711)
             release, _, _, _ = self.make_release(releases)
             receipt_path = host_runtime._receipt_path(release)
             receipt_path.write_text("{invalid json", encoding="utf-8")
@@ -759,6 +769,7 @@ class InstallRollbackReceiptTests(unittest.TestCase):
             releases = mcp_root / "releases"
             release = releases / "mcp-9999999"
             release.mkdir(parents=True)
+            releases.chmod(0o711)
             (mcp_root / "current").symlink_to(release, target_is_directory=True)
 
             with contextlib.ExitStack() as stack:
