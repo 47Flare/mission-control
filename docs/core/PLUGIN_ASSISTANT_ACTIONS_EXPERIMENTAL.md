@@ -104,13 +104,13 @@ Não enviar ao modelo credenciais, segredos, conteúdo de outras contas ou dados
 
 As quatro ações candidatas de associação (`servers-manager.hosting.associate_account`, `servers-manager.site.associate_account`, `sql-manager.database.associate` e `domain-watcher.domain.associate_account`) não dependem de quotas numéricas. O Core revalida diretamente a identidade/família, consentimento, scope, capability, permissões administrativas em ambas as contas, serviço, recurso, grants/targets e policy de confirmação. Se uma futura ação MCP precisar de limites, exige uma capability host-owned explícita com lease curta e não fabricável, vinculada à ação/conta/serviço, antes de voltar a disponibilizar o port.
 
-Validação local do candidato: testes cobrem chamada de handler OAuth para o port sem sessão browser, conta/serviço válidos com permissions independentes para a ação e para os limites, contexto B recusado, revogação de cada permission, serviço ou família entre a autorização inicial e a leitura, e compatibilidade da via de sessão. A implementação está numa worktree/branch separada, ainda por integração.
+As quatro ações candidatas de associação são `servers-manager.hosting.associate_account`, `servers-manager.site.associate_account`, `sql-manager.database.associate` e `domain-watcher.domain.associate_account`. A ação Servers Manager para database foi removida do source 1.5.17; SQL Manager é a única autoridade candidata para essa associação. Os owners reportaram verticais sintéticos para esses tipos, mas os testes de associação não ativam catálogo nem policies reais.
 
 ## Validação sintética
 
 `tests/test_assistant_action_contracts.py` valida identidade autenticada, permissão, conta errada, recurso de terceiro, plugin desativado, ação desconhecida, schema/parametrização, confirmação em falta/expirada/reutilizada ou incompatível, revogação antes da execução, e aprovação do host. Usa fixtures artificiais; não chama OpenAI nem serviços externos.
 
-Na branch independente do Servers Manager `feature/servers-manager-assistant-actions` @ `2df22a3`, há quatro handlers candidatos de leitura (`inventory.summary`, `inventory.search`, `resource.get`, `resource.relationships`) e handlers candidatos para criar, atualizar, arquivar e associar recursos. O teste vertical usa o PluginManager, o bridge MCP SDK e um InventoryStore SQLite descartável: catálogo→chamada→confirmação Core sessão+CSRF→handler→receipt/auditoria/outbox. Retry devolve receipt/digest sem segundo efeito; a atomicidade da mutação e outbox é implementada no plugin candidate. O conjunto passou 24 testes e o vertical 1/1 contra a Core worktree. O commit do plugin ainda não foi integrado nem publicado.
+O branch Servers Manager atual para associação é `feature/servers-manager-edge-command-01` @ `082668a057f365cc354bc9481f6cd86abf6bec17`, pacote 1.5.17. Declara apenas associação de hosting e site; a associação de database pertence ao SQL Manager. O vertical reportado pelo owner exercita confirmação Core sessão+CSRF, Registry edge/receipt, isolamento, replay após perda de resposta e revogação. Continua candidato até wheel proveniente do source exato, policy host-owned e ativação aprovada.
 
 ## Estado de implementação
 
@@ -120,7 +120,7 @@ Na branch independente do Servers Manager `feature/servers-manager-assistant-act
 | Validação de declaração, capability, risco, escopo e parâmetros | Implementada (subset restrito) |
 | Aprovação host-owned e registo no lifecycle do plugin | Implementados na composição do `PluginManager` |
 | Descoberta autorizada e broker com revalidação | Ligados ao runtime Core candidato; endpoints REST consultam principal OAuth ativo, autorização, serviço e referências atuais |
-| Tradução e dispatch MCP dinâmicos | Implementados no adapter via SDK MCP 2.3.0; `tools/list` consulta o catálogo por bearer e `tools/call` reencaminha ação qualificada ao Core |
+| Tradução e dispatch MCP dinâmicos | Implementados no adapter via SDK MCP 2.3.0; `tools/list` consulta o catálogo por bearer e `tools/call` reencaminha ação qualificada ao Core. O candidato também acrescenta pesquisa/paginação de recursos e resolução de referências exatas. |
 | Confirmação vinculada, one-shot e idempotência persistente | Ledger SQLite candidato, chave dedicada e página Core sessão+CSRF; clientes normais revalidam família/sessão/scope/conta/permissão; retries completed devolvem receipt/digest sem segundo efeito |
 | Auditoria e retorno do resultado | Auditoria sanitizada e correlation IDs atravessam catálogo/chamada; resultados normalizados são devolvidos como conteúdo MCP JSON |
 | Pacotes, serviços, recursos disponíveis | Core candidate revalida estado do plugin, capability, serviço e Resource Registry em cada catálogo/chamada; não está ligado ao runtime DEV |
@@ -128,6 +128,6 @@ Na branch independente do Servers Manager `feature/servers-manager-assistant-act
 | Política Superadmin por ação/conta/recurso | Extensão local não commitada a `core.resource_authorization`: allowlist host-owned por action+version, serviço e tipo; grants ligados a actor/session/client/family/conta/recurso/operação/scope, TTL curto e revogação pela família OAuth. Preflight não emite grant e autorização final é revalidada antes do handler. Testes locais de provider e fluxo Core sintético passam; revisão Atlas pendente; não publicado em DEV. Até essa revisão, nenhuma capacidade operacional Superadmin é considerada aprovada. |
 | Confirmação de cliente e seleção de conta | Implementação candidata Core session+CSRF; testes locais e vertical sintético passam, mas aguarda revisão final do diff para o follow-up de replay |
 | Chave/backup do ledger | Chave dedicada separada de sessão/rate-limit; rotação exige migração versionada; validar backup+restore antes de DEV |
-| Plugins funcionais | Servers Manager tem handlers candidatos e vertical sintético local; outros plugins ainda têm de declarar/implementar ações próprias. Nenhum foi ativado no runtime |
+| Plugins funcionais | Quatro associações têm handlers candidatos nos owners Servers/SQL/Domain; nenhuma está ativa. Ver [matriz consolidada](../MCP_OPERATIONAL_CAPABILITY_MATRIX.md) para os restantes plugins e respetivos bloqueios. |
 | Handoff de pesquisa/launcher para assistente opcional | Especificado; por fazer |
 | Chat, histórico e OpenAI | Fora desta missão |

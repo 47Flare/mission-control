@@ -214,6 +214,10 @@ class ActionMCPServer(MCPServer):
     async def list_tools(self):
         from .action_protocol import action_to_mcp_tool
         static_tools = await super().list_tools()
+        access = get_access_token()
+        if access is None or "mcp:admin" not in access.scopes:
+            static_tools = [tool for tool in static_tools
+                            if tool.name not in {"search_accounts", "account_entitlements"}]
         actions = await self._action_client.list_actions()
         dynamic = [MCPTool(**action_to_mcp_tool(action)) for action in actions]
         tools = [*static_tools, *dynamic]
@@ -291,10 +295,42 @@ def create_server(settings: Settings | None = None, *, action_client=None) -> MC
         return await core.call("effective_permissions", {})
 
     @server.tool()
+    async def account_entitlements() -> list[dict]:
+        """Consulta packages/entitlements da conta selecionada como Superadmin."""
+        return await core.call("account_entitlements", {})
+
+    @server.tool()
     async def authorized_resources(resource_type: str, permission: str) -> list[dict]:
         """Descobre recursos da conta selecionada, por tipo e permissão Core declarados."""
         return await core.call("authorized_resources", {
             "resource_type": resource_type, "permission": permission})
+
+    @server.tool()
+    async def search_accounts(query: str, page_size: int = 20,
+                              cursor: str | None = None) -> dict:
+        """Pesquisa apenas contas consentidas e visíveis ao Superadmin MCP."""
+        return await core.call("search_accounts", {
+            "query": query, "page_size": page_size, "cursor": cursor})
+
+    @server.tool()
+    async def search_resources(resource_type: str, permission: str,
+                               query: str = "", page_size: int = 20,
+                               cursor: str | None = None,
+                               service_id: str | None = None) -> dict:
+        """Pesquisa recursos autorizados na conta selecionada, com paginação."""
+        return await core.call("search_resources", {
+            "resource_type": resource_type, "permission": permission,
+            "query": query, "page_size": page_size, "cursor": cursor,
+            "service_id": service_id})
+
+    @server.tool()
+    async def resolve_resource_reference(resource_type: str, permission: str,
+                                         reference: str,
+                                         service_id: str | None = None) -> dict:
+        """Resolve um nome/referência só se houver correspondência exata única."""
+        return await core.call("resolve_resource_reference", {
+            "resource_type": resource_type, "permission": permission,
+            "reference": reference, "service_id": service_id})
 
     return server
 

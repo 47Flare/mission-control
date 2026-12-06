@@ -3681,6 +3681,49 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def account_package_entitlements(self, account_id):
+        """Project active package entitlements for one already-authorized account."""
+        import json
+        account_id = _text(account_id, 64)
+        now = _now()
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT p.id AS package_id,p.name AS package_name,
+                    ap.package_version,
+                    v.definition_json
+                FROM core_account_packages ap
+                JOIN core_packages p ON p.id=ap.package_id
+                JOIN core_package_versions v
+                  ON v.package_id=ap.package_id AND v.version=ap.package_version
+                JOIN core_accounts a ON a.id=ap.account_id
+                WHERE ap.account_id=? AND ap.status='active' AND p.status='active'
+                  AND a.status='active' AND ap.starts_at<=?
+                  AND (ap.ends_at IS NULL OR ap.ends_at>?)
+                ORDER BY p.name COLLATE NOCASE,ap.package_version""",
+                (account_id, now, now)).fetchall()
+            result = []
+            for row in rows:
+                try:
+                    definition = json.loads(row["definition_json"])
+                except (TypeError, ValueError):
+                    raise ValueError("package_definition_invalid") from None
+                entitlements = db.execute("""SELECT capability,resource_type
+                    FROM core_package_entitlements WHERE package_id=? AND package_version=?
+                    ORDER BY capability,resource_type""",
+                    (row["package_id"], row["package_version"])).fetchall()
+                result.append({
+                    "package_name": row["package_name"],
+                    "version": row["package_version"],
+                    "entitlements": tuple({"capability": item["capability"],
+                                           "resource_type": item["resource_type"]}
+                                          for item in entitlements),
+                    "features": tuple(sorted({value for value in
+                        definition.get("features", []) if isinstance(value, str)})),
+                })
+            return tuple(result)
+        finally:
+            db.close()
+
     def account_is_active(self, account_id):
         """Minimal host-side existence check for authorized account context resolution."""
         if not isinstance(account_id, str) or not account_id:

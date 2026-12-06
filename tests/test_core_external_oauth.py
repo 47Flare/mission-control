@@ -1690,6 +1690,73 @@ class CoreExternalOAuthTests(unittest.TestCase):
             headers={"Authorization": "Bearer " + tokens["access_token"]}, json={})
         self.assertEqual(logged_out.status_code, 401)
 
+    def test_account_search_is_limited_to_consented_ids_and_admin_scope(self):
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [
+            {"id": "account-a", "name": "Patricia Example"},
+            {"id": "account-b", "name": "Patricia Services"},
+        ]
+        verifier = "z" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a", "account-b"])
+        tokens = self._token(client_id, code, verifier)
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+
+        denied = self.client.post("/oauth/mcp/v1/tools/search_accounts",
+            headers=headers, json={"query": "Patricia"})
+        self.assertEqual(denied.status_code, 403)
+
+        # A fresh OAuth family receives only the explicitly requested admin scope.
+        self.client.post("/oauth/revoke", data={"client_id": client_id,
+            "token": tokens["access_token"]})
+        admin_client, admin_code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a", "account-b"],
+            scope="mcp:read mcp:admin")
+        admin_tokens = self._token(admin_client, admin_code, verifier)
+        result = self.client.post("/oauth/mcp/v1/tools/search_accounts",
+            headers={"Authorization": "Bearer " + admin_tokens["access_token"]},
+            json={"query": "Patricia", "page_size": 1})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["items"], [{"display_name": "Patricia Example"}])
+        self.assertEqual(result.json["next_cursor"], "1")
+        serialized = result.get_data(as_text=True)
+        self.assertNotIn("account-a", serialized)
+        self.assertNotIn("account-b", serialized)
+
+        self.local_authorization.allow_admin = False
+        revoked = self.client.post("/oauth/mcp/v1/tools/search_accounts",
+            headers={"Authorization": "Bearer " + admin_tokens["access_token"]},
+            json={"query": "Patricia"})
+        self.assertEqual(revoked.status_code, 403)
+
+    def test_account_entitlements_requires_live_admin_permission_and_hides_internal_ids(self):
+        from core.external_oauth import _OAUTH_PRINCIPAL, _RequestPrincipal
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.local_authorization.allowed_admin_accounts.add("account-a")
+        self.store.account_package_entitlements = lambda account_id: (
+            {"package_name": "Synthetic plan", "version": 2,
+             "entitlements": ({"capability": "servers:view", "resource_type": "*"},),
+             "features": ()},)
+        principal = _RequestPrincipal(
+            Identity("admin-1", None, "superadmin", True), 7, "s" * 64,
+            ("account-a",), "client-a", "mcp:read mcp:admin", "2099-01-01T00:00:00Z",
+            "f" * 32, None)
+        token = _OAUTH_PRINCIPAL.set(principal)
+        try:
+            rows = self.adapter._account_entitlements(principal.identity, "account-a")
+            self.assertEqual(rows[0]["package_name"], "Synthetic plan")
+            self.assertNotIn("account_id", repr(rows))
+            self.assertNotIn("package_id", repr(rows))
+            self.local_authorization.allow_admin = False
+            with self.assertRaises(PermissionError):
+                self.adapter._account_entitlements(principal.identity, "account-a")
+        finally:
+            _OAUTH_PRINCIPAL.reset(token)
+
     def test_superadmin_session_revocation_invalidates_consent_account_reads(self):
         self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
         self.auth_store.admin_version = 7
@@ -2321,7 +2388,10 @@ class CoreExternalOAuthTests(unittest.TestCase):
              patch.object(CoreReadClient, "call", new=read_from_live_core):
             names, results, denied_b, revoked, action_result = __import__("asyncio").run(run_client())
         self.assertEqual(names, ["current_identity", "available_accounts", "available_services",
-            "effective_permissions", "authorized_resources", action_tool_name("fixture.fixture.lookup")])
+            "effective_permissions", "account_entitlements", "authorized_resources",
+            "search_accounts", "search_resources",
+            "resolve_resource_reference",
+            action_tool_name("fixture.fixture.lookup")])
         self.assertTrue(all(not result.is_error for result in results.values()))
         # The public identity tool intentionally returns presence/role only;
         # subject and consented account IDs remain private to Core.

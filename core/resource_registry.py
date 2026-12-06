@@ -1669,20 +1669,23 @@ class PluginResourceRegistryView:
             return False
 
     def discover(self, resource_type, *, permission, context=None, limit=100,
-                 service_id=None):
+                 service_id=None, after_id=""):
         if resource_type not in self._readable_types:
             raise ResourceRegistryDenied("resource_type_not_approved_for_discovery")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("resource_discovery_limit_invalid")
         if service_id is not None:
             service_id = _text(service_id, "service_id", 64)
+        if after_id:
+            after_id = _text(after_id, "after_id", 64)
+        else:
+            after_id = ""
         identity, client, account_id, authorized_permission, administrative = (
             self._authorized_context(permission, context))
         self._store._sync_core_servers(account_id)
         db = self._store._connect()
         try:
             visible = []
-            after_id = ""
             while len(visible) < limit:
                 rows = db.execute("""SELECT r.*,p.epoch,p.active,
                         e.id AS account_edge_id,e.revision AS account_edge_revision,
@@ -1718,6 +1721,99 @@ class PluginResourceRegistryView:
         self._read_audit(account_id, resource_type, authorized_permission,
                          len(visible), administrative=administrative)
         return tuple(visible)
+
+    @staticmethod
+    def _searchable_resource_text(resource):
+        """Search stable labels only; never turn arbitrary metadata into an oracle."""
+        values = [resource.id, resource.type, resource.provider_id,
+                  resource.service_id]
+        for key in ("fqdn", "name", "database_name", "hostname", "domain",
+                    "display_name", "label", "alias", "title"):
+            value = resource.metadata.get(key)
+            if isinstance(value, str):
+                values.append(value)
+        return " ".join(values).casefold()
+
+    @staticmethod
+    def _resource_label(resource):
+        """Return a safe display label from metadata already approved by Registry."""
+        preferred = ("fqdn", "name", "database_name", "hostname", "domain",
+                     "display_name", "label", "alias", "title")
+        for key in preferred:
+            value = resource.metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:160]
+        return resource.id
+
+    def search(self, resource_type, *, permission, query="", context=None,
+               page_size=20, cursor=None, service_id=None):
+        """Search authorized Registry records without exposing an unscoped list.
+
+        The cursor is a continuation hint only, never an authorization token.
+        Every page performs the normal context, service and per-resource checks.
+        Results carry only a presentation label and an opaque Registry reference.
+        """
+        if (not isinstance(query, str) or len(query) > 160
+                or query != query.strip()):
+            raise ValueError("resource_search_query_invalid")
+        if type(page_size) is not int or not 1 <= page_size <= 50:
+            raise ValueError("resource_search_page_size_invalid")
+        after_id = ""
+        if cursor is not None:
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 64:
+                raise ValueError("resource_search_cursor_invalid")
+            after_id = cursor
+        needle = query.casefold()
+        matches = []
+        last_scanned = after_id
+        while len(matches) <= page_size:
+            batch = self.discover(resource_type, permission=permission,
+                context=context, limit=100, service_id=service_id,
+                after_id=last_scanned)
+            if not batch:
+                break
+            for resource in batch:
+                last_scanned = resource.id
+                if not needle or needle in self._searchable_resource_text(resource):
+                    matches.append(resource)
+                    if len(matches) > page_size:
+                        break
+            if len(matches) > page_size or len(batch) < 100:
+                break
+        has_more = len(matches) > page_size
+        visible = matches[:page_size]
+        items = tuple({
+            "resource_ref": resource.id,
+            "type": resource.type,
+            "label": self._resource_label(resource),
+            "provider_id": resource.provider_id,
+            "service_id": resource.service_id,
+            "status": resource.status,
+        } for resource in visible)
+        return {"items": items,
+                "next_cursor": items[-1]["resource_ref"] if has_more else None}
+
+    def resolve_reference(self, resource_type, reference, *, permission,
+                          context=None, service_id=None, suggestion_limit=5):
+        """Resolve an exact visible label/reference; never guess on ambiguity."""
+        if (not isinstance(reference, str) or not reference.strip()
+                or len(reference) > 160 or reference != reference.strip()):
+            raise ValueError("resource_reference_invalid")
+        if type(suggestion_limit) is not int or not 1 <= suggestion_limit <= 10:
+            raise ValueError("resource_reference_suggestion_limit_invalid")
+        page = self.search(resource_type, permission=permission, query=reference,
+            context=context, page_size=suggestion_limit + 1, service_id=service_id)
+        candidates = list(page["items"])
+        needle = reference.casefold()
+        exact = [item for item in candidates
+                 if item["resource_ref"].casefold() == needle
+                 or item["label"].casefold() == needle]
+        if len(exact) == 1:
+            return {"status": "resolved", "resource": exact[0], "candidates": ()}
+        choices = exact if exact else candidates[:suggestion_limit]
+        return {"status": "ambiguous" if len(exact) > 1 else
+                    "needs_clarification" if choices else "not_found",
+                "resource": None, "candidates": tuple(choices)}
 
     def get(self, resource_id, *, permission, context=None):
         """Re-resolve one resource immediately before a consumer operation."""

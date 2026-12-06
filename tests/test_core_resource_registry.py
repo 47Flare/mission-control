@@ -1072,6 +1072,46 @@ class ResourceRegistryTests(unittest.TestCase):
         with self.assertRaises(ResourceRegistryDenied):
             denied[0].own_services(context=context)
 
+    def test_search_pages_and_reference_resolution_stay_within_authorized_account(self):
+        first = self.register("domainer", "acct_a", "domain", "domain-a",
+                              {"fqdn": "shared.example"})
+        second = self.register("domainer", "acct_a", "domain", "domain-a-2",
+                               {"fqdn": "shared.example"})
+        foreign = self.register("domainer", "acct_b", "domain", "foreign.example",
+                                {"fqdn": "foreign.example"})
+        self.allow("acct_a", "domainer:read")
+
+        first_page = self.views["domainer"].search("domain", permission="domainer:read",
+            query="example", page_size=1)
+        self.assertEqual(len(first_page["items"]), 1)
+        self.assertIsNotNone(first_page["next_cursor"])
+        second_page = self.views["domainer"].search("domain", permission="domainer:read",
+            query="example", page_size=1, cursor=first_page["next_cursor"])
+        refs = {first_page["items"][0]["resource_ref"],
+                second_page["items"][0]["resource_ref"]}
+        self.assertEqual(refs, {first.id, second.id})
+        self.assertIsNone(second_page["next_cursor"])
+        secret_search = self.views["domainer"].search("domain",
+            permission="domainer:read", query="secret-marker", page_size=5)
+        self.assertEqual(secret_search["items"], ())
+        from types import SimpleNamespace
+        searchable = self.views["domainer"]._searchable_resource_text(SimpleNamespace(
+            id="domain-id", type="domain", provider_id="domainer",
+            service_id="domainer.domains",
+            metadata={"fqdn": "safe.example", "internal_token": "secret-marker"}))
+        self.assertNotIn("secret-marker", searchable)
+        self.assertNotIn(foreign.id, refs)
+
+        ambiguous = self.views["domainer"].resolve_reference(
+            "domain", "shared.example", permission="domainer:read")
+        self.assertEqual(ambiguous["status"], "ambiguous")
+        self.assertIsNone(ambiguous["resource"])
+        self.assertEqual({row["resource_ref"] for row in ambiguous["candidates"]},
+                         {first.id, second.id})
+        unresolved = self.views["domainer"].resolve_reference(
+            "domain", "foreign.example", permission="domainer:read")
+        self.assertEqual(unresolved["status"], "not_found")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -138,20 +138,71 @@ class MissionControlMCPTests(unittest.TestCase):
             introspection_secret="test-secret-" * 4,
         )
 
-    def test_sdk_server_registers_exactly_five_read_tools(self):
+    def test_sdk_server_registers_scoped_search_tools(self):
         server = create_server(self.settings, action_client=_ActionClient())
         self.assertEqual(server.version, "0.3.0")
         tools = asyncio.run(server.list_tools())
         self.assertEqual(
             {tool.name for tool in tools},
             {"current_identity", "available_accounts", "available_services",
-             "effective_permissions", "authorized_resources"},
+             "effective_permissions", "authorized_resources", "search_resources",
+             "resolve_resource_reference"},
         )
         by_name = {tool.name: tool for tool in tools}
         for name in ("available_services", "effective_permissions", "authorized_resources"):
             self.assertNotIn("account_id", by_name[name].input_schema["properties"])
         self.assertIn("resource_type", by_name["authorized_resources"].input_schema["properties"])
         self.assertIn("permission", by_name["authorized_resources"].input_schema["properties"])
+
+    def test_account_search_tool_is_hidden_without_admin_scope(self):
+        from mcp.server.auth.provider import AccessToken
+        server = create_server(self.settings, action_client=_ActionClient())
+        token = AccessToken(token="synthetic", client_id="client", scopes=["mcp:read"],
+            expires_at=int(time.time()) + 600, resource=self.settings.resource_uri,
+            subject="subject", claims={})
+        with patch("mission_control_mcp.server.get_access_token", return_value=token):
+            names = {tool.name for tool in asyncio.run(server.list_tools())}
+        self.assertNotIn("search_accounts", names)
+        self.assertNotIn("account_entitlements", names)
+
+        token.scopes = ["mcp:read", "mcp:admin"]
+        with patch("mission_control_mcp.server.get_access_token", return_value=token):
+            names = {tool.name for tool in asyncio.run(server.list_tools())}
+        self.assertIn("search_accounts", names)
+        self.assertIn("account_entitlements", names)
+
+    def test_scoped_search_tools_forward_only_declared_arguments(self):
+        server = create_server(self.settings, action_client=_ActionClient())
+        calls = []
+
+        async def fake_call(_core, tool, arguments):
+            calls.append((tool, arguments))
+            if tool == "account_entitlements":
+                return []
+            return {"items": [], "next_cursor": None}
+
+        with patch("mission_control_mcp.server.CoreReadClient.call", new=fake_call):
+            asyncio.run(server.call_tool("account_entitlements", {}))
+            asyncio.run(server.call_tool("search_accounts", {
+                "query": "Patricia", "page_size": 10, "cursor": "0"}))
+            asyncio.run(server.call_tool("search_resources", {
+                "resource_type": "domain", "permission": "domain-watcher:view",
+                "query": "example", "page_size": 5, "cursor": "opaque",
+                "service_id": "domain-watcher.domains"}))
+            asyncio.run(server.call_tool("resolve_resource_reference", {
+                "resource_type": "domain", "permission": "domain-watcher:view",
+                "reference": "example.test", "service_id": "domain-watcher.domains"}))
+
+        self.assertEqual(calls, [
+            ("account_entitlements", {}),
+            ("search_accounts", {"query": "Patricia", "page_size": 10, "cursor": "0"}),
+            ("search_resources", {"resource_type": "domain",
+                "permission": "domain-watcher:view", "query": "example", "page_size": 5,
+                "cursor": "opaque", "service_id": "domain-watcher.domains"}),
+            ("resolve_resource_reference", {"resource_type": "domain",
+                "permission": "domain-watcher:view", "reference": "example.test",
+                "service_id": "domain-watcher.domains"}),
+        ])
 
     def test_static_read_tools_never_send_model_selected_account_id(self):
         server = create_server(self.settings, action_client=_ActionClient())
@@ -166,10 +217,24 @@ class MissionControlMCPTests(unittest.TestCase):
             asyncio.run(server.call_tool("effective_permissions", {}))
             asyncio.run(server.call_tool("authorized_resources", {
                 "resource_type": "database", "permission": "sql-manager:view"}))
+            asyncio.run(server.call_tool("account_entitlements", {}))
+            asyncio.run(server.call_tool("search_resources", {
+                "resource_type": "database", "permission": "sql-manager:view",
+                "query": "billing"}))
+            asyncio.run(server.call_tool("resolve_resource_reference", {
+                "resource_type": "database", "permission": "sql-manager:view",
+                "reference": "billing"}))
         self.assertEqual(calls, [
             ("available_services", {}), ("effective_permissions", {}),
             ("authorized_resources", {
                 "resource_type": "database", "permission": "sql-manager:view"}),
+            ("account_entitlements", {}),
+            ("search_resources", {"resource_type": "database",
+                "permission": "sql-manager:view", "query": "billing",
+                "page_size": 20, "cursor": None, "service_id": None}),
+            ("resolve_resource_reference", {"resource_type": "database",
+                "permission": "sql-manager:view", "reference": "billing",
+                "service_id": None}),
         ])
 
     def test_dynamic_catalog_call_uses_exact_authorized_action_and_envelope(self):
@@ -451,6 +516,7 @@ class MissionControlMCPTests(unittest.TestCase):
             tool_names, result, action_result = asyncio.run(run_client())
         self.assertEqual(tool_names, ["current_identity", "available_accounts",
             "available_services", "effective_permissions", "authorized_resources",
+            "search_resources", "resolve_resource_reference",
             action_tool_name("disposable-manager.inventory.summary")])
         self.assertFalse(result.is_error)
         self.assertNotIn("subject_id", result.content[0].text)

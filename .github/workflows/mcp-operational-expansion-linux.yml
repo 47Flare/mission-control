@@ -8,6 +8,8 @@ on:
       - core/assistant_action*.py
       - core/assistant_action*.json
       - core/external_oauth.py
+      - core/administration.py
+      - core/resource_registry.py
       - core/plugins.py
       - core/plugin_sources.py
       - core/plugin_registry.py
@@ -15,6 +17,8 @@ on:
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
+      - tests/test_core2_domain_foundation.py
+      - tests/test_core_resource_registry.py
       - tests/test_plugin_source_catalog.py
       - tests/test_standalone_composition.py
       - requirements-dev.txt
@@ -25,6 +29,8 @@ on:
     paths:
       - core/assistant_action*.py
       - core/external_oauth.py
+      - core/administration.py
+      - core/resource_registry.py
       - core/plugins.py
       - core/plugin_sources.py
       - core/plugin_registry.py
@@ -32,6 +38,8 @@ on:
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
+      - tests/test_core2_domain_foundation.py
+      - tests/test_core_resource_registry.py
       - tests/test_plugin_source_catalog.py
       - tests/test_standalone_composition.py
       - requirements-dev.txt
@@ -60,6 +68,33 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Checkout pinned plugin candidates
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: 082668a057f365cc354bc9481f6cd86abf6bec17
+          path: .candidates/servers-manager
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout pinned SQL Manager candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: 8d0af6616f51740b0f12dd5534e29253e6e922c3
+          path: .candidates/sql-manager
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout pinned Domain Watcher candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 47Flare/mission-control
+          ref: 121c907977f011c7a23e4267608b0396aedc41a9
+          path: .candidates/domain-watcher
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Install test dependencies
         run: |
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
@@ -74,6 +109,42 @@ jobs:
             tests/test_assistant_action_store.py \
             tests/test_authorization_coordinator.py \
             tests/test_core_external_oauth.py \
+            tests/test_core2_domain_foundation.py \
+            tests/test_core_resource_registry.py \
             tests/test_plugin_source_catalog.py \
             tests/test_standalone_composition.py \
             plugins/mission_control_mcp/tests
+
+      - name: Verify pinned plugin source revisions
+        run: |
+          test "$(git -C .candidates/servers-manager rev-parse HEAD)" = 082668a057f365cc354bc9481f6cd86abf6bec17
+          test "$(git -C .candidates/sql-manager rev-parse HEAD)" = 8d0af6616f51740b0f12dd5534e29253e6e922c3
+          test "$(git -C .candidates/domain-watcher rev-parse HEAD)" = 121c907977f011c7a23e4267608b0396aedc41a9
+
+      - name: Run pinned Servers Manager vertical
+        env:
+          ATLAS_ASSISTANT_ACTIONS_CORE: ${{ github.workspace }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/servers-manager:$PYTHONPATH"
+          python -m pytest -q \
+            .candidates/servers-manager/tests/test_assistant_inventory_actions.py \
+            .candidates/servers-manager/tests/test_resource_account_edge_commands.py \
+            .candidates/servers-manager/tests/test_assistant_inventory_actions_core_candidate.py
+
+      - name: Run pinned SQL Manager vertical
+        env:
+          ATLAS_ASSISTANT_ACTIONS_CORE: ${{ github.workspace }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/sql-manager:$PYTHONPATH"
+          python -m pytest -q \
+            .candidates/sql-manager/tests/test_sql_manager_assistant_actions.py \
+            .candidates/sql-manager/tests/test_sql_manager_assistant_action_context.py
+
+      - name: Run pinned Domain Watcher vertical
+        env:
+          ATLAS_ASSISTANT_ACTIONS_CORE: ${{ github.workspace }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.candidates/domain-watcher:$PYTHONPATH"
+          python -m pytest -q \
+            .candidates/domain-watcher/tests/test_domain_watcher_assistant_actions.py \
+            .candidates/domain-watcher/tests/test_domain_watcher_edge_vertical.py

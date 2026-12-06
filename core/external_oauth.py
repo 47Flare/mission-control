@@ -33,7 +33,8 @@ _TEST_CLIENT_NAME_PREFIX = "47Flare MCP DEV validation"
 _RESOURCE = "https://mc.47flare.com/mcp"
 _READ_ONLY_TOOL_NAMES = frozenset({
     "current_identity", "available_accounts", "available_services",
-    "effective_permissions", "authorized_resources",
+    "effective_permissions", "account_entitlements", "authorized_resources", "search_accounts",
+    "search_resources", "resolve_resource_reference",
 })
 _OAUTH_PRINCIPAL: ContextVar["OAuthPrincipal | None"] = ContextVar(
     "47flare_external_oauth_principal", default=None)
@@ -1009,7 +1010,7 @@ class _ExternalAuthorization:
 
 
 class MCPReadAdapter:
-    """Five read-only operations over the composed Core services."""
+    """Bounded read-only MCP operations over composed Core services."""
 
     def __init__(self, *, oauth_store, store, auth_store, local_authorization, plugin_manager,
                  resource_registry, account_directory, oauth_account_resolver,
@@ -1489,6 +1490,10 @@ class MCPReadAdapter:
                 rows = ([{"selected": True}] if account_id is not None else [])
                 result = "allowed"
                 return rows
+            if tool == "search_accounts":
+                output = self._search_accounts(principal, arguments)
+                result = "allowed"
+                return output
             if not isinstance(account_id, str):
                 raise PermissionError("mcp_account_context_required")
             requested_account = arguments.get("account_id")
@@ -1507,8 +1512,15 @@ class MCPReadAdapter:
                     output = self._services(identity, account_id)
                 elif tool == "effective_permissions":
                     output = self._permissions(identity, account_id)
-                else:
+                elif tool == "account_entitlements":
+                    output = self._account_entitlements(identity, account_id)
+                elif tool == "authorized_resources":
                     output = self._resources(identity, account_id, arguments)
+                elif tool == "search_resources":
+                    output = self._search_resources(identity, account_id, arguments)
+                else:
+                    output = self._resolve_resource_reference(
+                        identity, account_id, arguments)
             finally:
                 _OAUTH_PRINCIPAL.reset(active)
             result = "allowed"
@@ -1518,7 +1530,7 @@ class MCPReadAdapter:
             if candidate in {
                 "mcp_account_not_consented", "mcp_account_unavailable",
                 "mcp_account_directory_unavailable", "mcp_admin_permission_denied",
-                "mcp_resource_scope_invalid",
+                "mcp_resource_scope_invalid", "mcp_admin_scope_required",
             }:
                 reason_code = candidate
             raise
@@ -1593,6 +1605,18 @@ class MCPReadAdapter:
         return [{"permission": cap, "effective": True} for cap in candidates
                 if self._admin_allowed(identity, account_id, cap, account_id)]
 
+    def _account_entitlements(self, identity, account_id):
+        principal = _OAUTH_PRINCIPAL.get()
+        if (identity.role != "superadmin" or principal is None
+                or "mcp:admin" not in principal.scope.split()
+                or not self._admin_allowed(identity, account_id,
+                                           "admin:accounts:view", account_id)):
+            raise PermissionError("mcp_admin_permission_denied")
+        try:
+            return self.store.account_package_entitlements(account_id)
+        except Exception:
+            raise PermissionError("mcp_account_entitlements_unavailable") from None
+
     def _resources(self, identity, account_id, arguments):
         resource_type = arguments.get("resource_type")
         permission = arguments.get("permission")
@@ -1606,6 +1630,87 @@ class MCPReadAdapter:
                  "provider_id": item.provider_id, "service_id": item.service_id,
                  "status": item.status, "metadata": dict(item.metadata),
                  "revision": item.revision} for item in resources]
+
+    @staticmethod
+    def _bounded_page(arguments, *, maximum=50):
+        page_size = arguments.get("page_size", 20)
+        cursor = arguments.get("cursor")
+        if type(page_size) is not int or not 1 <= page_size <= maximum:
+            raise PermissionError("mcp_search_scope_invalid")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor
+                                   or len(cursor) > 64):
+            raise PermissionError("mcp_search_scope_invalid")
+        return page_size, cursor
+
+    def _search_accounts(self, principal, arguments):
+        """Search only accounts already consented to and currently admin-visible."""
+        if (principal.identity.role != "superadmin"
+                or "mcp:admin" not in principal.scope.split()):
+            raise PermissionError("mcp_admin_scope_required")
+        query = arguments.get("query")
+        if (not isinstance(query, str) or len(query) > 160
+                or query != query.strip() or len(query) < 2):
+            raise PermissionError("mcp_search_scope_invalid")
+        page_size, cursor = self._bounded_page(arguments, maximum=20)
+        offset = 0
+        if cursor is not None:
+            if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", cursor):
+                raise PermissionError("mcp_search_scope_invalid")
+            offset = int(cursor)
+        try:
+            rows = self.oauth_account_resolver.list_consented_accounts(
+                principal.identity, principal.session_version,
+                principal.account_ids)
+        except Exception:
+            raise PermissionError("mcp_account_directory_unavailable") from None
+        needle = query.casefold()
+        matches = [row for row in rows
+                   if needle in row["name"].casefold()]
+        page = matches[offset:offset + page_size]
+        next_cursor = (str(offset + page_size)
+                       if offset + page_size < len(matches) else None)
+        return {"items": [{"display_name": row["name"]} for row in page],
+                "next_cursor": next_cursor,
+                "ambiguity": "multiple" if len(matches) > 1 else
+                    "single" if len(matches) == 1 else "none"}
+
+    def _search_resources(self, identity, account_id, arguments):
+        resource_type = arguments.get("resource_type")
+        permission = arguments.get("permission")
+        query = arguments.get("query", "")
+        service_id = arguments.get("service_id")
+        page_size, cursor = self._bounded_page(arguments)
+        if (not isinstance(resource_type, str)
+                or resource_type not in self.resource_view._readable_types
+                or not isinstance(permission, str)
+                or permission not in self.resource_view._permissions
+                or service_id is not None and not isinstance(service_id, str)):
+            raise PermissionError("mcp_resource_scope_invalid")
+        context = ClientContext(account_id, account_id, identity.role == "superadmin")
+        try:
+            return self.resource_view.search(resource_type, permission=permission,
+                query=query, context=context, page_size=page_size,
+                cursor=cursor, service_id=service_id)
+        except Exception:
+            raise PermissionError("mcp_resource_scope_invalid") from None
+
+    def _resolve_resource_reference(self, identity, account_id, arguments):
+        resource_type = arguments.get("resource_type")
+        permission = arguments.get("permission")
+        reference = arguments.get("reference")
+        service_id = arguments.get("service_id")
+        if (not isinstance(resource_type, str)
+                or resource_type not in self.resource_view._readable_types
+                or not isinstance(permission, str)
+                or permission not in self.resource_view._permissions
+                or service_id is not None and not isinstance(service_id, str)):
+            raise PermissionError("mcp_resource_scope_invalid")
+        context = ClientContext(account_id, account_id, identity.role == "superadmin")
+        try:
+            return self.resource_view.resolve_reference(resource_type, reference,
+                permission=permission, context=context, service_id=service_id)
+        except Exception:
+            raise PermissionError("mcp_resource_scope_invalid") from None
 
     def _admin_allowed(self, identity, account_id, permission, resource_id=None):
         from .contracts import AuthorizationRequest
