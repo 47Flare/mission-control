@@ -1060,17 +1060,7 @@ class AssistantActionBroker:
                 "client_ref": self.audit_reference(current.client_id or ""),
                 "family_ref": self.audit_reference(current.oauth_family_id or ""),
                 "account_ref": self.audit_reference(current_client.access_account_id),
-                "plugin_id": action.id.split(".", 1)[0],
                 "action_id": action.id, "action_version": action.version,
-                "service_key": action.service,
-                "capability": action.capability,
-                "oauth_scope": action.oauth_scope,
-                "scope": action.scope,
-                "resource_type": action.resource_type,
-                "resource_ref": (self.audit_reference(resource_id)
-                                 if resource_id is not None else None),
-                "effect": action.effect, "risk": action.risk,
-                "confirmation_required": action.confirmation_required,
                 "policy_target_digest": target_digest,
                 "policy_revision": policy_revision,
                 "operation": action.operation,
@@ -1079,6 +1069,23 @@ class AssistantActionBroker:
                 "resource_revision": binding.resource_revision,
                 "scope_digest": binding.oauth_scope_hash,
             }
+            if plugin_receipt_action:
+                # Plugin-owned write receipts use the same Core claim/ledger
+                # but bind the complete action semantics. Host Registry edge
+                # receipts have their own canonical binding function and must
+                # retain that exact field set for the handoff digest.
+                coordinator_binding.update({
+                    "plugin_id": action.id.split(".", 1)[0],
+                    "service_key": action.service,
+                    "capability": action.capability,
+                    "oauth_scope": action.oauth_scope,
+                    "scope": action.scope,
+                    "resource_type": action.resource_type,
+                    "resource_ref": (self.audit_reference(resource_id)
+                                     if resource_id is not None else None),
+                    "effect": action.effect, "risk": action.risk,
+                    "confirmation_required": action.confirmation_required,
+                })
 
             def validate_at_linearization():
                 try:
