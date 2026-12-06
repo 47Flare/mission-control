@@ -134,36 +134,50 @@ def action_declarations():
 
 def register_actions(plugin, register):
     """Stage existing operations; PluginContext rejects actions without host approval."""
-    register("hosting.inventory", lambda **values: hosting_inventory(plugin, **values))
+    def inventory_handler(*, assistant_action_context, **values):
+        return hosting_inventory(plugin,
+            assistant_action_context=assistant_action_context, **values)
+
+    register("hosting.inventory", inventory_handler)
     register("hosting.create", lambda **values: create_access_action(plugin, **values))
     register("access.replace_key", lambda **values: replace_access_key_action(plugin, **values))
     register("access.revoke", lambda **values: revoke_access_action(plugin, **values))
 
 
 def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
-                      idempotency_key):
+                      idempotency_key, assistant_action_context=None):
     del idempotency_key
     if (not isinstance(parameters, Mapping)
             or set(parameters) - {"include_revoked"}
             or ("include_revoked" in parameters and type(parameters["include_revoked"]) is not bool)
             or not isinstance(resource_id, str) or not resource_id):
         raise AssistantActionUnavailable("hosting_resource_required")
-    services = getattr(getattr(plugin, "_context", None), "services", None)
-    action_context = getattr(services, "assistant_action_context", None)
-    account_id = getattr(getattr(action_context, "client", None), "access_account_id", None)
-    identity = getattr(action_context, "identity", None)
+    action_context = assistant_action_context
+    selected = getattr(action_context, "client", None)
+    account_id = getattr(selected, "access_account_id", None)
+    identity = getattr(principal, "identity", None)
     actor_id = getattr(identity, "subject_id", None)
-    if (getattr(action_context, "plugin_id", None) != "sftp-manager"
+    require_current = getattr(action_context, "require_current", None)
+    if (not callable(require_current)
+            or getattr(action_context, "plugin_id", None) != "sftp-manager"
             or getattr(action_context, "action_id", None) != "sftp-manager.hosting.inventory"
             or getattr(action_context, "capability", None) != "sftp-manager:view"
             or getattr(action_context, "service_key", None) != "sftp-manager.access"
-            or not callable(getattr(action_context, "authorize", None))
+            or getattr(action_context, "resource_type", None) != "hosting"
+            or getattr(action_context, "resource_id", None) != resource_id
+            or selected != client
             or getattr(client, "access_account_id", None) != account_id
-            or getattr(getattr(principal, "identity", None), "subject_id", None) != actor_id
             or not isinstance(account_id, str) or not account_id
             or not isinstance(actor_id, str) or not actor_id
             or ("hosting", resource_id) not in getattr(action_context, "resource_refs", ())):
         raise AssistantActionUnavailable("account_context_required")
+    try:
+        if require_current() is not True:
+            raise AssistantActionUnavailable("permission_denied")
+    except AssistantActionUnavailable:
+        raise
+    except Exception:
+        raise AssistantActionUnavailable("permission_denied") from None
     if plugin._manager is None or plugin._resources is None:
         raise AssistantActionUnavailable("sftp_manager_unavailable")
 
@@ -176,10 +190,6 @@ def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
             or getattr(resource, "account_id", None) != account_id
             or getattr(resource, "status", None) != "active"):
         raise AssistantActionUnavailable("hosting_unavailable")
-    if not _authorize_action(action_context, "sftp-manager:view",
-                             hosting.hosting_id, "hosting"):
-        raise AssistantActionUnavailable("permission_denied")
-
     # Avoid SftpManager.list_accesses here: it may repair Registry relations,
     # while this action is strictly read-only. Repository query is bounded and
     # constrained to Core-resolved account, hosting, and acting user.
@@ -206,6 +216,13 @@ def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
             result["port"] = hosting.port
         if isinstance(hosting.host_key_fingerprint, str) and hosting.host_key_fingerprint:
             result["host_key_fingerprint"] = hosting.host_key_fingerprint
+    try:
+        if require_current() is not True:
+            raise AssistantActionUnavailable("permission_denied")
+    except AssistantActionUnavailable:
+        raise
+    except Exception:
+        raise AssistantActionUnavailable("permission_denied") from None
     return result
 
 

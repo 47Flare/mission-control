@@ -14,7 +14,7 @@ from sftp_manager.contracts import SftpAccess, SftpHosting
 from sftp_manager.plugin import SftpManagerPlugin
 from sftp_manager.service import SftpManagerUnavailable
 from sftp_manager.registry_hosting import RegistryHostingResolver
-from core.contracts import AuthorizationDecision, Identity
+from core.contracts import Identity
 
 
 ROOT = Path(__file__).parents[1]
@@ -120,29 +120,23 @@ class _Plugin:
 def _invoke(plugin, *, account="account-a", resource_id="res_host_a", actor="user-a"):
     client = SimpleNamespace(access_account_id=account)
     principal_identity = Identity(actor, None, "client")
-    scoped_identity = Identity(actor, account, "client")
     checked = []
 
-    def authorize(request):
-        checked.append(request)
-        allowed = (request.identity == scoped_identity and request.client == client
-                   and request.permission == "sftp-manager:view"
-                   and request.resource_id == "res_host_a"
-                   and getattr(request, "resource_type", None) in (None, "hosting")
-                   and actor == "user-a" and account == "account-a")
-        return AuthorizationDecision(allowed)
+    def require_current():
+        checked.append((account, actor, resource_id))
+        return account == "account-a" and actor == "user-a" and resource_id == "res_host_a"
 
     context = SimpleNamespace(plugin_id="sftp-manager",
         action_id="sftp-manager.hosting.inventory", capability="sftp-manager:view",
-        service_key="sftp-manager.access", identity=scoped_identity, client=client,
+        service_key="sftp-manager.access", client=client,
+        resource_type="hosting", resource_id=resource_id,
         resource_refs=(("hosting", resource_id), ("account", account)),
-        authorize=authorize, confirmation_class="none",
-        confirmation_policy_version="a" * 64)
-    plugin._context = SimpleNamespace(services=SimpleNamespace(
-        assistant_action_context=context))
+        require_current=require_current)
+    plugin._context = SimpleNamespace(services=SimpleNamespace())
     result = hosting_inventory(plugin, parameters={},
         principal=SimpleNamespace(identity=principal_identity), client=client,
-        resource_id=resource_id, idempotency_key="unused-read-key")
+        resource_id=resource_id, idempotency_key="unused-read-key",
+        assistant_action_context=context)
     return result, context, checked
 
 
@@ -182,7 +176,7 @@ def test_inventory_is_account_hosting_and_principal_scoped_and_secret_safe():
     assert "opaque-do-not-return" not in repr(result)
     assert "server_id" not in result and "administrative_ref" not in result
     assert plugin._manager.repository.calls == [("account-a", "res_host_a", 100, "user-a")]
-    assert checked and checked[0].identity == context.identity
+    assert checked == [("account-a", "user-a", "res_host_a")] * 2
     assert plugin._resources.calls
     assert all(call[-1].access_account_id == "account-a"
                for call in plugin._resources.calls)
@@ -224,6 +218,9 @@ def test_registration_stages_existing_mutations_behind_core_host_approval():
     assert tuple(registered) == ("hosting.inventory", "hosting.create",
                                  "access.replace_key", "access.revoke")
     assert all(callable(handler) for handler in registered.values())
+    import inspect
+    assert "assistant_action_context" in inspect.signature(
+        registered["hosting.inventory"]).parameters
 
 
 def test_synthetic_oauth_entitlement_call_uses_exact_service_permission_and_context():
