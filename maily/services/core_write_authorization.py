@@ -116,8 +116,7 @@ _ASSISTANT_ACTION_IDS = {
 }
 
 
-def _require_action_context(action_context, *, action_id, resource_id,
-                            service_id=None, client=None):
+def _require_action_context(action_context, *, action_id, resource_id, client=None):
     """Validate the immutable host lease and ask Core to revalidate it live.
 
     The context is supplied only as an Assistant Action handler kwarg. Maily
@@ -133,6 +132,8 @@ def _require_action_context(action_context, *, action_id, resource_id,
         "action_id": action_name,
         "action_version": "1.0.0",
         "capability": LIMIT_PERMISSION,
+        "scope": "resource",
+        "service_key": SERVICE_KEY,
         "resource_type": "maily.mailbox",
         "resource_id": resource_id,
     }
@@ -141,9 +142,9 @@ def _require_action_context(action_context, *, action_id, resource_id,
             raise WriteAuthorizationDenied("assistant_action_context_denied")
     if client is not None and getattr(action_context, "client", None) != client:
         raise WriteAuthorizationDenied("assistant_action_context_denied")
-    bound_service = getattr(action_context, "service_id", None)
-    if (not isinstance(bound_service, str) or not bound_service
-            or service_id is not None and bound_service != service_id):
+    refs = getattr(action_context, "resource_refs", ())
+    if (not isinstance(refs, (tuple, list))
+            or ("maily.mailbox", resource_id) not in refs):
         raise WriteAuthorizationDenied("assistant_action_context_denied")
     require_current = getattr(action_context, "require_current", None)
     if not callable(require_current):
@@ -157,12 +158,11 @@ def _require_action_context(action_context, *, action_id, resource_id,
     return action_context
 
 
-def host_action_context(action_context, action_id, resource_id, client,
-                        *, service_id=None):
+def host_action_context(action_context, action_id, resource_id, client):
     """Revalidate the call-scoped Core lease for this exact Maily write."""
     return _require_action_context(
         action_context, action_id=action_id, resource_id=resource_id,
-        service_id=service_id, client=client)
+        client=client)
 
 
 def _account_context(account_id, action_context=None):
@@ -260,13 +260,13 @@ def _resolve(domain, action, *, mailbox=None, assistant_action_context=None):
         if service.service_id != domain_link["service_id"]:
             raise WriteAuthorizationDenied("email_service_association_changed")
         if action_context is not None and (
-                service.service_id != getattr(action_context, "service_id", None)
+                getattr(action_context, "service_key", None) != SERVICE_KEY
                 or getattr(action_context, "client", None) != context):
             raise WriteAuthorizationDenied("assistant_action_service_mismatch")
         if action_context is not None:
             _require_action_context(action_context, action_id=action_id,
                                     resource_id=getattr(action_context, "resource_id", None),
-                                    service_id=service.service_id, client=context)
+                                    client=context)
         registry = core.resource_context
         owned = registry.own_services(permission=LIMIT_PERMISSION, context=context)
         if not any(item.get("id") == service.service_id
@@ -306,7 +306,7 @@ def _resolve(domain, action, *, mailbox=None, assistant_action_context=None):
             mailbox_resource_id = mailbox_values[1]
             _require_action_context(action_context, action_id=action_id,
                                     resource_id=mailbox_resource_id,
-                                    service_id=service.service_id, client=context)
+                                    client=context)
         else:
             scope = _parse_scope(core.configuration.get("STALWART_WRITE_SCOPE", None))
             if (scope is None or scope[0] != account_id or scope[1] != service.service_id

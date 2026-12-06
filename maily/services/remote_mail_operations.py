@@ -40,7 +40,8 @@ def _transaction():
     return operation_storage.transaction()
 
 
-def _core_mailbox_scope(action, domain, address, remote_id):
+def _core_mailbox_scope(action, domain, address, remote_id, *,
+                        assistant_action_context=None):
     if getattr(core, "resource_context", None) is None:
         return None
     from maily.services.core_write_authorization import authorize_mailbox_operation
@@ -52,7 +53,9 @@ def _core_mailbox_scope(action, domain, address, remote_id):
     }.get(action)
     if operation is None:
         raise OperationConflict("unsupported_mailbox_scope")
-    return authorize_mailbox_operation(domain, remote_id, address, operation)
+    return authorize_mailbox_operation(
+        domain, remote_id, address, operation,
+        assistant_action_context=assistant_action_context)
 
 
 def _core_domain_scope(domain, action):
@@ -83,10 +86,12 @@ def _record_operation_scope(db, operation_id, action, scope, *, kind=None):
          scope.mailbox_remote_id, scope.mailbox_address, _now()))
 
 
-def _assert_same_scope(expected, action, domain, address, remote_id):
+def _assert_same_scope(expected, action, domain, address, remote_id, *,
+                       assistant_action_context=None):
     if expected is None:
         return
-    current = _core_mailbox_scope(action, domain, address, remote_id)
+    current = _core_mailbox_scope(action, domain, address, remote_id,
+                                  assistant_action_context=assistant_action_context)
     if (current.account_id, current.service_id, current.domain_association_id,
             current.mailbox_association_id, current.domain_resource_id,
             current.mailbox_resource_id) != (
@@ -389,7 +394,8 @@ def _revoke_deleted_mailbox(operation):
              link["account_id"], link["service_id"], operation["address"]))
 
 
-def execute(provider, actor, key, action, domain, address, remote_id, value, *, pre_write=None):
+def execute(provider, actor, key, action, domain, address, remote_id, value, *,
+            pre_write=None, assistant_action_context=None):
     """Journal intent, apply once, then confirm or reconcile on key replay."""
     if not isinstance(actor, str) or not actor or len(actor) > 256:
         raise OperationConflict("actor_missing")
@@ -409,7 +415,9 @@ def execute(provider, actor, key, action, domain, address, remote_id, value, *, 
         raise ValueError("deletion confirmation mismatch")
     if action in ("alias_add", "alias_remove") and value.casefold().rsplit("@", 1)[-1] != domain.casefold():
         raise ValueError("alias domain mismatch")
-    live_scope = _core_mailbox_scope(action, domain, address, remote_id)
+    live_scope = _core_mailbox_scope(
+        action, domain, address, remote_id,
+        assistant_action_context=assistant_action_context)
     fingerprint = (action, domain.casefold(), address, remote_id, desired)
     replay = False
     with _transaction() as db:
@@ -450,7 +458,8 @@ def execute(provider, actor, key, action, domain, address, remote_id, value, *, 
         raise OperationConflict("core_pre_write_authorization_required")
     if callable(pre_write):
         try:
-            _assert_same_scope(scope_for_write, action, domain, address, remote_id)
+            _assert_same_scope(scope_for_write, action, domain, address, remote_id,
+                               assistant_action_context=assistant_action_context)
             pre_write(row["id"])
         except OperationConflict as exc:
             _transition(row["id"], "failed")

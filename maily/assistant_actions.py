@@ -294,8 +294,7 @@ def _write_mailbox(action_id, *, parameters, principal, client, resource_id,
         # Revalidate through the host-owned callbacks at the last point before
         # the operation engine invokes the provider mutation.
         from maily.services.core_write_authorization import host_action_context
-        host_action_context(assistant_action_context, action_id, resource_id, client,
-                            service_id=scope.service_id)
+        host_action_context(assistant_action_context, action_id, resource_id, client)
 
     key = hashlib.sha256(
         ("maily-assistant:" + action_id + ":" + idempotency_key).encode("utf-8")
@@ -310,7 +309,8 @@ def _write_mailbox(action_id, *, parameters, principal, client, resource_id,
         result = remote_mail_operations.execute(
             provider, actor, key, operation, domain, canonical_address, remote_id,
             canonical_address if operation == "delete" else value,
-            pre_write=pre_write)
+            pre_write=pre_write,
+            assistant_action_context=assistant_action_context)
     except (remote_mail_operations.OperationUncertain,
             remote_mail_operations.OperationConflict) as exc:
         code = getattr(exc, "code", "operation_unavailable")

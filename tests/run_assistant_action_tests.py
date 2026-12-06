@@ -52,7 +52,9 @@ def main():
         raise SystemExit("Maily package source is missing.")
 
     os.environ["FLAREBO_LAB"] = "1"
-    sys.path[:0] = [str(core_root), str(TESTS)]
+    # Keep Maily's own tests ahead of Core's same-named test modules; Core's
+    # tests directory is an import fallback solely for the OAuth fixture.
+    sys.path[:0] = [str(core_root), str(TESTS), str(core_root / "tests")]
     # This repository also contains a legacy top-level `core` package. Load
     # Maily from this source explicitly while resolving `core.*` to --core-path.
     spec = importlib.util.spec_from_file_location(
@@ -63,6 +65,9 @@ def main():
     module = importlib.util.module_from_spec(spec)
     sys.modules["maily"] = module
     spec.loader.exec_module(module)
+    # Import the provider module before test patch() calls so its symbols are
+    # stable across unittest module ordering and isolated Python startup.
+    importlib.import_module("maily.handlers.email_manager")
 
     sys.addaudithook(_block_external_effects)
     suite = unittest.TestSuite(

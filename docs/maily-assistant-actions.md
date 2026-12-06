@@ -1,7 +1,7 @@
 # Maily assistant actions — Core candidate integration
 
 **Maily package:** 1.8.3 (local candidate)
-**Core reference:** `codex/mcp-operational-expansion-01` at `6be361d` (local candidate)
+**Core reference:** `codex/mcp-operational-expansion-01` (local dirty candidate exposing `AssistantActionContext` v1)
 **Status:** local and synthetic only; not published or enabled in DEV.
 
 ## Read actions
@@ -19,7 +19,7 @@ The manifest declares six candidates with `email:manage`, service `maily.email`,
 | `mailbox.alias.create` / `mailbox.alias.delete` | alias add/remove | alias must share the mailbox domain |
 | `mailbox.delete` | guarded delete | existing usage/alias checks remain |
 
-Handlers now accept the proposed Core-owned `assistant_action_context` only as an invocation kwarg. Maily checks immutable plugin/action/version/capability/client/service/resource metadata and calls `require_current()` before resolving the mailbox and again immediately before the provider mutation. There is no lookup through `PluginServices`, request globals or a plugin ContextVar, and no Maily-created authorization callback. The Core implementation for this handler kwarg is not present in the available `6be361d` checkout, so action writes currently fail closed. The Maily operation journal retains idempotency and reconciliation; idempotency keys are hashed before persistence. No credentials are action parameters.
+Handlers explicitly declare Core's `assistant_action_context` kwarg. Maily verifies the immutable plugin/action/version/capability/scope/service-key/client/resource reference and calls `require_current()` at authorization gates, including the final pre-write gate and the journal's scope revalidation. There is no lookup through `PluginServices`, request globals or a plugin ContextVar, and no Maily-created authorization callback. The Core operation lease expires after dispatch, so the context cannot be retained or replayed. Maily separately confirms active `maily.email` service associations and contract limits. The Maily operation journal retains idempotency and reconciliation; idempotency keys are hashed before persistence. No credentials are action parameters.
 
 The assistant path is not pinned to the M6.3 demo account or domain. It can act only on an active Maily association that the current Core action/resource policy authorizes. Existing web routes retain the separate M6.3 lab scope and their existing permission checks. Global Stalwart write flags and Core host allowlists were not changed. Mailbox list responses expose the canonical Registry `mailbox_ref`, not the address; Maily passes that opaque reference to the Core audit adapter, which hashes it before emission. Audit details remain operation/reason codes only.
 
@@ -27,10 +27,10 @@ Mailbox creation, password reset, domain lifecycle, lists and other mutations re
 
 ## Validation
 
-- Maily focused suite against the available Core `6be361d` checkout: 179 tests passed across seven modules on Windows Python 3.12. This run validates fail-closed behavior; it does not prove a successful Assistant Action write vertical.
+- Maily focused suite against the Core candidate with `AssistantActionContext`: 157 tests passed across seven Maily modules on Windows Python 3.12, including a real Core OAuth/MCP broker → session/CSRF confirmation → Maily mailbox quota handler → fake JMAP provider → operation journal/audit vertical.
 - Reproducible focused runner on Linux: `python3.12 -m venv .venv && . .venv/bin/activate && python -m pip install -r requirements-dev.txt && python -I tests/run_assistant_action_tests.py --core-path ../../mcp-plugin-action-context`. The Core path must point to a compatible candidate checkout. The runner loads the candidate Core package explicitly, uses disposable fixtures/fake providers, and blocks socket connections and child processes. Linux execution is pending; this workspace did not provide an accessible WSL or Docker runtime.
-- Existing synthetic Maily operation tests continue to cover the legacy web-write scope, journal/idempotency and provider behavior. Assistant Action tests now reject absent context, mismatched immutable metadata and a `require_current()` revocation. They assert zero provider mutations; no test fabricates a successful host lease.
-- Core `6be361d` has OAuth action execution and session/CSRF confirmation, but its handler interface does not yet pass the proposed action-scoped context kwarg. A successful Core-to-Maily action vertical remains pending that Core implementation and confirmation of the public metadata field names.
+- Existing synthetic Maily operation tests continue to cover the legacy web-write scope, journal/idempotency and provider behavior. Assistant Action tests reject absent context, mismatched immutable metadata and a revoked lease before provider mutations. The success vertical receives the context minted by Core's real OAuth/MCP broker; it does not construct an authorized lease in Maily test code.
+- Core `test_assistant_action_runtime.py` and `test_core_external_oauth.py`: 65 passed, 1 skipped. These exercise the Core-owned lease, live revalidation, expiry and confirmation path. Core/Maily integration used an in-process OAuth client and fake Registry/provider only; no Stalwart, customer data or DEV resources were contacted.
 - Core candidate `6be361d`: not re-run as a Core test suite in this Maily harness task; its source/API was inspected locally. Linux execution remains unavailable in this environment.
 - The run used synthetic fixtures and mocked providers; no Stalwart endpoint, customer mailbox, DEV endpoint or remote mutation was used.
 
