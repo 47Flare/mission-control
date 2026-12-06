@@ -1,0 +1,27 @@
+name: SFTP inventory OAuth vertical
+on:
+  push:
+    branches:
+      - feature/sftp-inventory-oauth-v1
+permissions:
+  contents: read
+jobs:
+  inventory-oauth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 47Flare/mission-control
+          ref: c29796b2b42f7b3db35989c5c25e12a7a06e0687
+          path: core-candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Run HTTP OAuth and PluginManager vertical
+        env:
+          SFTP_CORE_CANDIDATE_ROOT: ${{ github.workspace }}/core-candidate
+          FLAREBO_LAB: '1'
+        run: python tests/vertical_sftp_http_oauth_v1.py
