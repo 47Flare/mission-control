@@ -1,6 +1,6 @@
 # Contexto efémero de ação do plugin v1
 
-**Versão:** `ASSISTANT_ACTION_CONTEXT_CONTRACT_VERSION = "1.0.0"`  
+**Versão:** `ASSISTANT_ACTION_CONTEXT_CONTRACT_VERSION = "1.0.0"`
 **Estado:** extensão experimental, aditiva e host-minted. Não altera o Plugin Contract v1.0 nem o Core API 1.1.0.
 
 ## Objetivo e fronteira
