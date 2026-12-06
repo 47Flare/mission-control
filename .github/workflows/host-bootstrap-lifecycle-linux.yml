@@ -39,6 +39,7 @@ on:
       - "tests/test_plugin_worker_lock_retry.py"
       - "tests/test_assistant_action_policy_config.py"
       - "tests/test_assistant_action_runtime.py"
+      - ".github/workflows/mcp-operational-expansion-linux.yml"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   push:
     branches:
@@ -78,6 +79,7 @@ on:
       - "tests/test_plugin_worker_lock_retry.py"
       - "tests/test_assistant_action_policy_config.py"
       - "tests/test_assistant_action_runtime.py"
+      - ".github/workflows/mcp-operational-expansion-linux.yml"
       - ".github/workflows/host-bootstrap-lifecycle-linux.yml"
   workflow_dispatch:
 

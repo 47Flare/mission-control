@@ -30,7 +30,21 @@ _MANIFESTS = {
     "backuper": "plugins/backup_manager/manifest.json",
     "sftp-manager": "sftp_manager/manifest.json",
     "vhost-manager": "vhost_manager/manifest.json",
+    "accounting-manager": "plugins/accounting_manager/manifest.json",
 }
+_EXPECTED_VERSIONS = {
+    "servers-manager": "1.5.17",
+    "sql-manager": "0.7.27",
+    "domain-watcher": "0.2.8",
+    "ticker": "1.4.9",
+    "maily": "1.8.3",
+    "ssl-manager": "0.1.0",
+    "backup-manager": "1.4.0",
+    "sftp-manager": "0.3.6",
+    "vhost-manager": "0.1.0",
+    "accounting-manager": "0.1.13",
+}
+_EXPECTED_ACTION_COUNT = 55
 
 
 class _Identity:
@@ -102,6 +116,10 @@ class CandidatePluginCompositionTests(unittest.TestCase):
             raise AssertionError(f"fully-qualified Action ID collision: {collisions}")
         cls.sources = tuple(sources)
         cls.declared_action_ids = tuple(declared)
+        if cls.versions != _EXPECTED_VERSIONS:
+            raise AssertionError("pinned plugin version set does not match expected composition")
+        if len(cls.declared_action_ids) != _EXPECTED_ACTION_COUNT:
+            raise AssertionError("pinned action declaration count does not match expected composition")
 
     @staticmethod
     def _manager(sources):
@@ -121,6 +139,8 @@ class CandidatePluginCompositionTests(unittest.TestCase):
         self.assertEqual(set(states.values()), {"enabled"})
         self.assertEqual(set(manager.assistant_actions), set(self.declared_action_ids))
         self.assertEqual(set(manager.assistant_action_handlers), set(self.declared_action_ids))
+        self.assertEqual(len(manager.assistant_actions), _EXPECTED_ACTION_COUNT)
+        self.assertEqual(len(manager.assistant_action_handlers), _EXPECTED_ACTION_COUNT)
         self.assertTrue(all(callable(handler)
                             for handler in manager.assistant_action_handlers.values()))
         # Exact counts are emitted in the test report for the integration artifact.
