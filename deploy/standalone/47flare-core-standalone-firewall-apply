@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+NFT=/usr/sbin/nft
+BASE=/etc/47flare-core-standalone/firewall.nft
+REAPPLY=/etc/47flare-core-standalone/firewall-reapply.nft
+
+if "$NFT" list table inet g63_core_standalone >/dev/null 2>&1; then
+    "$NFT" -c -f "$REAPPLY"
+    exec "$NFT" -f "$REAPPLY"
+fi
+
+"$NFT" -c -f "$BASE"
+exec "$NFT" -f "$BASE"

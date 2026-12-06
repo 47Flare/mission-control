@@ -1,7 +1,10 @@
 [Unit]
 Description=47Flare Mission Control MCP (read-only)
 Documentation=https://mc.47flare.com
-After=network-online.target 47flare-core-standalone.service
+After=network-online.target 47flare-core-standalone-firewall.service 47flare-core-standalone.service
+Requires=47flare-core-standalone-firewall.service
+BindsTo=47flare-core-standalone-firewall.service
+PartOf=47flare-core-standalone-firewall.service
 Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=6
@@ -17,7 +20,7 @@ ExecStart=/opt/47flare-core-standalone/mcp/current/venv/bin/mission-control-mcp
 ExecStartPost=/opt/47flare-core-standalone/mcp/current/venv/bin/mission-control-mcp-healthcheck
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=45s
+TimeoutStartSec=90s
 TimeoutStopSec=20s
 KillSignal=SIGINT
 UMask=0077

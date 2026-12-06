@@ -35,6 +35,38 @@ class HealthcheckTests(unittest.TestCase):
         with patch("mission_control_mcp.healthcheck.urlopen", side_effect=error):
             self.assertFalse(probe(self.settings))
 
+    def test_systemd_start_timeout_covers_the_worst_case_probe_with_margin(self):
+        from pathlib import Path
+        import re
+
+        healthcheck = Path(__file__).resolve().parents[1] / "src" / "mission_control_mcp" / "healthcheck.py"
+        source = healthcheck.read_text(encoding="utf-8")
+        timeout_match = re.search(r"urlopen\(request, timeout=([\d.]+)\)", source)
+        attempts_match = re.search(r"probe\(settings, attempts=(\d+), delay=([\d.]+)\)", source)
+        self.assertIsNotNone(timeout_match)
+        self.assertIsNotNone(attempts_match)
+        probe_seconds = (int(attempts_match.group(1)) * float(timeout_match.group(1))
+                         + (int(attempts_match.group(1)) - 1) * float(attempts_match.group(2)))
+        service = (Path(__file__).resolve().parents[3] / "deploy" / "mcp" /
+                   "47flare-mission-control-mcp.service").read_text(encoding="utf-8")
+        match = re.search(r"^TimeoutStartSec=(\d+)s$", service, re.MULTILINE)
+        self.assertIsNotNone(match)
+        timeout = float(match.group(1))
+        self.assertEqual(probe_seconds, 69.5)
+        self.assertGreaterEqual(timeout, probe_seconds + 15.0)
+        self.assertIn("ExecStartPost=", service)
+
+    def test_mcp_starts_after_and_is_bound_to_firewall(self):
+        from pathlib import Path
+
+        service = (Path(__file__).resolve().parents[3] / "deploy" / "mcp" /
+                   "47flare-mission-control-mcp.service").read_text(encoding="utf-8")
+        self.assertIn("47flare-core-standalone-firewall.service", service.split("[Service]", 1)[0])
+        self.assertIn("After=network-online.target 47flare-core-standalone-firewall.service 47flare-core-standalone.service", service)
+        self.assertIn("Requires=47flare-core-standalone-firewall.service", service)
+        self.assertIn("BindsTo=47flare-core-standalone-firewall.service", service)
+        self.assertIn("PartOf=47flare-core-standalone-firewall.service", service)
+
 
 if __name__ == "__main__":
     unittest.main()

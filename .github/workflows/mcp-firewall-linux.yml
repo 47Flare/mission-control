@@ -1,0 +1,35 @@
+name: MCP firewall regression (Debian 12)
+
+on:
+  push:
+    branches: [codex/mcp-firewall-loopback-01]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firewall:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install hash-locked MCP test dependencies
+        run: |
+          grep -v '^47flare-mission-control-mcp==' deploy/mcp/requirements-linux-cp311.lock > "$RUNNER_TEMP/mcp-test-requirements.lock"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/mcp-test-requirements.lock"
+      - name: Build isolated Debian 12 test image
+        run: docker build --pull -f tests/linux/mcp-firewall-debian12.Dockerfile -t mcp-firewall-regression:local .
+      - name: Exercise atomic install and repeat reload in isolated network namespace
+        run: docker run --rm --network none --cap-add=NET_ADMIN --volume "$GITHUB_WORKSPACE:/src:ro" mcp-firewall-regression:local /bin/sh /src/tests/linux/test_mcp_firewall_atomic_reapply.sh
+      - name: Run firewall and MCP healthcheck unit tests
+        run: |
+          python -m unittest discover -s tests -p 'test_standalone_firewall_profile.py'
+          PYTHONPATH=plugins/mission_control_mcp/src python -m unittest discover -s plugins/mission_control_mcp/tests -p 'test_healthcheck.py'
+      - name: Verify the fixed host firewall deployment transaction
+        run: sudo -E python -m unittest -v tests.test_core_release_firewall_profile

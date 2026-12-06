@@ -1,0 +1,14 @@
+delete table inet g63_core_standalone
+table inet g63_core_standalone {
+    chain lan_guard {
+        type filter hook input priority -10; policy accept;
+        meta nfproto ipv6 tcp dport 22 counter drop
+        iifname "lo" ip saddr 192.168.1.100 ip daddr 192.168.1.100 tcp dport 18771 counter accept
+        iifname "eth1" ip daddr 192.168.1.100 ip saddr 192.168.1.101 tcp dport 18770 counter accept
+        ip daddr 192.168.1.100 tcp dport 18770 counter drop
+        iifname "eth1" ip daddr 192.168.1.100 ip saddr 192.168.1.101 tcp dport 18771 counter accept
+        ip daddr 192.168.1.100 tcp dport 18771 counter drop
+        iifname "eth1" ip daddr 192.168.1.100 ip saddr 192.168.1.101 tcp dport 8766 counter accept
+        ip daddr 192.168.1.100 tcp dport 8766 counter drop
+    }
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Firewall restriction for 47Flare Core standalone LAN evaluation
+After=nftables.service
+Requires=nftables.service
+PartOf=nftables.service
+Before=47flare-core-standalone.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/47flare-core-standalone-firewall-apply
+ExecReload=/usr/local/sbin/47flare-core-standalone-firewall-apply
+
+[Install]
+WantedBy=multi-user.target
