@@ -63,11 +63,33 @@ class TicketAssistantActions:
                 current = require_current()
                 if current is False:
                     return False
-                if action_id is not None:
-                    declaration = self.actions_by_id.get(action_id)
-                    if (declaration is None
-                            or declaration.get('capability') != permission):
+                declaration = self.actions_by_id.get(action_id) if action_id else None
+                if declaration is None or declaration.get('capability') != permission:
+                    return False
+                expected_context = {
+                    'plugin_id': self.manifest.get('name'),
+                    'action_id': self.manifest.get('name') + '.' + action_id,
+                    'action_version': declaration.get('version'),
+                    'capability': permission,
+                    'scope': declaration.get('scope'),
+                    'service_key': declaration.get('service'),
+                    'resource_type': resource_type or declaration.get('resource_type'),
+                    'resource_id': resource_id,
+                }
+                for field, expected in expected_context.items():
+                    if getattr(context, field, object()) != expected:
                         return False
+                context_client = getattr(context, 'client', None)
+                expected_account = account_id or actor.account_id
+                if (context_client is None
+                        or getattr(context_client, 'access_account_id', None)
+                           != expected_account):
+                    return False
+                refs = tuple(getattr(context, 'resource_refs', ()))
+                if resource_id is None and refs:
+                    return False
+                if resource_id is not None and (resource_type, resource_id) not in refs:
+                    return False
                 return True
             except Exception:
                 return False

@@ -34,7 +34,19 @@ def principal(user_id, account_id, role='client'):
 
 class SyntheticActionLease:
     """Structural fixture for the Core-owned, ephemeral handler kwarg."""
-    def __init__(self, *, allowed_calls=None):
+    def __init__(self, *, action_id, action_version, capability, scope, account_id,
+                 service_key=None, resource_type=None, resource_id=None,
+                 resource_refs=(), allowed_calls=None):
+        self.plugin_id = 'ticker'
+        self.action_id = 'ticker.' + action_id
+        self.action_version = action_version
+        self.capability = capability
+        self.scope = scope
+        self.client = SimpleNamespace(access_account_id=account_id)
+        self.service_key = service_key
+        self.resource_type = resource_type
+        self.resource_id = resource_id
+        self.resource_refs = resource_refs
         self.allowed_calls = allowed_calls
         self.calls = 0
 
@@ -42,6 +54,15 @@ class SyntheticActionLease:
         self.calls += 1
         if self.allowed_calls is not None and self.calls > self.allowed_calls:
             raise PermissionError('synthetic_action_lease_expired')
+
+
+def action_lease(actions, action_id, account_id, **kwargs):
+    declaration = actions.actions_by_id[action_id]
+    return SyntheticActionLease(
+        action_id=action_id, action_version=declaration['version'],
+        capability=declaration['capability'], scope=declaration['scope'],
+        account_id=account_id, service_key=declaration.get('service'),
+        resource_type=declaration.get('resource_type'), **kwargs)
 
 
 class AssistantActionTests(unittest.TestCase):
@@ -125,46 +146,56 @@ class AssistantActionTests(unittest.TestCase):
         self.service.reply(TicketActor('admin-1', 'account-a', True), ticket.id,
                            'private note', internal=True)
         actions = TicketAssistantActions(self.service, require_action_context=True)
-        lease = SyntheticActionLease()
+        leases = []
+        def lease_for(action_id):
+            lease = action_lease(actions, action_id, 'account-a')
+            leases.append(lease)
+            return lease
         self.assertEqual(len(actions.list_tickets(
             parameters={}, principal=self.client_a,
-            assistant_action_context=lease)['tickets']), 1)
+            assistant_action_context=lease_for('ticket.list'))['tickets']), 1)
         self.assertEqual(actions.read_ticket(
             parameters={'ticket_number': ticket.number}, principal=self.client_a,
-            assistant_action_context=lease)['number'], ticket.number)
+            assistant_action_context=lease_for('ticket.get'))['number'], ticket.number)
         self.assertEqual(len(actions.history(
             parameters={'ticket_number': ticket.number}, principal=self.client_a,
-            assistant_action_context=lease)['events']), 1)
+            assistant_action_context=lease_for('ticket.history'))['events']), 1)
         thread = actions.thread(
             parameters={'ticket_number': ticket.number}, principal=self.client_a,
-            assistant_action_context=lease)
+            assistant_action_context=lease_for('ticket.thread'))
         self.assertEqual([item['body'] for item in thread['messages']],
                          ['first public message'])
-        self.assertEqual(lease.calls, 4)
+        self.assertEqual([lease.calls for lease in leases], [1, 1, 1, 1])
 
     def test_create_and_reply_revalidate_ephemeral_lease_and_receipt_replay(self):
         actions = TicketAssistantActions(self.service, require_action_context=True)
-        create_lease = SyntheticActionLease()
+        create_lease = action_lease(actions, 'ticket.create', 'account-a')
         args = dict(parameters={'title': 'lease write', 'body': 'opening'},
                     principal=self.client_a,
                     idempotency_key='lease-create-replay-0001',
                     assistant_action_context=create_lease)
         created = actions.create_ticket(**args)
         self.assertEqual(create_lease.calls, 2)  # preflight and inside transaction
-        replayed_create = actions.create_ticket(**args)
+        replay_args = dict(args, assistant_action_context=action_lease(
+            actions, 'ticket.create', 'account-a'))
+        replayed_create = actions.create_ticket(**replay_args)
         self.assertEqual(replayed_create, created)
-        self.assertEqual(create_lease.calls, 3)  # revalidated before receipt replay
+        self.assertEqual(create_lease.calls, 2)
+        self.assertEqual(replay_args['assistant_action_context'].calls, 1)
         ticket = self.repo.get_ticket_by_number(created['number'], 'account-a')
 
-        reply_lease = SyntheticActionLease()
+        reply_lease = action_lease(actions, 'ticket.reply', 'account-a')
         reply_args = dict(
             parameters={'ticket_number': ticket.number, 'body': 'public answer'},
             principal=self.client_a, idempotency_key='lease-reply-replay-0001',
             assistant_action_context=reply_lease)
         first = actions.reply(**reply_args)
         self.assertEqual(reply_lease.calls, 3)
-        self.assertEqual(actions.reply(**reply_args), first)
-        self.assertEqual(reply_lease.calls, 5)
+        replay_reply = dict(reply_args, assistant_action_context=action_lease(
+            actions, 'ticket.reply', 'account-a'))
+        self.assertEqual(actions.reply(**replay_reply), first)
+        self.assertEqual(reply_lease.calls, 3)
+        self.assertEqual(replay_reply['assistant_action_context'].calls, 2)
         self.assertEqual([item.body for item in self.repo.messages(
             ticket.id, include_internal=False)], ['opening', 'public answer'])
 
@@ -175,7 +206,8 @@ class AssistantActionTests(unittest.TestCase):
                 parameters={'title': 'expired lease', 'body': 'must rollback'},
                 principal=self.client_a,
                 idempotency_key='lease-expiry-create-0001',
-                assistant_action_context=SyntheticActionLease(allowed_calls=1))
+                assistant_action_context=action_lease(
+                    actions, 'ticket.create', 'account-a', allowed_calls=1))
         self.assertEqual(self.repo.list_tickets(owner_account_id='account-a'), ())
 
     def test_core_reply_rechecks_permission_inside_atomic_write(self):
