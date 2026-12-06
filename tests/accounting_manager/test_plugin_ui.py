@@ -184,8 +184,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         action_ids_by_operation = {
             "read": ("receivables.list", "receivables.aging", "billing.summary"),
             "create": ("receivables.create",), "update": ("receivables.reverse",),
-            "write": ("payments.record",),
-            "admin": ("payments.confirm_report", "payments.reject_report"),
+            "write": (), "admin": (),
         }
         def versions(operation):
             return {f"accounting-manager.{action_id}": action_versions[
@@ -1014,7 +1013,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.13")
+        self.assertEqual(parsed.version, "0.1.14")
         declared_operations = {item["id"]: (item.get("service"), item.get("operation"))
                                for item in load_manifest()["assistant_actions"]}
         handler_operations = {item["id"]: (item.get("service"), item.get("operation"))
@@ -1022,8 +1021,15 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(handler_operations, declared_operations)
         self.assertEqual({action["id"] for action in parsed.assistant_actions}, {
             "receivables.list", "receivables.aging", "billing.summary",
-            "receivables.create", "receivables.reverse", "payments.record",
-            "payments.confirm_report", "payments.reject_report"})
+            "receivables.create", "receivables.reverse"})
+        self.assertNotIn("payments.record", declared_operations)
+        self.assertNotIn("payments.confirm_report", declared_operations)
+        self.assertNotIn("payments.reject_report", declared_operations)
+        plugin = self.manager._instances["accounting-manager"][0]
+        for action_id in ("payments.record", "payments.confirm_report",
+                          "payments.reject_report"):
+            with self.assertRaises(KeyError):
+                plugin._assistant_action_handler(action_id)
         self.assertEqual(parsed.services, ("accounting-manager.tenant-books",
                                            "accounting-manager.platform-billing"))
         self.assertEqual(parsed.resource_types[0]["id"], "financial-ledger")

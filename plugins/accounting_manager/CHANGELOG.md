@@ -1,3 +1,10 @@
+## 0.1.14
+
+- Add a synthetic HTTP vertical through Core OAuth, the MCP Streamable HTTP server, the real Core AssistantActionBroker and the composed Accounting PluginManager.
+- Keep read actions and confirmed `receivables.create` in the candidate catalog; prove OAuth account selection, Core resource grant, bounded read, pending confirmation and one completed create through MCP.
+- Remove `payments.record`, `payments.confirm_report` and `payments.reject_report` from the Assistant Action manifest and PluginManager registration. Plugin-local payment receipts cannot reconcile Core `uncertain` receipts; Dashboard payment operations remain available.
+- Preserve host approval disabled and use synthetic accounts/ledgers only.
+
 ## 0.1.13
 
 - Bind Assistant Actions to the Core request-scoped OAuth action context.

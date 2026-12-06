@@ -155,55 +155,6 @@ _ASSISTANT_ACTIONS = (
         "resource_type": "financial-ledger", "risk": "critical", "effect": "write",
         "confirmation_required": True,
     },
-    {
-        "id": "payments.record",
-        "service": "accounting-manager.platform-billing", "operation": "write",
-        "name": {"pt": "Registar pagamento", "en": "Record payment"},
-        "description": {"pt": "Regista e aloca um pagamento a uma cobrança pendente.",
-                        "en": "Records and allocates a payment to an open receivable."},
-        "result": {"pt": "Identificador do pagamento e alocação.", "en": "Payment and allocation identifier."},
-        "version": "1.0.0",
-        "parameters": {"type": "object", "properties": {
-            "invoice_entry_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "amount_minor": {"type": "integer", "minimum": 1, "maximum": 1000000000000},
-            "effective_date": {"type": "string", "minLength": 10, "maxLength": 10}},
-            "required": ["invoice_entry_id", "amount_minor", "effective_date"],
-            "additionalProperties": False},
-        "capability": "accounting:payments_manage", "scope": "resource",
-        "resource_type": "financial-ledger", "risk": "critical", "effect": "write",
-        "confirmation_required": True,
-    },
-    {
-        "id": "payments.confirm_report",
-        "service": "accounting-manager.platform-billing", "operation": "admin",
-        "name": {"pt": "Confirmar pagamento reportado", "en": "Confirm reported payment"},
-        "description": {"pt": "Confirma um pagamento reportado pelo cliente.",
-                        "en": "Confirms a payment reported by the customer."},
-        "result": {"pt": "Identificador do movimento de pagamento.", "en": "Payment entry identifier."},
-        "version": "1.0.0",
-        "parameters": {"type": "object", "properties": {
-            "report_id": {"type": "string", "minLength": 1, "maxLength": 128}},
-            "required": ["report_id"], "additionalProperties": False},
-        "capability": "accounting:payments_manage", "scope": "resource",
-        "resource_type": "financial-ledger", "risk": "critical", "effect": "write",
-        "confirmation_required": True,
-    },
-    {
-        "id": "payments.reject_report",
-        "service": "accounting-manager.platform-billing", "operation": "admin",
-        "name": {"pt": "Rejeitar pagamento reportado", "en": "Reject reported payment"},
-        "description": {"pt": "Rejeita um pagamento reportado pelo cliente.",
-                        "en": "Rejects a payment reported by the customer."},
-        "result": {"pt": "Confirmação da rejeição.", "en": "Rejection confirmation."},
-        "version": "1.0.0",
-        "parameters": {"type": "object", "properties": {
-            "report_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "reason": {"type": "string", "minLength": 0, "maxLength": 240}},
-            "required": ["report_id", "reason"], "additionalProperties": False},
-        "capability": "accounting:payments_manage", "scope": "resource",
-        "resource_type": "financial-ledger", "risk": "high", "effect": "write",
-        "confirmation_required": True,
-    },
 )
 
 
@@ -281,9 +232,6 @@ class AccountingManagerPlugin:
             "billing.summary": self._assistant_billing_summary,
             "receivables.create": self._assistant_create_receivable,
             "receivables.reverse": self._assistant_reverse_receivable,
-            "payments.record": self._assistant_record_payment,
-            "payments.confirm_report": self._assistant_confirm_payment_report,
-            "payments.reject_report": self._assistant_reject_payment_report,
         }
         return handlers[action_id]
 

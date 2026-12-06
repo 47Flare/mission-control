@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/accounting-ci-close-20261206
+      - codex/accounting-http-vertical-20261206
   pull_request:
     paths:
       - "plugins/accounting_manager/**"
@@ -34,6 +35,8 @@ jobs:
           python-version: "3.12"
       - name: Install test dependencies
         run: python -m pip install -r candidate/requirements-dev.txt
+      - name: Install pinned Core MCP SDK
+        run: python -m pip install core/plugins/mission_control_mcp
       - name: Compare baseline and candidate UI suites
         run: >-
           python candidate/tests/accounting_manager/compare_core_compatibility.py
@@ -50,6 +53,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/core:${{ github.workspace }}/candidate/plugins
         run: python ../candidate/tests/accounting_manager/test_core_broker_vertical.py
+      - name: Run HTTP MCP OAuth PluginManager vertical
+        working-directory: core
+        env:
+          PYTHONPATH: ${{ github.workspace }}/core:${{ github.workspace }}/core/tests:${{ github.workspace }}/core/plugins/mission_control_mcp/src:${{ github.workspace }}/candidate/plugins:${{ github.workspace }}/candidate/tests/accounting_manager
+        run: python ../candidate/tests/accounting_manager/test_http_mcp_vertical.py
       - name: Run notification guard contract
         working-directory: core
         env:
