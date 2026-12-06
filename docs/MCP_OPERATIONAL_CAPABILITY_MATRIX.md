@@ -103,6 +103,17 @@ Os handlers registados e schemas vêm dos manifests pinados pelo workflow. `R` s
 
 As versões acima são as versões das actions no manifest (não as versões dos plugins). Os scopes são requisitos do protocolo, não autorização suficiente: Core revalida capability/grant, principal, serviço, conta e recurso em cada invocation. Operações destrutivas ou críticas permanecem fora de execução real nesta branch.
 
+## Agrupamento para revisão de allowlist
+
+| Grupo | Quantidade neste candidato | Tratamento proposto |
+|---|---:|---|
+| Leitura normal | 7 ferramentas Core estáticas + 25 actions de plugin read-only | Allowlist exacta por ID/versão quando necessária; descoberta mantém conta, serviço e permission scope. |
+| Leitura administrativa | 2 ferramentas Core (`search_accounts`, `account_entitlements`) | `mcp:read` + `mcp:admin`, Superadmin e autorização administrativa live; sem IDs de conta nos resultados de pesquisa. |
+| Escrita com confirmação | 20 actions de plugin com risco low/medium/high e efeito write | Aprovação host-owned exacta por ID/versão, capability, scope/serviço e classe de confirmação; sem wildcard. Não há grant transitivo. |
+| Crítica privilegiada | 4 associações (Servers hosting/site, SQL database, Domain domain) + 6 outras actions critical | As quatro associações têm tuple de relação e classe `privileged` aprovados como contrato, mas policy real continua desligada. As outras seis critical exigem revisão host-owned própria e permanecem não executáveis; confirmação do manifest sozinha não basta. |
+
+As quantidades classificam declarações, não disponibilidade no host. Os 55 Action IDs são enumerados individualmente acima; o snapshot DEV continua com zero actions dinâmicas.
+
 ## Capacidades Core pedidas e lacunas
 
 | Capacidade | Estado neste candidato |
