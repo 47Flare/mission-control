@@ -71,6 +71,9 @@ def main() -> int:
     parser.add_argument("--candidate-tree", type=Path, required=True)
     parser.add_argument("--core-tree", type=Path, required=True)
     args = parser.parse_args()
+    args.baseline_tree = args.baseline_tree.resolve()
+    args.candidate_tree = args.candidate_tree.resolve()
+    args.core_tree = args.core_tree.resolve()
 
     baseline_test = args.baseline_tree / "tests/accounting_manager/test_plugin_ui.py"
     baseline_bytes = baseline_test.read_bytes()
