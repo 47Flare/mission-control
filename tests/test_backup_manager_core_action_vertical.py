@@ -594,7 +594,7 @@ class BackupManagerCoreActionVerticalTests(unittest.TestCase):
                 session["standalone_client_version"] = 1
                 session["standalone_client_session_id"] = oauth_lab_store.session_id
             oauth_root = temp / "external-oauth"
-            oauth_root.mkdir()
+            oauth_root.mkdir(mode=0o700)
             oauth_adapter = register_external_oauth(
                 app, root=oauth_root, issuer="https://core.synthetic.test",
                 rate_key=b"synthetic-oauth-rate-key-32bytes!",
