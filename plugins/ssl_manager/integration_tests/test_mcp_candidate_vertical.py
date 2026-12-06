@@ -12,6 +12,8 @@ import json
 import sqlite3
 import sys
 import unittest
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 from flask import Flask
@@ -19,9 +21,9 @@ from flask import Flask
 
 SSL_ROOT = Path(__file__).resolve().parents[3]
 WORKTREES = SSL_ROOT.parent
-CORE_ROOT = Path(__import__("os").environ.get(
-    "SSL_MCP_CORE_CANDIDATE", WORKTREES / "mcp-plugin-action-context"))
-if CORE_ROOT.exists():
+CORE_CANDIDATE = __import__("os").environ.get("SSL_MCP_CORE_CANDIDATE")
+CORE_ROOT = Path(CORE_CANDIDATE) if CORE_CANDIDATE else None
+if CORE_ROOT is not None and CORE_ROOT.exists():
     sys.path.insert(0, str(CORE_ROOT))
     sys.path.insert(1, str(CORE_ROOT / "tests"))
 sys.path.insert(0, str(SSL_ROOT / "plugins" / "ssl_manager"))
@@ -31,8 +33,7 @@ try:
                                         AssistantActionBroker)
     from core.assistant_action_runtime import AssistantActionRuntime
     from core.assistant_action_store import SQLiteActionStateStore
-    from core.contracts import (AssistantActionPolicy, AuthorizationDecision,
-                                ClientContext, CoreServices)
+    from core.contracts import ClientContext, CoreServices
     from core.csrf import SessionCSRF
     from core.plugin_registry import manifest_from_mapping
     from core.plugins import PluginManager, PluginSource
@@ -121,6 +122,7 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
         self.domain_refs = {}
         self.hosting_refs = {}
         for account, suffix in (("acct_a", "a"), ("acct_b", "b")):
+            self.fixture.identity.account = account
             hosting = self.server_view.register(
                 account, f"servers-manager-{account}", "hosting", f"hosting-{suffix}",
                 {"label": f"synthetic hosting {suffix}"})
@@ -140,6 +142,7 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
             self.fixture.allow(account, "ssl-manager:diagnose", f"ssl-manager-{account}")
             self.fixture.allow(account, "domain-watcher:view", "*")
             self.fixture.allow(account, "servers-manager:view", "*")
+        self.fixture.identity.account = "acct_a"
 
         raw = json.loads((SSL_ROOT / "plugins/ssl_manager/ssl_manager/manifest.json")
                          .read_text(encoding="utf-8"))
@@ -154,26 +157,21 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
             plugin = create_plugin()
             original = plugin.assistant_preflight
 
+            @wraps(original)
             def counted(**kwargs):
                 self.action_calls.append(kwargs["resource_id"])
-                self.action_contexts.append(
-                    plugin.context.services.assistant_action_context)
+                self.action_contexts.append(kwargs.get("assistant_action_context"))
                 return original(**kwargs)
 
             plugin.assistant_preflight = counted
             return plugin
 
-        policies = {
-            "inventory.by_domain": AssistantActionPolicy("none", "1" * 64),
-            "certificate.validity": AssistantActionPolicy("none", "2" * 64),
-            "domain.preflight": AssistantActionPolicy("none", "3" * 64),
-        }
         self.source = PluginSource(
             self.ssl_manifest, loader,
-            assistant_action_catalog_enabled=True,
+            approved_assistant_actions=("inventory.by_domain", "certificate.validity",
+                                        "domain.preflight"),
             resource_read_types=("domain", "hosting", "server"),
-            resource_read_relations=(self.DOMAIN_HOSTED, self.SERVER_HOSTS),
-            assistant_action_confirmation_policies=policies)
+            resource_read_relations=(self.DOMAIN_HOSTED, self.SERVER_HOSTS))
 
         self.audit = _Audit()
         services = CoreServices(
@@ -237,6 +235,14 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
             return (resource is not None
                     and resource.account_id == client.access_account_id)
 
+        @contextmanager
+        def action_context_scope(_action, _principal, _client):
+            lease = type("HostActionLease", (), {"active": True})()
+            try:
+                yield lease
+            finally:
+                lease.active = False
+
         self.broker = AssistantActionBroker.from_manager(
             self.manager,
             identity=self.fixture.identity.current_identity,
@@ -260,10 +266,10 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
                 if account_id in {"acct_a", "acct_b"} else None),
             oauth_active_account=lambda _principal: self.fixture.identity.account,
             availability_check=availability,
-            service_id_resolver=resolve_service,
             resource_check=resource_check,
             audit_reference=lambda value: "synthetic-hmac-ref",
             require_durable_ledger=True,
+            handler_context_scope=action_context_scope,
         )
         self.runtime = AssistantActionRuntime(self.broker)
 
@@ -296,8 +302,8 @@ class SslManagerMcpCandidateVerticalTests(unittest.TestCase):
         self.assertEqual(self.action_calls, [self.domain_refs["acct_a"]])
         captured_context = self.action_contexts[-1]
         self.assertIsNotNone(captured_context)
-        self.assertFalse(captured_context.authorize_permission(
-            "ssl-manager:diagnose", captured_context.service_id))
+        with self.assertRaises(ActionDenied):
+            captured_context.require_current()
 
         replay = self.runtime.call_action(
             "ssl-manager.domain.preflight", {

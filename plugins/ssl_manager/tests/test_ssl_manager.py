@@ -779,13 +779,15 @@ class CoreResourceShapeTests(unittest.TestCase):
                     return ()
             plugin = SslManagerPlugin()
             principal = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-a"))
-            def action_context(local_id, permission, client=principal.client, ref=domain_ref):
+            def action_context(local_id, permission, client=principal.client, ref=domain_ref,
+                               require_current=lambda: True):
                 return SimpleNamespace(
                     plugin_id="ssl-manager", action_id=f"ssl-manager.{local_id}",
+                    action_version="1.0.0", scope="resource",
                     service_key="ssl.hosting", capability=permission, client=client,
-                    permissions={"ssl-manager:view", "ssl-manager:diagnose"},
-                    resource_refs=(("domain", ref),), service_id="service-a",
-                    authorize_permission=lambda requested, _sid: requested == permission)
+                    resource_type="domain", resource_id=ref,
+                    resource_refs=(("domain", ref),),
+                    require_current=require_current)
             source = SimpleNamespace(inventory=lambda **_kwargs: None)
             plugin.context = SimpleNamespace(
                 resources=Resources(), services=SimpleNamespace(
@@ -801,6 +803,8 @@ class CoreResourceShapeTests(unittest.TestCase):
                 _InventoryViewRecord("c" * 32, record, (domain_ref,)),)
             result = plugin.assistant_inventory(parameters={"limit": 10}, principal=principal,
                                                 resource_id=domain_ref, idempotency_key="x" * 16,
+                                                assistant_action_context=action_context(
+                                                    "inventory.by_domain", "ssl-manager:view"),
                                                 client=principal.client)
             self.assertEqual(result["status"], "available")
             self.assertEqual(len(result["certificates"]), 1)
@@ -808,27 +812,51 @@ class CoreResourceShapeTests(unittest.TestCase):
             self.assertNotIn("other-tenant.example", output)
             self.assertNotIn("must/not/leak", output)
             self.assertNotIn("acct-a", output)
+            live = [True]
+            plugin._authorized_inventory_entries = lambda: (
+                live.__setitem__(0, False)
+                or (_InventoryViewRecord("c" * 32, record, (domain_ref,)),))
+            with self.assertRaises(PermissionError):
+                plugin.assistant_inventory(
+                    parameters={"limit": 10}, principal=principal,
+                    resource_id=domain_ref, idempotency_key="r" * 16,
+                    assistant_action_context=action_context(
+                        "inventory.by_domain", "ssl-manager:view",
+                        require_current=lambda: live[0]), client=principal.client)
             denied = SimpleNamespace(client=SimpleNamespace(access_account_id="acct-b"))
             with self.assertRaises(PermissionError):
                 plugin.assistant_inventory(parameters={"limit": 10}, principal=denied,
                                            resource_id=domain_ref, idempotency_key="x" * 16,
+                                           assistant_action_context=action_context(
+                                               "inventory.by_domain", "ssl-manager:view"),
                                            client=denied.client)
             with self.assertRaises(PermissionError):
                 plugin.assistant_inventory(parameters={"limit": 10}, principal=principal,
                                            resource_id=domain_b_ref, idempotency_key="b" * 16,
+                                           assistant_action_context=action_context(
+                                               "inventory.by_domain", "ssl-manager:view"),
                                            client=principal.client)
             plugin.context.services.plugin_ports = {}
             no_source = plugin.assistant_inventory(
                 parameters={"limit": 10}, principal=principal, client=principal.client,
-                resource_id=domain_ref, idempotency_key="z" * 16)
+                resource_id=domain_ref, idempotency_key="z" * 16,
+                assistant_action_context=action_context(
+                    "inventory.by_domain", "ssl-manager:view"))
             self.assertEqual(no_source, {"status": "unavailable", "certificates": [],
                                          "truncated": False})
-            plugin.context.services = SimpleNamespace(
+            validity = plugin.assistant_validity(
+                parameters={"limit": 10}, principal=principal, client=principal.client,
+                resource_id=domain_ref, idempotency_key="v" * 16,
                 assistant_action_context=action_context(
-                    "domain.preflight", "ssl-manager:diagnose"), plugin_ports={})
+                    "certificate.validity", "ssl-manager:view"))
+            self.assertEqual(validity, {"status": "unavailable", "certificates": [],
+                                        "truncated": False})
+            plugin.context.services = SimpleNamespace(plugin_ports={})
             preflight = plugin.assistant_preflight(
                 parameters={"include_records": False}, principal=principal,
-                resource_id=domain_ref, idempotency_key="y" * 16)
+                resource_id=domain_ref, idempotency_key="y" * 16,
+                assistant_action_context=action_context(
+                    "domain.preflight", "ssl-manager:diagnose"))
             self.assertEqual(preflight["status"], "unavailable")
             self.assertFalse(preflight["issuance_ready"])
 
@@ -855,7 +883,9 @@ class CoreResourceShapeTests(unittest.TestCase):
                 plugin_ports={"core.domain_dns_snapshot": DnsSnapshot()})
             preflight = plugin.assistant_preflight(
                 parameters={"include_records": True}, principal=principal,
-                resource_id=domain_ref, idempotency_key="w" * 16)
+                resource_id=domain_ref, idempotency_key="w" * 16,
+                assistant_action_context=action_context(
+                    "domain.preflight", "ssl-manager:diagnose"))
             self.assertEqual(preflight["status"], "available")
             self.assertEqual(preflight["answers"][0]["records"], ["198.51.100.8"])
             self.assertEqual(preflight["proxy_state"], "indeterminate")

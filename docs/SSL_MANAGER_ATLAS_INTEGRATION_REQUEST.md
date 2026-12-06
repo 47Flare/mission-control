@@ -269,3 +269,20 @@ $env:PYTHONPATH = "$PWD;$core;$core\tests;$PWD\plugins\ssl_manager"
 ```
 
 Este comando foi executado com sucesso em Windows. Linux continua por executar; não declarar CI/runner Linux concluído.
+
+## Adaptação AssistantActionContext v1 — 06-12-2026
+
+Adaptei os três handlers SSL para a assinatura v1 congelada: declaram e recebem `assistant_action_context` explicitamente, validam `plugin_id`, `action_id/version`, capability, scope, `service_key`, resource type/ref e `client`, e chamam `require_current()` antes/depois das leituras Registry/inventário/DNS. Removi a dependência de campos que não pertencem ao protocolo v1 (`services.assistant_action_context`, `permissions`, `service_id`, `authorize_permission`). A confirmação de serviço/autorização é revalidada pela lease host-minted Core; o plugin continua a revalidar Domain→Hosting e a negar sem contexto/ref válida. O teste vertical preserva a assinatura do handler com `functools.wraps` e fornece scope de lease sintético host-side.
+
+Validação contra Core commitado `873ca148eb8fc6d738a7e5b91972ea3bb99471fe`: vertical `1/1` passou em Windows; suite SSL `80/80` passou. A tentativa anterior que reportou incompatibilidade foi causada pelo harness antigo importar `AssistantActionPolicy`; removi essa dependência e alinhei o broker fixture ao `approved_assistant_actions`, `handler_context_scope` e `AssistantActionContext` v1 do commit alvo. A worktree Core `mcp-plugin-action-context` (HEAD 4cad3d3, modificada) usa outro construtor e rejeita `handler_context_scope`; não é a base validada para este teste.
+
+Comando executado, a partir da raiz `worktrees/ssl-manager`, depois de criar uma worktree Core descartável em `../core-ssl-verify-873ca14` apontada ao commit acima:
+
+```powershell
+$core = (Resolve-Path ..\core-ssl-verify-873ca14).Path
+$env:SSL_MCP_CORE_CANDIDATE = $core
+$env:PYTHONPATH = "$PWD;$core;$core\tests;$PWD\plugins\ssl_manager"
+.\.venv\Scripts\python.exe -m unittest discover -s plugins/ssl_manager/integration_tests -p 'test_*.py'
+```
+
+O teste verifica lease expirada após callback e mantém provider ausente: inventário/validade são omitidos do catálogo e preflight retorna `unavailable`, `issuance_ready=false`. Não há Linux runner nem execução Linux, não há provider real nem ações write. A versão v1 validada continua experimental/local e não foi instalada/ativada.

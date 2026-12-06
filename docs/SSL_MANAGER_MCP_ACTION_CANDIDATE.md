@@ -47,8 +47,12 @@ O vertical foi estendido para compor o `AssistantActionRuntime` com `PluginManag
 
 Limite observado no Core candidate: para esta ação de leitura sem confirmação, o retry devolve receipt replayed mas não emite evento `assistant_action_replayed`; os eventos start/executed continuam únicos. A rota de confirmação tem testes Core próprios de replay auditado, mas não corresponde a nenhuma escrita SSL existente. Reportado ao Atlas para decisão Core; não se altera o broker/Core nesta branch.
 
+Os três handlers recebem agora explicitamente `assistant_action_context` v1 do Core. Usam somente os campos públicos do contrato (`plugin_id`, `action_id/version`, capability, scope, client, service_key, resource type/ref(s)) e `require_current()`, sem ler contexto de autorização em `PluginServices` ou inventar `service_id`/permissões. A suite de package mantém mocks tipados para o contrato e o vertical valida a lease real do broker.
+
 **Escritas elegíveis neste plugin: nenhuma.** Não existem handlers SSL de issue/renew/revoke. A `OperationQueue` não é provider operacional e os adapters Caddy/Certbot recusam emissão/renovação; não há revogação. Por isso não há fluxo SSL de confirmação/CSRF a ativar ou testar, nem emissão staging real. O Core candidate tem primitives de confirmação/CSRF, ledger durável e testes genéricos, mas isso não cria uma operação SSL segura. Validação Core adicional nesta revisão: `test_assistant_action_runtime` + `test_assistant_action_store`, 35/35; vertical SSL/Core candidate, 1/1. Estes são testes candidate locais, não contrato publicado nem endpoint MCP operacional.
 
 ## Publicação e execução Linux — estado a 06-12-2026
 
 `feature/ssl-manager` está limpa localmente no commit `4bc710175ee5a2d955bf180fce60ace8583d2282`, sem upstream. A referência remota não foi confirmada: `git ls-remote`/`git push --set-upstream` falharam na autenticação do Credential Helper, e a pesquisa GitHub não encontrou a branch. O vertical 1/1 foi executado em Windows; não há execução Linux deste SHA. WSL está bloqueado por `E_ACCESSDENIED`, Docker não está instalado e não há workflow CI neste checkout. Manter commits locais e não declarar publicação ou validação Linux até o canal normal de autenticação e um runner Linux autorizado estarem disponíveis.
+
+Atualização do contrato v1/Core `873ca148eb8fc6d738a7e5b91972ea3bb99471fe`: depois da adaptação dos handlers e harness, o vertical Core v1 passou 1/1 e a suite SSL 80/80 em Windows. Isto não altera o estado remoto/CI: a branch SSL continua local e Linux não foi executado.

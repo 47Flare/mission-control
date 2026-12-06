@@ -495,31 +495,30 @@ class SslManagerPlugin:
             report=report, state=state,
         )
 
-    def _assistant_domain(self, resource_id, principal, permission, *,
-                          action_local_id, client=None):
-        """Resolve an action's resource through the current scoped Core view."""
+    def _assistant_domain(self, resource_id, permission, *,
+                          action_local_id, assistant_action_context, client=None):
+        """Resolve a resource under the Core v1 action context lease."""
         if (not isinstance(resource_id, str)
                 or not re.fullmatch(r"res_[a-f0-9]{32}", resource_id)):
             raise PermissionError("authorized domain resource required")
-        client = client if client is not None else getattr(principal, "client", None)
+        action_context = assistant_action_context
+        self._require_assistant_action_current(action_context)
+        bound_client = getattr(action_context, "client", None)
+        if client is not None and client != bound_client:
+            raise PermissionError("action client does not match the host context")
+        client = bound_client
         account_id = getattr(client, "access_account_id", None)
-        services = getattr(self.context, "services", None)
-        action_context = getattr(services, "assistant_action_context", None)
-        if (action_context is None
-                or getattr(action_context, "plugin_id", None) != "ssl-manager"
+        if (getattr(action_context, "plugin_id", None) != "ssl-manager"
                 or getattr(action_context, "action_id", None)
                     != f"ssl-manager.{action_local_id}"
-                or getattr(action_context, "service_key", None) != "ssl.hosting"
+                or getattr(action_context, "action_version", None) != "1.0.0"
                 or getattr(action_context, "capability", None) != permission
-                or getattr(action_context, "client", None) != client
-                or permission not in getattr(action_context, "permissions", ())
-                or ("domain", resource_id) not in getattr(action_context, "resource_refs", ())
-                or not isinstance(getattr(action_context, "service_id", None), str)):
+                or getattr(action_context, "scope", None) != "resource"
+                or getattr(action_context, "service_key", None) != "ssl.hosting"
+                or getattr(action_context, "resource_type", None) != "domain"
+                or getattr(action_context, "resource_id", None) != resource_id
+                or ("domain", resource_id) not in getattr(action_context, "resource_refs", ())):
             raise PermissionError("host action context is missing or mismatched")
-        entitlement_check = getattr(action_context, "authorize_permission", None)
-        if not callable(entitlement_check) or entitlement_check(
-                permission, action_context.service_id) is not True:
-            raise PermissionError("service entitlement is unavailable")
         resources = getattr(self.context, "resources", None)
         get = getattr(resources, "get", None) if resources is not None else None
         related = getattr(resources, "related", None) if resources is not None else None
@@ -529,13 +528,24 @@ class SslManagerPlugin:
         if (domain is None or getattr(domain, "type", None) != "domain"
                 or getattr(domain, "account_id", None) != account_id):
             raise PermissionError("domain is outside the active account")
+        self._require_assistant_action_current(
+            action_context, reason="action authorization changed during resource lookup")
         hostings = tuple(related(resource_id, self._DOMAIN_HOSTED_ON,
                                  permission=permission))
+        self._require_assistant_action_current(
+            action_context, reason="action authorization changed during relation lookup")
         if not any(getattr(item, "type", None) == "hosting"
                    and getattr(item, "account_id", None) == account_id
                    for item in hostings):
             raise PermissionError("domain has no authorized hosting association")
         return domain, account_id
+
+    @staticmethod
+    def _require_assistant_action_current(action_context, *,
+                                          reason="host action context is missing or expired"):
+        require_current = getattr(action_context, "require_current", None)
+        if not callable(require_current) or require_current() is not True:
+            raise PermissionError(reason)
 
     @staticmethod
     def _assistant_public_names(record, canonical_name):
@@ -578,10 +588,11 @@ class SslManagerPlugin:
         return rows
 
     def assistant_inventory(self, *, parameters, principal, resource_id,
-                            idempotency_key, client=None):
+                            idempotency_key, assistant_action_context, client=None):
         domain, _account_id = self._assistant_domain(
-            resource_id, principal, "ssl-manager:view",
-            action_local_id="inventory.by_domain", client=client)
+            resource_id, "ssl-manager:view",
+            action_local_id="inventory.by_domain",
+            assistant_action_context=assistant_action_context, client=client)
         services = getattr(self.context, "services", None)
         ports = getattr(services, "plugin_ports", {}) if services else {}
         source = ports.get("servers_manager.certificate_inventory.v1") if hasattr(ports, "get") else None
@@ -594,6 +605,7 @@ class SslManagerPlugin:
             if current is None:
                 return {"status": "unavailable", "certificates": [], "truncated": False}
             rows.extend(current)
+        self._require_assistant_action_current(assistant_action_context)
         unique = {}
         for row in rows:
             identity = (row.get("fingerprint_sha256"), row["manager"],
@@ -604,10 +616,11 @@ class SslManagerPlugin:
                 "truncated": len(unique) > len(selected)}
 
     def assistant_validity(self, *, parameters, principal, resource_id,
-                           idempotency_key, client=None):
+                           idempotency_key, assistant_action_context, client=None):
         domain, _account_id = self._assistant_domain(
-            resource_id, principal, "ssl-manager:view",
-            action_local_id="certificate.validity", client=client)
+            resource_id, "ssl-manager:view",
+            action_local_id="certificate.validity",
+            assistant_action_context=assistant_action_context, client=client)
         services = getattr(self.context, "services", None)
         ports = getattr(services, "plugin_ports", {}) if services else {}
         source = ports.get("servers_manager.certificate_inventory.v1") if hasattr(ports, "get") else None
@@ -619,6 +632,7 @@ class SslManagerPlugin:
             if current is None:
                 return {"status": "unavailable", "certificates": [], "truncated": False}
             rows.extend(current)
+        self._require_assistant_action_current(assistant_action_context)
         unique = {}
         for row in rows:
             identity = (row.get("fingerprint_sha256"), row["manager"],
@@ -635,10 +649,11 @@ class SslManagerPlugin:
             for row in result["certificates"]], "truncated": result["truncated"]}
 
     def assistant_preflight(self, *, parameters, principal, resource_id,
-                            idempotency_key, client=None):
+                            idempotency_key, assistant_action_context, client=None):
         domain, _account_id = self._assistant_domain(
-            resource_id, principal, "ssl-manager:diagnose",
-            action_local_id="domain.preflight", client=client)
+            resource_id, "ssl-manager:diagnose",
+            action_local_id="domain.preflight",
+            assistant_action_context=assistant_action_context, client=client)
         self._canonical_domain_names(domain)
         services = getattr(self.context, "services", None)
         ports = getattr(services, "plugin_ports", {}) if services else {}
@@ -651,8 +666,9 @@ class SslManagerPlugin:
         # Revalidate ownership/association after the external DNS reads. This is
         # diagnostic evidence only; it never authorizes or triggers issuance.
         current, _ = self._assistant_domain(
-            resource_id, principal, "ssl-manager:diagnose",
-            action_local_id="domain.preflight", client=client)
+            resource_id, "ssl-manager:diagnose",
+            action_local_id="domain.preflight",
+            assistant_action_context=assistant_action_context, client=client)
         if (self._resource_revision(current) != self._resource_revision(domain)):
             return {"status": "changed", "assessment": "review_required",
                     "issuance_ready": False}
