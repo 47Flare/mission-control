@@ -10,7 +10,7 @@ Este guia descreve sequências que o cliente MCP pode chamar; não define um orq
 4. O MCP recebe apenas a referência privada de operação necessária ao fluxo de confirmação; o Superadmin abre a página Core, revê o impacto e confirma com sessão+CSRF.
 5. `assistant_actions_execute_approved` executa pelo broker existente. A resposta perdida depois do commit é reconciliada pelo receipt idempotente do `AdministrationStore`; o broker não faz segundo dispatch.
 
-Estado: vertical HTTP/Core local com `AdministrationStore` SQLite sintético passou. A policy não é injetada pelo launcher, portanto a ação está oculta por omissão; falta integração/CI Linux deste novo Core action snapshot.
+Estado: vertical HTTP OAuth/Core/MCP SDK com `AdministrationStore` SQLite sintético passou localmente e na CI Linux M4 #22. O teste cobre pesquisa de package, confirmação Core+CSRF, criação por `AdministrationStore` e receipt recovery sem segundo dispatch. A policy não é injetada pelo launcher, portanto a ação continua oculta por omissão fora do fixture; nenhum cliente real foi criado.
 
 ## Pesquisar cliente, serviços e recursos; associar recurso
 
@@ -56,6 +56,14 @@ Estado: domínio e quota passaram verticais HTTP sintéticos; as restantes escri
 2. `backup-manager.archives.create` no pin Linux `f06114e` exige `backup:create` explícito, confirmação Core e replay idempotente. O vertical injeta perda da resposta depois de publicar o artefacto e verifica receipt + um único archive/dispatch.
 
 O HEAD atualmente reportado pelo owner (`c28c139`) diverge desse pin e não contém o mesmo teste de crash recovery; não substituir o pin M4 sem revalidar a implementação. O conteúdo de backup/recursos nunca foi consultado nesta qualificação, que usou providers e dados sintéticos.
+
+## Consultar inventário e criar acesso SFTP
+
+1. Com `mcp:read`, chamar `sftp-manager.hosting.inventory` no alojamento resolvido sob a conta selecionada; o Core/Registry limita a conta e a permissão individual.
+2. Com `mcp:write` e grant explícito `sftp-manager:create`, chamar `sftp-manager.hosting.create` com label e chave pública; o Core exige confirmação autenticada+CSRF antes da execução.
+3. Executar a operação aprovada e reutilizar a mesma idempotency key em replay normal; o vertical confirma um único dispatch e não inclui a chave pública na resposta.
+
+Estado: candidate `9aca9d0`, owner Linux CI #4 e vertical local contra Core `52babd4`; fixture usa agent/Registry sintéticos. Não há agente real nem teste crash-after-effect/receipt resolver, por isso não afirmar recuperação automática; replace-key e revoke continuam fora do catálogo fixture e sem confirmação HTTP vertical.
 
 ## Limites de execução
 
