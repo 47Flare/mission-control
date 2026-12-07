@@ -143,13 +143,15 @@ class CandidatePluginCompositionTests(unittest.TestCase):
         self.assertEqual(len(manager.assistant_action_handlers), _EXPECTED_ACTION_COUNT)
         self.assertTrue(all(callable(handler)
                             for handler in manager.assistant_action_handlers.values()))
-        # Exact counts are emitted in the test report for the integration artifact.
+        # These are inert probe functions only. Keep the report explicit so
+        # their presence cannot be mistaken for executable business handlers.
         print("composition_counts " + json.dumps({
             "plugins": len(enabled),
             "actions_declared": len(self.declared_action_ids),
-            "actions_registered": len(manager.assistant_action_handlers),
-            "actions_discovered": len(manager.assistant_actions),
-            "actions_probe_executable": len(manager.assistant_action_handlers),
+            "actions_probe_handlers_registered": len(manager.assistant_action_handlers),
+            "actions_probe_discoverable": len(manager.assistant_actions),
+            "actions_effective_business_handlers": 0,
+            "actions_executable_in_host": 0,
             "versions": self.versions,
         }, sort_keys=True))
 
