@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from collections.abc import Mapping
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 
@@ -18,7 +21,7 @@ class RepositoryUnavailable(RuntimeError):
 class SQLiteAccessRepository:
     """Persistent metadata store. The Core identity/hosting databases are never opened."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(self, database_path: str | os.PathLike[str]):
         path = Path(database_path)
@@ -72,6 +75,14 @@ class SQLiteAccessRepository:
                     status TEXT NOT NULL CHECK (status IN ('pending','applied','unknown')),
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS sftp_assistant_action_receipts (
+                    command_id TEXT PRIMARY KEY,
+                    binding_digest TEXT NOT NULL,
+                    action_id TEXT NOT NULL,
+                    operation_id TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL CHECK(status IN ('pending','uncertain','completed')),
+                    result_json TEXT
+                );
             """)
             columns = {row[1] for row in connection.execute(
                 "PRAGMA table_info(sftp_accesses)")}
@@ -83,7 +94,7 @@ class SQLiteAccessRepository:
                 connection.execute("ALTER TABLE sftp_accesses ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''")
             if "registry_relation_id" not in columns:
                 connection.execute("ALTER TABLE sftp_accesses ADD COLUMN registry_relation_id TEXT")
-            connection.execute("INSERT OR IGNORE INTO sftp_schema(version) VALUES (3)")
+            connection.execute("INSERT OR IGNORE INTO sftp_schema(version) VALUES (4)")
             version = connection.execute("SELECT MAX(version) FROM sftp_schema").fetchone()[0]
             if version != self.SCHEMA_VERSION:
                 raise RepositoryUnavailable("Unsupported SFTP repository schema version.")
@@ -254,6 +265,103 @@ class SQLiteAccessRepository:
                                "('pending','active','revoking','replacing','revoked','unknown')",
                                (operation_id, access_id))
             return self._required_access(connection, access_id)
+
+    def reserve_assistant_action_receipt(self, command_id: str, binding_digest: str,
+                                        action_id: str, operation_id: str):
+        self._validate_assistant_receipt_identity(command_id, binding_digest,
+                                                   action_id, operation_id)
+        with self._transaction() as connection:
+            operation = connection.execute(
+                "SELECT action FROM sftp_operations WHERE operation_id=?",
+                (operation_id,)).fetchone()
+            if operation is None or operation["action"] != "create":
+                raise RepositoryUnavailable("SFTP action operation is not reserved.")
+            existing = connection.execute(
+                "SELECT binding_digest,action_id,operation_id,status "
+                "FROM sftp_assistant_action_receipts WHERE command_id=?",
+                (command_id,)).fetchone()
+            if existing is not None:
+                if (existing["binding_digest"] != binding_digest
+                        or existing["action_id"] != action_id
+                        or existing["operation_id"] != operation_id):
+                    raise RepositoryUnavailable("SFTP action receipt binding conflicts.")
+                return False
+            connection.execute("""INSERT INTO sftp_assistant_action_receipts
+                (command_id,binding_digest,action_id,operation_id,status)
+                VALUES(?,?,?,?,'pending')""",
+                (command_id, binding_digest, action_id, operation_id))
+            return True
+
+    def complete_assistant_action_receipt(self, command_id: str, binding_digest: str,
+                                          result: Mapping[str, object]):
+        self._validate_command_binding(command_id, binding_digest)
+        if not isinstance(result, Mapping):
+            raise ValueError("SFTP action receipt result is invalid.")
+        result_json = json.dumps(dict(result), ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"), allow_nan=False)
+        with self._transaction() as connection:
+            row = connection.execute("""SELECT r.binding_digest,r.operation_id,r.status,
+                r.result_json,o.status AS operation_status,o.action
+                FROM sftp_assistant_action_receipts r JOIN sftp_operations o
+                  ON o.operation_id=r.operation_id
+                WHERE r.command_id=?""", (command_id,)).fetchone()
+            if (row is None or row["binding_digest"] != binding_digest
+                    or row["action"] != "create" or row["operation_status"] != "applied"):
+                raise RepositoryUnavailable("SFTP action receipt cannot be completed.")
+            if row["status"] == "completed":
+                if row["result_json"] != result_json:
+                    raise RepositoryUnavailable("SFTP action receipt result conflicts.")
+                return
+            connection.execute("""UPDATE sftp_assistant_action_receipts
+                SET status='completed',result_json=? WHERE command_id=?
+                  AND binding_digest=? AND status IN ('pending','uncertain')""",
+                (result_json, command_id, binding_digest))
+
+    def mark_assistant_action_receipt_uncertain(self, command_id: str,
+                                               binding_digest: str):
+        self._validate_command_binding(command_id, binding_digest)
+        with self._transaction() as connection:
+            connection.execute("""UPDATE sftp_assistant_action_receipts
+                SET status='uncertain' WHERE command_id=? AND binding_digest=?
+                  AND status='pending'""", (command_id, binding_digest))
+
+    def get_assistant_action_receipt(self, command_id: str, binding_digest: str):
+        self._validate_command_binding(command_id, binding_digest)
+        with self._connection() as connection:
+            row = connection.execute("""SELECT binding_digest,action_id,status,result_json
+                FROM sftp_assistant_action_receipts WHERE command_id=?""",
+                (command_id,)).fetchone()
+        if (row is None or row["binding_digest"] != binding_digest
+                or row["action_id"] != "sftp-manager.hosting.create"):
+            return None
+        if row["status"] == "completed":
+            try:
+                result = json.loads(row["result_json"])
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(result, dict):
+                return None
+            return {"status": "completed", "binding_digest": binding_digest,
+                    "result": result}
+        return {"status": "uncertain", "binding_digest": binding_digest}
+
+    @staticmethod
+    def _validate_assistant_receipt_identity(command_id, binding_digest,
+                                             action_id, operation_id):
+        SQLiteAccessRepository._validate_command_binding(command_id, binding_digest)
+        if (action_id != "sftp-manager.hosting.create"
+                or not isinstance(operation_id, str)
+                or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                                    operation_id)):
+            raise ValueError("SFTP action receipt identity is invalid.")
+
+    @staticmethod
+    def _validate_command_binding(command_id, binding_digest):
+        if (not isinstance(command_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", command_id)
+                or not isinstance(binding_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", binding_digest)):
+            raise ValueError("Core action receipt binding is invalid.")
 
     @contextmanager
     def _transaction(self):

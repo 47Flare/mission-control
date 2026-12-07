@@ -148,11 +148,12 @@ def register_actions(plugin, register):
 
     def create_handler(*, assistant_action_context: AssistantActionContext,
                        parameters, principal, client, resource_id,
-                       idempotency_key):
+                       idempotency_key, command_id, binding_digest):
         return create_access_action(plugin,
             assistant_action_context=assistant_action_context,
             parameters=parameters, principal=principal, client=client,
-            resource_id=resource_id, idempotency_key=idempotency_key)
+            resource_id=resource_id, idempotency_key=idempotency_key,
+            command_id=command_id, binding_digest=binding_digest)
 
     def replace_handler(*, assistant_action_context: AssistantActionContext,
                         parameters, principal, client, resource_id,
@@ -171,9 +172,22 @@ def register_actions(plugin, register):
             resource_id=resource_id, idempotency_key=idempotency_key)
 
     register("hosting.inventory", inventory_handler)
-    register("hosting.create", create_handler)
+    register("hosting.create", create_handler,
+        receipt_resolver=lambda *, command_id, binding_digest:
+            create_access_receipt(plugin, command_id=command_id,
+                                  binding_digest=binding_digest))
     register("access.replace_key", replace_handler)
     register("access.revoke", revoke_handler)
+
+
+def create_access_receipt(plugin, *, command_id, binding_digest):
+    """Return a durable Core-bound receipt without calling the SFTP agent."""
+    manager = getattr(plugin, "_manager", None)
+    repository = getattr(manager, "repository", None)
+    resolver = getattr(repository, "get_assistant_action_receipt", None)
+    if not callable(resolver):
+        return None
+    return resolver(command_id, binding_digest)
 
 
 def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
@@ -422,7 +436,8 @@ def _safe_access_result(access, hosting):
 
 
 def create_access_action(plugin, *, parameters, principal, client, resource_id,
-                         idempotency_key, assistant_action_context):
+                         idempotency_key, assistant_action_context,
+                         command_id=None, binding_digest=None):
     if (not isinstance(parameters, Mapping) or set(parameters) != {"label", "public_key"}
             or not isinstance(parameters.get("public_key"), str)):
         raise AssistantActionUnavailable("invalid_create_parameters")
@@ -435,14 +450,51 @@ def create_access_action(plugin, *, parameters, principal, client, resource_id,
     _require_current(context)
     operation_id = _operation_id(context, identity.subject_id,
         context.action_id, resource_id, idempotency_key)
-    before_effect = lambda _stage: _before_mutation(
-        plugin, context, resource_id, "hosting", resource_id)
-    access = plugin._manager.create_access(hosting, parameters["label"],
-        parameters["public_key"], operation_id, principal_id=identity.subject_id,
-        max_active_accesses=limit, before_effect=before_effect)
-    if not access.registry_resource_id:
-        raise AssistantActionUnavailable("access_publication_unavailable")
-    return _safe_access_result(access, hosting)
+    if (command_id is None) != (binding_digest is None):
+        raise AssistantActionUnavailable("action_receipt_binding_required")
+    repository = plugin._manager.repository
+
+    def before_effect(stage):
+        if not _before_mutation(plugin, context, resource_id, "hosting", resource_id):
+            return False
+        if stage == "agent_create" and command_id is not None:
+            reserve = getattr(repository, "reserve_assistant_action_receipt", None)
+            if not callable(reserve):
+                return False
+            try:
+                reserved = reserve(command_id, binding_digest, context.action_id,
+                                   operation_id) is True
+            except Exception:
+                return False
+            if not reserved:
+                return False
+            return _before_mutation(plugin, context, resource_id,
+                                    "hosting", resource_id)
+        return True
+
+    try:
+        access = plugin._manager.create_access(hosting, parameters["label"],
+            parameters["public_key"], operation_id, principal_id=identity.subject_id,
+            max_active_accesses=limit, before_effect=before_effect)
+        if not access.registry_resource_id:
+            raise AssistantActionUnavailable("access_publication_unavailable")
+        result = _safe_access_result(access, hosting)
+        if command_id is not None:
+            complete = getattr(repository, "complete_assistant_action_receipt", None)
+            if not callable(complete):
+                raise AssistantActionUnavailable("action_receipt_unavailable")
+            complete(command_id, binding_digest, result)
+        return result
+    except Exception:
+        if command_id is not None:
+            mark_uncertain = getattr(
+                repository, "mark_assistant_action_receipt_uncertain", None)
+            if callable(mark_uncertain):
+                try:
+                    mark_uncertain(command_id, binding_digest)
+                except Exception:
+                    pass
+        raise
 
 
 def revoke_access_action(plugin, *, parameters, principal, client, resource_id,

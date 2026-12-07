@@ -214,10 +214,18 @@ def test_inventory_rejects_unknown_parameters():
 def test_registration_stages_existing_mutations_behind_core_host_approval():
     plugin = _Plugin()
     registered = {}
-    register_actions(plugin, lambda action_id, handler: registered.setdefault(action_id, handler))
+    receipt_resolvers = {}
+
+    def register(action_id, handler, *, receipt_resolver=None):
+        registered.setdefault(action_id, handler)
+        if receipt_resolver is not None:
+            receipt_resolvers[action_id] = receipt_resolver
+
+    register_actions(plugin, register)
     assert tuple(registered) == ("hosting.inventory", "hosting.create",
                                  "access.replace_key", "access.revoke")
     assert all(callable(handler) for handler in registered.values())
+    assert tuple(receipt_resolvers) == ("hosting.create",)
     import inspect
     expected = {"assistant_action_context", "parameters", "principal", "client",
                 "resource_id", "idempotency_key"}

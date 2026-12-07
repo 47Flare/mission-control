@@ -543,17 +543,21 @@ class SQLiteRepositoryTests(unittest.TestCase):
             connection.execute("ALTER TABLE sftp_accesses DROP COLUMN registry_revision")
             connection.execute("ALTER TABLE sftp_accesses DROP COLUMN principal_id")
             connection.execute("ALTER TABLE sftp_accesses DROP COLUMN registry_relation_id")
+            connection.execute("DROP TABLE IF EXISTS sftp_assistant_action_receipts")
             connection.execute("DELETE FROM sftp_schema")
-            connection.execute("INSERT INTO sftp_schema(version) VALUES (1)")
+            connection.execute("INSERT INTO sftp_schema(version) VALUES (3)")
         SQLiteAccessRepository(self.path).initialize_schema()
         with SQLiteAccessRepository(self.path)._connection() as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(sftp_accesses)")}
             version = connection.execute("SELECT MAX(version) FROM sftp_schema").fetchone()[0]
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("registry_resource_id", columns)
         self.assertIn("registry_revision", columns)
         self.assertIn("principal_id", columns)
         self.assertIn("registry_relation_id", columns)
-        self.assertEqual(version, 3)
+        self.assertEqual(version, 4)
+        self.assertIn("sftp_assistant_action_receipts", tables)
         self.assertEqual(SQLiteAccessRepository(self.path).get_access(existing.access_id).status,
                          "active")
 
