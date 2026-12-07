@@ -1342,14 +1342,6 @@ class MCPReadAdapter:
 
                 host_receipt_resolvers[action_id] = receipt_resolver
                 host_command_factories[action_id] = command_factory
-        def action_confirmation_policy(action):
-            registration = core_actions.get(action.id)
-            if registration is not None and registration.confirmation_policy is not None:
-                return registration.confirmation_policy
-            resolver = getattr(self.resource_authorization,
-                               "assistant_action_confirmation_policy", None)
-            return resolver(action) if callable(resolver) else None
-
         broker = AssistantActionBroker.from_manager(
             self.plugin_manager,
             core_actions=core_actions,
@@ -1373,7 +1365,8 @@ class MCPReadAdapter:
             authorization_claim_policy_revision=(
                 getattr(self.resource_authorization,
                         "assistant_action_policy_revision", None)),
-            confirmation_policy=action_confirmation_policy,
+            confirmation_policy=getattr(self.resource_authorization,
+                                        "assistant_action_confirmation_policy", None),
             host_receipt_resolvers=host_receipt_resolvers,
             host_command_factories=host_command_factories,
             handler_context_scope=action_handler_context,
