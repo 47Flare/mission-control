@@ -167,7 +167,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: ed2b9a2d99ddd7931c9cd84f69f80349ebe4b4ab
+          ref: d8400c494f165a81656ba0fdf44b2a3508d5235f
           path: .candidates/accounting-manager
           fetch-depth: 1
           persist-credentials: false
@@ -208,7 +208,7 @@ jobs:
           test "$(git -C .candidates/backuper rev-parse HEAD)" = f06114e3d1314f9294caca53a471d753c1a924bf
           test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = 4d4829a66aa101580172bb64caea77d221d9a318
           test "$(git -C .candidates/vhost-manager rev-parse HEAD)" = 204a540082df3e5cf5c423f9e584b69fe1d636e6
-          test "$(git -C .candidates/accounting-manager rev-parse HEAD)" = ed2b9a2d99ddd7931c9cd84f69f80349ebe4b4ab
+          test "$(git -C .candidates/accounting-manager rev-parse HEAD)" = d8400c494f165a81656ba0fdf44b2a3508d5235f
 
       - name: Run pinned Servers Manager vertical
         env:
@@ -287,10 +287,11 @@ jobs:
             --core-root "$GITHUB_WORKSPACE"
           python -m unittest discover -s vhost_manager_tests -p 'test_*.py'
 
-      - name: Run pinned Accounting Manager context and Core broker verticals
+      - name: Run pinned Accounting Manager HTTP, Core broker and context verticals
         env:
-          PYTHONPATH: ${{ github.workspace }}/.candidates/accounting-manager/plugins:${{ github.workspace }}:${{ github.workspace }}/plugins/mission_control_mcp/src
+          PYTHONPATH: ${{ github.workspace }}/.candidates/accounting-manager/plugins:${{ github.workspace }}/.candidates/accounting-manager/tests/accounting_manager:${{ github.workspace }}/tests:${{ github.workspace }}/plugins/mission_control_mcp/src:${{ github.workspace }}
         run: |
+          python .candidates/accounting-manager/tests/accounting_manager/test_http_mcp_vertical.py
           python .candidates/accounting-manager/tests/accounting_manager/test_assistant_action_context_contract.py
           python .candidates/accounting-manager/tests/accounting_manager/test_core_broker_vertical.py
           python .candidates/accounting-manager/tests/accounting_manager/test_notification_guard_contract.py
