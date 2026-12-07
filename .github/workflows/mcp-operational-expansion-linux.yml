@@ -7,6 +7,7 @@ on:
       - codex/mcp-expansion-host-lifecycle-integration
     paths:
       - core/assistant_action*.py
+      - core/assistant_core_actions.py
       - core/assistant_action*.json
       - core/external_oauth.py
       - core/administration.py
@@ -22,6 +23,7 @@ on:
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
+      - tests/test_core_administration.py
       - tests/test_core2_domain_foundation.py
       - tests/test_core_resource_registry.py
       - tests/test_plugin_source_catalog.py
@@ -36,6 +38,7 @@ on:
       - codex/mcp-expansion-host-lifecycle-integration
     paths:
       - core/assistant_action*.py
+      - core/assistant_core_actions.py
       - core/external_oauth.py
       - core/administration.py
       - core/resource_registry.py
@@ -50,6 +53,7 @@ on:
       - tests/test_assistant_action_*.py
       - tests/test_authorization_coordinator.py
       - tests/test_core_external_oauth.py
+      - tests/test_core_administration.py
       - tests/test_core2_domain_foundation.py
       - tests/test_core_resource_registry.py
       - tests/test_plugin_source_catalog.py
@@ -186,6 +190,7 @@ jobs:
             tests/test_assistant_action_store.py \
             tests/test_authorization_coordinator.py \
             tests/test_core_external_oauth.py \
+            tests/test_core_administration.py \
             tests/test_core2_domain_foundation.py \
             tests/test_core_resource_registry.py \
             tests/test_plugin_source_catalog.py \

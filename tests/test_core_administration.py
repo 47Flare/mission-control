@@ -25,6 +25,100 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def add_account(self, name="Example account"):
         return self.store.mutate(self.actor, "account_create", {"name": name})
 
+    def test_assistant_package_search_and_customer_creation_receipt_are_bounded(self):
+        from types import SimpleNamespace
+        from core.assistant_core_actions import (
+            CUSTOMER_CREATE_ID, PACKAGE_SEARCH_ID, build_core_customer_actions,
+        )
+        from core.contracts import Identity
+
+        package_id = self.store.create_package(
+            self.actor, "Assistant Synthetic Package", "", [])
+        principal = SimpleNamespace(identity=Identity(
+            self.actor, None, "superadmin", True))
+        identity_service = SimpleNamespace(current_identity=lambda: principal.identity)
+        manager = SimpleNamespace(
+            permissions=set(), states={}, sources={},
+            services=SimpleNamespace(identity=identity_service))
+        self.assertEqual(set(build_core_customer_actions(self.store, manager)),
+                         {PACKAGE_SEARCH_ID})
+        actions = build_core_customer_actions(self.store, manager, create_policy={
+            "action_id": CUSTOMER_CREATE_ID, "version": "1.0.0",
+            "confirmation_class": "privileged", "revision": "synthetic-policy-v1",
+        })
+
+        search = actions[PACKAGE_SEARCH_ID].handler
+        found = search(parameters={"query": "Assistant", "limit": 10, "offset": 0},
+                       principal=principal, client=None)
+        self.assertEqual(found["items"], [{
+            "package_name": "Assistant Synthetic Package", "package_version": 1,
+        }])
+        self.assertNotIn("next_offset", found)
+        self.assertNotIn("package_id", str(found))
+
+        command_id, binding = "a" * 32, "b" * 64
+        create = actions[CUSTOMER_CREATE_ID].handler
+        result = create(parameters={
+            "account_name": "Assistant Synthetic Account",
+            "display_name": "Synthetic Contact",
+            "email": "assistant-contact@example.test",
+            "package_name": "Assistant Synthetic Package",
+            "package_version": 1,
+        }, principal=principal, client=None, idempotency_key="assistant-create-key-001",
+            command_id=command_id, binding_digest=binding)
+        self.assertEqual(result["status"], "created")
+        self.assertEqual(result["package_version"], 1)
+        self.assertNotIn("email", result)
+        self.assertNotIn("user_id", result)
+
+        receipt = actions[CUSTOMER_CREATE_ID].receipt_resolver
+        self.assertEqual(receipt(command_id=command_id, binding_digest=binding), {
+            "status": "completed", "binding_digest": binding, "result": result,
+        })
+        self.assertEqual(receipt(command_id=command_id, binding_digest="c" * 64), {
+            "status": "conflict", "binding_digest": "c" * 64,
+        })
+        self.assertEqual(self.store.customer_creation_receipt(
+            command_id, self.actor, "c" * 64), {"status": "conflict"})
+        replay = create(parameters={
+            "account_name": "Assistant Synthetic Account",
+            "display_name": "Synthetic Contact",
+            "email": "assistant-contact@example.test",
+            "package_name": "Assistant Synthetic Package",
+            "package_version": 1,
+        }, principal=principal, client=None, idempotency_key="assistant-create-key-001",
+            command_id=command_id, binding_digest=binding)
+        self.assertEqual(replay["status"], "already_created")
+        self.assertEqual(replay["account_name"], result["account_name"])
+        self.assertNotIn("account_id", result)
+
+    def test_assistant_customer_creation_rejects_stale_package_version(self):
+        from types import SimpleNamespace
+        from core.assistant_core_actions import CUSTOMER_CREATE_ID, build_core_customer_actions
+        from core.contracts import Identity
+
+        package_id = self.store.create_package(self.actor, "Versioned Assistant Package", "", [])
+        self.store.create_package_version(self.actor, package_id, [])
+        principal = SimpleNamespace(identity=Identity(
+            self.actor, None, "superadmin", True))
+        manager = SimpleNamespace(permissions=set(), states={}, sources={},
+            services=SimpleNamespace(identity=SimpleNamespace(
+                current_identity=lambda: principal.identity)))
+        action = build_core_customer_actions(self.store, manager, create_policy={
+            "action_id": CUSTOMER_CREATE_ID, "version": "1.0.0",
+            "confirmation_class": "privileged", "revision": "synthetic-policy-v1",
+        })[CUSTOMER_CREATE_ID]
+        with self.assertRaisesRegex(ValueError, "package_version_changed"):
+            action.handler(parameters={
+                "account_name": "Stale Package Account",
+                "display_name": "Synthetic Contact",
+                "email": "stale-contact@example.test",
+                "package_name": "Versioned Assistant Package",
+                "package_version": 1,
+            }, principal=principal, client=None, idempotency_key="assistant-create-key-002",
+                command_id="d" * 32, binding_digest="e" * 64)
+        self.assertEqual(len(self.store.snapshot()["accounts"]), 0)
+
     def test_active_account_summary_resolves_only_one_active_account(self):
         active_id = self.add_account("Synthetic active account")
         disabled_id = self.add_account("Synthetic disabled account")

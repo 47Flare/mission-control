@@ -496,7 +496,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
                  "code_challenge": challenge, "code_challenge_method": "S256",
                  "resource": "https://core.test/mcp"}
         authorize = self.client.get("/oauth/authorize", query_string=query)
-        self.assertEqual(authorize.status_code, 200)
+        self.assertEqual(authorize.status_code, 200, authorize.get_data(as_text=True))
         for requested_scope in scope.split():
             self.assertIn(requested_scope, authorize.get_data(as_text=True))
         self.assertIn(redirect_uri, authorize.get_data(as_text=True))
@@ -846,6 +846,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
         self.auth_store.admin_version = 7
         self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [{"id": "account-a", "name": "Synthetic Account A"}]
         self.account_directory.accounts = [
             {"id": "account-a", "name": "Patricia Example"},
             {"id": "account-b", "name": "Other Example"}]
@@ -1723,6 +1724,7 @@ class CoreExternalOAuthTests(unittest.TestCase):
         self.assertEqual(executed.status_code, 200, executed.get_json())
         self.assertEqual(executed.json["status"], "completed")
         self.assertEqual(len(calls), 1)
+
         self.assertEqual(action_grant_count(), 1)
         # A declaration without the Core Registry command factory/receipt policy
         # is deliberately hidden and cannot reach a plugin handler.
@@ -1809,6 +1811,127 @@ class CoreExternalOAuthTests(unittest.TestCase):
                 "idempotency_key": "superadmin_read_after_revoke_01"})
         self.assertEqual(revoked_read.status_code, 401)
         self.assertEqual(len(calls), 1)
+
+    def test_core_customer_creation_http_confirmation_and_receipt_recovery(self):
+        from core.administration import AdministrationStore
+        from core.external_oauth import _ExternalAuthorization
+        from core.assistant_core_actions import CUSTOMER_CREATE_ID
+        from core.local_auth import LocalAuthStore
+
+        self.identity_service.identity = Identity("admin-1", None, "superadmin", True)
+        self.auth_store.admin_version = 7
+        self.local_authorization.allow_admin = True
+        self.account_directory.accounts = [{"id": "account-a", "name": "Synthetic Account A"}]
+        with self.client.session_transaction() as browser_session:
+            browser_session["standalone_session_version"] = 7
+            browser_session["standalone_gateway_binding"] = "synthetic-admin-session"
+
+        administration = AdministrationStore(Path(self.root) / "customer-create.sqlite3")
+        LocalAuthStore(administration.path).initialize_schema()
+        administration.initialize_schema()
+        administration.create_package("admin-1", "MCP Synthetic Package", "", [])
+        self.adapter.store = administration
+        self.adapter.authorization = _ExternalAuthorization(
+            administration, self.local_authorization,
+            self.app.extensions["47flare.plugin_manager"])
+
+        def admin_authorization(subject, version, request_):
+            return AuthorizationDecision(
+                subject == "admin-1" and version == 7
+                and request_.identity.role == "superadmin"
+                and request_.permission in {"admin:accounts:view", "admin:core"},
+                "synthetic_admin_policy")
+
+        self.local_authorization.authorize_admin_subject = admin_authorization
+        self.adapter.configure_action_runtime(self.root, b"c" * 32,
+            core_customer_create_policy={
+                "action_id": CUSTOMER_CREATE_ID, "version": "1.0.0",
+                "confirmation_class": "privileged", "revision": "synthetic-core-policy-v1",
+            })
+
+        verifier = "q" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a"],
+            scope="mcp:read mcp:admin")
+        tokens = self._token(client_id, code, verifier)
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+
+        catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
+        self.assertEqual(catalog.status_code, 200, catalog.get_json())
+        action_ids = {row["id"] for row in catalog.json["actions"]}
+        self.assertEqual(action_ids, {"core.packages.search", CUSTOMER_CREATE_ID})
+        searched = self.client.post("/oauth/mcp/v1/actions/core.packages.search",
+            headers=headers, json={"parameters": {"query": "Synthetic", "limit": 10,
+                "offset": 0}, "idempotency_key": "core-package-search-request-01"})
+        self.assertEqual(searched.status_code, 200, searched.get_json())
+        self.assertEqual(searched.json["result"]["items"], [{
+            "package_name": "MCP Synthetic Package", "package_version": 1,
+        }])
+        self.assertNotIn("package_id", str(searched.json))
+
+        request_body = {"parameters": {
+            "account_name": "MCP Synthetic Customer",
+            "display_name": "Synthetic Contact",
+            "email": "mcp-synthetic@example.test",
+            "package_name": "MCP Synthetic Package",
+            "package_version": 1,
+        }, "idempotency_key": "core-customer-create-request-01"}
+        requested = self.client.post("/oauth/mcp/v1/actions/" + CUSTOMER_CREATE_ID,
+            headers=headers, json=request_body)
+        self.assertEqual(requested.status_code, 202, requested.get_json())
+        operation_id = requested.json["operation_id"]
+        self.assertEqual(administration.snapshot()["accounts"], [])
+
+        page = self.client.get("/dashboard/assistant-actions/" + operation_id + "/confirm")
+        self.assertEqual(page.status_code, 200, page.get_data(as_text=True))
+        self.assertIn(b"cria uma conta de cliente", page.data)
+        self.assertIn(b"MCP Synthetic Package", page.data)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        approved = self.client.post(
+            "/dashboard/assistant-actions/" + operation_id + "/confirm",
+            data={"csrf": csrf})
+        self.assertEqual(approved.status_code, 303)
+
+        broker = self.adapter.action_runtime.broker
+        original_handler = broker.handlers[CUSTOMER_CREATE_ID]
+        dispatches = []
+
+        def commit_then_lose_response(**kwargs):
+            result = original_handler(**kwargs)
+            dispatches.append(result)
+            if len(dispatches) == 1:
+                raise RuntimeError("synthetic response lost after Core commit")
+            return result
+
+        broker.handlers[CUSTOMER_CREATE_ID] = commit_then_lose_response
+        first = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(first.status_code, 503, first.get_json())
+        self.assertEqual(len(administration.snapshot()["accounts"]), 1)
+        resolver = broker.receipt_resolvers[CUSTOMER_CREATE_ID]
+        receipts = []
+        def capture_receipt(**kwargs):
+            receipt = resolver(**kwargs)
+            receipts.append(receipt)
+            return receipt
+        broker.receipt_resolvers[CUSTOMER_CREATE_ID] = capture_receipt
+        authorization_claim = self.authorization_coordinator.claim_for_request(operation_id)
+        recovered = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(recovered.status_code, 200, recovered.get_json())
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0]["status"], "completed")
+        self.assertEqual(receipts[0]["binding_digest"],
+                         authorization_claim.binding_digest)
+        self.assertEqual(recovered.json["result"], dispatches[0])
+        self.assertEqual(len(dispatches), 1)
+        snapshot = administration.snapshot()
+        self.assertEqual(len(snapshot["accounts"]), 1)
+        self.assertEqual(len(snapshot["users"]), 1)
+        self.assertEqual(snapshot["memberships"][0]["role"], "manager")
+        self.assertEqual(snapshot["account_packages"][0]["package_version"], 1)
+        self.assertTrue({"account.created", "membership.created", "package.assigned"}
+            .issubset({row["event"] for row in snapshot["audit"]}))
 
     def test_action_runtime_startup_quarantines_stale_execution_and_audits_count(self):
         self.adapter.configure_action_runtime(self.root, b"w" * 32)

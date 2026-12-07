@@ -6,6 +6,7 @@ flow. This store never bootstraps or rotates the separate Superadmin password.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import re
 import sqlite3
 from uuid import uuid4
@@ -2942,9 +2943,82 @@ class AdministrationStore:
                  association_id, int(created)))
         AdministrationStore._refresh_package_managed_services_db(db, account_id, now)
 
+    def active_package_summaries(self, query="", *, limit=20, offset=0):
+        """Return bounded, non-sensitive summaries of active package versions."""
+        query = _optional_text(query, 80)
+        if (type(limit) is not int or not 1 <= limit <= 50
+                or type(offset) is not int or not 0 <= offset <= 5000):
+            raise ValueError("package_search_invalid")
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT p.name,v.version FROM core_packages p
+                JOIN core_package_versions v ON v.package_id=p.id
+                WHERE p.status='active'
+                  AND v.version=(SELECT MAX(v2.version) FROM core_package_versions v2
+                                 WHERE v2.package_id=p.id)
+                  AND p.name LIKE ? ESCAPE '\\' COLLATE NOCASE
+                ORDER BY p.name COLLATE NOCASE LIMIT ? OFFSET ?""",
+                ("%" + escaped + "%", limit + 1, offset)).fetchall()
+            items = [{"package_name": row["name"], "package_version": row["version"]}
+                     for row in rows[:limit]]
+            result = {"items": items}
+            if len(rows) > limit:
+                result["next_offset"] = offset + limit
+            return result
+        finally:
+            db.close()
+
+    def active_package_match_exact(self, name):
+        """Resolve one active package name to its current immutable version."""
+        name = _text(name, 160)
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT p.id,p.name,v.version FROM core_packages p
+                JOIN core_package_versions v ON v.package_id=p.id
+                WHERE p.status='active' AND p.name=? COLLATE NOCASE
+                  AND v.version=(SELECT MAX(v2.version) FROM core_package_versions v2
+                                 WHERE v2.package_id=p.id)""", (name,)).fetchall()
+            return dict(rows[0]) if len(rows) == 1 else None
+        finally:
+            db.close()
+
+    def customer_creation_receipt(self, operation_key, actor,
+                                  authorization_binding_digest=None):
+        """Read a completed idempotent customer operation for Core reconciliation."""
+        if (not isinstance(operation_key, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", operation_key)):
+            return None
+        actor = _text(actor, 200)
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT actor_id,result_json FROM core_admin_operations
+                WHERE operation_key=?""", (operation_key,)).fetchone()
+            if row is None or row["actor_id"] != actor:
+                return None
+            result = json.loads(row["result_json"])
+            recorded_binding = result.pop("_core_authorization_binding_digest", None)
+            if (not isinstance(authorization_binding_digest, str)
+                    or recorded_binding != authorization_binding_digest):
+                return {"status": "conflict"}
+            return {
+                "status": ("already_created" if result.get("replayed") is True
+                           else "created"),
+                "account_name": result["account_name"],
+                "package_name": result.get("package_name", ""),
+                "package_version": result["package_version"],
+                "user_status": result["user_status"],
+            }
+        except (KeyError, TypeError, ValueError):
+            return None
+        finally:
+            db.close()
+
     def create_customer_operation(self, actor, operation_key, values, *, available_capabilities=(),
                                   available_features=(), available_service_keys=None,
-                                  available_service_catalog_ids=None):
+                                  available_service_catalog_ids=None,
+                                  expected_package_version=None,
+                                  authorization_binding_digest=None):
         """Atomically create an account, its manager, package and service links.
 
         The signed-session CSRF token is checked by the route. The independent
@@ -2970,6 +3044,14 @@ class AdministrationStore:
         features = self._available_features(values.get("features", []), available_features)
         if not isinstance(package_id, str) or len(package_id) > 64:
             raise ValueError("record_not_available")
+        if (expected_package_version is not None
+                and (type(expected_package_version) is not int
+                     or not 1 <= expected_package_version <= 1_000_000)):
+            raise ValueError("package_version_invalid")
+        if (authorization_binding_digest is not None
+                and (not isinstance(authorization_binding_digest, str)
+                     or not re.fullmatch(r"[0-9a-f]{64}", authorization_binding_digest))):
+            raise ValueError("authorization_binding_invalid")
         if not isinstance(custom_name, str):
             raise ValueError("package_name_invalid")
         custom_name = _text(custom_name) if not package_id else ""
@@ -3000,6 +3082,10 @@ class AdministrationStore:
             "features": features if not package_id else [],
             "service_ids": service_ids, "new_service": new_service,
         }
+        if expected_package_version is not None:
+            request_body["expected_package_version"] = expected_package_version
+        if authorization_binding_digest is not None:
+            request_body["authorization_binding_digest"] = authorization_binding_digest
         canonical = json.dumps(request_body, sort_keys=True, separators=(",", ":"))
         request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         now = _now()
@@ -3015,6 +3101,7 @@ class AdministrationStore:
                 result = json.loads(existing_operation["result_json"])
                 result["replayed"] = True
                 db.commit()
+                result.pop("_core_authorization_binding_digest", None)
                 return result
 
             account_id = "acc_" + uuid4().hex
@@ -3044,12 +3131,15 @@ class AdministrationStore:
                        (now, actor, user_id + ":" + account_id))
 
             if package_id:
-                package = db.execute("""SELECT p.status,v.version,v.definition_json
+                package = db.execute("""SELECT p.status,p.name,v.version,v.definition_json
                     FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id
                     WHERE p.id=? ORDER BY v.version DESC LIMIT 1""", (package_id,)).fetchone()
                 if package is None or package["status"] != "active":
                     raise ValueError("record_not_available")
                 selected_package_id, version = package_id, package["version"]
+                if (expected_package_version is not None
+                        and expected_package_version != version):
+                    raise ValueError("package_version_changed")
                 package_definition = json.loads(package["definition_json"])
                 package_ceiling = [row[0] for row in db.execute(
                     "SELECT capability FROM core_package_entitlements "
@@ -3163,16 +3253,21 @@ class AdministrationStore:
                    catalog["plugin_id"], reference, actor, now, now, catalog_id))
                 db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.associated','account_service',?)",
                            (now, actor, association_id))
-            result = {"account_id": account_id, "user_id": user_id,
+            result = {"account_id": account_id, "account_name": account_name,
+                      "user_id": user_id,
                       "user_status": user_status, "package_id": selected_package_id,
+                      "package_name": (package["name"] if package_id else custom_name),
                       "package_version": version, "assignment_id": assignment_id,
                       "service_catalog_ids": sorted(set(linked_service_ids) | set(package_service_ids)),
                       "default_permissions": default_permissions,
                       "contract_terms": contract_terms, "replayed": False}
+            if authorization_binding_digest is not None:
+                result["_core_authorization_binding_digest"] = authorization_binding_digest
             db.execute("INSERT INTO core_admin_operations VALUES(?,?,?,?,?)",
                        (operation_key, actor, request_hash,
                         json.dumps(result, sort_keys=True, separators=(",", ":")), now))
             db.commit()
+            result.pop("_core_authorization_binding_digest", None)
             return result
         except sqlite3.IntegrityError as exc:
             db.rollback()

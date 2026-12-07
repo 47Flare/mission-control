@@ -361,6 +361,7 @@ class AssistantActionBroker:
                  resource_revision: Callable[[AssistantAction, str, ClientContext | None], str | None] | None = None,
                  authorization_coordinator=None,
                  require_durable_ledger: bool = False,
+                 core_action_ids=(), core_action_policies=None,
                  clock: Callable[[], float] = time.time):
         self.actions = dict(actions)
         self.handlers = dict(handlers)
@@ -391,6 +392,8 @@ class AssistantActionBroker:
         self.resource_revision = resource_revision
         self.authorization_coordinator = authorization_coordinator
         self.require_durable_ledger = require_durable_ledger
+        self.core_action_ids = frozenset(core_action_ids)
+        self.core_action_policies = dict(core_action_policies or {})
         self.clock = clock
 
     @staticmethod
@@ -506,6 +509,26 @@ class AssistantActionBroker:
         registered_handlers = getattr(manager, "assistant_action_handlers", {})
         registered_receipt_resolvers = getattr(
             manager, "assistant_action_receipt_resolvers", {})
+        registered_receipt_resolvers = dict(registered_receipt_resolvers or {})
+        core_actions = host_services.pop("core_actions", {})
+        core_action_policies = {}
+        if not isinstance(core_actions, Mapping):
+            raise ActionUnavailable("Core action composition is invalid")
+        from .assistant_core_actions import CoreAssistantActionRegistration
+        for action_id, registration in core_actions.items():
+            if (not isinstance(action_id, str) or not action_id.startswith("core.")
+                    or not isinstance(registration, CoreAssistantActionRegistration)
+                    or registration.action.id != action_id
+                    or action_id in actions):
+                raise ActionUnavailable("Core action identity is invalid")
+            actions[action_id] = registration.action
+            handlers[action_id] = registration.handler
+            if registration.receipt_resolver is not None:
+                registered_receipt_resolvers[action_id] = registration.receipt_resolver
+            if registration.confirmation_policy is not None:
+                core_action_policies[action_id] = registration.confirmation_policy
+        if core_actions:
+            states = {**states, "core": "enabled"}
         host_receipt_resolvers = host_services.pop("host_receipt_resolvers", {})
         host_command_factories = host_services.pop("host_command_factories", {})
         for action_id, metadata in catalog.items():
@@ -540,6 +563,8 @@ class AssistantActionBroker:
                    host_command_factories={action_id: factory
                        for action_id, factory in host_command_factories.items()
                        if action_id in actions},
+                   core_action_ids=core_actions.keys(),
+                   core_action_policies=core_action_policies,
                    plugin_states=states, **host_services)
 
     def _principal(self) -> ActionPrincipal:
@@ -578,6 +603,8 @@ class AssistantActionBroker:
                                session_version, tuple(account_ids), family_id)
 
     def _is_live(self, action: AssistantAction) -> bool:
+        if action.id in self.core_action_ids:
+            return self.handlers.get(action.id) is not None
         plugin_id = action.id.split(".", 1)[0]
         return self.plugin_states.get(plugin_id) == "enabled" and action.id in self.handlers
 
@@ -586,6 +613,18 @@ class AssistantActionBroker:
         is_privileged_edge = (action.operation == "admin" and action.scope == "resource"
             and action.effect == "write" and action.risk == "critical"
             and action.confirmation_required is True)
+        is_privileged_core = (action.id in self.core_action_ids
+            and action.operation == "admin" and action.scope == "user"
+            and action.effect == "write" and action.risk == "critical"
+            and action.confirmation_required is True)
+        if is_privileged_core:
+            value = self.core_action_policies.get(action.id)
+            if (not isinstance(value, tuple) or len(value) != 2
+                    or value[0] != "privileged"
+                    or not isinstance(value[1], str) or not value[1]
+                    or not callable(self.receipt_resolvers.get(action.id))):
+                raise ActionUnavailable("host confirmation policy is unavailable")
+            return value
         if self.confirmation_policy is None:
             if is_privileged_edge:
                 raise ActionUnavailable("host confirmation policy is unavailable")
@@ -639,6 +678,8 @@ class AssistantActionBroker:
             raise ActionDenied("action does not accept a target resource")
         if action.operation == "admin" and principal.identity.role != "superadmin":
             raise ActionDenied("administrator identity is required")
+        if action.id in self.core_action_ids and principal.identity.role != "superadmin":
+            raise ActionDenied("Core administration action requires Superadmin")
         if client is None and principal.oauth_scopes is None:
             client = principal.client
         if (principal.oauth_scopes is not None
@@ -666,7 +707,8 @@ class AssistantActionBroker:
             resource_id=resource_id, resource_type=action.resource_type))
         if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
             raise ActionDenied("action is not authorized")
-        if (principal.identity.role == "superadmin"
+        if (action.id not in self.core_action_ids
+                and principal.identity.role == "superadmin"
                 and (action.scope in {"account", "resource"}
                      or action.operation == "admin")):
             grant_required = (require_superadmin_grant
@@ -1059,7 +1101,8 @@ class AssistantActionBroker:
                 "actor_ref": self.audit_reference(current.identity.subject_id),
                 "client_ref": self.audit_reference(current.client_id or ""),
                 "family_ref": self.audit_reference(current.oauth_family_id or ""),
-                "account_ref": self.audit_reference(current_client.access_account_id),
+                "account_ref": (self.audit_reference(current_client.access_account_id)
+                                if current_client is not None else None),
                 "action_id": action.id, "action_version": action.version,
                 "policy_target_digest": target_digest,
                 "policy_revision": policy_revision,
@@ -1139,8 +1182,9 @@ class AssistantActionBroker:
                             "plugin": action_id.split(".", 1)[0],
                             "action": action.id,
                             "actor_ref": self.audit_reference(current.identity.subject_id),
-                            "account_ref": self.audit_reference(
-                                current_client.access_account_id),
+                            "account_ref": (self.audit_reference(
+                                current_client.access_account_id)
+                                if current_client is not None else None),
                             "correlation_id": correlation_id,
                         })
                     if plugin_receipt_action and authorized_targets is None:
@@ -1270,7 +1314,8 @@ class AssistantActionBroker:
             from contextlib import ExitStack
             with ExitStack() as scopes:
                 host_lease = None
-                if callable(self.handler_context_scope):
+                if (callable(self.handler_context_scope)
+                        and action_id not in self.core_action_ids):
                     host_lease = scopes.enter_context(self.handler_context_scope(
                         action, principal, client))
                 handler_kwargs = {

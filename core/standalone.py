@@ -723,7 +723,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                                     synchronize_resource_registry_lifecycle=None,
                                     worker_mode=False,
                                     policy_snapshot_role=None,
-                                    application_gateway_broker_lease_revoker=None):
+                                    application_gateway_broker_lease_revoker=None,
+                                    core_customer_create_policy=None):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
@@ -1322,7 +1323,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         account_context=account_context, audit=services.audit, csrf=auth.csrf,
         action_store_key=assistant_action_store_key,
         resource_authorization=resource_authorization,
-        authorization_coordinator=authorization_coordinator)
+        authorization_coordinator=authorization_coordinator,
+        core_customer_create_policy=core_customer_create_policy)
     if oauth_adapter is not None:
         oauth_store_ref["store"] = oauth_adapter.oauth_store
 
@@ -1355,7 +1357,8 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
                           synchronize_resource_registry_lifecycle=None,
                           worker_mode=False, policy_snapshot_role=None,
                           application_gateway_broker_lease_revoker=None,
-                          coordinate_deployments=False):
+                          coordinate_deployments=False,
+                          core_customer_create_policy=None):
     """Compose against stable plugin state without blocking worker callbacks.
 
     Compositions are serialized separately because plugin initialization may
@@ -1384,7 +1387,8 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
                     worker_mode=worker_mode,
                     policy_snapshot_role=policy_snapshot_role,
                     application_gateway_broker_lease_revoker=
-                        application_gateway_broker_lease_revoker)
+                        application_gateway_broker_lease_revoker,
+                    core_customer_create_policy=core_customer_create_policy)
 
 
 def _serve(instance_root: str | Path, port: int) -> int:

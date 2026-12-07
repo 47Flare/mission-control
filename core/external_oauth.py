@@ -977,7 +977,10 @@ class _ExternalAuthorization:
             return AuthorizationDecision(False, "identity_not_current")
         context_account = (request_.client.access_account_id
                            if request_.client is not None else identity.account_id)
-        if context_account not in principal.account_ids:
+        global_admin_request = (
+            identity.role == "superadmin" and request_.client is None
+            and context_account is None)
+        if not global_admin_request and context_account not in principal.account_ids:
             from .contracts import AuthorizationDecision
             return AuthorizationDecision(False, "account_not_consented")
         if (identity.role == "client" and request_.client is not None
@@ -1033,7 +1036,8 @@ class MCPReadAdapter:
         self.action_runtime = None
 
     def configure_action_runtime(self, root, action_store_key, *,
-                                 authorization_coordinator=None):
+                                 authorization_coordinator=None,
+                                 core_customer_create_policy=None):
         """Compose the protocol-neutral action runtime from current host services."""
         from .assistant_action_runtime import AssistantActionRuntime
         from .assistant_action_store import SQLiteActionStateStore
@@ -1056,6 +1060,12 @@ class MCPReadAdapter:
                 })
             except Exception:
                 raise RuntimeError("assistant_action_audit_unavailable") from None
+
+        from .assistant_core_actions import build_core_customer_actions
+        core_actions = build_core_customer_actions(
+            self.store, self.plugin_manager,
+            create_policy=core_customer_create_policy)
+        core_action_ids = frozenset(core_actions)
 
         def action_resource_check(action, resource_type, resource_id, context):
             if not isinstance(context, ClientContext):
@@ -1092,6 +1102,8 @@ class MCPReadAdapter:
                 return None
 
         def availability(action, context):
+            if action.id in core_action_ids:
+                return context is None
             plugin_id = action.id.split(".", 1)[0]
             source = self.plugin_manager.sources.get(plugin_id)
             if (source is None or self.plugin_manager.states.get(plugin_id) != "enabled"
@@ -1330,8 +1342,17 @@ class MCPReadAdapter:
 
                 host_receipt_resolvers[action_id] = receipt_resolver
                 host_command_factories[action_id] = command_factory
+        def action_confirmation_policy(action):
+            registration = core_actions.get(action.id)
+            if registration is not None and registration.confirmation_policy is not None:
+                return registration.confirmation_policy
+            resolver = getattr(self.resource_authorization,
+                               "assistant_action_confirmation_policy", None)
+            return resolver(action) if callable(resolver) else None
+
         broker = AssistantActionBroker.from_manager(
             self.plugin_manager,
+            core_actions=core_actions,
             identity=self.identity_service.current_identity,
             client_context=self.client_context,
             authorization=self.authorization,
@@ -1352,8 +1373,7 @@ class MCPReadAdapter:
             authorization_claim_policy_revision=(
                 getattr(self.resource_authorization,
                         "assistant_action_policy_revision", None)),
-            confirmation_policy=getattr(self.resource_authorization,
-                                        "assistant_action_confirmation_policy", None),
+            confirmation_policy=action_confirmation_policy,
             host_receipt_resolvers=host_receipt_resolvers,
             host_command_factories=host_command_factories,
             handler_context_scope=action_handler_context,
@@ -1806,7 +1826,8 @@ def register_external_oauth(app, *, root, issuer, rate_key, introspection_secret
                             resource_uri=None, csrf=None,
                             action_confirmation_authorizer=None,
                             action_store_key=None, resource_authorization=None,
-                            authorization_coordinator=None):
+                            authorization_coordinator=None,
+                            core_customer_create_policy=None):
     """Install Core AS and the authenticated MCP adapter if explicitly configured."""
     if not issuer:
         return None
@@ -1846,7 +1867,8 @@ oauth_account_resolver=oauth_account_resolver,
         authorization_coordinator=authorization_coordinator)
     if action_store_key is not None:
         adapter.configure_action_runtime(root, action_store_key,
-                                         authorization_coordinator=authorization_coordinator)
+            authorization_coordinator=authorization_coordinator,
+            core_customer_create_policy=core_customer_create_policy)
     app.config.update(OAUTH2_ACCESS_TOKEN_GENERATOR=True,
         OAUTH2_REFRESH_TOKEN_GENERATOR=True,
         OAUTH2_TOKEN_EXPIRES_IN={"authorization_code": 600, "refresh_token": 600},
@@ -2413,7 +2435,7 @@ oauth_account_resolver=oauth_account_resolver,
 
     def authorize_superadmin_action_confirmation(identity, action, pending):
         provider = adapter.resource_authorization
-        if (provider is None or identity is None or identity.authenticated is not True
+        if (identity is None or identity.authenticated is not True
                 or identity.role != "superadmin" or not isinstance(pending, dict)
                 or adapter.action_runtime is None or adapter.action_store is None):
             return False
@@ -2441,6 +2463,48 @@ oauth_account_resolver=oauth_account_resolver,
                 or action.id != pending.get("action_id")
                 or action.version != pending.get("action_version")):
             return False
+        broker = adapter.action_runtime.broker
+        if action.id in broker.core_action_ids:
+            if pending.get("account_id") is not None:
+                return False
+            principal = _RequestPrincipal(
+                Identity(identity.subject_id, None, "superadmin", True), version,
+                family["session_hash"], family["account_ids"], client_id,
+                family["scope"], family["expires_at"], family_id)
+            context_token = _OAUTH_PRINCIPAL.set(principal)
+            try:
+                action_principal = broker._principal()
+                client = broker._context_for_action(action, action_principal)
+                if client is not None:
+                    return False
+                if (broker.availability_check is None
+                        or broker.availability_check(action, client) is not True):
+                    return False
+                parameters = pending.get("parameters")
+                idempotency_key = pending.get("idempotency_key")
+                if not isinstance(parameters, dict) or not isinstance(idempotency_key, str):
+                    return False
+                broker._authorize(action, action_principal, None, None)
+                binding = broker._binding(action, action_principal, parameters,
+                                          None, idempotency_key, None)
+                return bool(
+                    binding.actor_id == identity.subject_id
+                    and binding.account_id is None
+                    and binding.action_id == pending.get("action_id")
+                    and binding.action_version == pending.get("action_version")
+                    and binding.client_id == client_id
+                    and binding.session_version == version
+                    and binding.oauth_family_id == family_id
+                    and binding.resource_id is None
+                    and binding.confirmation_class == pending.get("confirmation_class")
+                    and binding.confirmation_policy_revision == pending.get(
+                        "confirmation_policy_revision"))
+            except Exception:
+                return False
+            finally:
+                _OAUTH_PRINCIPAL.reset(context_token)
+        if provider is None:
+            return False
         account_id = adapter.action_store.selected_oauth_account_context(
             family_id=family_id, client_id=client_id,
             actor_id=identity.subject_id, session_version=version,
@@ -2455,7 +2519,6 @@ oauth_account_resolver=oauth_account_resolver,
             family["scope"], family["expires_at"], family_id)
         context_token = _OAUTH_PRINCIPAL.set(principal)
         try:
-            broker = adapter.action_runtime.broker
             action_principal = broker._principal()
             client = broker._context_for_action(action, action_principal)
             if client is None or client.access_account_id != account_id:
@@ -3458,11 +3521,16 @@ oauth_account_resolver=oauth_account_resolver,
                                        if target_policy is not None else None)
             details["parameters"] = "Parâmetros exatos vinculados ao pedido MCP; não são apresentados como seletores de autorização."
         if pending.get("confirmation_class") == "privileged":
-            details["impact"] = (
-                "Esta associação concede à conta de destino acesso ao recurso. "
-                "Confirmação privilegiada; política "
-                + str(pending.get("confirmation_policy_revision", ""))
-            )
+            if action.id == "core.customers.create":
+                details["impact"] = (
+                    "Esta operação cria uma conta de cliente, atribui-lhe o package "
+                    "indicado e cria a associação de gestor. Confirmação privilegiada; política "
+                    + str(pending.get("confirmation_policy_revision", "")))
+            else:
+                details["impact"] = (
+                    "Esta associação concede à conta de destino acesso ao recurso. "
+                    "Confirmação privilegiada; política "
+                    + str(pending.get("confirmation_policy_revision", "")))
         response = current_app.make_response(render_template_string("""<!doctype html>
 <html lang="pt-PT"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Confirmar operação</title><main><h1>Confirmar operação</h1>
