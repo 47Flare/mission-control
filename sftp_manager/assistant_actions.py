@@ -295,7 +295,6 @@ def _action_context(plugin, kind, client, principal, resource_id,
             or not identity.subject_id
             or not isinstance(resource_id, str) or not resource_id
             or (resource_type, resource_id) not in getattr(context, "resource_refs", ())
-            or ("account", account_id) not in getattr(context, "resource_refs", ())
             or not isinstance(idempotency_key, str)
             or not _IDEMPOTENCY_KEY.fullmatch(idempotency_key)):
         raise AssistantActionUnavailable("authorized_action_context_required")

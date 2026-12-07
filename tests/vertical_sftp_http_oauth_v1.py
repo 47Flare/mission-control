@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 import unittest
@@ -27,7 +28,7 @@ from core.plugins import CoreConfig, PluginManager, PluginSource
 from core.service_entitlements import AccountServiceEntitlements
 from sftp_manager.plugin import SftpManagerPlugin
 from test_core_external_oauth import CoreExternalOAuthTests
-from test_sftp_assistant_action_mutations import _fixture
+from test_sftp_assistant_action_mutations import _fixture, _key
 
 
 class _RegistryProvider:
@@ -46,12 +47,13 @@ class _RegistryProvider:
         self.hosting_servers = {"res_server_a": "res_host_a",
                                 "res_server_b": "res_host_b"}
 
-    def for_plugin(self, _plugin_id, _manifest, *, readable_types=(),
+    def for_plugin(self, _plugin_id, manifest, *, readable_types=(),
                    readable_relations=(), identity, client_context,
                    authorization, **_kwargs):
         provider = self
         readable_types = frozenset(readable_types)
         readable_relations = frozenset(readable_relations)
+        service_keys = frozenset(manifest.services)
 
         class View:
             def _allowed(self, permission, context, resource_id=None, resource_type=None):
@@ -83,6 +85,23 @@ class _RegistryProvider:
                     and row.status == "active")
                 return tuple(row for row in rows if self._allowed(
                     permission, context, row.id, row.type))
+
+            def resolve_service_id(self, service_key, *, permission=None, context=None):
+                if service_key not in service_keys:
+                    return None
+                selected_context = context
+                if selected_context is None:
+                    selected_context = (client_context() if callable(client_context)
+                                        else client_context)
+                if selected_context is None:
+                    return None
+                service_id = ("service-sftp-a" if selected_context.access_account_id == "account-a"
+                              and service_key == "sftp-manager.access" else None)
+                if (service_id is None or not self._allowed(
+                        permission or "sftp-manager:view", selected_context,
+                        service_id, "service")):
+                    return None
+                return service_id
 
             def related(self, resource_id, relation_type, *, permission, context=None):
                 source = provider.rows.get(resource_id)
@@ -183,7 +202,7 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
             csrf_protector=SimpleNamespace(validate_current_request=lambda: True))
         source = PluginSource(manifest=manifest, loader=SftpManagerPlugin,
             port_keys=("sftp-manager", "core.service_entitlements"),
-            approved_assistant_actions=("hosting.inventory",),
+            approved_assistant_actions=("hosting.inventory", "hosting.create"),
             resource_read_types=("hosting", "server", "virtual_machine", "container"),
             resource_read_relations=("servers-manager.server.hosts_hosting",
                 "servers-manager.virtual_machine.hosts_hosting",
@@ -200,11 +219,21 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
             manifest=server_manifest, resource_read_types=(), resource_read_relations=())
         manager.states["servers-manager"] = "enabled"
         handler_id = "sftp-manager.hosting.inventory"
-        self.assertEqual(set(manager.assistant_actions), {handler_id})
-        self.assertEqual(set(manager.assistant_action_handlers), {handler_id})
+        create_id = "sftp-manager.hosting.create"
+        self.assertEqual(set(manager.assistant_actions), {handler_id, create_id})
+        self.assertEqual(set(manager.assistant_action_handlers), {handler_id, create_id})
         contexts = []
         quota_results = []
         handler = manager.assistant_action_handlers[handler_id]
+        create_handler = manager.assistant_action_handlers[create_id]
+
+        def capture_create(*, assistant_action_context, parameters,
+                           principal, client, resource_id, idempotency_key):
+            return create_handler(assistant_action_context=assistant_action_context,
+                parameters=parameters, principal=principal, client=client,
+                resource_id=resource_id, idempotency_key=idempotency_key)
+
+        manager.assistant_action_handlers[create_id] = capture_create
         plugin = manager._instances["sftp-manager"][0]
 
         def capture_context(*, assistant_action_context, **kwargs):
@@ -223,18 +252,20 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         self.adapter.configure_action_runtime(self.root, b"s" * 32)
         return manager, calls, contexts, quota_results, agent
 
-    def test_inventory_runs_through_http_broker_and_denies_foreign_hosting(self):
+    def test_http_inventory_and_confirmed_create_run_through_core_broker(self):
         manager, repository_calls, contexts, quota_results, agent = self._activate_sftp()
         verifier = "z" * 48
         client_id, code = self._authorize("http://127.0.0.1/callback",
-            self._challenge(verifier), account_ids=["account-a"], scope="mcp:read")
+            self._challenge(verifier), account_ids=["account-a"],
+            scope="mcp:read mcp:write")
         token = self._token(client_id, code, verifier)["access_token"]
         headers = {"Authorization": "Bearer " + token}
 
         catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
         self.assertEqual(catalog.status_code, 200, catalog.get_json())
-        self.assertEqual([item["id"] for item in catalog.json["actions"]],
-                         ["sftp-manager.hosting.inventory"])
+        self.assertEqual({item["id"] for item in catalog.json["actions"]},
+                         {"sftp-manager.hosting.inventory",
+                          "sftp-manager.hosting.create"})
 
         allowed = self.client.post("/oauth/mcp/v1/actions/sftp-manager.hosting.inventory",
             headers=headers, json={"parameters": {}, "resource_id": "res_host_a",
@@ -257,17 +288,72 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         self.assertEqual(len(contexts), 1)
         self.assertEqual(agent.calls, [])
 
-        write_denied = self.client.post(
+        public_key = _key(41)
+        create_response = self.client.post(
             "/oauth/mcp/v1/actions/sftp-manager.hosting.create",
-            headers=headers, json={"parameters": {}, "resource_id": "res_host_a",
-                "idempotency_key": "sftp_http_create_not_approved_01"})
-        self.assertIn(write_denied.status_code, {403, 404})
-        self.assertEqual(len(repository_calls), 1)
+            headers=headers, json={"parameters": {"label": "synthetic HTTP access",
+                "public_key": public_key}, "resource_id": "res_host_a",
+                "idempotency_key": "sftp_http_create_a_000001"})
+        self.assertEqual(create_response.status_code, 202, create_response.get_json())
+        self.assertEqual(create_response.json["status"], "awaiting_confirmation")
         self.assertEqual(agent.calls, [])
+        operation_id = create_response.json["operation_id"]
+        confirmation_page = self.client.get(
+            "/dashboard/assistant-actions/" + operation_id + "/confirm")
+        self.assertEqual(confirmation_page.status_code, 200)
+        self.assertNotIn(public_key.encode(), confirmation_page.data)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"',
+                         confirmation_page.data).group(1).decode()
+        confirmed = self.client.post(
+            "/dashboard/assistant-actions/" + operation_id + "/confirm",
+            data={"csrf": csrf})
+        self.assertEqual(confirmed.status_code, 303)
+        self.assertEqual(agent.calls, [])
+        executed = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": operation_id})
+        self.assertEqual(executed.status_code, 200, executed.get_json())
+        self.assertEqual(executed.json["status"], "completed")
+        result = executed.json["result"]
+        self.assertEqual(result["hosting_id"], "res_host_a")
+        self.assertEqual(result["status"], "active")
+        self.assertNotIn(public_key, executed.get_data(as_text=True))
+        self.assertEqual([call[0] for call in agent.calls], ["create"])
+        self.assertEqual(len(manager.assistant_action_handlers), 2)
+        created_access_id = result["access_resource_id"]
+        self.assertEqual(repository_calls[0][0][0], "account-a")
+        self.assertEqual(repository_calls[0][0][1], "res_host_a")
+        self.assertTrue(all(args[0] == "account-a" and args[1] == "res_host_a"
+                            for args, _kwargs in repository_calls))
+
+        denied_replace = self.client.post(
+            "/oauth/mcp/v1/actions/sftp-manager.access.replace_key",
+            headers=headers, json={"parameters": {"public_key": _key(42)},
+                "resource_id": created_access_id,
+                "idempotency_key": "sftp_http_replace_not_approved"})
+        denied_revoke = self.client.post(
+            "/oauth/mcp/v1/actions/sftp-manager.access.revoke",
+            headers=headers, json={"parameters": {"confirm": True},
+                "resource_id": created_access_id,
+                "idempotency_key": "sftp_http_revoke_not_approved"})
+        self.assertIn(denied_replace.status_code, {403, 404})
+        self.assertIn(denied_revoke.status_code, {403, 404})
+        self.assertEqual([call[0] for call in agent.calls], ["create"])
+
+        receipt = self.client.post(
+            "/oauth/mcp/v1/actions/sftp-manager.hosting.create",
+            headers=headers, json={"parameters": {"label": "synthetic HTTP access",
+                "public_key": public_key}, "resource_id": "res_host_a",
+                "idempotency_key": "sftp_http_create_a_000001"})
+        self.assertEqual(receipt.status_code, 200, receipt.get_json())
+        self.assertIn(receipt.json["status"], {"completed", "replayed"})
+        self.assertIs(receipt.json.get("replayed"), True)
+        self.assertRegex(receipt.json.get("result_digest", ""), r"^[0-9a-f]{64}$")
+        self.assertEqual([call[0] for call in agent.calls], ["create"])
+        self.assertNotIn(public_key, repr(self.audit.events))
 
 
 if __name__ == "__main__":
     suite = unittest.TestSuite([SftpInventoryHttpOAuthV1(
-        "test_inventory_runs_through_http_broker_and_denies_foreign_hosting")])
+        "test_http_inventory_and_confirmed_create_run_through_core_broker")])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     raise SystemExit(0 if result.wasSuccessful() else 1)
