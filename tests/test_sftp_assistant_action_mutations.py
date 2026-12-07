@@ -15,7 +15,9 @@ from sftp_manager.assistant_actions import (
 )
 from sftp_manager.contracts import AgentResult, SftpHosting
 from sftp_manager.repository import SQLiteAccessRepository
-from sftp_manager.service import SftpManager, SftpOperationUncertain
+from sftp_manager.service import (
+    SftpHostingUnavailable, SftpManager, SftpOperationUncertain,
+)
 
 
 def _key(byte):
@@ -150,38 +152,29 @@ class _Plugin:
 
 def _call(plugin, action, *, permission, resource_id="res_host_a", parameters=None,
           idem="synthetic-test-idem-0001", actor="user-a", account="account-a",
-          deny_authorize_call=None):
+          deny_context_call=None):
     client = SimpleNamespace(access_account_id=account)
     identity = Identity(actor, account, "client", True)
     target_type = "hosting" if resource_id.startswith("res_host_") else "sftp_access"
-    refs = (("hosting", "res_host_a"), (target_type, resource_id), ("account", account))
+    refs = ((target_type, resource_id), ("account", account),
+            ("service", "service-sftp-a"))
     calls = []
 
-    def authorize(request):
-        calls.append(request)
-        resource_type = getattr(request, "resource_type", None)
-        if resource_type is None:
-            candidates = {kind for kind, ref in refs if ref == request.resource_id}
-            resource_type = next(iter(candidates)) if len(candidates) == 1 else None
-        allowed = (request.identity == identity and request.client == client
-            and request.permission in {"sftp-manager:view", permission}
-            and (resource_type, request.resource_id) in refs
-            and account == "account-a" and actor == "user-a")
-        if deny_authorize_call == len(calls):
-            allowed = False
-        return AuthorizationDecision(allowed)
+    def require_current():
+        calls.append("current")
+        if (deny_context_call == len(calls) or account != "account-a"
+                or actor != "user-a"):
+            raise PermissionError("synthetic Core lease revoked")
+        return True
 
     context = SimpleNamespace(plugin_id="sftp-manager", action_id=action,
-        capability=permission, service_key="sftp-manager.access", identity=identity,
-        client=client, resource_refs=refs,
-        permissions=frozenset({"sftp-manager:view", permission}),
-        service_id="service-sftp-a",
-        confirmation_class="destructive" if permission.endswith(":revoke") else "sensitive",
-        confirmation_policy_version="b" * 64, authorize=authorize)
-    plugin._context = SimpleNamespace(services=SimpleNamespace(
-        assistant_action_context=context))
+        action_version="1.0.0", capability=permission, scope="resource",
+        service_key="sftp-manager.access", resource_type=target_type,
+        resource_id=resource_id, client=client, resource_refs=refs,
+        require_current=require_current)
     return {"parameters": parameters or {}, "principal": SimpleNamespace(identity=identity),
-        "client": client, "resource_id": resource_id, "idempotency_key": idem}, calls
+        "client": client, "resource_id": resource_id, "idempotency_key": idem,
+        "assistant_action_context": context}, calls
 
 
 def _fixture(tmp_path):
@@ -246,11 +239,27 @@ def test_core_revalidation_denial_prevents_agent_mutation(tmp_path):
     plugin, repository, agent, _registry = _fixture(tmp_path)
     call, _ = _call(plugin, "sftp-manager.hosting.create",
         permission="sftp-manager:create", parameters={"label": "lab", "public_key": _key(7)},
-        deny_authorize_call=2)
+        deny_context_call=4)
     with pytest.raises(Exception):
         create_access_action(plugin, **call)
     assert agent.calls == []
     assert repository.list_accesses("account-a", "res_host_a")[0].status == "pending"
+
+
+def test_create_fails_closed_before_reserving_access_without_agent_backend(tmp_path):
+    plugin, repository, agent, registry = _fixture(tmp_path)
+    plugin._manager.agent = None
+    call, _ = _call(plugin, "sftp-manager.hosting.create",
+        permission="sftp-manager:create",
+        parameters={"label": "no-agent", "public_key": _key(10)})
+
+    with pytest.raises(SftpHostingUnavailable) as error:
+        create_access_action(plugin, **call)
+
+    assert error.value.code == "agent_capabilities_unavailable"
+    assert repository.list_accesses("account-a", "res_host_a") == ()
+    assert agent.calls == []
+    assert set(registry.rows) == {"res_host_a"}
 
 
 def test_unknown_after_remote_apply_replays_same_operation_and_completes_registry(tmp_path):
@@ -277,7 +286,7 @@ def test_revalidation_revoked_after_agent_apply_marks_unpublished_access_unknown
     plugin, repository, agent, registry = _fixture(tmp_path)
     kwargs, _ = _call(plugin, "sftp-manager.hosting.create",
         permission="sftp-manager:create", parameters={"label": "policy-change", "public_key": _key(7)},
-        deny_authorize_call=4)
+        deny_context_call=6)
     with pytest.raises(SftpOperationUncertain):
         create_access_action(plugin, **kwargs)
     pending = repository.list_accesses("account-a", "res_host_a")[0]

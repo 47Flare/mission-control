@@ -219,8 +219,13 @@ def test_registration_stages_existing_mutations_behind_core_host_approval():
                                  "access.replace_key", "access.revoke")
     assert all(callable(handler) for handler in registered.values())
     import inspect
-    assert "assistant_action_context" in inspect.signature(
-        registered["hosting.inventory"]).parameters
+    expected = {"assistant_action_context", "parameters", "principal", "client",
+                "resource_id", "idempotency_key"}
+    for handler in registered.values():
+        signature = inspect.signature(handler)
+        assert expected.issubset(signature.parameters)
+        assert all(parameter.kind is not inspect.Parameter.VAR_KEYWORD
+                   for parameter in signature.parameters.values())
 
 
 def test_synthetic_oauth_entitlement_call_uses_exact_service_permission_and_context():

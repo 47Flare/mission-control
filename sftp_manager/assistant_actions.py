@@ -9,6 +9,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 import re
 import uuid
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from core.contracts import AssistantActionContext
 
 
 def _object(properties=None, required=()):
@@ -133,15 +137,43 @@ def action_declarations():
 
 
 def register_actions(plugin, register):
-    """Stage existing operations; PluginContext rejects actions without host approval."""
-    def inventory_handler(*, assistant_action_context, **values):
+    """Stage every handler with the Core v1 action lease made explicit."""
+    def inventory_handler(*, assistant_action_context: AssistantActionContext,
+                          parameters, principal, client, resource_id,
+                          idempotency_key):
         return hosting_inventory(plugin,
-            assistant_action_context=assistant_action_context, **values)
+            assistant_action_context=assistant_action_context,
+            parameters=parameters, principal=principal, client=client,
+            resource_id=resource_id, idempotency_key=idempotency_key)
+
+    def create_handler(*, assistant_action_context: AssistantActionContext,
+                       parameters, principal, client, resource_id,
+                       idempotency_key):
+        return create_access_action(plugin,
+            assistant_action_context=assistant_action_context,
+            parameters=parameters, principal=principal, client=client,
+            resource_id=resource_id, idempotency_key=idempotency_key)
+
+    def replace_handler(*, assistant_action_context: AssistantActionContext,
+                        parameters, principal, client, resource_id,
+                        idempotency_key):
+        return replace_access_key_action(plugin,
+            assistant_action_context=assistant_action_context,
+            parameters=parameters, principal=principal, client=client,
+            resource_id=resource_id, idempotency_key=idempotency_key)
+
+    def revoke_handler(*, assistant_action_context: AssistantActionContext,
+                       parameters, principal, client, resource_id,
+                       idempotency_key):
+        return revoke_access_action(plugin,
+            assistant_action_context=assistant_action_context,
+            parameters=parameters, principal=principal, client=client,
+            resource_id=resource_id, idempotency_key=idempotency_key)
 
     register("hosting.inventory", inventory_handler)
-    register("hosting.create", lambda **values: create_access_action(plugin, **values))
-    register("access.replace_key", lambda **values: replace_access_key_action(plugin, **values))
-    register("access.revoke", lambda **values: revoke_access_action(plugin, **values))
+    register("hosting.create", create_handler)
+    register("access.replace_key", replace_handler)
+    register("access.revoke", revoke_handler)
 
 
 def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
@@ -226,81 +258,72 @@ def hosting_inventory(plugin, *, parameters, principal, client, resource_id,
     return result
 
 
-# These handlers are intentionally not declared or registered in the current
-# manifest. They are candidate operations for the host-reviewed
-# PluginActionContext contract and remain unreachable through the action catalog.
+# Mutations are staged but remain unreachable until individually approved by
+# the host. Their handlers use only the lease-bound Core v1 context, the
+# request principal/client supplied by Core, and scoped SDK ports.
 _MUTATION_ACTIONS = {
-    "create": ("sftp-manager.hosting.create", "sftp-manager:create", "hosting",
-               frozenset({"sensitive", "destructive", "privileged"})),
-    "revoke": ("sftp-manager.access.revoke", "sftp-manager:revoke", "sftp_access",
-               frozenset({"destructive", "privileged"})),
-    "replace": ("sftp-manager.access.replace_key", "sftp-manager:replace-key", "sftp_access",
-                frozenset({"sensitive", "destructive", "privileged"})),
+    "create": ("sftp-manager.hosting.create", "sftp-manager:create", "hosting"),
+    "revoke": ("sftp-manager.access.revoke", "sftp-manager:revoke", "sftp_access"),
+    "replace": ("sftp-manager.access.replace_key", "sftp-manager:replace-key", "sftp_access"),
 }
 _OPERATION_NAMESPACE = uuid.UUID("bc0c776a-aefe-4d54-bd8a-80948395d9e7")
 _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
-_POLICY_VERSION = re.compile(r"[0-9a-f]{64}\Z")
 
 
-def _action_context(plugin, kind, client, principal, resource_id, idempotency_key):
-    action_id, capability, resource_type, confirmation_classes = _MUTATION_ACTIONS[kind]
-    services = getattr(getattr(plugin, "_context", None), "services", None)
-    context = getattr(services, "assistant_action_context", None)
-    identity = getattr(context, "identity", None)
+def _action_context(plugin, kind, client, principal, resource_id,
+                    idempotency_key, assistant_action_context):
+    action_id, capability, resource_type = _MUTATION_ACTIONS[kind]
+    context = assistant_action_context
     selected = getattr(context, "client", None)
+    identity = getattr(principal, "identity", None)
+    account_id = getattr(client, "access_account_id", None)
+    require_current = getattr(context, "require_current", None)
     if (context is None or getattr(context, "plugin_id", None) != "sftp-manager"
             or getattr(context, "action_id", None) != action_id
+            or getattr(context, "action_version", None) != "1.0.0"
             or getattr(context, "capability", None) != capability
-            or capability not in getattr(context, "permissions", ())
-            or "sftp-manager:view" not in getattr(context, "permissions", ())
+            or getattr(context, "scope", None) != "resource"
             or getattr(context, "service_key", None) != "sftp-manager.access"
-            or not isinstance(getattr(context, "service_id", None), str)
-            or not context.service_id
-            or not callable(getattr(context, "authorize", None))
+            or getattr(context, "resource_type", None) != resource_type
+            or getattr(context, "resource_id", None) != resource_id
+            or not callable(require_current)
             or not isinstance(getattr(selected, "access_account_id", None), str)
             or not selected.access_account_id
+            or selected != client or not isinstance(account_id, str) or not account_id
             or getattr(identity, "authenticated", None) is not True
             or not isinstance(getattr(identity, "subject_id", None), str)
-            or getattr(principal, "identity", None) is None
-            or principal.identity.subject_id != identity.subject_id
-            or principal.identity.role != identity.role
-            or getattr(client, "access_account_id", None) != selected.access_account_id
-            or getattr(context, "confirmation_class", None) not in confirmation_classes
-            or not _POLICY_VERSION.fullmatch(
-                str(getattr(context, "confirmation_policy_version", "")))
+            or not identity.subject_id
             or not isinstance(resource_id, str) or not resource_id
             or (resource_type, resource_id) not in getattr(context, "resource_refs", ())
+            or ("account", account_id) not in getattr(context, "resource_refs", ())
             or not isinstance(idempotency_key, str)
             or not _IDEMPOTENCY_KEY.fullmatch(idempotency_key)):
         raise AssistantActionUnavailable("authorized_action_context_required")
     if plugin._manager is None or plugin._resources is None:
         raise AssistantActionUnavailable("sftp_manager_unavailable")
+    _require_current(context)
     return context
 
 
-def _authorize_action(context, permission, resource_id, resource_type):
-    from dataclasses import fields
-    from core.contracts import AuthorizationRequest
+def _require_current(context):
     try:
-        request_data = {"identity": context.identity, "permission": permission,
-                        "client": context.client, "resource_id": resource_id}
-        if "resource_type" in {item.name for item in fields(AuthorizationRequest)}:
-            request_data["resource_type"] = resource_type
-        decision = context.authorize(AuthorizationRequest(**request_data))
+        if context.require_current() is True:
+            return True
     except Exception:
-        return False
-    return getattr(decision, "allowed", False) is True
+        pass
+    raise AssistantActionUnavailable("permission_denied") from None
 
 
-def _operation_id(context, action_id, resource_id, idempotency_key):
+def _operation_id(context, actor_id, action_id, resource_id, idempotency_key):
     values = ("47flare-sftp-action-v1", context.client.access_account_id,
-              context.identity.subject_id, action_id, resource_id, idempotency_key)
+              actor_id, action_id, resource_id, idempotency_key)
     return str(uuid.uuid5(_OPERATION_NAMESPACE, "\0".join(values)))
 
 
-def _resolve_action_hosting(plugin, context, hosting_id, permission):
+def _resolve_action_hosting(plugin, context, hosting_id):
+    _require_current(context)
     hosting = plugin._resolve(context.client.access_account_id, hosting_id,
-        context=context.client, permission=permission)
+        context=context.client, permission="sftp-manager:view")
     resource = plugin._registry_get(hosting_id, "sftp-manager:view", context=context.client)
     if (not plugin._valid_hosting(hosting, context.client.access_account_id)
             or hosting.hosting_id != hosting_id or resource is None
@@ -309,13 +332,11 @@ def _resolve_action_hosting(plugin, context, hosting_id, permission):
             or getattr(resource, "status", None) != "active"
             or hosting.management_state != "ready"):
         raise AssistantActionUnavailable("hosting_unavailable")
-    if not _authorize_action(context, permission, hosting_id, "hosting"):
-        raise AssistantActionUnavailable("permission_denied")
     return hosting
 
 
 def _local_access_for_registry_resource(plugin, context, access_resource_id,
-                                        hosting_id, permission):
+                                        hosting_id, actor_id):
     rows = plugin._manager.repository.list_accesses(
         context.client.access_account_id, hosting_id, limit=500, principal_id=None)
     access = next((row for row in rows
@@ -324,15 +345,13 @@ def _local_access_for_registry_resource(plugin, context, access_resource_id,
                    and row.registry_resource_id == access_resource_id), None)
     if access is None:
         raise AssistantActionUnavailable("access_unavailable")
-    if access.principal_id != context.identity.subject_id:
-        if not _authorize_action(context, "sftp-manager:admin", hosting_id, "hosting"):
-            raise AssistantActionUnavailable("access_forbidden")
-    if not _authorize_action(context, permission, access_resource_id, "sftp_access"):
-        raise AssistantActionUnavailable("permission_denied")
+    if access.principal_id != actor_id:
+        raise AssistantActionUnavailable("access_forbidden")
     return access
 
 
-def _resolve_action_access(plugin, context, access_resource_id, permission):
+def _resolve_action_access(plugin, context, access_resource_id, actor_id):
+    _require_current(context)
     resource = plugin._registry_get(access_resource_id, "sftp-manager:view",
                                    context=context.client)
     if (resource is None or getattr(resource, "type", None) != "sftp_access"
@@ -352,17 +371,41 @@ def _resolve_action_access(plugin, context, access_resource_id, permission):
             or getattr(hosting_resource, "status", None) != "active"
             or getattr(hosting_resource, "id", None) != hosting_id):
         raise AssistantActionUnavailable("hosting_relation_unavailable")
-    hosting = _resolve_action_hosting(plugin, context, hosting_id, permission)
+    hosting = _resolve_action_hosting(plugin, context, hosting_id)
     access = _local_access_for_registry_resource(plugin, context,
-        access_resource_id, hosting_id, permission)
+        access_resource_id, hosting_id, actor_id)
     return hosting, access
 
 
-def _before_mutation(plugin, context, permission, target_id, target_type, hosting_id):
-    active = getattr(plugin._context.services, "assistant_action_context", None)
-    return (active is context
-            and _authorize_action(context, permission, target_id, target_type)
-            and _authorize_action(context, permission, hosting_id, "hosting"))
+def _before_mutation(plugin, context, target_id, target_type, hosting_id):
+    try:
+        _require_current(context)
+        target = plugin._registry_get(target_id, "sftp-manager:view",
+                                     context=context.client)
+        hosting = plugin._registry_get(hosting_id, "sftp-manager:view",
+                                      context=context.client)
+        valid = (target is not None and getattr(target, "type", None) == target_type
+                and getattr(target, "account_id", None) == context.client.access_account_id
+                and getattr(target, "status", None) == "active"
+                and hosting is not None and getattr(hosting, "type", None) == "hosting"
+                and getattr(hosting, "account_id", None) == context.client.access_account_id
+                and getattr(hosting, "status", None) == "active")
+        if not valid:
+            return False
+        if target_type == "sftp_access":
+            metadata = getattr(target, "metadata", None)
+            relations = plugin._resources.related(target_id,
+                "sftp-manager.access.on_hosting", permission="sftp-manager:view",
+                context=context.client)
+            if (not isinstance(metadata, Mapping)
+                    or metadata.get("hosting_id") != hosting_id
+                    or len(relations) != 1
+                    or getattr(relations[0], "id", None) != hosting_id):
+                return False
+        _require_current(context)
+        return True
+    except Exception:
+        return False
 
 
 def _safe_access_result(access, hosting):
@@ -380,20 +423,23 @@ def _safe_access_result(access, hosting):
 
 
 def create_access_action(plugin, *, parameters, principal, client, resource_id,
-                         idempotency_key):
+                         idempotency_key, assistant_action_context):
     if (not isinstance(parameters, Mapping) or set(parameters) != {"label", "public_key"}
             or not isinstance(parameters.get("public_key"), str)):
         raise AssistantActionUnavailable("invalid_create_parameters")
     context = _action_context(plugin, "create", client, principal, resource_id,
-                              idempotency_key)
-    hosting = _resolve_action_hosting(plugin, context, resource_id, "sftp-manager:create")
-    limit = plugin._access_limit(hosting, context.identity, "sftp-manager:create",
+                              idempotency_key, assistant_action_context)
+    hosting = _resolve_action_hosting(plugin, context, resource_id)
+    identity = principal.identity
+    limit = plugin._access_limit(hosting, identity, "sftp-manager:create",
                                  context=context.client)
-    operation_id = _operation_id(context, context.action_id, resource_id, idempotency_key)
+    _require_current(context)
+    operation_id = _operation_id(context, identity.subject_id,
+        context.action_id, resource_id, idempotency_key)
     before_effect = lambda _stage: _before_mutation(
-        plugin, context, "sftp-manager:create", resource_id, "hosting", resource_id)
+        plugin, context, resource_id, "hosting", resource_id)
     access = plugin._manager.create_access(hosting, parameters["label"],
-        parameters["public_key"], operation_id, principal_id=context.identity.subject_id,
+        parameters["public_key"], operation_id, principal_id=identity.subject_id,
         max_active_accesses=limit, before_effect=before_effect)
     if not access.registry_resource_id:
         raise AssistantActionUnavailable("access_publication_unavailable")
@@ -401,35 +447,37 @@ def create_access_action(plugin, *, parameters, principal, client, resource_id,
 
 
 def revoke_access_action(plugin, *, parameters, principal, client, resource_id,
-                         idempotency_key):
+                         idempotency_key, assistant_action_context):
     if parameters != {"confirm": True}:
         raise AssistantActionUnavailable("invalid_revoke_parameters")
     context = _action_context(plugin, "revoke", client, principal, resource_id,
-                              idempotency_key)
+                              idempotency_key, assistant_action_context)
+    identity = principal.identity
     hosting, access = _resolve_action_access(plugin, context, resource_id,
-                                              "sftp-manager:revoke")
-    operation_id = _operation_id(context, context.action_id, resource_id, idempotency_key)
+                                              identity.subject_id)
+    operation_id = _operation_id(context, identity.subject_id,
+        context.action_id, resource_id, idempotency_key)
     before_effect = lambda _stage: _before_mutation(
-        plugin, context, "sftp-manager:revoke", resource_id, "sftp_access",
-        hosting.hosting_id)
+        plugin, context, resource_id, "sftp_access", hosting.hosting_id)
     updated = plugin._manager.revoke_access(hosting, access, operation_id,
                                             before_effect=before_effect)
     return _safe_access_result(updated, hosting)
 
 
 def replace_access_key_action(plugin, *, parameters, principal, client, resource_id,
-                              idempotency_key):
+                              idempotency_key, assistant_action_context):
     if (not isinstance(parameters, Mapping) or set(parameters) != {"public_key"}
             or not isinstance(parameters.get("public_key"), str)):
         raise AssistantActionUnavailable("invalid_replace_parameters")
     context = _action_context(plugin, "replace", client, principal, resource_id,
-                              idempotency_key)
+                              idempotency_key, assistant_action_context)
+    identity = principal.identity
     hosting, access = _resolve_action_access(plugin, context, resource_id,
-                                              "sftp-manager:replace-key")
-    operation_id = _operation_id(context, context.action_id, resource_id, idempotency_key)
+                                              identity.subject_id)
+    operation_id = _operation_id(context, identity.subject_id,
+        context.action_id, resource_id, idempotency_key)
     before_effect = lambda _stage: _before_mutation(
-        plugin, context, "sftp-manager:replace-key", resource_id, "sftp_access",
-        hosting.hosting_id)
+        plugin, context, resource_id, "sftp_access", hosting.hosting_id)
     updated = plugin._manager.replace_key(hosting, access, parameters["public_key"],
         operation_id, before_effect=before_effect)
     return _safe_access_result(updated, hosting)
