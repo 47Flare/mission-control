@@ -139,11 +139,28 @@ class SftpManager:
                 record.access_id, idempotency_key, normalized,
             )
         except Exception as exc:
-            self._mark_unknown(record.access_id, idempotency_key, "create")
-            report("agent_create", exc)
-            self._audit("sftp_create_outcome_unknown", hosting, record,
-                        {"operation_id": idempotency_key})
-            raise SftpOperationUncertain("Creation outcome is unknown; reconcile before retrying.") from exc
+            # The mTLS agent keeps an operation ledger. A read-only query under
+            # the same live Core lease can recover a lost HTTP acknowledgement
+            # without issuing the external mutation a second time.
+            recovered = None
+            query = getattr(self.agent, "get_operation", None)
+            if callable(query):
+                try:
+                    self._authorize_before_effect(before_effect,
+                                                  "agent_create_receipt_query")
+                    recovered = query(hosting.server_id, idempotency_key,
+                                      "create", record.access_id)
+                except Exception:
+                    recovered = None
+            if self._applied(recovered, idempotency_key) and recovered.username:
+                result = recovered
+            else:
+                self._mark_unknown(record.access_id, idempotency_key, "create")
+                report("agent_create", exc)
+                self._audit("sftp_create_outcome_unknown", hosting, record,
+                            {"operation_id": idempotency_key})
+                raise SftpOperationUncertain(
+                    "Creation outcome is unknown; reconcile before retrying.") from exc
         if not self._applied(result, idempotency_key) or not result.username:
             self._mark_unknown(record.access_id, idempotency_key, "create")
             report("agent_result", SftpOperationUncertain("agent_result_not_applied"))

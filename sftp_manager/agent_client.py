@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import ssl
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -39,6 +40,24 @@ class SftpHTTPSAgent:
     def status(self, server_id):
         return self._request(server_id, "GET", "/v1/status?" +
                              urlencode({"server_id": server_id}))
+
+    def get_operation(self, server_id, operation_id, action, access_id):
+        query = urlencode({"server_id": server_id, "operation_id": operation_id,
+                           "action": action, "access_id": access_id})
+        value = self._request(server_id, "GET", "/v1/operations?" + query)
+        try:
+            if (set(value) != {"operation_id", "status", "username"}
+                    or value["operation_id"] != operation_id
+                    or value["status"] not in {"pending", "applied"}
+                    or (value["username"] is not None and
+                        (not isinstance(value["username"], str)
+                         or re.fullmatch(r"sftp_[a-z0-9]{8,27}",
+                                         value["username"]) is None))
+                    or (value["status"] == "applied" and not value["username"])):
+                raise ValueError("operation result shape")
+            return AgentResult(**value)
+        except (TypeError, ValueError) as exc:
+            raise AgentError("agent_response_invalid", 503) from exc
 
     def create_access(self, server_id, administrative_ref, access_id,
                       operation_id, public_key):

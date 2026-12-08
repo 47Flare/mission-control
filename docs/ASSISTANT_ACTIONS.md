@@ -2,7 +2,7 @@
 
 ## Estado desta integração
 
-Versão candidata local: `0.3.6`. Ainda não foi construída nem publicada.
+Versão candidata local: `0.3.7`. Ainda não foi construída nem publicada.
 
 O manifesto declara `sftp-manager.hosting.inventory` e os candidatos `sftp-manager.hosting.create`, `sftp-manager.access.replace_key` e `sftp-manager.access.revoke`. As operações de escrita só entram no catálogo quando o Plugin Manager host aprova cada ID e fornece a policy de confirmação correspondente; a declaração no manifesto, por si só, não concede autorização.
 

@@ -47,6 +47,7 @@ class _Agent:
     def __init__(self):
         self.calls = []
         self.results = {}
+        self.operation_queries = []
         self.timeout_after_create_once = False
 
     def capabilities(self, _server_id):
@@ -63,6 +64,14 @@ class _Agent:
             self.timeout_after_create_once = False
             raise TimeoutError("synthetic response lost after agent apply")
         return result
+
+    def get_operation(self, server_id, operation_id, action, access_id):
+        self.operation_queries.append((server_id, operation_id, action, access_id))
+        if action != "create" or not any(
+                call[1] == server_id and call[2] == access_id and call[3] == operation_id
+                for call in self.calls if call[0] == "create"):
+            raise RuntimeError("operation binding mismatch")
+        return self.results[operation_id]
 
     def replace_key(self, server_id, access_id, operation_id, public_key):
         self.calls.append(("replace", server_id, access_id, operation_id, public_key))
@@ -262,24 +271,18 @@ def test_create_fails_closed_before_reserving_access_without_agent_backend(tmp_p
     assert set(registry.rows) == {"res_host_a"}
 
 
-def test_unknown_after_remote_apply_replays_same_operation_and_completes_registry(tmp_path):
+def test_lost_agent_ack_recovers_by_read_only_receipt_without_redispatch(tmp_path):
     plugin, repository, agent, _registry = _fixture(tmp_path)
     agent.timeout_after_create_once = True
     kwargs, _ = _call(plugin, "sftp-manager.hosting.create",
         permission="sftp-manager:create", parameters={"label": "recover", "public_key": _key(7)})
-    with pytest.raises(SftpOperationUncertain):
-        create_access_action(plugin, **kwargs)
-    pending = repository.list_accesses("account-a", "res_host_a")[0]
-    assert pending.status == "unknown"
-    operation_id = pending.operation_id
-    assert operation_id and agent.calls[0][3] == operation_id
-
-    retried, _ = _call(plugin, "sftp-manager.hosting.create",
-        permission="sftp-manager:create", parameters={"label": "recover", "public_key": _key(7)})
-    recovered = create_access_action(plugin, **retried)
+    recovered = create_access_action(plugin, **kwargs)
     assert recovered["status"] == "active"
-    assert len(agent.calls) == 2 and agent.calls[1][3] == operation_id
-    assert repository.list_accesses("account-a", "res_host_a")[0].registry_resource_id
+    access = repository.list_accesses("account-a", "res_host_a")[0]
+    assert access.status == "active" and access.registry_resource_id
+    assert len(agent.calls) == 1
+    assert agent.operation_queries == [(
+        "agent-a", access.operation_id, "create", access.access_id)]
 
 
 def test_revalidation_revoked_after_agent_apply_marks_unpublished_access_unknown(tmp_path):

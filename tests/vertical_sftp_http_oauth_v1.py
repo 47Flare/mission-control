@@ -374,7 +374,7 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         self.assertEqual(durable["status"], "completed")
         self.assertEqual(durable["result"], result)
 
-    def test_create_ack_loss_receipt_stays_uncertain_without_redispatch(self):
+    def test_create_ack_loss_recovers_receipt_without_redispatch(self):
         manager, _repository_calls, _contexts, _quota_results, agent, receipt_results = self._activate_sftp()
         verifier = "q" * 48
         client_id, code = self._authorize("http://127.0.0.1/callback",
@@ -406,29 +406,26 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         first_execution = self.client.post(
             "/oauth/mcp/v1/actions/execute-approved", headers=headers,
             json={"operation_id": operation_id})
-        self.assertIn(first_execution.status_code, {500, 502, 503},
+        self.assertEqual(first_execution.status_code, 200,
                       first_execution.get_json())
         self.assertEqual([call[0] for call in agent.calls], ["create"])
-
-        retry = self.client.post(
-            "/oauth/mcp/v1/actions/execute-approved", headers=headers,
-            json={"operation_id": operation_id})
-        self.assertIn(retry.status_code, {409, 500, 502, 503}, retry.get_json())
-        self.assertEqual([call[0] for call in agent.calls], ["create"])
+        self.assertEqual(first_execution.json["status"], "completed")
+        self.assertEqual(first_execution.json["result"]["status"], "active")
         plugin = manager._instances["sftp-manager"][0]
         with plugin._manager.repository._connection() as connection:
             rows = connection.execute("""SELECT command_id,status,binding_digest
                 FROM sftp_assistant_action_receipts""").fetchall()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["status"], "uncertain")
+        self.assertEqual(rows[0]["status"], "completed")
         self.assertRegex(rows[0]["binding_digest"], r"^[0-9a-f]{64}$")
-        self.assertIn("uncertain", receipt_results)
+        self.assertIn("completed", receipt_results)
         reopened = SQLiteAccessRepository(plugin._manager.repository.path)
         durable = reopened.get_assistant_action_receipt(
             rows[0]["command_id"], rows[0]["binding_digest"])
-        self.assertEqual(durable["status"], "uncertain")
+        self.assertEqual(durable["status"], "completed")
         self.assertEqual(len(reopened.list_accesses(
             "account-a", "res_host_a")), 1)
+        self.assertEqual([call[0] for call in agent.calls], ["create"])
 
 
 if __name__ == "__main__":
@@ -436,7 +433,7 @@ if __name__ == "__main__":
         SftpInventoryHttpOAuthV1(
             "test_http_inventory_and_confirmed_create_run_through_core_broker"),
         SftpInventoryHttpOAuthV1(
-            "test_create_ack_loss_receipt_stays_uncertain_without_redispatch"),
+            "test_create_ack_loss_recovers_receipt_without_redispatch"),
     ])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     raise SystemExit(0 if result.wasSuccessful() else 1)

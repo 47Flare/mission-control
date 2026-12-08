@@ -79,6 +79,28 @@ class TestSftpLinuxAgent(unittest.TestCase):
         self.assertFalse((self.keys / created.username).exists())
         self.assertEqual(self.agent.list_accesses("lab-100", "ref-a"), ())
 
+    def test_operation_receipt_query_is_bound_and_pending_is_not_applied(self):
+        access_id, operation_id = uuid.uuid4().hex, str(uuid.uuid4())
+        original_write = self.agent.key_files.write
+        self.agent.key_files.write = lambda *_args: (_ for _ in ()).throw(
+            OSError("synthetic key-file failure"))
+        with self.assertRaises(OSError):
+            self.agent.create_access("lab-100", "ref-a", access_id,
+                                     operation_id, public_key())
+        self.agent.key_files.write = original_write
+        pending = self.agent.get_operation("lab-100", operation_id,
+                                           "create", access_id)
+        self.assertEqual(pending.status, "pending")
+        self.assertIsNone(pending.username)
+        with self.assertRaises(AgentError) as mismatch:
+            self.agent.get_operation("lab-100", operation_id,
+                                     "create", uuid.uuid4().hex)
+        self.assertEqual(mismatch.exception.status, 409)
+        with self.assertRaises(AgentError) as wrong_server:
+            self.agent.get_operation("other-server", operation_id,
+                                     "create", access_id)
+        self.assertEqual(wrong_server.exception.status, 403)
+
     def test_key_rotation_is_atomic_and_payload_id_is_bound(self):
         access_id = uuid.uuid4().hex
         created = self.agent.create_access("lab-100", "ref-a", access_id,
@@ -406,10 +428,21 @@ class TestSftpAgentMutualTLS(unittest.TestCase):
         created = client.create_access("lab-100", "ref", access_id,
                                        operation_id, public_key())
         self.assertEqual(created.status, "applied")
+        recovered = client.get_operation("lab-100", operation_id, "create",
+                                         access_id)
+        self.assertEqual(recovered, created)
+        with self.assertRaises(AgentError) as mismatch:
+            client.get_operation("lab-100", operation_id, "create",
+                                 uuid.uuid4().hex)
+        self.assertEqual(mismatch.exception.status, 409)
+        with self.assertRaises(AgentError) as missing:
+            client.get_operation("lab-100", str(uuid.uuid4()), "create",
+                                 access_id)
+        self.assertEqual(missing.exception.status, 404)
         self.assertEqual(len(client.list_accesses("lab-100", "ref")), 1)
         denied = self._client(self.paths["other.crt"], self.paths["other.key"])
         with self.assertRaises(AgentError) as error:
-            denied.status("lab-100")
+            denied.get_operation("lab-100", operation_id, "create", access_id)
         self.assertEqual(error.exception.status, 403)
 
 

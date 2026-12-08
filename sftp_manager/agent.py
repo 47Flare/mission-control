@@ -349,6 +349,36 @@ class SftpLinuxAgent:
         return {"reachable": True, "version": self.VERSION,
                 "security_policy_ready": bool(self.capabilities(server_id)["restricted_sftp"])}
 
+    def get_operation(self, server_id: str, operation_id: str, action: str,
+                      access_id: str):
+        """Read one durable operation result, bound to its expected mutation."""
+        self._require_server(server_id)
+        if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
+            raise AgentError("operation_id_invalid")
+        if action != "create" or not isinstance(access_id, str) or not _ACCESS_ID.fullmatch(access_id):
+            raise AgentError("operation_query_invalid")
+        with self._connection() as db:
+            row = db.execute("""SELECT action,access_id,status,response_json
+                FROM agent_operations WHERE operation_id=?""", (operation_id,)).fetchone()
+        if row is None:
+            raise AgentError("operation_not_found", 404)
+        if row["action"] != action or row["access_id"] != access_id:
+            raise AgentError("operation_binding_conflict", 409)
+        if row["status"] == "pending":
+            return AgentResult(operation_id, "pending")
+        try:
+            response = json.loads(row["response_json"])
+        except (TypeError, ValueError):
+            raise AgentError("operation_result_invalid", 503) from None
+        if (not isinstance(response, dict)
+                or set(response) != {"operation_id", "status", "username"}
+                or response.get("operation_id") != operation_id
+                or response.get("status") != "applied"
+                or not isinstance(response.get("username"), str)
+                or not _SFTP_USER.fullmatch(response["username"])):
+            raise AgentError("operation_result_invalid", 503)
+        return AgentResult(operation_id, "applied", username=response["username"])
+
     def create_access(self, server_id: str, administrative_ref: str,
                       access_id: str, operation_id: str, public_key: str):
         with self._lock:
@@ -713,6 +743,16 @@ class _AgentRequestHandler(BaseHTTPRequestHandler):
                 accesses = self.server.agent.list_accesses(server_id,
                     query.get("administrative_ref", [None])[0])
                 self._respond(200, {"accesses": accesses})
+            elif path == "/v1/operations":
+                if (set(query) != {"server_id", "operation_id", "action", "access_id"}
+                        or any(len(values) != 1 for values in query.values())):
+                    raise AgentError("request_invalid")
+                result = self.server.agent.get_operation(server_id,
+                    query.get("operation_id", [None])[0],
+                    query.get("action", [None])[0],
+                    query.get("access_id", [None])[0])
+                self._respond(200, {"operation_id": result.operation_id,
+                    "status": result.status, "username": result.username})
             else:
                 self._respond(404, {"error": "not_found"})
         except AgentError as exc:
