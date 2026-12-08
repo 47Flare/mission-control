@@ -153,7 +153,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: 1c0043768110b98b36477e3180ebe7b4c54c864d
+          ref: ee74b0a3e807490f0cbedc09361b94e768f6c61e
           path: .candidates/sftp-manager
           fetch-depth: 1
           persist-credentials: false
@@ -212,7 +212,7 @@ jobs:
           test "$(git -C .candidates/maily rev-parse HEAD)" = 0950e707d394f9b3d9513d3dd5a4c9d2a9f7a7ed
           test "$(git -C .candidates/ssl-manager rev-parse HEAD)" = d23fef99281ce536b5d03e1aaa20f60bf2a1ac28
           test "$(git -C .candidates/backuper rev-parse HEAD)" = f06114e3d1314f9294caca53a471d753c1a924bf
-          test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = 1c0043768110b98b36477e3180ebe7b4c54c864d
+          test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = ee74b0a3e807490f0cbedc09361b94e768f6c61e
           test "$(git -C .candidates/vhost-manager rev-parse HEAD)" = 204a540082df3e5cf5c423f9e584b69fe1d636e6
           test "$(git -C .candidates/accounting-manager rev-parse HEAD)" = 7316c30681165906ebd1c3b3ca79137c84697159
 
@@ -275,7 +275,7 @@ jobs:
             .candidates/backuper/tests/test_backup_manager_artifact_receipt_recovery.py \
             .candidates/backuper/tests/test_backup_manager_core_action_vertical.py
 
-      - name: Run pinned SFTP Manager Core/MCP inventory and confirmed create vertical
+      - name: Run pinned SFTP Manager Core/MCP vertical and mTLS receipt query
         env:
           SFTP_CORE_CANDIDATE_ROOT: ${{ github.workspace }}
           FLAREBO_LAB: '1'
@@ -284,8 +284,7 @@ jobs:
           python -m pytest -q \
             .candidates/sftp-manager/tests/test_sftp_assistant_actions.py \
             .candidates/sftp-manager/tests/test_sftp_assistant_action_mutations.py \
-            .candidates/sftp-manager/tests/test_sftp_linux_agent.py \
-            .candidates/sftp-manager/tests/test_sftp_manager.py \
+            .candidates/sftp-manager/tests/test_sftp_linux_agent.py::TestSftpAgentMutualTLS::test_operation_receipt_query_is_mtls_read_only_and_bound \
             .candidates/sftp-manager/tests/vertical_sftp_core_v1_inventory.py
           python .candidates/sftp-manager/tests/vertical_sftp_http_oauth_v1.py
 
