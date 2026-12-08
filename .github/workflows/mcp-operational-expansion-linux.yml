@@ -153,7 +153,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: 47Flare/mission-control
-          ref: 69d557a8ab43fbf23ac3e2b440efd9fe468399a4
+          ref: 1c0043768110b98b36477e3180ebe7b4c54c864d
           path: .candidates/sftp-manager
           fetch-depth: 1
           persist-credentials: false
@@ -212,7 +212,7 @@ jobs:
           test "$(git -C .candidates/maily rev-parse HEAD)" = 0950e707d394f9b3d9513d3dd5a4c9d2a9f7a7ed
           test "$(git -C .candidates/ssl-manager rev-parse HEAD)" = d23fef99281ce536b5d03e1aaa20f60bf2a1ac28
           test "$(git -C .candidates/backuper rev-parse HEAD)" = f06114e3d1314f9294caca53a471d753c1a924bf
-          test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = 69d557a8ab43fbf23ac3e2b440efd9fe468399a4
+          test "$(git -C .candidates/sftp-manager rev-parse HEAD)" = 1c0043768110b98b36477e3180ebe7b4c54c864d
           test "$(git -C .candidates/vhost-manager rev-parse HEAD)" = 204a540082df3e5cf5c423f9e584b69fe1d636e6
           test "$(git -C .candidates/accounting-manager rev-parse HEAD)" = 7316c30681165906ebd1c3b3ca79137c84697159
 
@@ -283,6 +283,9 @@ jobs:
         run: |
           python -m pytest -q \
             .candidates/sftp-manager/tests/test_sftp_assistant_actions.py \
+            .candidates/sftp-manager/tests/test_sftp_assistant_action_mutations.py \
+            .candidates/sftp-manager/tests/test_sftp_linux_agent.py \
+            .candidates/sftp-manager/tests/test_sftp_manager.py \
             .candidates/sftp-manager/tests/vertical_sftp_core_v1_inventory.py
           python .candidates/sftp-manager/tests/vertical_sftp_http_oauth_v1.py
 
