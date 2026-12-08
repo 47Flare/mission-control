@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-mission-control-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "Vendor-neutral MCP action server for 47Flare Mission Control"
 requires-python = ">=3.11"
 dependencies = [

@@ -140,7 +140,7 @@ class MissionControlMCPTests(unittest.TestCase):
 
     def test_sdk_server_registers_scoped_search_tools(self):
         server = create_server(self.settings, action_client=_ActionClient())
-        self.assertEqual(server.version, "0.3.0")
+        self.assertEqual(server.version, "0.4.0")
         tools = asyncio.run(server.list_tools())
         self.assertEqual(
             {tool.name for tool in tools},
