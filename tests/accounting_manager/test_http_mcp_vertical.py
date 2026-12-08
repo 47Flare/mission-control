@@ -252,8 +252,12 @@ class AccountingHttpMcpVerticalTests(unittest.TestCase):
                         tools = await client.list_tools()
                         names = {tool.name for tool in tools.tools}
                         list_tool = action_tool_name("accounting-manager.receivables.list")
+                        aging_tool = action_tool_name("accounting-manager.receivables.aging")
+                        billing_tool = action_tool_name("accounting-manager.billing.summary")
                         create_tool = action_tool_name("accounting-manager.receivables.create")
                         self.assertIn(list_tool, names)
+                        self.assertIn(aging_tool, names)
+                        self.assertIn(billing_tool, names)
                         self.assertIn(create_tool, names)
                         self.assertNotIn(action_tool_name("accounting-manager.payments.record"), names)
                         read = await client.call_tool(list_tool, {
@@ -263,6 +267,31 @@ class AccountingHttpMcpVerticalTests(unittest.TestCase):
                         self.assertFalse(read.is_error, read.content)
                         self.assertIn("Synthetic customer", read.content[0].text)
                         self.assertIn('"amount_minor":1800', read.content[0].text)
+
+                        aging = await client.call_tool(aging_tool, {
+                            "parameters": {"as_of": "2026-12-15"},
+                            "resource_id": self.resource.id,
+                            "idempotency_key": "accounting-http-aging-0001"})
+                        self.assertFalse(aging.is_error, aging.content)
+                        aging_response = json.loads(aging.content[0].text)
+                        self.assertEqual(aging_response["status"], "completed")
+                        aging_result = aging_response["result"]
+                        self.assertEqual(aging_result["as_of"], "2026-12-15")
+                        self.assertEqual(
+                            aging_result["by_currency"]["EUR"]["days_1_30_minor"], 1800)
+
+                        billing = await client.call_tool(billing_tool, {
+                            "parameters": {"period": "year_to_date"},
+                            "resource_id": self.resource.id,
+                            "idempotency_key": "accounting-http-billing-0001"})
+                        self.assertFalse(billing.is_error, billing.content)
+                        billing_response = json.loads(billing.content[0].text)
+                        self.assertEqual(billing_response["status"], "completed")
+                        billing_result = billing_response["result"]
+                        self.assertEqual(billing_result["period_start"], "2026-01-01")
+                        self.assertTrue(billing_result["operational_only"])
+                        self.assertEqual(billing_result["outstanding_count"], 1)
+                        self.assertNotIn("margin", billing.content[0].text.lower())
 
                         create = await client.call_tool(create_tool, {
                             "parameters": {"customer_id": "customer-http-mcp",
