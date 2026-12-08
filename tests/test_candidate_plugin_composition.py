@@ -40,7 +40,7 @@ _EXPECTED_VERSIONS = {
     "maily": "1.8.3",
     "ssl-manager": "0.1.0",
     "backup-manager": "1.4.0",
-    "sftp-manager": "0.3.6",
+    "sftp-manager": "0.3.7",
     "vhost-manager": "0.1.0",
     "accounting-manager": "0.1.15",
 }
