@@ -466,6 +466,27 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         self.assertEqual(revoked.status_code, 200, revoked.get_json())
         self.assertEqual(revoked.json["result"]["status"], "revoked")
         self.assertEqual([call[0] for call in agent.calls], ["create", "replace", "revoke"])
+        plugin = manager._instances["sftp-manager"][0]
+        with plugin._manager.repository._connection() as connection:
+            receipts = connection.execute("""SELECT command_id,binding_digest,
+                action_id,status FROM sftp_assistant_action_receipts
+                ORDER BY action_id""").fetchall()
+        self.assertEqual({row["action_id"] for row in receipts}, {
+            "sftp-manager.hosting.create",
+            "sftp-manager.access.replace_key",
+            "sftp-manager.access.revoke"})
+        self.assertTrue(all(row["status"] == "completed" for row in receipts))
+        repository = SQLiteAccessRepository(plugin._manager.repository.path)
+        for row in receipts:
+            durable = repository.get_assistant_action_receipt(
+                row["command_id"], row["binding_digest"])
+            self.assertEqual(durable["status"], "completed")
+            self.assertEqual(durable["binding_digest"], row["binding_digest"])
+            resolver = manager.assistant_action_receipt_resolvers[row["action_id"]]
+            resolved = resolver(command_id=row["command_id"],
+                                binding_digest=row["binding_digest"])
+            self.assertEqual(resolved, durable)
+        self.assertEqual([call[0] for call in agent.calls], ["create", "replace", "revoke"])
         self.assertTrue(any(event == "assistant_action_executed"
                             for event, _fields in self.audit.events))
         audit_text = repr(self.audit.events)

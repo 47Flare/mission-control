@@ -72,8 +72,9 @@ class SftpCoreV1InventoryVertical(unittest.TestCase):
         self.assertEqual(set(handlers), {
             "hosting.inventory", "hosting.create",
             "access.replace_key", "access.revoke"})
-        self.assertEqual(set(receipt_resolvers), {"hosting.create"})
-        self.assertTrue(callable(receipt_resolvers["hosting.create"]))
+        self.assertEqual(set(receipt_resolvers), {
+            "hosting.create", "access.replace_key", "access.revoke"})
+        self.assertTrue(all(callable(value) for value in receipt_resolvers.values()))
         captured_contexts = []
 
         def capture_context_handler(*, assistant_action_context, **values):

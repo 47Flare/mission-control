@@ -225,7 +225,8 @@ def test_registration_stages_existing_mutations_behind_core_host_approval():
     assert tuple(registered) == ("hosting.inventory", "hosting.create",
                                  "access.replace_key", "access.revoke")
     assert all(callable(handler) for handler in registered.values())
-    assert tuple(receipt_resolvers) == ("hosting.create",)
+    assert set(receipt_resolvers) == {
+        "hosting.create", "access.replace_key", "access.revoke"}
     import inspect
     expected = {"assistant_action_context", "parameters", "principal", "client",
                 "resource_id", "idempotency_key"}

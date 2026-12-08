@@ -270,11 +270,16 @@ class SQLiteAccessRepository:
                                         action_id: str, operation_id: str):
         self._validate_assistant_receipt_identity(command_id, binding_digest,
                                                    action_id, operation_id)
+        expected_operation = {
+            "sftp-manager.hosting.create": "create",
+            "sftp-manager.access.replace_key": "replace",
+            "sftp-manager.access.revoke": "revoke",
+        }[action_id]
         with self._transaction() as connection:
             operation = connection.execute(
                 "SELECT action FROM sftp_operations WHERE operation_id=?",
                 (operation_id,)).fetchone()
-            if operation is None or operation["action"] != "create":
+            if operation is None or operation["action"] != expected_operation:
                 raise RepositoryUnavailable("SFTP action operation is not reserved.")
             existing = connection.execute(
                 "SELECT binding_digest,action_id,operation_id,status "
@@ -300,13 +305,20 @@ class SQLiteAccessRepository:
         result_json = json.dumps(dict(result), ensure_ascii=False, sort_keys=True,
                                  separators=(",", ":"), allow_nan=False)
         with self._transaction() as connection:
-            row = connection.execute("""SELECT r.binding_digest,r.operation_id,r.status,
+            row = connection.execute("""SELECT r.binding_digest,r.action_id,r.operation_id,r.status,
                 r.result_json,o.status AS operation_status,o.action
                 FROM sftp_assistant_action_receipts r JOIN sftp_operations o
                   ON o.operation_id=r.operation_id
                 WHERE r.command_id=?""", (command_id,)).fetchone()
+            expected_operation = {
+                "sftp-manager.hosting.create": "create",
+                "sftp-manager.access.replace_key": "replace",
+                "sftp-manager.access.revoke": "revoke",
+            }
             if (row is None or row["binding_digest"] != binding_digest
-                    or row["action"] != "create" or row["operation_status"] != "applied"):
+                    or row["action_id"] not in expected_operation
+                    or row["action"] != expected_operation[row["action_id"]]
+                    or row["operation_status"] != "applied"):
                 raise RepositoryUnavailable("SFTP action receipt cannot be completed.")
             if row["status"] == "completed":
                 if row["result_json"] != result_json:
@@ -328,11 +340,20 @@ class SQLiteAccessRepository:
     def get_assistant_action_receipt(self, command_id: str, binding_digest: str):
         self._validate_command_binding(command_id, binding_digest)
         with self._connection() as connection:
-            row = connection.execute("""SELECT binding_digest,action_id,status,result_json
-                FROM sftp_assistant_action_receipts WHERE command_id=?""",
+            row = connection.execute("""SELECT r.binding_digest,r.action_id,r.status,
+                r.result_json,o.action,o.status AS operation_status
+                FROM sftp_assistant_action_receipts r JOIN sftp_operations o
+                  ON o.operation_id=r.operation_id WHERE r.command_id=?""",
                 (command_id,)).fetchone()
+        expected_operation = {
+            "sftp-manager.hosting.create": "create",
+            "sftp-manager.access.replace_key": "replace",
+            "sftp-manager.access.revoke": "revoke",
+        }
         if (row is None or row["binding_digest"] != binding_digest
-                or row["action_id"] != "sftp-manager.hosting.create"):
+                or row["action_id"] not in expected_operation
+                or row["action"] != expected_operation[row["action_id"]]
+                or (row["status"] == "completed" and row["operation_status"] != "applied")):
             return None
         if row["status"] == "completed":
             try:
@@ -349,7 +370,10 @@ class SQLiteAccessRepository:
     def _validate_assistant_receipt_identity(command_id, binding_digest,
                                              action_id, operation_id):
         SQLiteAccessRepository._validate_command_binding(command_id, binding_digest)
-        if (action_id != "sftp-manager.hosting.create"
+        if (action_id not in {
+                    "sftp-manager.hosting.create",
+                    "sftp-manager.access.replace_key",
+                    "sftp-manager.access.revoke"}
                 or not isinstance(operation_id, str)
                 or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                                     operation_id)):

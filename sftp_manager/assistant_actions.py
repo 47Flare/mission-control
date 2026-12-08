@@ -157,27 +157,35 @@ def register_actions(plugin, register):
 
     def replace_handler(*, assistant_action_context: AssistantActionContext,
                         parameters, principal, client, resource_id,
-                        idempotency_key):
+                        idempotency_key, command_id, binding_digest):
         return replace_access_key_action(plugin,
             assistant_action_context=assistant_action_context,
             parameters=parameters, principal=principal, client=client,
-            resource_id=resource_id, idempotency_key=idempotency_key)
+            resource_id=resource_id, idempotency_key=idempotency_key,
+            command_id=command_id, binding_digest=binding_digest)
 
     def revoke_handler(*, assistant_action_context: AssistantActionContext,
                        parameters, principal, client, resource_id,
-                       idempotency_key):
+                       idempotency_key, command_id, binding_digest):
         return revoke_access_action(plugin,
             assistant_action_context=assistant_action_context,
             parameters=parameters, principal=principal, client=client,
-            resource_id=resource_id, idempotency_key=idempotency_key)
+            resource_id=resource_id, idempotency_key=idempotency_key,
+            command_id=command_id, binding_digest=binding_digest)
 
     register("hosting.inventory", inventory_handler)
     register("hosting.create", create_handler,
         receipt_resolver=lambda *, command_id, binding_digest:
             create_access_receipt(plugin, command_id=command_id,
                                   binding_digest=binding_digest))
-    register("access.replace_key", replace_handler)
-    register("access.revoke", revoke_handler)
+    register("access.replace_key", replace_handler,
+        receipt_resolver=lambda *, command_id, binding_digest:
+            create_access_receipt(plugin, command_id=command_id,
+                                  binding_digest=binding_digest))
+    register("access.revoke", revoke_handler,
+        receipt_resolver=lambda *, command_id, binding_digest:
+            create_access_receipt(plugin, command_id=command_id,
+                                  binding_digest=binding_digest))
 
 
 def create_access_receipt(plugin, *, command_id, binding_digest):
@@ -498,7 +506,8 @@ def create_access_action(plugin, *, parameters, principal, client, resource_id,
 
 
 def revoke_access_action(plugin, *, parameters, principal, client, resource_id,
-                         idempotency_key, assistant_action_context):
+                         idempotency_key, assistant_action_context,
+                         command_id=None, binding_digest=None):
     if parameters != {"confirm": True}:
         raise AssistantActionUnavailable("invalid_revoke_parameters")
     context = _action_context(plugin, "revoke", client, principal, resource_id,
@@ -508,15 +517,24 @@ def revoke_access_action(plugin, *, parameters, principal, client, resource_id,
                                               identity.subject_id)
     operation_id = _operation_id(context, identity.subject_id,
         context.action_id, resource_id, idempotency_key)
-    before_effect = lambda _stage: _before_mutation(
-        plugin, context, resource_id, "sftp_access", hosting.hosting_id)
-    updated = plugin._manager.revoke_access(hosting, access, operation_id,
-                                            before_effect=before_effect)
-    return _safe_access_result(updated, hosting)
+    before_effect = _receipt_bound_before_effect(plugin, context, resource_id,
+        hosting.hosting_id, operation_id,
+        command_id, binding_digest)
+    repository = plugin._manager.repository
+    try:
+        updated = plugin._manager.revoke_access(hosting, access, operation_id,
+                                                before_effect=before_effect)
+        result = _safe_access_result(updated, hosting)
+        _complete_action_receipt(repository, command_id, binding_digest, result)
+        return result
+    except Exception:
+        _mark_action_receipt_uncertain(repository, command_id, binding_digest)
+        raise
 
 
 def replace_access_key_action(plugin, *, parameters, principal, client, resource_id,
-                              idempotency_key, assistant_action_context):
+                              idempotency_key, assistant_action_context,
+                              command_id=None, binding_digest=None):
     if (not isinstance(parameters, Mapping) or set(parameters) != {"public_key"}
             or not isinstance(parameters.get("public_key"), str)):
         raise AssistantActionUnavailable("invalid_replace_parameters")
@@ -527,8 +545,66 @@ def replace_access_key_action(plugin, *, parameters, principal, client, resource
                                               identity.subject_id)
     operation_id = _operation_id(context, identity.subject_id,
         context.action_id, resource_id, idempotency_key)
-    before_effect = lambda _stage: _before_mutation(
-        plugin, context, resource_id, "sftp_access", hosting.hosting_id)
-    updated = plugin._manager.replace_key(hosting, access, parameters["public_key"],
-        operation_id, before_effect=before_effect)
-    return _safe_access_result(updated, hosting)
+    before_effect = _receipt_bound_before_effect(plugin, context, resource_id,
+        hosting.hosting_id, operation_id,
+        command_id, binding_digest)
+    repository = plugin._manager.repository
+    try:
+        updated = plugin._manager.replace_key(hosting, access, parameters["public_key"],
+            operation_id, before_effect=before_effect)
+        result = _safe_access_result(updated, hosting)
+        _complete_action_receipt(repository, command_id, binding_digest, result)
+        return result
+    except Exception:
+        _mark_action_receipt_uncertain(repository, command_id, binding_digest)
+        raise
+
+
+def _receipt_bound_before_effect(plugin, context, resource_id, hosting_id,
+                                 operation_id,
+                                 command_id, binding_digest):
+    if command_id is None and binding_digest is None:
+        return lambda _stage: _before_mutation(plugin, context, resource_id,
+                                               "sftp_access", hosting_id)
+    if not isinstance(command_id, str) or not isinstance(binding_digest, str):
+        raise AssistantActionUnavailable("action_receipt_binding_required")
+    repository = plugin._manager.repository
+
+    def before_effect(stage):
+        if not _before_mutation(plugin, context, resource_id,
+                                "sftp_access", hosting_id):
+            return False
+        if stage in {"agent_replace", "agent_revoke"}:
+            reserve = getattr(repository, "reserve_assistant_action_receipt", None)
+            if not callable(reserve):
+                return False
+            try:
+                if reserve(command_id, binding_digest, context.action_id,
+                           operation_id) is not True:
+                    return False
+            except Exception:
+                return False
+            return _before_mutation(plugin, context, resource_id,
+                                    "sftp_access", hosting_id)
+        return True
+    return before_effect
+
+
+def _complete_action_receipt(repository, command_id, binding_digest, result):
+    if command_id is None and binding_digest is None:
+        return
+    complete = getattr(repository, "complete_assistant_action_receipt", None)
+    if not callable(complete):
+        raise AssistantActionUnavailable("action_receipt_unavailable")
+    complete(command_id, binding_digest, result)
+
+
+def _mark_action_receipt_uncertain(repository, command_id, binding_digest):
+    if command_id is None or binding_digest is None:
+        return
+    mark = getattr(repository, "mark_assistant_action_receipt_uncertain", None)
+    if callable(mark):
+        try:
+            mark(command_id, binding_digest)
+        except Exception:
+            pass
