@@ -1,4 +1,4 @@
-# Accounting Manager 0.1.14
+# Accounting Manager 0.1.15
 
 Accounting Manager is an operational finance plugin for Atlas Core API 1.1.0 and Plugin Contract v1.0. Authorization integration targets Core `feature/core-resource-auth-multiservice-01` at `65edf1fa19e4e758f77a5bc283ae9127e4f36777`. It keeps manual revenue, expense, receivable, payment allocation, recurring commitment and correction records. It is not a fiscal or statutory accounting system and does not issue certified invoices, reconcile bank accounts, or import live infrastructure costs.
 
@@ -8,7 +8,7 @@ The installable runtime requires the host ports listed below. It never accepts a
 
 | Host port | Use |
 | --- | --- |
-| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–11 |
+| `core.plugin_storage` | Private durable store scoped by the host to plugin ID `accounting-manager`; migration versions 1–13 |
 | `core.account_context` | Revalidated Superadmin account context for customer billing and tenant books |
 | `core.platform_context` | Host-bound, membership-free internal 47Flare account context bound to the existing tenant-books service key |
 | `core.service_entitlements` | Numeric limits for the active account service |
@@ -75,13 +75,13 @@ Pop-Location
 
 The domain-only suite can use `AccountingStore.for_testing()` and does not require Atlas. Never use it with customer financial data.
 
-## Assistant Actions (0.1.14 experimental candidate)
+## Assistant Actions (0.1.15 experimental candidate)
 
 The manifest declares three read actions (`receivables.list`, `receivables.aging`, `billing.summary`) and two write actions (`receivables.create`, `receivables.reverse`). Each declares `accounting-manager.platform-billing` and an operation mapped to Core OAuth scopes (`mcp:read` or `mcp:write`). Writes require Core confirmation. All target the validated `platform_customer` ledger and require one active Registry resource plus a matching active local ledger binding. Read output is purpose-built and contains no internal suppliers, expenses, costs, margins, or profitability. No action accepts an account, identity, service, or resource selector from model parameters. Customer IDs and entry IDs are resolved only inside the validated ledger.
 
 Payment mutations (`payments.record`, `payments.confirm_report`, and `payments.reject_report`) are deliberately absent from the Assistant Action manifest and PluginManager registration. The Accounting store's payment receipts are local to the plugin and cannot reconcile Core's durable `uncertain` state; these operations remain available only through the existing Dashboard routes until a Core receipt resolver is integrated and tested.
 
-Handlers use the Core v1 `AssistantActionContext` only during dispatch. They require the exact plugin, service key, action, live identity and selected account; resolve the canonical service ID and typed Registry resource through Core ports; and require the matching active local ledger binding, including its financial scope. Core revalidates the action, service association and Registry resource before each scoped authorization callback, and the plugin repeats resource authorization immediately before domain work. Write handlers reuse the corresponding AccountingService transaction and local idempotency. Core operation confirmation/receipt and plugin financial storage are separate databases: there is no distributed transaction or exactly-once guarantee across them. A completed Core receipt prevents redispatch of the same Core operation, while local business idempotency remains independently enforced.
+Handlers use the Core v1 `AssistantActionContext` only during dispatch. They require the exact plugin, service key, action, live identity and selected account; resolve the canonical service ID and typed Registry resource through Core ports; and require the matching active local ledger binding, including its financial scope. Core revalidates the action, service association and Registry resource before each scoped authorization callback, and the plugin repeats resource authorization immediately before domain work. For `receivables.create`, the Accounting entry, local idempotency record, domain audit row and Core-command receipt commit in one Accounting transaction. Core's confirmation ledger and authorization coordinator remain separate stores; the read-only resolver reconciles their uncertain state from that durable domain receipt without redispatch. This prevents a second handler execution after a verified receipt but does not claim a distributed transaction across Core and Accounting.
 
 Declaration is not activation: the adapter sets `approved_assistant_actions=()`; no Assistant Action is approved by this plugin. A trusted host must approve exact IDs, operations and confirmation classes via the current Core distribution contract. `resource_read_types=("financial-ledger",)` remains a separate trusted host approval. The synthetic Core broker vertical covers a confirmed write, durable receipt replay, revocation and uncertain/no-redispatch. This candidate remains disabled until host policy approval and final preflight.
 

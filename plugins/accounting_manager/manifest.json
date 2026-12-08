@@ -1,6 +1,6 @@
 {
   "name": "accounting-manager",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "entrypoint": "accounting_manager:create_plugin",
@@ -200,6 +200,14 @@
       "result": {
         "pt": "Identificador da cobrança registada.",
         "en": "Identifier of the recorded receivable."
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "required": ["entry_id"],
+        "additionalProperties": false
       },
       "version": "1.0.0",
       "parameters": {

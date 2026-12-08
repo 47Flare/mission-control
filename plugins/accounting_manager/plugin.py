@@ -126,6 +126,9 @@ _ASSISTANT_ACTIONS = (
         "description": {"pt": "Regista uma cobrança no livro da conta selecionada.",
                         "en": "Records a receivable in the selected account ledger."},
         "result": {"pt": "Identificador da cobrança registada.", "en": "Identifier of the recorded receivable."},
+        "result_schema": {"type": "object", "properties": {
+            "entry_id": {"type": "string", "minLength": 1, "maxLength": 128}},
+            "required": ["entry_id"], "additionalProperties": False},
         "version": "1.0.0",
         "parameters": {"type": "object", "properties": {
             "customer_id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -221,7 +224,13 @@ class AccountingManagerPlugin:
             "label": {"pt": "Financeiro", "en": "Accounting"},
             "endpoint": "accounting_manager.overview", "permission": "accounting:read"})
         for action in _ASSISTANT_ACTIONS:
-            context.register_assistant_action(action["id"], self._assistant_action_handler(action["id"]))
+            if action["id"] == "receivables.create":
+                context.register_assistant_action(action["id"],
+                    self._assistant_action_handler(action["id"]),
+                    receipt_resolver=self._assistant_receipt_resolver)
+            else:
+                context.register_assistant_action(action["id"],
+                    self._assistant_action_handler(action["id"]))
         context.register_periodic_task("deliver-domain-events", self.flush_domain_events)
         _register_notice_delivery_guards(context, self._notification_delivery_guard)
 
@@ -234,6 +243,14 @@ class AccountingManagerPlugin:
             "receivables.reverse": self._assistant_reverse_receivable,
         }
         return handlers[action_id]
+
+    def _assistant_receipt_resolver(self, *, command_id, binding_digest):
+        """Read the atomic ledger receipt; never invoke or replay a handler."""
+        service = self._database
+        if service is None:
+            raise RuntimeError("accounting service unavailable")
+        return service.assistant_action_receipt(command_id=command_id,
+                                                binding_digest=binding_digest)
 
     def assistant_action_availability(self, action, client):
         identity = self._context.services.identity.current_identity()
@@ -426,7 +443,11 @@ class AccountingManagerPlugin:
             "operational_only": True}
 
     def _assistant_create_receivable(self, *, parameters, principal, resource_id,
-                                     idempotency_key, assistant_action_context=None, **_kwargs):
+                                     idempotency_key, assistant_action_context=None,
+                                     command_id=None, binding_digest=None, **_kwargs):
+        if (not isinstance(command_id, str) or not command_id
+                or not isinstance(binding_digest, str) or len(binding_digest) != 64):
+            raise PermissionError("Core command receipt is required")
         access = self._assistant_resolve_scope(principal, resource_id, "accounting:manage",
             expected_action_id="receivables.create",
             assistant_action_context=assistant_action_context)
@@ -443,7 +464,9 @@ class AccountingManagerPlugin:
             amount=Money(parameters["amount_minor"], parameters["currency"]),
             effective_date=date.today(), due_date=due, description=parameters["description"],
             party_id=party["party_id"], actor_ref=access["actor_ref"],
-            idempotency_key=idempotency_key, event_service_id=access["service_id"])
+            idempotency_key=idempotency_key, event_service_id=access["service_id"],
+            assistant_command_id=command_id,
+            assistant_binding_digest=binding_digest)
         self._record_assistant_audit(access, "assistant.receivable.created")
         return {"entry_id": entry_id}
 

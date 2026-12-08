@@ -5,6 +5,7 @@ from datetime import date, datetime, timezone
 from contextlib import closing
 import hashlib
 import json
+import re
 import uuid
 
 from .models import ForecastPoint
@@ -74,6 +75,69 @@ class AccountingService:
             (tenant_account_id,ledger_scope,action_id,idempotency_key,request_digest,result_json)
             VALUES(?,?,?,?,?,?)""",
             (tenant, ledger, action_id, idempotency_key, request_digest, result_json))
+
+    @staticmethod
+    def _write_core_command_receipt(db, scope, *, command_id, binding_digest,
+                                    request_digest, result):
+        tenant, ledger = AccountingStore.validate_scope(scope)
+        if (not isinstance(command_id, str) or not command_id.strip()
+                or len(command_id) > 200
+                or not isinstance(binding_digest, str) or len(binding_digest) != 64
+                or any(char not in "0123456789abcdef" for char in binding_digest)
+                or not isinstance(request_digest, str) or len(request_digest) != 64
+                or any(char not in "0123456789abcdef" for char in request_digest)):
+            raise ValueError("a valid Core command binding is required")
+        if (not isinstance(result, dict) or set(result) != {"entry_id"}
+                or not isinstance(result.get("entry_id"), str)
+                or re.fullmatch(r"entry-[a-f0-9]{32}", result["entry_id"]) is None):
+            raise ValueError("assistant command result is invalid")
+        result_json = json.dumps(result, sort_keys=True, separators=(",", ":"))
+        if len(result_json) > 4096:
+            raise ValueError("assistant action receipt is too large")
+        row = db.execute("""SELECT action_id,binding_digest,request_digest,result_json,
+            tenant_account_id,ledger_scope FROM accounting_core_command_receipts
+            WHERE command_id=?""", (command_id,)).fetchone()
+        if row is not None:
+            if (row["action_id"] != "accounting-manager.receivables.create"
+                    or row["binding_digest"] != binding_digest
+                    or row["request_digest"] != request_digest
+                    or row["tenant_account_id"] != tenant
+                    or row["ledger_scope"] != ledger
+                    or row["result_json"] != result_json):
+                raise IdempotencyConflict("Core command receipt binding conflict")
+            return
+        db.execute("""INSERT INTO accounting_core_command_receipts
+            (command_id,action_id,binding_digest,request_digest,tenant_account_id,
+             ledger_scope,result_json) VALUES(?,?,?,?,?,?,?)""",
+            (command_id, "accounting-manager.receivables.create", binding_digest,
+             request_digest, tenant, ledger, result_json))
+
+    def assistant_action_receipt(self, *, command_id, binding_digest):
+        """Resolve only the durable receipt for the exact Core command binding."""
+        if (not isinstance(command_id, str) or not command_id.strip()
+                or len(command_id) > 200
+                or not isinstance(binding_digest, str) or len(binding_digest) != 64
+                or any(char not in "0123456789abcdef" for char in binding_digest)):
+            return {"status": "conflict", "binding_digest": binding_digest}
+        with closing(self.store._connect()) as db:
+            row = db.execute("""SELECT action_id,binding_digest,result_json
+                FROM accounting_core_command_receipts WHERE command_id=?""",
+                (command_id,)).fetchone()
+        if row is None:
+            return {"status": "pending", "binding_digest": binding_digest}
+        if (row["action_id"] != "accounting-manager.receivables.create"
+                or row["binding_digest"] != binding_digest):
+            return {"status": "conflict", "binding_digest": binding_digest}
+        try:
+            result = json.loads(row["result_json"])
+        except (TypeError, ValueError):
+            return {"status": "conflict", "binding_digest": binding_digest}
+        if (not isinstance(result, dict) or set(result) != {"entry_id"}
+                or not isinstance(result.get("entry_id"), str)
+                or re.fullmatch(r"entry-[a-f0-9]{32}", result["entry_id"]) is None):
+            return {"status": "conflict", "binding_digest": binding_digest}
+        return {"status": "completed", "binding_digest": binding_digest,
+                "result": result}
 
     @classmethod
     def _payment_metadata(cls, method, reference, note, document_reference):
@@ -875,7 +939,9 @@ class AccountingService:
                    recurring_key: str | None = None,
                    external_reference: str | None = None,
                    document_reference: str | None = None,
-                   event_service_id: str | None = None) -> str:
+                   event_service_id: str | None = None,
+                   assistant_command_id: str | None = None,
+                   assistant_binding_digest: str | None = None) -> str:
         if kind not in {"revenue", "expense", "payment", "refund", "adjustment"}:
             raise ValueError("invalid entry kind")
         if not isinstance(amount, Money) or amount.minor_units <= 0:
@@ -892,6 +958,8 @@ class AccountingService:
             category_id=category_id, service_ref=service_ref, resource_ref=resource_ref,
             due_date=due_date, recurring_key=recurring_key,
             external_reference=external_reference, document_reference=document_reference)
+        if (assistant_command_id is None) != (assistant_binding_digest is None):
+            raise ValueError("Core command receipt fields must be provided together")
         with self.store.transaction() as db:
             prior = db.execute("""SELECT request_digest,entry_id FROM accounting_idempotency
                 WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
@@ -899,6 +967,11 @@ class AccountingService:
             if prior:
                 if prior["request_digest"] != digest:
                     raise IdempotencyConflict("idempotency key was used for another request")
+                if assistant_command_id is not None:
+                    self._write_core_command_receipt(db, scope,
+                        command_id=assistant_command_id,
+                        binding_digest=assistant_binding_digest,
+                        request_digest=digest, result={"entry_id": prior["entry_id"]})
                 return prior["entry_id"]
             entry_id = self._identifier("entry")
             db.execute("""INSERT INTO accounting_entries
@@ -920,6 +993,11 @@ class AccountingService:
             self._audit(db, scope, actor_ref, "entry.posted", entry_id,
                         {"kind": kind, "amount_minor": amount.minor_units, "currency": amount.currency},
                         event_service_id=event_service_id)
+            if assistant_command_id is not None:
+                self._write_core_command_receipt(db, scope,
+                    command_id=assistant_command_id,
+                    binding_digest=assistant_binding_digest,
+                    request_digest=digest, result={"entry_id": entry_id})
             return entry_id
 
     def reverse_entry(self, scope: FinancialScope, entry_id: str, *, actor_ref: str,

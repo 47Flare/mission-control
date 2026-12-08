@@ -15,7 +15,7 @@ import json
 from .scope import FinancialScope
 
 
-_SCHEMA_VERSION = 12
+_SCHEMA_VERSION = 13
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
@@ -322,10 +322,29 @@ def _migration_12(db):
     """)
 
 
+def _migration_13(db):
+    """Persist Core command receipts atomically with assistant receivables."""
+    _run_sql(db, """
+        CREATE TABLE IF NOT EXISTS accounting_core_command_receipts (
+            command_id TEXT PRIMARY KEY CHECK(length(command_id) BETWEEN 1 AND 200),
+            action_id TEXT NOT NULL CHECK(action_id='accounting-manager.receivables.create'),
+            binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),
+            request_digest TEXT NOT NULL CHECK(length(request_digest)=64),
+            tenant_account_id TEXT NOT NULL,
+            ledger_scope TEXT NOT NULL,
+            result_json TEXT NOT NULL CHECK(length(result_json)<=4096),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS accounting_core_receipt_scope_idx
+            ON accounting_core_command_receipts(tenant_account_id,ledger_scope,created_at);
+    """)
+
+
 MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3,
               4: _migration_4, 5: _migration_5, 6: _migration_6,
               7: _migration_7, 8: _migration_8, 9: _migration_9,
-              10: _migration_10, 11: _migration_11, 12: _migration_12}
+              10: _migration_10, 11: _migration_11, 12: _migration_12,
+              13: _migration_13}
 
 
 class _LocalTestStorage:

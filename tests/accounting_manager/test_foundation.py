@@ -5,6 +5,7 @@ from datetime import date
 import tempfile
 import unittest
 from contextlib import closing
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2] / "plugins"
 if str(ROOT) not in sys.path:
@@ -89,6 +90,59 @@ class OperationalLedgerTests(unittest.TestCase):
         self.assertEqual(len(set(ids)), 1)
         self.assertEqual(self.store.counts(self.scope)["entries"], 1)
 
+    def test_core_command_receipt_is_atomic_and_survives_reopen(self):
+        binding_digest = "a" * 64
+        entry_id = self.service.post_entry(self.scope, kind="revenue",
+            amount=Money(15000), effective_date=date(2026, 12, 1),
+            description="Core receipt test", actor_ref=self.actor,
+            idempotency_key="core-command-receipt-key-01",
+            assistant_command_id="core-command-synthetic-01",
+            assistant_binding_digest=binding_digest)
+        recovered = AccountingService(AccountingStore.for_testing(
+            self.store._storage.database))
+        recovered.store.migrate()
+        receipt = recovered.assistant_action_receipt(
+            command_id="core-command-synthetic-01", binding_digest=binding_digest)
+        self.assertEqual(receipt, {"status": "completed",
+            "binding_digest": binding_digest, "result": {"entry_id": entry_id}})
+        self.assertEqual(recovered.store.counts(self.scope)["entries"], 1)
+        self.assertEqual(recovered.post_entry(self.scope, kind="revenue",
+            amount=Money(15000), effective_date=date(2026, 12, 1),
+            description="Core receipt test", actor_ref=self.actor,
+            idempotency_key="core-command-receipt-key-01",
+            assistant_command_id="core-command-synthetic-retry-02",
+            assistant_binding_digest="b" * 64), entry_id)
+        with self.assertRaises(IdempotencyConflict):
+            recovered.post_entry(self.scope, kind="revenue", amount=Money(16000),
+                effective_date=date(2026, 12, 1), description="Changed request",
+                actor_ref=self.actor, idempotency_key="core-command-receipt-key-01",
+                assistant_command_id="core-command-synthetic-03",
+                assistant_binding_digest="c" * 64)
+        self.assertEqual(recovered.store.counts(self.scope)["entries"], 1)
+        self.assertEqual(recovered.assistant_action_receipt(
+            command_id="core-command-synthetic-01", binding_digest="d" * 64),
+            {"status": "conflict", "binding_digest": "d" * 64})
+
+    def test_core_receipt_failure_rolls_back_entry_and_idempotency(self):
+        with patch.object(AccountingService, "_write_core_command_receipt",
+                          side_effect=RuntimeError("synthetic receipt storage failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic receipt storage failure"):
+                self.service.post_entry(self.scope, kind="revenue", amount=Money(9000),
+                    effective_date=date(2026, 12, 1), description="Atomic rollback",
+                    actor_ref=self.actor, idempotency_key="core-command-rollback-01",
+                    assistant_command_id="core-command-rollback-01",
+                    assistant_binding_digest="e" * 64)
+        self.assertEqual(self.store.counts(self.scope)["entries"], 0)
+        tenant, ledger = self.store.validate_scope(self.scope)
+        with closing(self.store._connect()) as db:
+            idempotency_rows = db.execute("""SELECT count(*) FROM accounting_idempotency
+                WHERE tenant_account_id=? AND ledger_scope=? AND idempotency_key=?""",
+                (tenant, ledger, "core-command-rollback-01")).fetchone()[0]
+            receipt_rows = db.execute("""SELECT count(*) FROM accounting_core_command_receipts
+                WHERE command_id=?""", ("core-command-rollback-01",)).fetchone()[0]
+        self.assertEqual(idempotency_rows, 0)
+        self.assertEqual(receipt_rows, 0)
+
     def test_tenant_and_financial_scopes_are_isolated(self):
         platform_entry = self.post()
         other_tenant = FinancialScope("acct-b", LedgerScope.PLATFORM_CUSTOMER)
@@ -151,9 +205,9 @@ class StorageMigrationTests(unittest.TestCase):
     def test_migration_is_explicit_sequential_and_versioned(self):
         store = AccountingStore.for_testing(self.path)
         self.assertFalse(self.path.exists())
-        self.assertEqual(store.migrate(), 12)
+        self.assertEqual(store.migrate(), 13)
         with closing(store._storage.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
             self.assertIsNotNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_event_outbox'").fetchone())
             self.assertIsNotNone(db.execute(
@@ -172,7 +226,7 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE accounting_schema(version INTEGER NOT NULL)")
             db.execute("INSERT INTO accounting_schema(version) VALUES(4)")
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 12)
+        self.assertEqual(upgraded.migrate(), 13)
         loaded = AccountingService(upgraded).list_entries(scope)
         self.assertEqual([(row["entry_id"], row["amount_minor"]) for row in loaded], [(entry, 7025)])
 
@@ -205,7 +259,7 @@ class StorageMigrationTests(unittest.TestCase):
             db.execute("PRAGMA user_version=10")
 
         upgraded = AccountingStore.for_testing(self.path)
-        self.assertEqual(upgraded.migrate(), 12)
+        self.assertEqual(upgraded.migrate(), 13)
         with closing(upgraded._storage.connect()) as db:
             policy = db.execute("""SELECT enabled FROM accounting_reminder_policies
                 WHERE policy_id='legacy-admin-d3'""").fetchone()

@@ -37,6 +37,7 @@ from core.notifications import NotificationDispatcher, NotificationStore
 from core.assistant_actions import (AssistantActionBroker, ActionDenied, ActionUnavailable,
                                     ActionPrincipal)
 from core.assistant_action_store import SQLiteActionStateStore
+from core.authorization_coordinator import CoreAuthorizationCoordinator
 from core.resource_registry import SQLiteResourceRegistry
 from core.resource_authorization import (PluginResourceAuthorizationPolicy,
     ResourceAuthorizationDenied, ResourceOperationPolicy,
@@ -283,6 +284,8 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.action_store = SQLiteActionStateStore(
             root / "core-assistant-action-ledger.sqlite3", key=secrets.token_bytes(32))
         self.action_store.initialize_schema()
+        self.authorization_coordinator = CoreAuthorizationCoordinator(
+            root / "core-authorization-coordinator.sqlite3")
         self.events = SQLitePluginEventOutbox(
             root / "core-events.sqlite3", identity=self.identity,
             authorization=self.authorization, client_context=lambda: self.context,
@@ -464,6 +467,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
             oauth_active_account=lambda principal: (
                 principal.account_ids[0] if len(principal.account_ids) == 1 else None),
             confirmation_store=self.action_store, require_durable_ledger=True,
+            authorization_coordinator=self.authorization_coordinator,
             superadmin_action_preflight=grant_preflight,
             superadmin_action_authorizer=grant_revalidate,
             handler_context_scope=_synthetic_action_context_scope)
@@ -1013,7 +1017,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
 
     def test_official_manifest_parser_and_source_lifecycle(self):
         parsed = manifest_from_mapping(load_manifest())
-        self.assertEqual(parsed.version, "0.1.14")
+        self.assertEqual(parsed.version, "0.1.15")
         declared_operations = {item["id"]: (item.get("service"), item.get("operation"))
                                for item in load_manifest()["assistant_actions"]}
         handler_operations = {item["id"]: (item.get("service"), item.get("operation"))
@@ -1051,7 +1055,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.manager.menus[0]["key"], "accounting-manager.home")
         connection = self.storage_provider.for_plugin("accounting-manager").connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 13)
         finally:
             connection.close()
 
@@ -1059,7 +1063,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         handle = self.storage_provider.for_plugin("accounting-manager")
         connection = handle.connect()
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 13)
             self.assertIsNotNone(connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='accounting_entries'").fetchone())
         finally:
@@ -1100,7 +1104,7 @@ class AccountingPluginCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(first_id, second_id)
         self.assertEqual(self.events.pending(), pending)
         reopened_store = AccountingStore(self.storage_provider.for_plugin("accounting-manager"))
-        self.assertEqual(reopened_store.migrate(), 12)
+        self.assertEqual(reopened_store.migrate(), 13)
         durable = AccountingService(reopened_store).list_entries(
             FinancialScope("acct-a", LedgerScope.TENANT_BOOKS))
         self.assertEqual(len(durable), 1)

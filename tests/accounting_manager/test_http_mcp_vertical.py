@@ -165,6 +165,7 @@ class AccountingHttpMcpVerticalTests(unittest.TestCase):
 
         token, client_id, family_id = self._oauth_token_and_select_account()
         core_broker = self.oauth.adapter.action_runtime.broker
+        accounting_plugin = self.accounting.manager._instances["accounting-manager"][0]
         action = core_broker.actions.get("accounting-manager.receivables.create")
         self.assertIsNotNone(action, {"actions": sorted(core_broker.actions),
             "manager_actions": sorted(self.accounting.manager.assistant_actions),
@@ -285,19 +286,60 @@ class AccountingHttpMcpVerticalTests(unittest.TestCase):
                             data={"csrf": csrf})
                         self.assertEqual(approved.status_code, 303,
                             approved.get_data(as_text=True))
-                        executed = await client.call_tool(
-                            "assistant_actions_execute_approved",
-                            {"operation_id": operation_id})
+                        original_emit = core_broker.audit.emit
+                        lose_ack = {"pending": True}
+
+                        def lose_core_ack(event, fields, **kwargs):
+                            if event == "assistant_action_executed" and lose_ack["pending"]:
+                                lose_ack["pending"] = False
+                                raise OSError("synthetic Core audit acknowledgement loss")
+                            return original_emit(event, fields, **kwargs)
+
+                        with patch.object(core_broker.audit, "emit",
+                                          side_effect=lose_core_ack):
+                            interrupted = await client.call_tool(
+                                "assistant_actions_execute_approved",
+                                {"operation_id": operation_id})
+                        self.assertTrue(interrupted.is_error, interrupted.content)
+                        lost_text = " ".join(block.text for block in interrupted.content
+                                             if hasattr(block, "text"))
+                        uncertain_claim = core_broker.authorization_coordinator.claim_for_request(
+                            operation_id)
+                        self.assertIsNotNone(uncertain_claim)
+                        self.assertNotIn(uncertain_claim.command_id, lost_text)
+                        self.assertNotIn(uncertain_claim.binding_digest, lost_text)
+                        after_loss = accounting_plugin._database.list_entries(self.scope)
+                        self.assertEqual(sum(row["description"] ==
+                            "Synthetic MCP confirmed create" for row in after_loss), 1)
+
+                        resolver_calls = 0
+                        original_resolver = accounting_plugin._database.assistant_action_receipt
+
+                        def count_resolver(**kwargs):
+                            nonlocal resolver_calls
+                            resolver_calls += 1
+                            return original_resolver(**kwargs)
+
+                        with patch.object(accounting_plugin._database,
+                                          "assistant_action_receipt",
+                                          side_effect=count_resolver):
+                            executed = await client.call_tool(
+                                "assistant_actions_execute_approved",
+                                {"operation_id": operation_id})
                         self.assertFalse(executed.is_error, executed.content)
                         result = json.loads(executed.content[0].text)
                         self.assertEqual(result["status"], "completed")
+                        self.assertEqual(resolver_calls, 1)
+                        self.assertEqual(core_broker.authorization_coordinator.claim_for_request(
+                            operation_id).state, "completed")
+                        self.assertNotIn(uncertain_claim.command_id, executed.content[0].text)
+                        self.assertNotIn(uncertain_claim.binding_digest, executed.content[0].text)
                         return names, result
 
         with patch.object(CoreTokenVerifier, "verify_token", new=verify_with_live_core):
             names, result = asyncio.run(run_client())
         self.assertEqual(result["status"], "completed")
-        plugin = self.accounting.manager._instances["accounting-manager"][0]
-        entries = plugin._database.list_entries(self.scope)
+        entries = accounting_plugin._database.list_entries(self.scope)
         self.assertEqual(sum(row["description"] == "Synthetic MCP confirmed create"
                              for row in entries), 1)
         self.assertTrue(any(event == "assistant_action_executed"

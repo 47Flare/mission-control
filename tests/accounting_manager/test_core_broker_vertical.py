@@ -1,8 +1,9 @@
 """Synthetic vertical against the real Core broker and Accounting handler.
 
-This verifies the Core v1 handler context contract and Core's durable action
-ledger. Accounting's own ledger/idempotency remains a separate domain store;
-it is not a Core receipt resolver and cannot reconcile Core uncertain actions.
+This verifies the Core v1 handler context contract, Core's durable action
+ledger, and reconciliation through an atomic Accounting command receipt.
+Accounting's ledger remains a separate domain store; it does not share a
+distributed transaction with Core.
 """
 from contextlib import contextmanager
 from datetime import date
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import hashlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from accounting_manager import AccountingService, AccountingStore, FinancialScope, LedgerScope, Money
 from accounting_manager.plugin import AccountingManagerPlugin, _ASSISTANT_ACTIONS
@@ -18,6 +20,7 @@ from core.assistant_action_store import SQLiteActionStateStore
 from core.assistant_actions import (ActionDenied, ActionUnavailable, AssistantActionBroker,
                                     AssistantActionError, parse_assistant_action)
 from core.contracts import AuthorizationDecision, ClientContext, Identity
+from core.authorization_coordinator import CoreAuthorizationCoordinator
 
 
 ACCOUNT = "acct-synthetic-a"
@@ -120,6 +123,15 @@ class CoreBrokerAccountingVerticalTests(unittest.TestCase):
         self.receipt_store = SQLiteActionStateStore(root / "core-actions.sqlite3",
             key=b"synthetic-core-action-store-key-0001")
         self.receipt_store.initialize_schema()
+        self.authorization_coordinator = CoreAuthorizationCoordinator(
+            root / "authorization-coordinator.sqlite3")
+        real_handler = self.plugin._assistant_action_handler("receivables.create")
+        self.handler_calls = 0
+
+        def tracked_handler(*, assistant_action_context=None, **kwargs):
+            self.handler_calls += 1
+            return real_handler(assistant_action_context=assistant_action_context,
+                                **kwargs)
 
         @contextmanager
         def action_scope(_action, _principal, _client):
@@ -131,7 +143,8 @@ class CoreBrokerAccountingVerticalTests(unittest.TestCase):
 
         self.broker = AssistantActionBroker(
             actions={self.action.id: self.action},
-            handlers={self.action.id: self.plugin._assistant_action_handler("receivables.create")},
+            handlers={self.action.id: tracked_handler},
+            receipt_resolvers={self.action.id: self.plugin._assistant_receipt_resolver},
             plugin_states={"accounting-manager": "enabled"},
             identity=self.identity_port.current_identity,
             client_context=self.identity_port.client_context,
@@ -159,6 +172,7 @@ class CoreBrokerAccountingVerticalTests(unittest.TestCase):
                 if self.resources_live and resource_id == RESOURCE and client == self.client
                 else None,
             handler_context_scope=action_scope,
+            authorization_coordinator=self.authorization_coordinator,
             require_durable_ledger=True)
 
     def tearDown(self):
@@ -189,8 +203,9 @@ class CoreBrokerAccountingVerticalTests(unittest.TestCase):
             idempotency_key=key)
         self.assertEqual(replay["status"], "completed")
         self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["result_digest"], receipt.result_digest)
         self.assertEqual(self.accounting_store.counts(self.scope)["entries"], 1)
-        self.assertFalse(self.broker.receipt_resolvers)
+        self.assertIn(self.action.id, self.broker.receipt_resolvers)
 
     def test_revocation_after_confirmation_denies_before_accounting_effect(self):
         ticket = self._confirm("synthetic-accounting-revoke-0001")
@@ -209,11 +224,23 @@ class CoreBrokerAccountingVerticalTests(unittest.TestCase):
             self.broker.execute_approved(ticket.operation_id)
         self.assertEqual(self.accounting_store.counts(self.scope)["entries"], 1)
         self.assertEqual(self._binding_receipt(key).state, "uncertain")
-        with self.assertRaisesRegex(AssistantActionError, "outcome requires reconciliation"):
-            self.broker.invoke(ACTION_ID, self._params(), resource_id=RESOURCE,
+        receipt_calls = 0
+        original_resolver = self.accounting.assistant_action_receipt
+
+        def count_receipt(**kwargs):
+            nonlocal receipt_calls
+            receipt_calls += 1
+            return original_resolver(**kwargs)
+
+        with patch.object(self.accounting, "assistant_action_receipt",
+                          side_effect=count_receipt):
+            replay = self.broker.invoke(ACTION_ID, self._params(), resource_id=RESOURCE,
                 idempotency_key=key)
+        self.assertEqual(replay, {"entry_id": self.accounting.list_entries(self.scope)[0]["entry_id"]})
+        self.assertEqual(receipt_calls, 1)
+        self.assertEqual(self.handler_calls, 1)
         self.assertEqual(self.accounting_store.counts(self.scope)["entries"], 1)
-        self.assertFalse(self.broker.receipt_resolvers)
+        self.assertEqual(self._binding_receipt(key).state, "completed")
 
     def _binding_receipt(self, key):
         principal = self.broker._principal()

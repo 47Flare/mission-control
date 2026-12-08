@@ -1,3 +1,9 @@
+## 0.1.15
+
+- Persist the `receivables.create` Core command receipt in the same Accounting SQLite transaction as the entry, idempotency record and audit row.
+- Register a read-only Core receipt resolver and prove broker recovery after a lost post-effect acknowledgement without redispatch.
+- Keep host approval disabled; recovery tests use synthetic ledger data only.
+
 ## 0.1.14
 
 - Add a synthetic HTTP vertical through Core OAuth, the MCP Streamable HTTP server, the real Core AssistantActionBroker and the composed Accounting PluginManager.
