@@ -1,9 +1,8 @@
-"""One host composition probe for the exact plugin sources pinned in CI.
+"""One host composition test for the exact plugin sources pinned in CI.
 
-This verifies manifest compatibility, PluginManager namespacing, exact action
-allowlisting, registration collisions and per-plugin disable semantics. The
-registered handlers are inert probes; plugin business execution remains
-covered by each pinned plugin's own vertical suite.
+Accounting uses its exact pinned handlers; other plugins still use inert
+probes until their adapters are qualified in this composition. Business
+execution remains covered by the separate vertical suites.
 """
 from __future__ import annotations
 
@@ -11,6 +10,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import sys
 import unittest
 
 from flask import Flask
@@ -85,6 +85,7 @@ class CandidatePluginCompositionTests(unittest.TestCase):
         root = Path(root_text).resolve(strict=True)
         sources = []
         cls.versions = {}
+        cls.real_action_ids = set()
         declared = []
         for candidate, relative_manifest in _MANIFESTS.items():
             path = root / candidate / relative_manifest
@@ -96,17 +97,22 @@ class CandidatePluginCompositionTests(unittest.TestCase):
             if len(action_ids) != len(set(action_ids)):
                 raise AssertionError(f"duplicate local action ID: {candidate}")
             declared.extend(f"{manifest.name}.{item}" for item in action_ids)
-            # The probe isolates host composition. It does not claim that
-            # placeholder handlers implement the plugin's real business logic.
-            probe_manifest = replace(
-                # Keep the declared permission set so the Core's real manifest
-                # validator can validate each action capability. The probe
-                # never dispatches plugin code or exercises those permissions.
-                manifest, dependencies=(), navigation=(),
-                notification_events=(), periodic_tasks=(), integration_contract=False)
+            if candidate == "accounting-manager":
+                sys.path.insert(0, str(root / candidate / "plugins"))
+                from accounting_manager.plugin import AccountingManagerPlugin
+                source_manifest = manifest
+                loader = AccountingManagerPlugin
+                cls.real_action_ids.update(
+                    f"{manifest.name}.{action_id}" for action_id in action_ids)
+            else:
+                probe_manifest = replace(
+                    manifest, dependencies=(), navigation=(),
+                    notification_events=(), periodic_tasks=(), integration_contract=False)
+                source_manifest = probe_manifest
+                loader = lambda ids=action_ids: _ProbePlugin(ids)
             sources.append(PluginSource(
-                manifest=probe_manifest,
-                loader=lambda ids=action_ids: _ProbePlugin(ids),
+                manifest=source_manifest,
+                loader=loader,
                 initialize_on_startup=False,
                 approved_assistant_actions=action_ids,
             ))
@@ -143,14 +149,23 @@ class CandidatePluginCompositionTests(unittest.TestCase):
         self.assertEqual(len(manager.assistant_action_handlers), _EXPECTED_ACTION_COUNT)
         self.assertTrue(all(callable(handler)
                             for handler in manager.assistant_action_handlers.values()))
-        # These are inert probe functions only. Keep the report explicit so
-        # their presence cannot be mistaken for executable business handlers.
+        real_handlers = {
+            action_id for action_id in self.real_action_ids
+            if getattr(manager.assistant_action_handlers[action_id], "__self__", None)
+            is not None
+        }
+        self.assertEqual(real_handlers, self.real_action_ids)
+        self.assertTrue(all(
+            manager.assistant_action_handlers[action_id].__self__.__class__.__name__
+            == "AccountingManagerPlugin" for action_id in self.real_action_ids))
+        # Report real Accounting handlers separately from inert probes.
         print("composition_counts " + json.dumps({
             "plugins": len(enabled),
             "actions_declared": len(self.declared_action_ids),
-            "actions_probe_handlers_registered": len(manager.assistant_action_handlers),
+            "actions_probe_handlers_registered": (
+                len(manager.assistant_action_handlers) - len(self.real_action_ids)),
             "actions_probe_discoverable": len(manager.assistant_actions),
-            "actions_effective_business_handlers": 0,
+            "actions_effective_business_handlers": len(self.real_action_ids),
             "actions_executable_in_host": 0,
             "versions": self.versions,
         }, sort_keys=True))
