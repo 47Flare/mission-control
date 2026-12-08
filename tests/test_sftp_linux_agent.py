@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import struct
 import tempfile
 import threading
@@ -444,6 +445,26 @@ class TestSftpAgentMutualTLS(unittest.TestCase):
         with self.assertRaises(AgentError) as error:
             denied.get_operation("lab-100", operation_id, "create", access_id)
         self.assertEqual(error.exception.status, 403)
+
+    def test_operation_receipt_query_is_mtls_read_only_and_bound(self):
+        client = self._client(self.paths["client.crt"], self.paths["client.key"])
+        access_id, operation_id = uuid.uuid4().hex, str(uuid.uuid4())
+        with self.local_agent._transaction() as db:
+            db.execute("INSERT INTO agent_operations(operation_id,action,access_id,"
+                "payload_hash,status,response_json) VALUES(?,?,?,?,?,?)",
+                (operation_id, "create", access_id, "a" * 64, "applied",
+                 json.dumps({"operation_id": operation_id, "status": "applied",
+                             "username": "sftp_aaaaaaaa"})))
+        result = client.get_operation("lab-100", operation_id, "create", access_id)
+        self.assertEqual((result.operation_id, result.status, result.username),
+                         (operation_id, "applied", "sftp_aaaaaaaa"))
+        with self.assertRaises(AgentError) as mismatch:
+            client.get_operation("lab-100", operation_id, "create", uuid.uuid4().hex)
+        self.assertEqual(mismatch.exception.status, 409)
+        denied = self._client(self.paths["other.crt"], self.paths["other.key"])
+        with self.assertRaises(AgentError) as unauthorized:
+            denied.get_operation("lab-100", operation_id, "create", access_id)
+        self.assertEqual(unauthorized.exception.status, 403)
 
 
 if __name__ == "__main__":
