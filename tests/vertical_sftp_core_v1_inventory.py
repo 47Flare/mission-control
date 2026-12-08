@@ -59,7 +59,21 @@ class SftpCoreV1InventoryVertical(unittest.TestCase):
             plugin_resource_types=("hosting", "sftp_access"))
         plugin = _Plugin()
         handlers = {}
-        register_actions(plugin, lambda action_id, handler: handlers.setdefault(action_id, handler))
+        receipt_resolvers = {}
+
+        def register(action_id, handler, *, receipt_resolver=None):
+            self.assertNotIn(action_id, handlers)
+            handlers[action_id] = handler
+            if receipt_resolver is not None:
+                self.assertNotIn(action_id, receipt_resolvers)
+                receipt_resolvers[action_id] = receipt_resolver
+
+        register_actions(plugin, register)
+        self.assertEqual(set(handlers), {
+            "hosting.inventory", "hosting.create",
+            "access.replace_key", "access.revoke"})
+        self.assertEqual(set(receipt_resolvers), {"hosting.create"})
+        self.assertTrue(callable(receipt_resolvers["hosting.create"]))
         captured_contexts = []
 
         def capture_context_handler(*, assistant_action_context, **values):
