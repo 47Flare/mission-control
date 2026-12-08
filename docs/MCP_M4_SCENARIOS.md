@@ -10,7 +10,7 @@ Este guia descreve sequências que o cliente MCP pode chamar; não define um orq
 4. O MCP recebe apenas a referência privada de operação necessária ao fluxo de confirmação; o Superadmin abre a página Core, revê o impacto e confirma com sessão+CSRF.
 5. `assistant_actions_execute_approved` executa pelo broker existente. A resposta perdida depois do commit é reconciliada pelo receipt idempotente do `AdministrationStore`; o broker não faz segundo dispatch.
 
-Estado: vertical HTTP OAuth/Core/MCP SDK com `AdministrationStore` SQLite sintético passou localmente e na CI Linux M4 #23. O teste cobre pesquisa de package, confirmação Core+CSRF, criação por `AdministrationStore` e receipt recovery sem segundo dispatch. A policy não é injetada pelo launcher, portanto a ação continua oculta por omissão fora do fixture; nenhum cliente real foi criado.
+Estado: vertical HTTP OAuth/Core/MCP SDK com `AdministrationStore` SQLite sintético passou localmente e na CI Linux M4 #26. O teste cobre pesquisa de package, confirmação Core+CSRF, criação por `AdministrationStore` e receipt recovery sem segundo dispatch. A policy não é injetada pelo launcher, portanto a ação continua oculta por omissão fora do fixture; nenhum cliente real foi criado.
 
 ## Pesquisar cliente, serviços e recursos; associar recurso
 
@@ -27,7 +27,7 @@ Actions de associação candidatas validadas em verticais HTTP separados: `serve
 1. Selecionar conta/serviço no Core.
 2. `accounting-manager.receivables.list`; opcionalmente `accounting-manager.receivables.aging` ou `accounting-manager.billing.summary` se constarem no catálogo.
 
-Estado: leitura list foi demonstrada por vertical HTTP. `receivables.create` tem execução normal mas não consegue reconciliar receipt Core depois de crash-after-effect; `receivables.reverse` não tem vertical equivalente. Ambas ficam fora do conjunto executável até prova de receipt recovery.
+Estado: leitura list foi demonstrada por vertical HTTP. `receivables.create` no pin Accounting `7316c30` grava receipt de domínio na mesma transação e o vertical HTTP simula perda de ACK; o Core reconcilia sem redispatch. `receivables.reverse` continua withheld por não ter vertical equivalente nem prova de recovery.
 
 ## Consultar e responder a tickets
 
@@ -63,10 +63,10 @@ O HEAD atualmente reportado pelo owner (`c28c139`) diverge desse pin e não cont
 2. Com `mcp:write` e grant explícito `sftp-manager:create`, chamar `sftp-manager.hosting.create` com label e chave pública; o Core exige confirmação autenticada+CSRF antes da execução.
 3. Executar a operação aprovada e reutilizar a mesma idempotency key em replay normal; o vertical confirma um único dispatch e não inclui a chave pública na resposta.
 
-Estado: candidate `9aca9d0`, owner Linux CI #4 e CI M4 #23; vertical local contra Core `52babd4`; fixture usa agent/Registry sintéticos. Não há agente real nem teste crash-after-effect/receipt resolver, por isso não afirmar recuperação automática; replace-key e revoke continuam fora do catálogo fixture e sem confirmação HTTP vertical.
+Estado: candidate `69d557a`, owner Linux CI #6 e CI M4 #26; vertical HTTP OAuth/Core/PluginManager e Core v1 inventário passam com agent/Registry sintéticos. `hosting.create` tem receipt resolver, mas se o ACK se perde depois do efeito o resultado fica `uncertain` e o broker não redispatcha; o agent não oferece consulta read-only por operation ID para confirmar e fechar o receipt. Não há agente real. Replace-key e revoke continuam fora do catálogo fixture e sem confirmação HTTP vertical.
 
 ## Limites de execução
 
-- A composição conjunta demonstrou 52 declarações/handlers probe de plugins e deteção de colisões; esses handlers são inertes. Verticais HTTP de negócio são isolados por plugin, não uma sessão com os dez handlers reais simultaneamente.
-- Existem 9 ferramentas Core estáticas, 52 actions declaradas pelos dez manifests e 2 actions Core candidate. O snapshot DEV ainda disponibiliza 5 ferramentas read-only anteriores e zero actions dinâmicas desta tranche.
+- A composição conjunta M4 demonstrou 52 ações dos dez manifests sem colisões; cinco handlers reais Accounting e 47 probes dos outros candidatos foram registados no mesmo `PluginManager`. A composição não invoca esses handlers de negócio; os verticais HTTP continuam isolados por plugin, não uma sessão MCP executando todos os dez plugins.
+- Existem 9 ferramentas Core estáticas, 52 actions declaradas pelos dez manifests e 2 actions Core candidate (54 IDs candidate no total). A composição descobre/regista as 52 ações plugin; apenas cinco são handlers de negócio reais na composição comum. O snapshot DEV ainda disponibiliza 5 ferramentas read-only anteriores e zero actions dinâmicas desta tranche.
 - O MCP 0.4.0 ainda não tem wheels/hashes finais nem artefacto integrado. M3 0.3.0 mantém bundle independente e `archive_hash_attested=false`.
