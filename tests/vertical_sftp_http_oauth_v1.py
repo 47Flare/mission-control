@@ -110,6 +110,14 @@ class _RegistryProvider:
                         or context is None or source.account_id != context.access_account_id
                         or not self._allowed(permission, context, source.id, source.type)):
                     return ()
+                if relation_type == "sftp-manager.access.on_hosting":
+                    targets = provider.base.related(resource_id, relation_type,
+                        permission=permission, context=context)
+                    return tuple(target for target in targets
+                        if target.type in readable_types
+                        and target.account_id == context.access_account_id
+                        and target.status == "active"
+                        and self._allowed(permission, context, target.id, target.type))
                 target_id = provider.hosting_servers.get(resource_id)
                 target = provider.rows.get(target_id)
                 if (target is None or target.type not in readable_types
@@ -150,10 +158,13 @@ class _TargetResolver:
 
 
 class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
-    def _activate_sftp(self):
+    def _activate_sftp(self, approved_actions=None):
+        approved_actions = (("hosting.inventory", "hosting.create")
+            if approved_actions is None else tuple(approved_actions))
         self.store.has_permission = lambda subject, account, permission, _resource=None: (
             subject == "user-1" and account == "account-a"
-            and permission in {"sftp-manager:view", "sftp-manager:create"})
+            and permission in {"sftp-manager:view", "sftp-manager:create",
+                "sftp-manager:replace-key", "sftp-manager:revoke"})
         self.store.resource_service_id_for_key = lambda account, key, plugin: (
             "service-sftp-a" if (account, key, plugin) == (
                 "account-a", "sftp-manager.access", "sftp-manager") else None)
@@ -203,8 +214,9 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
             csrf_protector=SimpleNamespace(validate_current_request=lambda: True))
         source = PluginSource(manifest=manifest, loader=SftpManagerPlugin,
             port_keys=("sftp-manager", "core.service_entitlements"),
-            approved_assistant_actions=("hosting.inventory", "hosting.create"),
-            resource_read_types=("hosting", "server", "virtual_machine", "container"),
+            approved_assistant_actions=approved_actions,
+            resource_read_types=("hosting", "server", "virtual_machine", "container",
+                                 "sftp_access"),
             resource_read_relations=("servers-manager.server.hosts_hosting",
                 "servers-manager.virtual_machine.hosts_hosting",
                 "servers-manager.container.hosts_hosting",
@@ -221,8 +233,9 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         manager.states["servers-manager"] = "enabled"
         handler_id = "sftp-manager.hosting.inventory"
         create_id = "sftp-manager.hosting.create"
-        self.assertEqual(set(manager.assistant_actions), {handler_id, create_id})
-        self.assertEqual(set(manager.assistant_action_handlers), {handler_id, create_id})
+        expected_action_ids = {"sftp-manager." + action for action in approved_actions}
+        self.assertEqual(set(manager.assistant_actions), expected_action_ids)
+        self.assertEqual(set(manager.assistant_action_handlers), expected_action_ids)
         contexts = []
         quota_results = []
         handler = manager.assistant_action_handlers[handler_id]
@@ -374,6 +387,92 @@ class SftpInventoryHttpOAuthV1(CoreExternalOAuthTests):
         self.assertEqual(durable["status"], "completed")
         self.assertEqual(durable["result"], result)
 
+    def test_confirmed_replace_and_revoke_run_through_core_broker(self):
+        manager, _repository_calls, _contexts, _quota_results, agent, _receipt_results = self._activate_sftp(
+            approved_actions=("hosting.inventory", "hosting.create",
+                              "access.replace_key", "access.revoke"))
+        verifier = "w" * 48
+        client_id, code = self._authorize("http://127.0.0.1/callback",
+            self._challenge(verifier), account_ids=["account-a"],
+            scope="mcp:read mcp:write mcp:delete")
+        token = self._token(client_id, code, verifier)["access_token"]
+        headers = {"Authorization": "Bearer " + token}
+        catalog = self.client.get("/oauth/mcp/v1/actions", headers=headers)
+        self.assertEqual(catalog.status_code, 200, catalog.get_json())
+        self.assertEqual({row["id"] for row in catalog.json["actions"]}, {
+            "sftp-manager.hosting.inventory", "sftp-manager.hosting.create",
+            "sftp-manager.access.replace_key", "sftp-manager.access.revoke"})
+
+        original_key = _key(51)
+        create = self.client.post("/oauth/mcp/v1/actions/sftp-manager.hosting.create",
+            headers=headers, json={"parameters": {"label": "synthetic SFTP write",
+                "public_key": original_key}, "resource_id": "res_host_a",
+                "idempotency_key": "sftp_http_writes_create_001"})
+        self.assertEqual(create.status_code, 202, create.get_json())
+        create_operation = create.json["operation_id"]
+        page = self.client.get("/dashboard/assistant-actions/" + create_operation + "/confirm")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(original_key.encode(), page.data)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        self.assertEqual(self.client.post(
+            "/dashboard/assistant-actions/" + create_operation + "/confirm",
+            data={"csrf": csrf}).status_code, 303)
+        created = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": create_operation})
+        self.assertEqual(created.status_code, 200, created.get_json())
+        access_ref = created.json["result"]["access_resource_id"]
+        initial_fingerprint = created.json["result"]["fingerprint"]
+
+        replacement_key = _key(52)
+        replace = self.client.post(
+            "/oauth/mcp/v1/actions/sftp-manager.access.replace_key", headers=headers,
+            json={"parameters": {"public_key": replacement_key},
+                "resource_id": access_ref,
+                "idempotency_key": "sftp_http_writes_replace_001"})
+        self.assertEqual(replace.status_code, 202, replace.get_json())
+        replace_operation = replace.json["operation_id"]
+        replace_page = self.client.get(
+            "/dashboard/assistant-actions/" + replace_operation + "/confirm")
+        self.assertEqual(replace_page.status_code, 200)
+        self.assertNotIn(replacement_key.encode(), replace_page.data)
+        replace_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+            replace_page.data).group(1).decode()
+        self.assertEqual(self.client.post(
+            "/dashboard/assistant-actions/" + replace_operation + "/confirm",
+            data={"csrf": replace_csrf}).status_code, 303)
+        replaced = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": replace_operation})
+        self.assertEqual(replaced.status_code, 200, replaced.get_json())
+        self.assertEqual(replaced.json["result"]["status"], "active")
+        self.assertNotEqual(replaced.json["result"]["fingerprint"], initial_fingerprint)
+        self.assertNotIn(replacement_key, replaced.get_data(as_text=True))
+
+        revoke = self.client.post(
+            "/oauth/mcp/v1/actions/sftp-manager.access.revoke", headers=headers,
+            json={"parameters": {"confirm": True}, "resource_id": access_ref,
+                "idempotency_key": "sftp_http_writes_revoke_001"})
+        self.assertEqual(revoke.status_code, 202, revoke.get_json())
+        revoke_operation = revoke.json["operation_id"]
+        revoke_page = self.client.get(
+            "/dashboard/assistant-actions/" + revoke_operation + "/confirm")
+        self.assertEqual(revoke_page.status_code, 200)
+        revoke_csrf = re.search(rb'name="csrf" value="([^"]+)"',
+            revoke_page.data).group(1).decode()
+        self.assertEqual(self.client.post(
+            "/dashboard/assistant-actions/" + revoke_operation + "/confirm",
+            data={"csrf": revoke_csrf}).status_code, 303)
+        revoked = self.client.post("/oauth/mcp/v1/actions/execute-approved",
+            headers=headers, json={"operation_id": revoke_operation})
+        self.assertEqual(revoked.status_code, 200, revoked.get_json())
+        self.assertEqual(revoked.json["result"]["status"], "revoked")
+        self.assertEqual([call[0] for call in agent.calls], ["create", "replace", "revoke"])
+        self.assertTrue(any(event == "assistant_action_executed"
+                            for event, _fields in self.audit.events))
+        audit_text = repr(self.audit.events)
+        self.assertNotIn(original_key, audit_text)
+        self.assertNotIn(replacement_key, audit_text)
+        self.assertEqual(manager.states["sftp-manager"], "enabled")
+
     def test_create_ack_loss_recovers_receipt_without_redispatch(self):
         manager, _repository_calls, _contexts, _quota_results, agent, receipt_results = self._activate_sftp()
         verifier = "q" * 48
@@ -434,6 +533,8 @@ if __name__ == "__main__":
             "test_http_inventory_and_confirmed_create_run_through_core_broker"),
         SftpInventoryHttpOAuthV1(
             "test_create_ack_loss_recovers_receipt_without_redispatch"),
+        SftpInventoryHttpOAuthV1(
+            "test_confirmed_replace_and_revoke_run_through_core_broker"),
     ])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     raise SystemExit(0 if result.wasSuccessful() else 1)
