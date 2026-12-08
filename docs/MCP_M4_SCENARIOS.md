@@ -10,7 +10,7 @@ Este guia descreve sequências que o cliente MCP pode chamar; não define um orq
 4. O MCP recebe apenas a referência privada de operação necessária ao fluxo de confirmação; o Superadmin abre a página Core, revê o impacto e confirma com sessão+CSRF.
 5. `assistant_actions_execute_approved` executa pelo broker existente. A resposta perdida depois do commit é reconciliada pelo receipt idempotente do `AdministrationStore`; o broker não faz segundo dispatch.
 
-Estado: vertical HTTP OAuth/Core/MCP SDK com `AdministrationStore` SQLite sintético passou localmente e na CI Linux M4 #26. O teste cobre pesquisa de package, confirmação Core+CSRF, criação por `AdministrationStore` e receipt recovery sem segundo dispatch. A policy não é injetada pelo launcher, portanto a ação continua oculta por omissão fora do fixture; nenhum cliente real foi criado.
+Estado: vertical HTTP OAuth/Core/MCP SDK com `AdministrationStore` SQLite sintético passou localmente e na CI Linux M4 #27. O teste cobre pesquisa de package, confirmação Core+CSRF, criação por `AdministrationStore` e receipt recovery sem segundo dispatch. A policy não é injetada pelo launcher, portanto a ação continua oculta por omissão fora do fixture; nenhum cliente real foi criado.
 
 ## Pesquisar cliente, serviços e recursos; associar recurso
 
@@ -63,7 +63,7 @@ O HEAD atualmente reportado pelo owner (`c28c139`) diverge desse pin e não cont
 2. Com `mcp:write` e grant explícito `sftp-manager:create`, chamar `sftp-manager.hosting.create` com label e chave pública; o Core exige confirmação autenticada+CSRF antes da execução.
 3. Executar a operação aprovada e reutilizar a mesma idempotency key em replay normal; o vertical confirma um único dispatch e não inclui a chave pública na resposta.
 
-Estado: candidate `69d557a`, owner Linux CI #6 e CI M4 #26; vertical HTTP OAuth/Core/PluginManager e Core v1 inventário passam com agent/Registry sintéticos. `hosting.create` tem receipt resolver, mas se o ACK se perde depois do efeito o resultado fica `uncertain` e o broker não redispatcha; o agent não oferece consulta read-only por operation ID para confirmar e fechar o receipt. Não há agente real. Replace-key e revoke continuam fora do catálogo fixture e sem confirmação HTTP vertical.
+Estado: candidate `69d557a`, owner Linux CI #6 e CI M4 #27; vertical HTTP OAuth/Core/PluginManager e Core v1 inventário passam com agent/Registry sintéticos. `hosting.create` tem receipt resolver, mas se o ACK se perde depois do efeito o resultado fica `uncertain` e o broker não redispatcha; o agent não oferece consulta read-only por operation ID para confirmar e fechar o receipt. Não há agente real. Replace-key e revoke continuam fora do catálogo fixture e sem confirmação HTTP vertical.
 
 ## Limites de execução
 
