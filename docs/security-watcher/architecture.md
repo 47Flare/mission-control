@@ -81,6 +81,29 @@ Cada produto começa com aliases, packages e identificadores CPE revistos manual
 - [Debian Security data](https://www.debian.org/security/index).
 - [Ubuntu OVAL/API guidance](https://ubuntu.com/security/cves/about), [Ubuntu OSV guidance](https://documentation.ubuntu.com/security/security-updates/osv/).
 
+## Inventário oficial de fabricantes — milestones seguintes
+
+Os seis adaptadores anteriores permanecem ativos; estes produtos entram nos milestones seguintes usando a fonte primária indicada. Uma página HTML/GitHub advisory não é tratada como feed estruturado até existir contrato de ingestão e testes de paginação/alterações. Os adaptadores devem normalizar identidade externa estável e conservar o URL/proveniência da fonte; não fabricar intervalos de versão quando a fonte apenas descreve releases afetados.
+
+| Produto | Fonte oficial inicial | Forma / observações de integração |
+|---|---|---|
+| Debian | [Security Tracker JSON](https://security-tracker.debian.org/tracker/data/json), [DSA](https://www.debian.org/security/) e DLA | Snapshot de tracker já implementado; DSA/DLA estruturados são um adaptador seguinte para avisos, CVE múltipla e publicação/correção. |
+| Ubuntu | [OSV](https://osv.dev/list?ecosystem=Ubuntu) e [Ubuntu Security Notices](https://ubuntu.com/security/notices) | OSV já implementado; acrescentar notices para identidade USN, aliases CVE e claims por release/pacote. |
+| Proxmox VE | [Proxmox Security Advisories](https://forum.proxmox.com/forums/proxmox-security-advisories.91/) | Fórum oficial; determinar endpoint/feed oficial estável e direitos de cache antes do parser. Não depender de scraping frágil de HTML sem contrato fixado. |
+| FreeBSD | [VuXML](https://vuxml.freebsd.org/) e [FreeBSD Security Advisories](https://www.freebsd.org/security/) | VuXML estruturado cobre ports; advisories base do sistema devem manter domínio de produto separado dos ports. |
+| OPNsense | [Security advisories](https://github.com/opnsense/core/security/advisories) e [release notes](https://docs.opnsense.org/releases.html) | GitHub Security Advisories como fonte de vulnerabilidade; release notes como contexto, sem deduplicar apenas por CVE. |
+| Stalwart | [GitHub Security Advisories](https://github.com/stalwartlabs/stalwart/security/advisories) | API oficial GitHub advisories/repository com cursor; disponibilidade/publicação pode depender de advisories publicadas. |
+| Apache HTTP Server | [Security vulnerabilities](https://httpd.apache.org/security/vulnerabilities_24.html) | Página oficial com CVEs, datas e versões; preferir parsing de HTML versionado com fixtures e monitor de alterações da estrutura. |
+| Caddy | [GitHub Security Advisories](https://github.com/caddyserver/caddy/security/advisories) | API oficial GitHub advisories/repository, preservando ranges sem inferência. |
+| Nginx | [Security advisories](https://nginx.org/en/security_advisories.html) | Página oficial com CVEs, versões vulneráveis e corrigidas; parser HTML com fixtures e validação de regressão. |
+| PHP | [PHP security](https://www.php.net/security/) e [PHP News](https://www.php.net/archive.php) | Descobrir o endpoint/publicação primária estável; security page é política/documentação e não deve ser assumida como feed de itens. |
+| MariaDB | [CVE index](https://mariadb.com/docs/server/security/cve) | Documentação oficial de CVEs/release fixes; distinguir Community e Enterprise e validar estrutura de dados antes de ingestão. |
+| OpenSSL | [Vulnerability list](https://www.openssl-library.org/news/vulnerabilities/) | Lista oficial inclui CVE, gravidade, data e versões; versão corrigida é específica de branch suportado. |
+| OpenSSH | [OpenBSD errata](https://www.openbsd.org/errata.html) e [Portable OpenSSH advisories](https://github.com/openssh/openssh-portable/security/advisories) | Separar OpenBSD base de OpenSSH portable; usar advisories para portable e não misturar patch/release OpenBSD com produto portable. |
+| Linux Kernel | [Kernel CVE records](https://cve.org/CVERecord?id=CVE-2024-1086), [kernel.org](https://www.kernel.org/) e CVE Program/NVD | Não há um único feed upstream de advisories equivalente aos trackers de distro; CVE Program/NVD sustentam CVEs, kernel.org/releases e stable trees suportam estado de correção por ramo. |
+
+Fórum, páginas HTML e documentação podem mudar sem contrato de API. Antes de ativar cada adapter, confirmar URL/feed estável, paginação/delta, datas, política de rate limit/cache, severidade e semântica de versões; incluir fixtures públicas minimizadas e teste de replay/deduplicação. O catálogo mantém os 14 produtos mesmo enquanto a cobertura de advisories progride por milestones.
+
 ## Decisões de implementação e limites da primeira tranche
 
 - O OSV `querybatch` devolve IDs e `modified`, não os objetos de aviso completos; cada ID é obtido pelo endpoint de detalhe oficial `api.osv.dev/v1/vulns/{id}`. Os ecosistemas Ubuntu são versionados (`Ubuntu:YY.MM:LTS`), não codenames.

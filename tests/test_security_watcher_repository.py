@@ -98,6 +98,25 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.assertNotIn("nginx.org", debian)
         self.assertEqual(debian["nginx web server"], "nginx")
 
+    def test_product_identifier_map_prefers_verified_collision_deterministically(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        self.repo.update_product_mapping(
+            "openssl", aliases=[], packages=[], identifiers=[
+                {"identifier_type": "cpe-prefix", "identifier": "shared:product", "source_id": "nvd"}
+            ])
+        self.repo.update_product_mapping(
+            "openssh", aliases=[], packages=[], identifiers=[
+                {"identifier_type": "cpe-prefix", "identifier": "shared:product", "source_id": "nvd"}
+            ])
+        mapping = self.repo.product_identifier_map()
+        self.assertEqual(mapping["shared:product"], "openssh")
+
+    def test_product_identifier_map_excludes_disabled_products(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        with self.store.transaction() as db:
+            db.execute("UPDATE products SET enabled=0 WHERE product_id='openssl'")
+        self.assertNotIn("openssl:openssl", self.repo.product_identifier_map())
+
     def test_distro_package_observations_also_match_the_distribution_product(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.assertEqual(self.repo.product_package_ids("debian", "openssl"),

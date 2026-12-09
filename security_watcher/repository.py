@@ -124,10 +124,14 @@ class SecurityWatcherRepository:
     def product_identifier_map(self, identifier_type="cpe-prefix"):
         db = self.store.connect()
         try:
-            return {row["identifier"].casefold(): row["product_id"] for row in db.execute("""
+            rows = db.execute("""
                 SELECT i.identifier,p.product_id FROM product_identifiers i
                 JOIN products p USING(product_id) WHERE p.enabled=1 AND i.identifier_type=?
-                ORDER BY i.verified DESC,i.product_id""", (identifier_type,))}
+                ORDER BY i.verified DESC,p.product_id,i.source_id""", (identifier_type,)).fetchall()
+            output = {}
+            for row in rows:
+                output.setdefault(row["identifier"].casefold(), row["product_id"])
+            return output
         finally:
             db.close()
 
