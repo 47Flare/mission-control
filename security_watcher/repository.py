@@ -518,6 +518,39 @@ class SecurityWatcherRepository:
                 VALUES (?,?,?,?,?)""", values)
         return len(values)
 
+    def stage_source_advisory_index(self, source_id, records, *, queued_at=None):
+        """Atomically record an immutable upstream index and queue new/revised advisories."""
+        from hashlib import sha256
+        if (not isinstance(records, list) or len(records) > 10_000
+                or not isinstance(source_id, str) or not source_id):
+            raise ValueError("source_advisory_index_invalid")
+        queued_at = queued_at or utc_now()
+        seen = set()
+        staged = []
+        with self.store.transaction() as db:
+            for item in records:
+                if not isinstance(item, dict):
+                    raise ValueError("source_advisory_index_entry_invalid")
+                key, upstream_sha = item.get("advisory_id"), item.get("blob_sha")
+                if (not isinstance(key, str) or len(key) > 512 or key in seen
+                        or not isinstance(upstream_sha, str) or len(upstream_sha) != 40
+                        or any(char not in "0123456789abcdef" for char in upstream_sha)):
+                    raise ValueError("source_advisory_index_entry_invalid")
+                seen.add(key)
+                previous = db.execute("""SELECT upstream_sha FROM source_advisory_index
+                    WHERE source_id=? AND external_key=?""", (source_id, key)).fetchone()
+                if previous is None or previous[0] != upstream_sha:
+                    payload = canonical_json(item, max_bytes=1_000_000)
+                    staged.append((source_id, key, payload,
+                        sha256(payload.encode("utf-8")).hexdigest(), queued_at))
+                    db.execute("""INSERT INTO source_advisory_index(source_id,external_key,upstream_sha)
+                        VALUES (?,?,?) ON CONFLICT(source_id,external_key) DO UPDATE
+                        SET upstream_sha=excluded.upstream_sha""", (source_id, key, upstream_sha))
+            db.executemany("""INSERT OR IGNORE INTO source_import_queue
+                (source_id,external_key,payload_json,payload_sha256,queued_at)
+                VALUES (?,?,?,?,?)""", staged)
+        return len(staged)
+
     def replace_source_import_queue_snapshot(self, source_id, records, *, queued_at=None):
         """Atomically replace a source's pending snapshot after an upstream change."""
         from hashlib import sha256

@@ -1258,7 +1258,19 @@ class SecurityWatcherSyncService:
             staged.sort(key=lambda row: (row["source_published_at"], row["advisory_id"]))
             self.repository.stage_source_import_queue(source_id, staged,
                 queued_at=queue_now)
-            cursor = {"mode": "complete", "etag": etag, "last_modified": last_modified}
+            cursor.update({"mode": "complete", "etag": etag, "last_modified": last_modified})
+
+        # The RSS is only a rolling recent window. Canonical's official Git tree
+        # supplies a complete immutable index; only new or changed blobs are queued.
+        fetch_index = getattr(self.sources[source_id], "fetch_index", None)
+        if callable(fetch_index):
+            index, _tree_etag, index_etag = fetch_index(etag=cursor.get("index_etag"))
+            if index is not None:
+                self.repository.stage_source_advisory_index(source_id, index["rows"],
+                    queued_at=queue_now)
+                cursor["tree_sha"] = index["tree_sha"]
+            if index_etag:
+                cursor["index_etag"] = index_etag
 
         deferred = 0
         batch = self.repository.source_import_queue_batch(source_id, limit=8,

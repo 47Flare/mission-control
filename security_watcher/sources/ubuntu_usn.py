@@ -10,24 +10,65 @@ from urllib.parse import parse_qsl
 from xml.etree import ElementTree as ET
 
 from ..models import normalize_cve_id
-from .http import SafeHTTPClient
+from .http import FeedError, SafeHTTPClient
 
 
 SOURCE_ID = "ubuntu-usn"
 FEED_URL = "https://ubuntu.com/security/notices/rss.xml"
 FEED_HOSTS = frozenset({"ubuntu.com"})
 VEX_HOSTS = frozenset({"raw.githubusercontent.com"})
+INDEX_HOSTS = frozenset({"api.github.com"})
 VEX_URL = "https://raw.githubusercontent.com/canonical/ubuntu-security-notices/main/vex/usn/{key}.json"
+VEX_DIRECTORY_URL = "https://api.github.com/repos/canonical/ubuntu-security-notices/contents/vex?ref=main"
+TREE_URL = "https://api.github.com/repos/canonical/ubuntu-security-notices/git/trees/{sha}"
 MAX_FEED_BYTES = 1_000_000
-MAX_VEX_BYTES = 500_000
+MAX_VEX_BYTES = 2_000_000
 MAX_FEED_ITEMS = 100
 MAX_STATEMENTS = 500
 MAX_PRODUCTS_PER_STATEMENT = 10_000
+MAX_INDEX_BYTES = 8_000_000
+MAX_INDEX_ITEMS = 10_000
 NOTICE_ID = re.compile(r"USN-[0-9]{1,6}-[0-9]{1,2}")
+SHA1 = re.compile(r"^[0-9a-f]{40}$")
 PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.-]{0,254}$")
 VERSION = re.compile(r"^[^\s?@/#]{1,256}$")
 DISTRO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.-]{0,100}(?:/[A-Za-z0-9][A-Za-z0-9+_.-]{0,100})?$")
 PURL = re.compile(r"^pkg:deb/ubuntu/([^@/?]{1,255})@([^@/?]{1,256})\?(.{1,1024})$")
+
+
+def parse_usn_index(directory, tree):
+    """Validate the immutable GitHub tree listing for Canonical's USN VEX archive."""
+    if not isinstance(directory, list) or len(directory) > 20:
+        raise ValueError("ubuntu_usn_index_directory_invalid")
+    usn_dir = [item for item in directory if isinstance(item, dict) and item.get("name") == "usn"]
+    if len(usn_dir) != 1 or usn_dir[0].get("type") != "dir" or not SHA1.fullmatch(usn_dir[0].get("sha", "")):
+        raise ValueError("ubuntu_usn_index_directory_invalid")
+    if (not isinstance(tree, dict) or tree.get("truncated") is not False
+            or tree.get("sha") != usn_dir[0]["sha"]):
+        raise ValueError("ubuntu_usn_index_truncated")
+    entries = tree.get("tree")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_INDEX_ITEMS:
+        raise ValueError("ubuntu_usn_index_entries_invalid")
+    rows = []
+    seen = set()
+    for entry in entries:
+        if (not isinstance(entry, dict) or entry.get("type") != "blob"
+                or not isinstance(entry.get("path"), str)
+                or not isinstance(entry.get("sha"), str) or not SHA1.fullmatch(entry["sha"])):
+            raise ValueError("ubuntu_usn_index_entry_invalid")
+        name = entry["path"]
+        if not name.endswith(".json"):
+            raise ValueError("ubuntu_usn_index_filename_invalid")
+        external_key = name[:-5]
+        if (not NOTICE_ID.fullmatch(external_key) or external_key in seen
+                or type(entry.get("size")) is not int or not 0 < entry["size"] <= MAX_VEX_BYTES):
+            raise ValueError("ubuntu_usn_index_entry_invalid")
+        seen.add(external_key)
+        rows.append({"advisory_id": external_key, "blob_sha": entry["sha"],
+            "title": external_key, "url": f"https://ubuntu.com/security/notices/{external_key}",
+            "source_published_at": None})
+    rows.sort(key=lambda row: row["advisory_id"])
+    return usn_dir[0]["sha"], rows
 
 
 def _iso_timestamp(value, *, field):
@@ -204,3 +245,39 @@ class UbuntuUSNVEXSource:
             return parse_usn_vex(value, external_key), value
         except ValueError as exc:
             raise FeedError(SOURCE_ID, str(exc)) from None
+
+    def fetch_index(self, *, etag=None):
+        headers = {"Accept": "application/vnd.github+json"}
+        if isinstance(etag, str) and 0 < len(etag) <= 512:
+            headers["If-None-Match"] = etag
+        response = self.http.get(SOURCE_ID, VEX_DIRECTORY_URL,
+            allowed_hosts=INDEX_HOSTS, max_bytes=100_000, timeout=20,
+            headers=headers, allow_not_modified=bool(etag))
+        self.last_response_bytes = len(response.body)
+        self.total_response_bytes += self.last_response_bytes
+        new_etag = response.headers.get("ETag") or etag
+        if response.status == 304:
+            return None, None, new_etag
+        try:
+            directory = json.loads(response.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise FeedError(SOURCE_ID, "ubuntu_usn_index_directory_invalid") from None
+        tree_sha = None
+        if isinstance(directory, list):
+            candidates = [item for item in directory if isinstance(item, dict) and item.get("name") == "usn"]
+            if len(candidates) == 1:
+                tree_sha = candidates[0].get("sha")
+        if not isinstance(tree_sha, str) or not SHA1.fullmatch(tree_sha):
+            raise FeedError(SOURCE_ID, "ubuntu_usn_index_directory_invalid")
+        tree, tree_response = self.http.get_json(SOURCE_ID, TREE_URL.format(sha=tree_sha),
+            allowed_hosts=INDEX_HOSTS, max_bytes=MAX_INDEX_BYTES, timeout=45,
+            headers={"Accept": "application/vnd.github+json"})
+        self.last_response_bytes = len(tree_response.body)
+        self.total_response_bytes += self.last_response_bytes
+        try:
+            parsed_tree_sha, rows = parse_usn_index(directory, tree)
+        except ValueError as exc:
+            raise FeedError(SOURCE_ID, str(exc)) from None
+        if parsed_tree_sha != tree_sha:
+            raise FeedError(SOURCE_ID, "ubuntu_usn_index_tree_mismatch")
+        return {"tree_sha": tree_sha, "rows": rows}, tree_response.headers.get("ETag"), new_etag

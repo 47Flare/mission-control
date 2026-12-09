@@ -246,4 +246,13 @@ def migration_7(db):
     db.execute("CREATE INDEX advisory_source_status ON security_advisories(source_id,source_status,external_key)")
 
 
-MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5, 6: migration_6, 7: migration_7}
+def migration_8(db):
+    db.execute("""CREATE TABLE source_advisory_index (
+        source_id TEXT NOT NULL,
+        external_key TEXT NOT NULL,
+        upstream_sha TEXT NOT NULL,
+        PRIMARY KEY(source_id,external_key)
+    )""")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5, 6: migration_6, 7: migration_7, 8: migration_8}

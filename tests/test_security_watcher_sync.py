@@ -28,7 +28,7 @@ from security_watcher.sources.proxmox import ProxmoxAdvisorySource, parse_thread
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
 from security_watcher.sources.nvd import NVDSource, parse_nvd_record
 from security_watcher.sources.ubuntu_osv import UbuntuOSVSource, _queries, cve_ids_from_osv
-from security_watcher.sources.ubuntu_usn import UbuntuUSNVEXSource, parse_usn_feed, parse_usn_vex
+from security_watcher.sources.ubuntu_usn import UbuntuUSNVEXSource, parse_usn_feed, parse_usn_index, parse_usn_vex
 from security_watcher.sync import SecurityWatcherSyncService
 from tests.test_security_watcher_repository import TemporaryPluginStore
 
@@ -1154,6 +1154,84 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
         invalid["statements"][0]["status"] = "affected"
         with self.assertRaisesRegex(ValueError, "ubuntu_usn_vex_status_invalid"):
             parse_usn_vex(invalid, "USN-9727-1")
+
+    def test_ubuntu_usn_index_rejects_truncation_and_invalid_entries(self):
+        tree_sha = "a" * 40
+        directory = [{"name": "usn", "type": "dir", "sha": tree_sha}]
+        tree = {"sha": tree_sha, "truncated": False, "tree": [
+            {"path": "USN-9727-1.json", "type": "blob", "sha": "b" * 40, "size": 123}]}
+        parsed_sha, rows = parse_usn_index(directory, tree)
+        self.assertEqual(parsed_sha, tree_sha)
+        self.assertEqual(rows[0]["advisory_id"], "USN-9727-1")
+        self.assertIsNone(rows[0]["source_published_at"])
+        with self.assertRaisesRegex(ValueError, "ubuntu_usn_index_truncated"):
+            parse_usn_index(directory, {**tree, "truncated": True})
+        with self.assertRaisesRegex(ValueError, "ubuntu_usn_index_entry_invalid"):
+            parse_usn_index(directory, {**tree, "tree": [{**tree["tree"][0], "size": 2_500_000}]})
+
+        class FakeHTTP:
+            calls = []
+            def get(self, _source, url, **kwargs):
+                self.calls.append((url, kwargs))
+                if "contents/vex" in url:
+                    if kwargs.get("allow_not_modified"):
+                        return type("R", (), {"status": 304, "headers": {"ETag": '"dir-1"'}, "body": b""})()
+                    body = json.dumps(directory).encode()
+                    return type("R", (), {"status": 200, "headers": {"ETag": '"dir-1"'}, "body": body})()
+                return type("R", (), {"status": 200, "headers": {"ETag": '"tree-1"'}, "body": json.dumps(tree).encode()})()
+            def get_json(self, source, url, **kwargs):
+                response = self.get(source, url, **kwargs)
+                return json.loads(response.body.decode()), response
+        source = UbuntuUSNVEXSource(http=FakeHTTP())
+        snapshot, _tree_etag, etag = source.fetch_index()
+        self.assertEqual(len(snapshot["rows"]), 1)
+        self.assertEqual(source.fetch_index(etag=etag), (None, None, etag))
+        self.assertEqual(len(source.http.calls), 3)
+
+    def test_ubuntu_usn_archive_index_imports_history_and_reconciles_changed_blobs(self):
+        class Source:
+            def __init__(self): self.revision = 1; self.vex_calls = 0
+            def fetch_feed(self, **_kwargs): return None, '"rss"', None
+            def fetch_index(self, *, etag=None):
+                revision = self.revision
+                row = {"advisory_id": "USN-9727-1", "blob_sha": str(revision) * 40,
+                    "title": "USN-9727-1", "url": "https://ubuntu.com/security/notices/USN-9727-1",
+                    "source_published_at": None}
+                return {"tree_sha": str(revision) * 40, "rows": [row]}, None, f'"index-{revision}"'
+            def fetch_vex(self, external_key):
+                self.vex_calls += 1
+                cve = "CVE-2026-12349" if self.revision == 1 else "CVE-2026-12350"
+                return {"advisory_id": external_key, "version": self.revision,
+                    "source_modified_at": f"2026-12-0{self.revision}T00:00:00Z",
+                    "cve_ids": [cve], "summary": "Historical Ubuntu notice.",
+                    "statements": [{"cve_ids": [cve], "timestamp": "2026-12-01T00:00:00Z",
+                        "status_notes": "Fixed.", "products": []}]}, {"revision": self.revision}
+
+        source = Source()
+        self.sources["ubuntu-usn"] = source
+        first = self.service._run_source("ubuntu-usn", self.now)
+        self.assertEqual((first["status"], first["records_seen"]), ("healthy", 1))
+        db = self.repo.store.connect()
+        try:
+            aid = db.execute("SELECT advisory_id FROM security_advisories WHERE source_id='ubuntu-usn'").fetchone()[0]
+        finally:
+            db.close()
+        self.repo.save_user_state("subject-1", aid, {"is_favorite": True, "note": "keep"})
+        source.revision = 2
+        second = self.service._run_source("ubuntu-usn", self.now + timedelta(minutes=15))
+        self.assertEqual((second["status"], second["records_seen"]), ("healthy", 1))
+        db = self.repo.store.connect()
+        try:
+            keys = [row[0] for row in db.execute("SELECT cve_id FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,))]
+            state = db.execute("SELECT is_favorite,note FROM user_advisory_state WHERE subject_id='subject-1' AND advisory_id=?", (aid,)).fetchone()
+            history = db.execute("SELECT COUNT(*) FROM advisory_observations WHERE advisory_id=?", (aid,)).fetchone()[0]
+            revisions = db.execute("SELECT upstream_sha FROM source_advisory_index WHERE source_id='ubuntu-usn' AND external_key='USN-9727-1'").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(keys, ["CVE-2026-12350"])
+        self.assertEqual(tuple(state), (1, "keep"))
+        self.assertEqual(history, 2)
+        self.assertEqual(revisions, "2" * 40)
 
     def test_ubuntu_usn_sync_links_fixed_package_and_preserves_feed_validators(self):
         class Source:

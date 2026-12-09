@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import sqlite3
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -59,7 +60,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 7)
+        self.assertEqual(self.repo.migrate(), 8)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -113,7 +114,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         legacy_repo = SecurityWatcherRepository(legacy_store)
         legacy_repo.stage_source_import_queue("ubuntu-usn", [{"advisory_id": "USN-9727-1"}],
             queued_at="2026-12-09T10:00:00Z")
-        self.assertEqual(legacy_repo.migrate(), 7)
+        self.assertEqual(legacy_repo.migrate(), 8)
         row = legacy_repo.source_import_queue_batch("ubuntu-usn", limit=1)[0]
         self.assertEqual((row["attempt_count"], row["available_at"]), (0, ""))
         legacy_db = legacy_store.connect()
@@ -122,6 +123,23 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         finally:
             legacy_db.close()
         self.assertEqual(status, "active")
+
+    def test_upstream_advisory_index_queues_only_new_or_changed_blobs_atomically(self):
+        first = {"advisory_id": "USN-9727-1", "blob_sha": "a" * 40,
+            "title": "USN-9727-1", "url": "https://ubuntu.com/security/notices/USN-9727-1",
+            "source_published_at": None}
+        changed = {**first, "blob_sha": "b" * 40}
+        self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 1)
+        self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 0)
+        self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [changed]), 1)
+        queued = self.repo.source_import_queue_batch("ubuntu-usn", limit=1)
+        self.assertEqual(json.loads(queued[0]["payload_json"])["blob_sha"], "a" * 40)
+        with self.assertRaises(ValueError):
+            self.repo.stage_source_advisory_index("ubuntu-usn", [
+                {**first, "advisory_id": "USN-9727-2"},
+                {**first, "advisory_id": "USN-9727-2"}])
+        rows = self.query("SELECT external_key,upstream_sha FROM source_advisory_index")
+        self.assertEqual([tuple(row) for row in rows], [("USN-9727-1", "b" * 40)])
 
     def query(self, sql, args=()):
         db = self.store.connect()
