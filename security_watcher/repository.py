@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import json
 from typing import Any, Mapping
 
 from .models import Advisory, Vulnerability, canonical_json, utc_now
@@ -303,8 +304,10 @@ class SecurityWatcherRepository:
                 (advisory_id,observed_at,raw_sha256,raw_json,normalized_json)
                 VALUES (?,?,?,?,?)""",
                        (aid, observed_at, digest, raw_json,
-                        __import__("json").dumps({"cve_ids": item.cve_ids},
-                                                separators=(",", ":"))))
+                        canonical_json({"cve_ids": item.cve_ids,
+                            "vendor_severity": item.raw.get("vendor_severity")
+                            if item.raw.get("vendor_severity") in {"critical", "high", "moderate", "low"}
+                            else None})))
             if existing is not None:
                 changed = [key for key, value in {
                     "title": item.title, "summary": item.summary, "url": item.url,
@@ -328,6 +331,78 @@ class SecurityWatcherRepository:
                     (advisory_id,cve_id,linked_source_id,linked_at) VALUES (?,?,?,?)""",
                            (aid, cve_id, item.source_id, observed_at))
         return aid
+
+    def link_advisory_product(self, advisory_id, product_id, source_id, *, linked_at=None):
+        linked_at = linked_at or utc_now()
+        with self.store.transaction() as db:
+            db.execute("""INSERT OR IGNORE INTO advisory_products
+                (advisory_id,product_id,source_id,linked_at) VALUES (?,?,?,?)""",
+                       (advisory_id, product_id, source_id, linked_at))
+
+    def save_affected_assertions(self, *, source_id, product_id, source_key_prefix,
+                                 assertions, observed_at=None):
+        """Append a complete source snapshot and tombstone omitted old claims."""
+        if (not source_id or not product_id or not isinstance(source_key_prefix, str)
+                or not source_key_prefix or len(source_key_prefix) > 512
+                or not isinstance(assertions, list) or len(assertions) > 1000):
+            raise ValueError("affected_snapshot_invalid")
+        observed_at = observed_at or utc_now()
+        desired = set()
+        inserts = []
+        for item in assertions:
+            cve_id, source_key = item.get("cve_id"), item.get("source_key")
+            if (not isinstance(cve_id, str) or not isinstance(source_key, str)
+                    or not source_key.startswith(source_key_prefix) or len(source_key) > 512):
+                raise ValueError("affected_snapshot_claim_invalid")
+            desired.add((cve_id, source_key))
+            inserts.append((cve_id, source_key, item))
+        with self.store.transaction() as db:
+            for cve_id, source_key, item in inserts:
+                db.execute("""INSERT INTO vulnerabilities
+                    (cve_id,state,first_imported_at,last_imported_at)
+                    VALUES (?,'UNKNOWN',?,?) ON CONFLICT(cve_id) DO UPDATE SET
+                    last_imported_at=excluded.last_imported_at""", (cve_id, observed_at, observed_at))
+                claim_value = dict(item.get("claim") or {})
+                previous = db.execute("""SELECT status FROM affected_versions WHERE cve_id=?
+                    AND source_id=? AND source_key=? AND product_id=?
+                    ORDER BY observed_at DESC,assertion_id DESC LIMIT 1""",
+                                      (cve_id, source_id, source_key, product_id)).fetchone()
+                if previous is not None and previous["status"] == "withdrawn":
+                    claim_value["source_observed_at"] = observed_at
+                claim_json = canonical_json(claim_value, max_bytes=1_000_000)
+                db.execute("""INSERT OR IGNORE INTO affected_versions
+                    (cve_id,product_id,package_ecosystem,package_name,release_name,status,
+                     version_introduced,version_start_excluding,version_fixed,
+                     version_last_affected,version_end_excluding,source_id,source_key,
+                     observed_at,claim_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (cve_id, product_id, item.get("package_ecosystem"),
+                            item.get("package_name"), item.get("release_name"),
+                            item.get("status", "affected"), item.get("introduced"),
+                            item.get("start_excluding"), item.get("fixed"),
+                            item.get("last_affected"), item.get("end_excluding"),
+                            source_id, source_key, observed_at, claim_json))
+            rows = db.execute("""SELECT * FROM affected_versions WHERE source_id=?
+                AND product_id=? AND substr(source_key,1,?)=? ORDER BY observed_at,assertion_id""",
+                              (source_id, product_id, len(source_key_prefix), source_key_prefix)).fetchall()
+            latest = {}
+            for row in rows:
+                latest[(row["cve_id"], row["source_key"])] = row
+            for key, row in latest.items():
+                if key in desired or row["status"] == "withdrawn":
+                    continue
+                claim = __import__("json").loads(row["claim_json"])
+                tombstone = canonical_json({"superseded": True, "withdrawn_at": observed_at,
+                                            "previous_claim": claim})
+                db.execute("""INSERT OR IGNORE INTO affected_versions
+                    (cve_id,product_id,package_ecosystem,package_name,release_name,status,
+                     version_introduced,version_start_excluding,version_fixed,
+                     version_last_affected,version_end_excluding,source_id,source_key,
+                     observed_at,claim_json) VALUES (?,?,?,?,?,'withdrawn',?,?,?,?,?,?,?,?,?)""",
+                           (row["cve_id"], row["product_id"], row["package_ecosystem"],
+                            row["package_name"], row["release_name"], row["version_introduced"],
+                            row["version_start_excluding"], row["version_fixed"],
+                            row["version_last_affected"], row["version_end_excluding"],
+                            source_id, row["source_key"], observed_at, tombstone))
 
     def save_user_state(self, subject_id: str, advisory_id: str,
                         changes: Mapping[str, Any], *, changed_at=None):
@@ -392,15 +467,18 @@ class SecurityWatcherRepository:
                 a.summary,a.url,a.disclosed_at,a.source_published_at,a.source_modified_at,
                 a.first_imported_at,a.last_imported_at,
                 COALESCE(group_concat(DISTINCT av.cve_id), '') AS cve_ids,
+                COALESCE(group_concat(DISTINCT ap.product_id), '') AS product_ids,
                 COALESCE(s.is_read,0) AS is_read,COALESCE(s.is_favorite,0) AS is_favorite,
                 COALESCE(s.is_archived,0) AS is_archived,COALESCE(s.relevance,'') AS relevance,
                 COALESCE(s.note,'') AS note
                 FROM security_advisories a
                 LEFT JOIN advisory_vulnerabilities av ON av.advisory_id=a.advisory_id
+                LEFT JOIN advisory_products ap ON ap.advisory_id=a.advisory_id
                 LEFT JOIN user_advisory_state s ON s.advisory_id=a.advisory_id AND s.subject_id=?""" +
                              where + " GROUP BY a.advisory_id ORDER BY COALESCE(a.disclosed_at,a.source_published_at,a.first_imported_at) DESC,a.advisory_id LIMIT ? OFFSET ?",
                              [subject_id or "", *params, limit, offset]).fetchall()
-            return [dict(row, cve_ids=[v for v in row["cve_ids"].split(",") if v]) for row in rows]
+            return [dict(row, cve_ids=[v for v in row["cve_ids"].split(",") if v],
+                         product_ids=[v for v in row["product_ids"].split(",") if v]) for row in rows]
         finally:
             db.close()
 
@@ -412,6 +490,15 @@ class SecurityWatcherRepository:
             result = {advisory_id: {"scores": [], "exploited": [], "fixed_versions": []}
                       for advisory_id in advisory_ids}
             for advisory_id in result:
+                rating = db.execute("""SELECT normalized_json FROM advisory_observations
+                    WHERE advisory_id=? ORDER BY observed_at DESC,observation_id DESC LIMIT 1""",
+                                    (advisory_id,)).fetchone()
+                normalized = json.loads(rating["normalized_json"]) if rating else {}
+                result[advisory_id]["vendor_severity"] = ([{
+                    "source_id": db.execute("SELECT source_id FROM security_advisories WHERE advisory_id=?",
+                                             (advisory_id,)).fetchone()[0],
+                    "severity": normalized["vendor_severity"]}]
+                    if normalized.get("vendor_severity") in {"critical", "high", "moderate", "low"} else [])
                 rows = db.execute("""SELECT s.cve_id,s.source_id,s.score_kind,s.score_version,
                     s.score_value,s.severity,s.percentile,s.vector,s.score_date
                     FROM advisory_vulnerabilities av JOIN score_observations s USING(cve_id)
@@ -422,12 +509,22 @@ class SecurityWatcherRepository:
                     ke.cve_id,ke.date_added,ke.due_date,ke.ransomware_use,ke.required_action
                     FROM advisory_vulnerabilities av JOIN known_exploitation ke USING(cve_id)
                     WHERE av.advisory_id=? ORDER BY ke.date_added""", (advisory_id,)).fetchall()]
-                result[advisory_id]["fixed_versions"] = [dict(row) for row in db.execute("""SELECT DISTINCT
-                    cve_id,product_id,package_ecosystem,package_name,release_name,version_fixed,
-                    version_last_affected,version_end_excluding,source_id FROM advisory_vulnerabilities av
-                    JOIN affected_versions USING(cve_id) WHERE av.advisory_id=?
-                    AND (version_fixed IS NOT NULL OR version_last_affected IS NOT NULL
-                         OR version_end_excluding IS NOT NULL) ORDER BY package_name,release_name""",
+                result[advisory_id]["fixed_versions"] = [dict(row) for row in db.execute("""WITH ranked AS (
+                    SELECT assertion_id,cve_id,product_id,package_ecosystem,package_name,release_name,
+                           status,version_fixed,version_last_affected,version_end_excluding,
+                           source_id,source_key,observed_at,claim_json,
+                           ROW_NUMBER() OVER (PARTITION BY cve_id,source_id,source_key,
+                               COALESCE(product_id,''),COALESCE(package_ecosystem,''),
+                               COALESCE(package_name,''),COALESCE(release_name,'')
+                               ORDER BY observed_at DESC,assertion_id DESC) AS position
+                    FROM affected_versions)
+                    SELECT DISTINCT r.cve_id,r.product_id,r.package_ecosystem,r.package_name,
+                        r.release_name,r.version_fixed,r.version_last_affected,r.version_end_excluding,
+                        r.source_id,r.source_key,r.observed_at,r.claim_json
+                    FROM advisory_vulnerabilities av JOIN ranked r USING(cve_id)
+                    WHERE av.advisory_id=? AND r.position=1 AND r.status!='withdrawn'
+                    AND (r.version_fixed IS NOT NULL OR r.version_last_affected IS NOT NULL
+                         OR r.version_end_excluding IS NOT NULL) ORDER BY r.package_name,r.release_name""",
                                         (advisory_id,)).fetchall()]
             return result
         finally:

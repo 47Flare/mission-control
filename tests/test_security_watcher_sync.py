@@ -16,6 +16,7 @@ from security_watcher.repository import SecurityWatcherRepository
 from security_watcher.sources.cve_program import CVEProgramSource, record_path
 from security_watcher.sources.debian import DebianSecurityTrackerSource
 from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_advisory
+from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
 from security_watcher.sources.nginx import parse_advisories
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
@@ -173,7 +174,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -307,6 +308,8 @@ signature bytes
         self.assertEqual(record["cve_ids"], ("CVE-2026-123007",))
         self.assertEqual([item["fixed"] for item in record["fixed"]], ["1.31.9", "1.30.7"])
         self.assertEqual(record["affected"][0]["introduced"], "1.9.5")
+        self.assertEqual(record["affected"][0]["last_affected"], "1.31.8")
+        self.assertIsNone(record["affected"][0]["branch"])
         self.assertIsNone(record.get("published_at"))
 
     def test_apache_httpd_parser_extracts_vendor_rating_and_explicit_version_range(self):
@@ -320,6 +323,37 @@ signature bytes
         self.assertEqual(rows[0]["affected"][0]["introduced"], "2.4.55")
         self.assertEqual(rows[0]["fixed"][0]["fixed"], "2.4.71")
         self.assertIsNone(rows[0]["published_at"])
+
+    def test_github_official_advisory_pages_extract_identity_versions_and_pagination(self):
+        from types import SimpleNamespace
+        listing = b'''<a href="/opnsense/core/security/advisories/GHSA-jc2q-xwmc-r3wh">DOM XSS</a>
+        <relative-time datetime="2026-12-08T12:08:00Z">Dec 8</relative-time>
+        <span title="Severity: moderate">Moderate</span>
+        <a rel="next" href="/opnsense/core/security/advisories?page=2">Next</a>'''
+        detail = b'''<h1>DOM XSS in firewall live log</h1>
+        <a href="/opnsense/core/security/advisories/GHSA-JC2Q-XWMC-R3WH">GHSA</a>
+        <h3>CVE ID</h3><div>CVE-2025-12345</div>
+        <relative-time datetime="2026-12-08T12:08:00Z"></relative-time>
+        <span title="Severity: moderate">Moderate</span>
+        <h2 class="text-small">Affected versions</h2><div class="f4">&lt;= 26.7.10</div>
+        <h2 class="text-small">Patched versions</h2><div class="f4">26.7.11, 26.4.1p1</div>
+        <div class="markdown-body comment-body p-0"><h3>Summary</h3><p>Official advisory description.</p></div>'''
+
+        class HTTP:
+            def get(self, _source, url, **_kwargs):
+                body = listing if "?page=" in url or url.endswith("advisories?page=1") else detail
+                return SimpleNamespace(status=200, headers={}, body=body, url=url)
+
+        source = GitHubRepositoryAdvisorySource("opnsense", http=HTTP())
+        rows, next_page = source.fetch_listing(1)
+        self.assertEqual(next_page, 2)
+        self.assertEqual(rows[0]["id"], "GHSA-JC2Q-XWMC-R3WH")
+        self.assertEqual(rows[0]["severity"], "moderate")
+        record = source.fetch_advisory(rows[0]["id"])
+        self.assertEqual(record["cve_ids"], ("CVE-2025-12345",))
+        self.assertEqual(record["affected_text"], "<= 26.7.10")
+        self.assertEqual({item["fixed"] for item in record["fixed"]}, {"26.7.11", "26.4.1p1"})
+        self.assertEqual(record["summary"], "Summary Official advisory description.")
 
     def test_cve_program_delta_log_streams_ids_after_watermark(self):
         payload = json.dumps([
@@ -714,6 +748,35 @@ signature bytes
             ("apache-http-server", "2.4.60", "2.4.70", None),
             ("apache-http-server", None, None, "2.4.71"),
         })
+
+    def test_github_repository_sync_keeps_no_cve_advisory_attached_to_product(self):
+        class GitHubSource:
+            source_id = "caddy"
+            catalog_product_id = "caddy"
+            owner, repo = "caddyserver", "caddy"
+            def __init__(self):
+                self.pages = {1: [{"id": f"GHSA-2345-abcd-{n:04d}"} for n in range(1, 10)],
+                              2: [{"id": "GHSA-3456-bcde-4567"}]}
+            def fetch_listing(self, page):
+                return self.pages[page], (2 if page == 1 else None)
+            def fetch_advisory(self, ghsa_id):
+                has_cve = ghsa_id.endswith("0001")
+                return {"external_key": ghsa_id, "cve_ids": ("CVE-2025-12345",) if has_cve else (),
+                    "title": "Caddy advisory", "summary": "official advisory",
+                    "published_at": "2026-12-01T00:00:00Z", "severity": "high",
+                    "affected_text": "< 2.0.1", "fixed": [{"branch": "2.0", "fixed": "2.0.1"}],
+                    "raw": {"html_url": f"https://github.com/caddyserver/caddy/security/advisories/{ghsa_id}"}}
+
+        self.sources["caddy"] = GitHubSource()
+        self.repo.request_sync(("caddy",))
+        first = self.service.sync_due_sources()["caddy"]
+        second = self.service.sync_due_sources()["caddy"]
+        third = self.service.sync_due_sources()["caddy"]
+        self.assertEqual([first["records_seen"], second["records_seen"], third["records_seen"]], [8, 1, 1])
+        no_cve = next(item for item in self.repo.list_advisories(state_filter="all")
+                      if item["external_key"] == "GHSA-2345-abcd-0002")
+        self.assertEqual(no_cve["cve_ids"], [])
+        self.assertEqual(no_cve["product_ids"], ["caddy"])
 
     def test_ubuntu_querybatch_paginates_and_late_cve_keeps_user_state(self):
         source = PaginatedUbuntu()

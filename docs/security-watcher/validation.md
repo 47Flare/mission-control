@@ -1,4 +1,4 @@
-# Security Watcher — validação da primeira tranche
+# Security Watcher — validação do desenvolvimento local
 
 Data de execução: 9 de dezembro de 2026. A validação foi executada a partir da worktree do plugin contra feeds públicos e bases SQLite descartáveis. Não houve ligação à store do Core, ao node1 ou a inventário de infraestrutura.
 
@@ -17,6 +17,9 @@ Data de execução: 9 de dezembro de 2026. A validação foi executada a partir 
 | FreeBSD base | Índice oficial e primeiro advisory `.asc` | 760 advisories extraídos do índice; primeiro detalhe real `FreeBSD-SA-26:104.proc` parseado com CVE-2026-127763, seis branches corrigidas e versões fixas específicas. Importação real dos primeiros oito: 258.119 bytes de rede incluindo índice/detalhes, 2,7 s parede, 0,38 s CPU, pico 39,2 MB, SQLite 442.368 bytes. A mensagem PGP é conservada integralmente; a assinatura não é verificada criptograficamente pelo plugin. Não cobre VuXML/Ports. |
 | Nginx | Índice oficial HTML do fabricante | 78 CVE advisories extraídos; amostra inicial CVE-2026-132779 validou faixa vulnerável 1.21.4–1.31.9 e versões corrigidas 1.31.10+/1.30.8+. Importação real dos primeiros oito: 27.119 bytes, 0,44 s parede, 0,16 s CPU, pico 33,4 MB, SQLite 225.280 bytes. A página não fornece data nem severidade; não são inferidas. |
 | Apache HTTP Server | Ledger oficial 2.4 | 183 CVE advisories extraídos; CVE-2026-119618 identificado como critical pelo fabricante, afetado 2.4.55–2.4.70 e corrigido em 2.4.71. Importação real dos primeiros oito: 237.665 bytes, 0,34 s parede, 0,22 s CPU, pico 34,1 MB, SQLite 270.336 bytes. Classificação textual não é convertida em CVSS; data de reporte não é tratada como divulgação. |
+| Caddy | GitHub Security Advisories, repositório oficial | Listagem real com 9 registos na página e continuação para página 2; 8 detalhes importados, com data, severidade e versions reproduzidos do detalhe do fabricante. 1.365.056 bytes, 8,21 s parede, 0,47 s CPU, pico 39,1 MB (processo cumulativo), SQLite 475.136 bytes. O primeiro GHSA não declara CVE; ficou ligado ao produto via ponte aviso-produto. |
+| OPNsense | GitHub Security Advisories, repositório oficial | Listagem real com 9 registos e continuação; 8 detalhes importados. O primeiro GHSA não declara CVE: data `2026-12-08T12:08:00Z`, classificação `moderate`, afetado `<= 26.7.10`, fix `26.7.11`. Também foi validado `GHSA-fq94-cxvc-9r7w` → `CVE-2026-57154`, fixes `26.1.11` e `26.4.1p1`. 1.359.905 bytes, 7,54 s parede, 0,45 s CPU, pico 41,9 MB cumulativo, SQLite 507.904 bytes. |
+| Stalwart | GitHub Security Advisories, repositório oficial | 8 registos e detalhe real importados; primeiro GHSA `high`, data `2026-12-03T21:14:54Z`, afetado `<= 1.2.2`, fix `1.2.3`. 1.343.366 bytes, 7,78 s parede, 0,45 s CPU, pico 42,3 MB cumulativo, SQLite 483.328 bytes. |
 
 O NVD correspondeu exatamente a 8 dos 14 produtos na primeira página: FreeBSD 138, Debian 79, Apache HTTP Server 10, PHP 79, OpenSSH 2, Linux Kernel 274, OpenSSL 72 e Ubuntu 112. Os outros seis produtos não apareceram nessa página amostrada. Isto não prova falta total de dados: a primeira página é uma janela temporal e não representa backfill completo. Debian correspondeu a `apache2`, `caddy`, `linux`, `mariadb`, `nginx`, `openssh`, `openssl`, `php8.2` e `php8.4`; os produtos de distribuição Debian e Ubuntu também recebem cada claim dos respetivos pacotes.
 
@@ -30,10 +33,10 @@ O NVD correspondeu exatamente a 8 dos 14 produtos na primeira página: FreeBSD 1
 | Ubuntu | Parcial validada | OSV oficial, queries Ubuntu 24.04 e claims por pacote/release; ainda falta importar/medir todo o catálogo de notices por todos os releases. |
 | Proxmox VE | Ainda não validada | Advisory oficial identificado, mas não existe RSS de thread confirmado; adapter/paginação e associação por PSA/package continuam pendentes. |
 | FreeBSD | Parcial validada — base | 760 advisories no índice oficial; parser real validou PSA, CVE, versões corrigidas e branches. VuXML/Ports continua pendente e é outro domínio de produto. A assinatura PGP é preservada, não verificada pelo adapter. |
-| OPNsense | Ainda não validada | Fonte oficial GitHub advisories/release notes identificada; ingestão e associação real pendentes. |
-| Stalwart | Ainda não validada | Política remete a GitHub Security Advisories; adapter e dados publicados associados ainda não validados. |
+| OPNsense | Parcial validada | 8 GHSA reais importados da página oficial, ligados ao produto inclusive sem CVE; ratings/data e versions preservados. Falta backfill histórico e reconciliação de releases. |
+| Stalwart | Parcial validada | Oito advisories GitHub reais importados e ligados ao produto; falta backfill histórico e cobertura integral de versões. |
 | Apache HTTP Server | Parcial validada | NVD CPE, Debian `apache2` e ledger oficial; primeiros oito avisos associados com severity textual e faixas/fixes explícitos. Backfill do ledger e reconciliação de módulos ficam pendentes. |
-| Caddy | Parcial validada | Debian `caddy` com associação exata; fonte direta Caddy/GitHub advisory pendente. |
+| Caddy | Parcial validada | Debian `caddy` e oito advisories GitHub reais associados ao produto; falta percorrer o catálogo completo e todas as versões. |
 | Nginx | Parcial validada | NVD CPE, Debian `nginx` e índice oficial do fabricante; oito advisories reais importados com faixa vulnerável/corrigida. Ainda não cobre a história completa nem valida todos os ramos suportados. |
 | PHP | Parcial validada | NVD CPE e Debian `php8.2`/`php8.4`; feed direto PHP ainda pendente. |
 | MariaDB | Parcial validada | Debian `mariadb`/`mariadb-10.11`; índice oficial de CVEs MariaDB ainda pendente. |
@@ -41,7 +44,7 @@ O NVD correspondeu exatamente a 8 dos 14 produtos na primeira página: FreeBSD 1
 | OpenSSH | Parcial validada | NVD CPE e Debian `openssh`; advisories upstream/branch OpenBSD separados continuam pendentes. |
 | Linux Kernel | Parcial validada | NVD CPE e Debian/Ubuntu `linux`; ligação do mailing list upstream/commits por ramo ainda pendente. |
 
-Assim, há evidência parcial para 11 produtos (FreeBSD base separado dos Ports), e três sem validação de associação produto-fonte até esta execução: Proxmox VE, OPNsense e Stalwart. Nenhum destes estados equivale a cobertura completa.
+Assim, há evidência parcial para 13 dos 14 produtos (FreeBSD base separado dos Ports); Proxmox VE permanece sem validação de associação produto-fonte. Nenhum destes estados equivale a cobertura completa.
 
 Não houve CVE KEV no prefixo dos primeiros 160 IDs NVD observados; por isso, o teste KEV foi feito validando o catálogo independente e joins sintéticos na store, não tratando a amostra cronológica como taxa de cobertura. A consulta Debian subsequente com `If-Modified-Since` igual ao `Last-Modified` devolveu HTTP 304 e zero bytes de corpo.
 
@@ -51,7 +54,9 @@ Não houve CVE KEV no prefixo dos primeiros 160 IDs NVD observados; por isso, o 
 - Deduplicação é idempotente por chave externa, hash da observação e chaves únicas. Repetir uma batch Debian não duplica avisos, CVEs ou claims e não apaga estados pessoais; erro a meio da batch faz rollback integral.
 - Datas de publicação, modificação, divulgação e importação permanecem separadas. A amostra real NVD trouxe ambas as datas em 2.000/2.000 registos; CVE Program também trouxe ambas na amostra pedida.
 - NVD guarda score CVSS, severidade base, vetor e versão. EPSS guarda score, percentil, data e versão. CISA KEV é mantido como sinal separado de severidade e EPSS. As observações podem coexistir sem sobrescrever provenance.
-- Claims de versão mantêm limites inclusivos/exclusivos explícitos. Debian guarda release, estado e versão corrigida do tracker, incluindo backports sem inventar intervalos upstream. Ubuntu OSV mantém pacote/ecossistema/release na chave de unicidade.
+- Claims de versão mantêm limites inclusivos/exclusivos explícitos. Debian guarda release, estado e versão corrigida do tracker, incluindo backports sem inventar intervalos upstream. Ubuntu OSV mantém pacote/ecossistema/release na chave de unicidade. GitHub mantém intervalos comparadores como texto literal; apenas versões declaradas em `Patched versions` viram fix. O Nginx não atribui branch quando uma faixa atravessa `1.9` a `1.31`.
+- Claims vendor permanecem em histórico append-only. A projeção operacional escolhe a claim mais recente por origem/chave e uma claim omitida gera tombstone; testes old→corrected→withdrawn→reintroduced confirmam que a UI não apresenta o fix antigo como atual.
+- `advisory_products` liga diretamente o advisory ao produto quando a fonte oficial não publica CVE; essa relação não inventa CVE e aparece no cartão Superadmin.
 - A UI/API agora devolve CVSS/severidade, EPSS/percentil/data, flag KEV e versões fixas/limites finais por aviso. A saída é escapada no cliente.
 
 ## Recursos — ensaios sintéticos descartáveis
@@ -62,8 +67,12 @@ Não houve CVE KEV no prefixo dos primeiros 160 IDs NVD observados; por isso, o 
 | Leitura/parse Debian sem store | 9,234 s | 5,781 s | working set 24,3 → 34,5 MB; pico 34,7 MB | 98.827.196 bytes recebidos |
 | Import inicial NVD, uma página | 21,630 s | 12,453 s | working set 29,1 → 41,9 MB; pico 64,2 MB | 2.000 registos; SQLite 6.303.744 bytes; resposta HTTP 80.195 bytes no probe da página |
 | Debian sem alterações | <1 s | não medido separadamente | não medido separadamente | HTTP 304; 0 bytes de corpo |
+| Import inicial FreeBSD base (8 advisories) | 2,62 s | 0,27 s | pico 39,2 MB (processo cumulativo) | 258.119 bytes; SQLite 454.656 bytes |
+| Import inicial Nginx (8 advisories) | 0,54 s | 0,16 s | pico 39,9 MB (processo cumulativo) | 27.119 bytes; SQLite 237.568 bytes |
+| Import inicial Apache HTTP Server (8 advisories) | 0,35 s | 0,19 s | pico 41,3 MB (processo cumulativo) | 237.665 bytes; SQLite 282.624 bytes |
+| Import inicial GitHub Caddy/OPNsense/Stalwart (8 cada, em stores descartáveis) | 8,21 / 7,54 / 7,78 s | 0,47 / 0,45 / 0,45 s | pico sequencial 39,1 / 41,9 / 42,3 MB | rede 1.365.056 / 1.359.905 / 1.343.366 bytes; SQLite 475.136 / 507.904 / 483.328 bytes |
 
-CPU/memória são medições do processo Python local Windows e armazenamento é SQLite temporário. NVD e Debian foram executados como operações individuais, não simultaneamente. As 117.822 entradas NVD são paginadas em chamadas do worker; a extrapolação linear de armazenamento seria enganadora devido a compressão/proveniência/indexes e à sobreposição de CVEs por fonte.
+CPU/memória são medições do processo Python local Windows e armazenamento é SQLite temporário. Medições das seis fontes pequenas foram recolhidas sequencialmente num processo; os valores de pico são cumulativos. Cada importação usou uma store SQLite isolada. NVD e Debian foram executados como operações individuais, não simultaneamente. As 117.822 entradas NVD são paginadas em chamadas do worker; a extrapolação linear de armazenamento seria enganadora devido a compressão/proveniência/indexes e à sobreposição de CVEs por fonte.
 
 ## Recuperação e testes de regressão
 
@@ -80,10 +89,10 @@ CPU/memória são medições do processo Python local Windows e armazenamento é
 
 ## Execução local
 
-Em 9 de dezembro de 2026, 78 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check` e `git diff --check` também passaram após os adaptadores FreeBSD/Nginx/Apache e cursores CVE/NVD. Gerar e validar uma nova wheel deste incremento ainda está pendente. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
+Em 9 de dezembro de 2026, 82 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check` e `git diff --check` também passaram após os adapters FreeBSD/Nginx/Apache/GitHub, snapshots de claims e migração de associação direta. Gerar e validar uma nova wheel deste incremento ainda está pendente. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
 
 ## Roadmap e cobertura
 
-Os adaptadores CVE delta, FreeBSD base, Nginx e Apache HTTP Server e o mecanismo do backfill NVD estão implementados; o backfill completo requer milhares de páginas/ciclos do worker e não está concluído nesta validação local. Permanecem milestones: completar/reconciliar backfill NVD; avisos DSA/DLA e USN dedicados; adapters Proxmox VE, OPNsense, Stalwart, Caddy, PHP, MariaDB, OpenSSL, OpenSSH e kernel; adapter VuXML/Ports quando o formato OSV anunciado se tornar oficial/operacional ou outro parser seguro ficar definido; revalidação pública real dos novos parsers; consumo/capacidade e recuperação; validação operacional UI/persistência/worker/logs/health no DEV; freshness, precisão e cobertura por produto.
+Os adaptadores CVE delta, FreeBSD base, Nginx e Apache HTTP Server e o mecanismo do backfill NVD estão implementados; o backfill completo requer milhares de páginas/ciclos do worker e não está concluído nesta validação local. Permanecem milestones: completar/reconciliar backfill NVD; avisos DSA/DLA e USN dedicados; adapters Proxmox VE, PHP, MariaDB, OpenSSL, OpenSSH e kernel; adapters DSA/DLA e USN dedicados; adapter VuXML/Ports quando o formato OSV anunciado se tornar oficial/operacional ou outro parser seguro ficar definido; revalidação pública real dos novos parsers; consumo/capacidade e recuperação; validação operacional UI/persistência/worker/logs/health no DEV; freshness, precisão e cobertura por produto.
 
 Referências: [CVE List V5](https://github.com/CVEProject/cvelistV5), [NVD API](https://nvd.nist.gov/developers/vulnerabilities), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [FIRST EPSS](https://api.first.org/epss/), [Debian Security Tracker](https://security-tracker.debian.org/tracker/), [Ubuntu OSV guidance](https://documentation.ubuntu.com/security/security-updates/osv/).

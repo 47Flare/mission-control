@@ -207,4 +207,15 @@ def migration_2(db):
     db.execute("CREATE INDEX cve_program_delta_order ON cve_program_delta_queue(source_modified_at,cve_id)")
 
 
-MIGRATIONS = {1: migration_1, 2: migration_2}
+def migration_3(db):
+    db.execute("""CREATE TABLE advisory_products (
+        advisory_id TEXT NOT NULL REFERENCES security_advisories(advisory_id) ON DELETE CASCADE,
+        product_id TEXT NOT NULL REFERENCES products(product_id) ON DELETE CASCADE,
+        source_id TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        PRIMARY KEY(advisory_id,product_id,source_id)
+    )""")
+    db.execute("CREATE INDEX advisory_product_lookup ON advisory_products(product_id,advisory_id)")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3}

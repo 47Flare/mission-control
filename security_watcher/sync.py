@@ -15,6 +15,7 @@ from .sources.debian import DebianSecurityTrackerSource, iter_tracker_records
 from .sources.epss import FIRSTEPSSSource
 from .sources.freebsd import FreeBSDSecurityAdvisorySource
 from .sources.apache_httpd import ApacheHTTPDAdvisorySource
+from .sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from .sources.nginx import NginxAdvisorySource
 from .sources.http import FeedError
 from .sources.nvd import NVDSource
@@ -31,6 +32,9 @@ SOURCE_INTERVALS = {
     "freebsd": timedelta(hours=24),
     "nginx": timedelta(hours=24),
     "apache-httpd": timedelta(hours=24),
+    "caddy": timedelta(hours=24),
+    "opnsense": timedelta(hours=24),
+    "stalwart": timedelta(hours=24),
 }
 MAX_SOURCE_RECORDS = 10_000
 NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
@@ -62,6 +66,9 @@ class SecurityWatcherSyncService:
             "freebsd": FreeBSDSecurityAdvisorySource(),
             "nginx": NginxAdvisorySource(),
             "apache-httpd": ApacheHTTPDAdvisorySource(),
+            "caddy": GitHubRepositoryAdvisorySource("caddy"),
+            "opnsense": GitHubRepositoryAdvisorySource("opnsense"),
+            "stalwart": GitHubRepositoryAdvisorySource("stalwart"),
         }
         self.clock = clock
 
@@ -127,6 +134,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "freebsd" and next_cursor != "0")
                  or (source_id == "nginx" and next_cursor != "0")
                  or (source_id == "apache-httpd" and next_cursor != "0")
+                 or (source_id in {"caddy", "opnsense", "stalwart"} and next_cursor != "0")
                  or (source_id in {"first-epss", "ubuntu"}
                      and next_cursor != "0"))
         )
@@ -437,17 +445,19 @@ class SecurityWatcherSyncService:
                 cve_ids=item["cve_ids"], raw=raw,
             )
             self.repository.upsert_advisory(advisory)
+            self.repository.link_advisory_product(advisory.advisory_id, "freebsd", "freebsd")
+            assertions = []
             for cve_id in item["cve_ids"]:
                 for fixed in item["corrected"]:
-                    self.repository.save_affected_assertion(
-                        cve_id=cve_id, source_id="freebsd",
-                        source_key=f"{item['advisory_id']}:{fixed['branch']}",
-                        package_ecosystem=None, package_name=None,
-                        release_name=fixed["branch"], status="affected",
-                        fixed=fixed["fixed_version"],
-                        claim={"corrected_at": fixed["corrected_at"],
-                               "affected": item["affected"]}, product_id="freebsd",
-                    )
+                    assertions.append({"cve_id": cve_id,
+                        "source_key": f"{item['advisory_id']}:{fixed['branch']}",
+                        "package_ecosystem": None, "package_name": None,
+                        "release_name": fixed["branch"], "status": "affected",
+                        "fixed": fixed["fixed_version"],
+                        "claim": {"corrected_at": fixed["corrected_at"],
+                                  "affected": item["affected"]}})
+            self.repository.save_affected_assertions(source_id="freebsd", product_id="freebsd",
+                source_key_prefix=f"{item['advisory_id']}:", assertions=assertions)
             seen += 1
             changed += 1
         next_index = start + len(selected)
@@ -473,24 +483,27 @@ class SecurityWatcherSyncService:
                     Vulnerability(cve_id), source_id="nginx", source_key=item["external_key"],
                     raw=item["raw"], normalized=normalized,
                 )
-            self.repository.upsert_advisory(Advisory(
+            advisory = Advisory(
                 "nginx", item["external_key"], item["title"], summary=item["summary"],
                 url="https://nginx.org/en/security_advisories.html",
                 cve_ids=item["cve_ids"], raw=item["raw"],
-            ))
+            )
+            self.repository.upsert_advisory(advisory)
+            self.repository.link_advisory_product(advisory.advisory_id, "nginx", "nginx")
+            assertions = []
             for cve_id in item["cve_ids"]:
                 for claim_type in ("affected", "fixed"):
                     for version in item[claim_type]:
-                        self.repository.save_affected_assertion(
-                            cve_id=cve_id, source_id="nginx",
-                            source_key=f"{item['external_key']}:{claim_type}:{version['branch']}",
-                            package_ecosystem=None, package_name=None,
-                            release_name=version["branch"], status="affected",
-                            introduced=version.get("introduced"), fixed=version.get("fixed"),
-                            last_affected=version.get("last_affected"),
-                            claim={"classification": claim_type, "text": item["summary"]},
-                            product_id="nginx",
-                        )
+                        branch = version.get("branch")
+                        assertions.append({"cve_id": cve_id,
+                            "source_key": f"{item['external_key']}:{claim_type}:{branch or 'all'}",
+                            "package_ecosystem": None, "package_name": None,
+                            "release_name": branch, "status": "affected",
+                            "introduced": version.get("introduced"), "fixed": version.get("fixed"),
+                            "last_affected": version.get("last_affected"),
+                            "claim": {"classification": claim_type, "text": item["summary"]}})
+            self.repository.save_affected_assertions(source_id="nginx", product_id="nginx",
+                source_key_prefix=f"{item['external_key']}:", assertions=assertions)
             seen += 1
             changed += 1
         next_index = start + len(selected)
@@ -517,29 +530,111 @@ class SecurityWatcherSyncService:
                     Vulnerability(cve_id), source_id="apache-httpd", source_key=item["external_key"],
                     raw=item["raw"], normalized=normalized,
                 )
-            self.repository.upsert_advisory(Advisory(
+            advisory = Advisory(
                 "apache-httpd", item["external_key"], item["title"], summary=item["summary"],
                 url="https://httpd.apache.org/security/vulnerabilities_24.html",
                 cve_ids=item["cve_ids"], raw=item["raw"],
-            ))
+            )
+            self.repository.upsert_advisory(advisory)
+            self.repository.link_advisory_product(advisory.advisory_id,
+                "apache-http-server", "apache-httpd")
+            assertions = []
             for cve_id in item["cve_ids"]:
                 for claim_type in ("affected", "fixed"):
                     for version in item[claim_type]:
-                        self.repository.save_affected_assertion(
-                            cve_id=cve_id, source_id="apache-httpd",
-                            source_key=f"{item['external_key']}:{claim_type}:{version['branch']}",
-                            package_ecosystem=None, package_name=None,
-                            release_name=version["branch"], status="affected",
-                            introduced=version.get("introduced"), fixed=version.get("fixed"),
-                            last_affected=version.get("last_affected"),
-                            claim={"classification": claim_type, "text": item["summary"],
-                                   "vendor_severity": item.get("severity")},
-                            product_id="apache-http-server",
-                        )
+                        branch = version.get("branch")
+                        assertions.append({"cve_id": cve_id,
+                            "source_key": f"{item['external_key']}:{claim_type}:{branch or 'all'}",
+                            "package_ecosystem": None, "package_name": None,
+                            "release_name": branch, "status": "affected",
+                            "introduced": version.get("introduced"), "fixed": version.get("fixed"),
+                            "last_affected": version.get("last_affected"),
+                            "claim": {"classification": claim_type, "text": item["summary"],
+                                      "vendor_severity": item.get("severity")}})
+            self.repository.save_affected_assertions(source_id="apache-httpd",
+                product_id="apache-http-server", source_key_prefix=f"{item['external_key']}:",
+                assertions=assertions)
             seen += 1
             changed += 1
         next_index = start + len(selected)
         next_cursor = selected[-1]["external_key"] if selected and next_index < len(advisories) else "0"
+        return seen, changed, next_cursor
+
+    def _sync_caddy(self, _now):
+        return self._sync_github_repository_advisories("caddy")
+
+    def _sync_opnsense(self, _now):
+        return self._sync_github_repository_advisories("opnsense")
+
+    def _sync_stalwart(self, _now):
+        return self._sync_github_repository_advisories("stalwart")
+
+    def _sync_github_repository_advisories(self, source_id):
+        state = self.repository.source_sync_states((source_id,)).get(source_id, {})
+        cursor = state.get("cursor") or "0"
+        try:
+            state_cursor = json.loads(cursor) if cursor != "0" else {}
+        except (TypeError, ValueError):
+            state_cursor = {}
+        if (not isinstance(state_cursor, dict)
+                or type(state_cursor.get("page", 1)) is not int
+                or not isinstance(state_cursor.get("after", ""), str)):
+            raise ValueError("github_advisory_cursor_invalid")
+        page = state_cursor.get("page", 1)
+        after = state_cursor.get("after", "")
+        source = self.sources[source_id]
+        listing, next_page = source.fetch_listing(page)
+        start = 0
+        if after:
+            previous = next((index for index, item in enumerate(listing)
+                             if item["id"] == after), None)
+            if previous is not None:
+                start = previous + 1
+        selected = listing[start:start + 8]
+        seen = changed = 0
+        for summary in selected:
+            item = source.fetch_advisory(summary["id"])
+            published = item.get("published_at") or summary.get("published_at")
+            raw = item["raw"]
+            for cve_id in item["cve_ids"]:
+                normalized = {"title": item["title"], "summary": item["summary"],
+                              "vendor_severity": item.get("severity"),
+                              "affected_version_text": item.get("affected_text"),
+                              "fixed": item["fixed"], "product_id": source.catalog_product_id}
+                self.repository.upsert_vulnerability(
+                    Vulnerability(cve_id, disclosed_at=published, state="PUBLISHED"),
+                    source_id=source_id, source_key=summary["id"], raw=raw,
+                    normalized=normalized, source_published_at=published)
+            advisory = Advisory(source_id, item["external_key"], item["title"],
+                summary=item["summary"], url=item["raw"]["html_url"],
+                source_published_at=published, cve_ids=item["cve_ids"], raw=raw)
+            self.repository.upsert_advisory(advisory)
+            self.repository.link_advisory_product(advisory.advisory_id,
+                source.catalog_product_id, source_id)
+            assertions = []
+            for cve_id in item["cve_ids"]:
+                for version in item["fixed"]:
+                    branch = version.get("branch")
+                    assertions.append({"cve_id": cve_id,
+                        "source_key": f"{item['external_key']}:fixed:{branch or 'all'}",
+                        "package_ecosystem": None, "package_name": None,
+                        "release_name": branch, "status": "affected",
+                        "fixed": version["fixed"],
+                        "claim": {"affected_version_text": item.get("affected_text"),
+                                  "vendor_severity": item.get("severity"),
+                                  "repository": f"{source.owner}/{source.repo}"}})
+            self.repository.save_affected_assertions(source_id=source_id,
+                product_id=source.catalog_product_id, source_key_prefix=f"{item['external_key']}:",
+                assertions=assertions)
+            seen += 1
+            changed += 1
+        next_index = start + len(selected)
+        if selected and next_index < len(listing):
+            next_cursor = json.dumps({"page": page, "after": selected[-1]["id"]}, separators=(",", ":"))
+        elif next_page:
+            next_cursor = json.dumps({"page": next_page, "after": ""}, separators=(",", ":"))
+        else:
+            next_cursor = "0"
         return seen, changed, next_cursor
 
     def _sync_ubuntu(self, _now):

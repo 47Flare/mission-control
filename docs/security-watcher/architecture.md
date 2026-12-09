@@ -27,7 +27,7 @@ IDs internos de aviso são determinísticos a partir de `(source_id, source_advi
 1. `products`, `product_aliases`, `product_packages`, `product_identifiers`: catálogo global configurável, aliases, packages e identificadores CPE revistos. Defaults são semeados só na primeira instalação e alterações Superadmin sobrevivem ao lifecycle.
 2. `vulnerabilities`: CVEs canónicas (`cve_id` único), datas CVE e estado; não contém versão instalada.
 3. `security_advisories`: identidade interna, fonte, chave externa, URL e datas distintas: `disclosed_at`, `source_published_at`, `source_modified_at`, `first_imported_at`, `last_imported_at`.
-4. `advisory_vulnerabilities`: relação N:M, com provenance da ligação e timestamps.
+4. `advisory_vulnerabilities`: relação N:M entre aviso e CVE, com provenance da ligação e timestamps. `advisory_products`: relação direta aviso-produto para avisos do fabricante sem CVE.
 5. `vulnerability_observations` e `advisory_observations`: JSON estruturado com limite de tamanho, hash, campos interpretados e `observed_at`.
 6. `affected_versions`: produto/pacote/ecossistema, release, intervalos originais e versão corrigida como afirmação de fonte; não normalizar backports para ranges upstream ambíguos.
 7. `score_observations`: fonte e versão de CVSS, vetor e score; EPSS, percentil e data do score.
@@ -54,7 +54,7 @@ Um adaptador não pode substituir a afirmação de outro. As divergências perma
 
 ## Produtos e associação
 
-Os 14 produtos aprovados permanecem no catálogo inicial: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel. A primeira vaga cobre CVE Program/NVD/KEV/EPSS, trackers Debian/Ubuntu, FreeBSD base, Nginx e Apache HTTP Server; Ports FreeBSD continua distinto. Não inferir cobertura dos Ports FreeBSD nem dos avisos dos restantes fabricantes sem adaptação dedicada e validação real.
+Os 14 produtos aprovados permanecem no catálogo inicial: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel. A primeira vaga cobre CVE Program/NVD/KEV/EPSS, trackers Debian/Ubuntu, FreeBSD base, Nginx, Apache HTTP Server e advisories GitHub de Caddy, OPNsense e Stalwart; Ports FreeBSD continua distinto. Não inferir cobertura dos Ports FreeBSD nem dos avisos dos restantes fabricantes sem adaptação dedicada e validação real.
 
 Cada produto começa com aliases, packages e identificadores CPE revistos manualmente, guardados como dados editáveis pelo Superadmin. Consultas de aliases filtram pelo source ID e incluem aliases globais `catalog`; packages e identificadores CPE também são explícitos e fonte-específicos. Associações automáticas limitam-se a CPE do NVD com prefixo exato e a packages/release de Debian/Ubuntu que estejam no catálogo. Texto de título/descrição não é usado para associar produtos. Backports permanecem ligados ao release/package da distribuição.
 
@@ -83,9 +83,9 @@ Cada produto começa com aliases, packages e identificadores CPE revistos manual
 - [Ubuntu OVAL/API guidance](https://ubuntu.com/security/cves/about), [Ubuntu OSV guidance](https://documentation.ubuntu.com/security/security-updates/osv/).
 - [FreeBSD Security Advisories](https://www.freebsd.org/security/advisories/), [VuXML database](https://vuxml.freebsd.org/).
 
-## Inventário oficial de fabricantes — milestones seguintes
+## Inventário oficial de fabricantes — cobertura e próximos marcos
 
-Os seis adaptadores anteriores permanecem ativos; estes produtos entram nos milestones seguintes usando a fonte primária indicada. Uma página HTML/GitHub advisory não é tratada como feed estruturado até existir contrato de ingestão e testes de paginação/alterações. Os adaptadores devem normalizar identidade externa estável e conservar o URL/proveniência da fonte; não fabricar intervalos de versão quando a fonte apenas descreve releases afetados.
+Os adaptadores abaixo incluem implementação parcial para FreeBSD base, OPNsense, Stalwart, Apache, Caddy e Nginx; os restantes são próximos milestones. Páginas HTML/GitHub não são feeds machine-readable e podem mudar sem aviso: cada parser é específico da fonte, tem fixtures, cursor e limite de resposta. Preservar identidade externa/proveniência; não fabricar datas ou intervalos quando a fonte não os fornece.
 
 | Produto | Fonte oficial inicial | Forma / observações de integração |
 |---|---|---|
@@ -93,10 +93,10 @@ Os seis adaptadores anteriores permanecem ativos; estes produtos entram nos mile
 | Ubuntu | [OSV](https://osv.dev/list?ecosystem=Ubuntu) e [Ubuntu Security Notices](https://ubuntu.com/security/notices) | OSV já implementado; acrescentar notices para identidade USN, aliases CVE e claims por release/pacote. |
 | Proxmox VE | [Proxmox VE Security Advisories](https://forum.proxmox.com/threads/proxmox-virtual-environment-security-advisories.149331/) | Thread oficial sem feed RSS de thread confirmado; XenForo tem paginação HTML. Spike necessário para endpoint público/paginação estáveis, PSA ID, rate limits e cache antes do parser. |
 | FreeBSD | [Security Advisories](https://www.freebsd.org/security/advisories/), advisories PGP `.asc`, e [VuXML](https://vuxml.freebsd.org/) | Adapter inicial de advisories base já implementado. VuXML/Ports continua distinto; o projeto anunciou conversão experimental para OSV, ainda em validação, por isso manter integração separada até existir feed OSV oficial operacional. |
-| OPNsense | [Security advisories](https://github.com/opnsense/core/security/advisories) e [release notes](https://docs.opnsense.org/releases.html) | GitHub Security Advisories como fonte de vulnerabilidade; release notes como contexto, sem deduplicar apenas por CVE. |
-| Stalwart | [GitHub Security Advisories](https://github.com/stalwartlabs/stalwart/security/advisories) | API oficial GitHub advisories/repository com cursor; disponibilidade/publicação pode depender de advisories publicadas. |
+| OPNsense | [Security advisories](https://github.com/opnsense/core/security/advisories) e [release notes](https://docs.opnsense.org/releases.html) | Adapter lê a página pública oficial do repositório, com cursor de paginação e detalhe GHSA; a API REST de listagem devolveu 404 sem autenticação nesta execução. A associação aviso-produto também cobre GHSA sem CVE. |
+| Stalwart | [GitHub Security Advisories](https://github.com/stalwartlabs/stalwart/security/advisories) | Adapter lê a página pública oficial e detalhe GHSA por cursor; limitações da API REST sem autenticação iguais às de OPNsense. |
 | Apache HTTP Server | [Security vulnerabilities](https://httpd.apache.org/security/vulnerabilities_24.html) | Adapter HTML implementado por blocos de CVE/release; lê classificação editorial e intervalos `Affects`. A página tem datas de comunicação/release, mas não uma data de divulgação por CVE inequívoca; não as reutilizar como data de publicação. Fixtures e deteção de drift são obrigatórias. |
-| Caddy | [GitHub Security Advisories](https://github.com/caddyserver/caddy/security/advisories) | API oficial GitHub advisories/repository, preservando ranges sem inferência. |
+| Caddy | [GitHub Security Advisories](https://github.com/caddyserver/caddy/security/advisories) | Adapter lê listagem/detalhes HTML oficiais; guarda data e severidade textual e mantém intervalos literais, sem achatar comparadores como `<=`. |
 | Nginx | [Security advisories](https://nginx.org/en/security_advisories.html) | Página oficial com CVEs, versões vulneráveis e corrigidas; parser HTML com fixtures e validação de regressão. |
 | PHP | [PHP News](https://www.php.net/archive.php) e [supported versions](https://www.php.net/supported-versions.php) | `/security/` é documentação geral, não lista de advisories. News publica avisos/releases; descobrir a forma primária estável e extrair versões por branch sem misturar backports de distribuições. |
 | MariaDB | [CVE index](https://mariadb.com/docs/server/security/cve) | Documentação oficial de CVEs/release fixes; distinguir Community e Enterprise e validar estrutura de dados antes de ingestão. |
@@ -104,7 +104,7 @@ Os seis adaptadores anteriores permanecem ativos; estes produtos entram nos mile
 | OpenSSH | [OpenBSD errata](https://www.openbsd.org/errata.html) e [Portable OpenSSH advisories](https://github.com/openssh/openssh-portable/security/advisories) | Separar OpenBSD base de OpenSSH portable; usar advisories para portable e não misturar patch/release OpenBSD com produto portable. |
 | Linux Kernel | [Linux CVE mailing list](https://lore.kernel.org/linux-cve-announce/), [CVE Program](https://github.com/CVEProject/cvelistV5) e [kernel.org](https://www.kernel.org/) | O projeto documenta a mailing list como arquivo de CVEs atribuídas ao kernel; estabelecer endpoint delta/machine-readable e ligação commit/branch corrigido. NVD/CVE Program continuam fontes canónicas CVE, não estado de patch por distribuição. |
 
-Fórum, páginas HTML e documentação podem mudar sem contrato de API. Antes de ativar cada adapter, confirmar URL/feed estável, paginação/delta, datas, política de rate limit/cache, severidade e semântica de versões; incluir fixtures públicas minimizadas e teste de replay/deduplicação. O catálogo mantém os 14 produtos mesmo enquanto a cobertura de advisories progride por milestones.
+Fórum, páginas HTML e documentação podem mudar sem contrato de API. Antes de ampliar cada adapter, confirmar paginação/delta, datas, política de rate limit/cache, severidade e semântica de versões; incluir fixtures públicas minimizadas e teste de replay/deduplicação. O catálogo mantém os 14 produtos; configuração não conta como cobertura validada.
 
 ## Decisões de implementação e limites da primeira tranche
 

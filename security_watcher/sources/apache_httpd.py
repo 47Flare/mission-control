@@ -88,7 +88,7 @@ def parse_advisories(html):
                            "severity": severity,
                            "published_at": None,
                            "fixed": fixed, "affected": _range_claim(plain),
-                           "raw": {"text": plain[:100_000]}})
+                           "raw": {"text": plain[:100_000], "vendor_severity": severity}})
     return advisories
 
 

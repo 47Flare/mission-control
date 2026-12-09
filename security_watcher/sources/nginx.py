@@ -41,8 +41,10 @@ def _versions(value):
         if "-" in item:
             start, end = (part.strip().rstrip("+.") for part in item.split("-", 1))
             if VERSION.fullmatch(start) and VERSION.fullmatch(end):
+                branch = (".".join(start.split(".")[:2])
+                          if start.split(".")[:2] == end.split(".")[:2] else None)
                 output.append({"introduced": start, "last_affected": end,
-                               "branch": ".".join(end.split(".")[:2]), "fixed": None})
+                               "branch": branch, "fixed": None})
         elif VERSION.fullmatch(item):
             output.append({"introduced": None, "last_affected": None,
                            "branch": ".".join(item.split(".")[:2]), "fixed": item})

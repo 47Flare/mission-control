@@ -58,7 +58,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 2)
+        self.assertEqual(self.repo.migrate(), 3)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -174,6 +174,48 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
                                     (Advisory("vendor", "A-1", "x").advisory_id,)).__len__(), 2)
         self.assertEqual(self.query("SELECT advisory_id FROM advisory_vulnerabilities WHERE cve_id=?",
                                     ("CVE-2025-12345",)).__len__(), 2)
+
+    def test_product_link_keeps_advisory_without_cve_visible(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        item = Advisory("opnsense", "GHSA-1234-abcd-efgh", "Firewall issue",
+                        source_published_at="2026-12-08T12:08:00Z",
+                        raw={"vendor_severity": "moderate"})
+        aid = self.repo.upsert_advisory(item)
+        self.repo.link_advisory_product(aid, "opnsense", "opnsense")
+        row = next(item for item in self.repo.list_advisories(state_filter="all")
+                   if item["advisory_id"] == aid)
+        self.assertEqual(row["cve_ids"], [])
+        self.assertEqual(row["product_ids"], ["opnsense"])
+        self.assertEqual(self.repo.advisory_risk_details([aid])[aid]["vendor_severity"],
+                         [{"source_id": "opnsense", "severity": "moderate"}])
+
+    def test_latest_vendor_version_claim_replaces_old_and_withdrawn_claims(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        advisory = Advisory("nginx", "CVE-2025-12345", "Nginx issue",
+                            cve_ids=("CVE-2025-12345",))
+        aid = self.repo.upsert_advisory(advisory)
+        old = {"cve_id": "CVE-2025-12345", "source_key": "CVE-2025-12345:fixed:1.30",
+               "release_name": "1.30", "fixed": "1.30.3",
+               "claim": {"fixed": "1.30.3"}}
+        self.repo.save_affected_assertions(source_id="nginx", product_id="nginx",
+            source_key_prefix="CVE-2025-12345:", assertions=[old], observed_at="2026-12-09T01:00:00Z")
+        corrected = {**old, "fixed": "1.30.4", "claim": {"fixed": "1.30.4"}}
+        self.repo.save_affected_assertions(source_id="nginx", product_id="nginx",
+            source_key_prefix="CVE-2025-12345:", assertions=[corrected], observed_at="2026-12-09T02:00:00Z")
+        rows = self.repo.advisory_risk_details([aid])[aid]["fixed_versions"]
+        self.assertEqual([row["version_fixed"] for row in rows], ["1.30.4"])
+        self.assertEqual(len(self.query("SELECT assertion_id FROM affected_versions")), 2)
+        self.repo.save_affected_assertions(source_id="nginx", product_id="nginx",
+            source_key_prefix="CVE-2025-12345:", assertions=[], observed_at="2026-12-09T03:00:00Z")
+        self.assertEqual(self.repo.advisory_risk_details([aid])[aid]["fixed_versions"], [])
+        self.assertEqual(len(self.query("SELECT assertion_id FROM affected_versions")), 3)
+        self.repo.save_affected_assertions(source_id="nginx", product_id="nginx",
+            source_key_prefix="CVE-2025-12345:", assertions=[corrected], observed_at="2026-12-09T04:00:00Z")
+        self.assertEqual([row["version_fixed"] for row in
+                          self.repo.advisory_risk_details([aid])[aid]["fixed_versions"]], ["1.30.4"])
+        self.repo.save_affected_assertions(source_id="nginx", product_id="nginx",
+            source_key_prefix="CVE-2025-12345:", assertions=[], observed_at="2026-12-09T05:00:00Z")
+        self.assertEqual(self.repo.advisory_risk_details([aid])[aid]["fixed_versions"], [])
 
     def test_debian_batch_is_idempotent_and_preserves_personal_state(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)
