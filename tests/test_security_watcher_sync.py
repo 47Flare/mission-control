@@ -276,6 +276,58 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.assertEqual(cursor["start"], "1999-01-01T00:00:00Z")
         self.assertEqual(cursor["start_index"], 1)
 
+    def test_nvd_backfill_runs_modified_catchup_before_live_watermark(self):
+        class CatchupNVD(FakeSource):
+            def __init__(self):
+                super().__init__("nvd")
+                self.published_calls = []
+                self.modified_calls = []
+            def fetch_published_page(self, start, end, *, start_index, api_key=None):
+                self.published_calls.append((start, end, start_index))
+                return [], 0
+            def fetch_modified_page(self, start, end, *, start_index, api_key=None):
+                self.modified_calls.append((start, end, start_index))
+                cve_id = "CVE-2026-12001" if start_index == 0 else "CVE-2026-12002"
+                return [(Vulnerability(cve_id), {"summary": "NVD catch-up"})], 2
+
+        source = CatchupNVD()
+        self.sources["nvd"] = source
+        catchup_start = self.now - timedelta(days=3)
+        last_end = self.now - timedelta(minutes=30)
+        self.repo.save_source_sync_cursor("nvd", json.dumps({
+            "mode": "nvd-backfill", "start": (last_end - timedelta(days=120)).isoformat(),
+            "end": last_end.isoformat(), "start_index": 0,
+            "catchup_start": catchup_start.isoformat()}))
+        self.repo.request_sync(("nvd",))
+        self.assertEqual(self.service.sync_due_sources()["nvd"]["status"], "healthy")
+        cursor = json.loads(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"])
+        self.assertEqual(cursor["mode"], "nvd-catchup")
+        self.assertEqual(cursor["start"], catchup_start.isoformat().replace("+00:00", "Z"))
+        self.assertEqual(len(source.published_calls), 1)
+
+        self.now += timedelta(minutes=5)
+        self.assertEqual(self.service.sync_due_sources()["nvd"]["status"], "healthy")
+        cursor = json.loads(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"])
+        self.assertEqual((cursor["mode"], cursor["start_index"]), ("nvd-catchup", 1))
+        self.now += timedelta(minutes=5)
+        self.assertEqual(self.service.sync_due_sources()["nvd"]["status"], "healthy")
+        self.assertTrue(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"].startswith("nvd-live:"))
+        self.assertEqual([call[2] for call in source.modified_calls], [0, 1])
+
+    def test_nvd_empty_page_with_unread_results_fails_without_advancing_cursor(self):
+        class EmptyMiddlePage(FakeSource):
+            def __init__(self): super().__init__("nvd")
+            def fetch_published_page(self, *_args, **_kwargs): return [], 10
+        source = EmptyMiddlePage()
+        self.sources["nvd"] = source
+        cursor = json.dumps({"mode": "nvd-backfill", "start": "1999-01-01T00:00:00Z",
+            "end": "1999-04-30T00:00:00Z", "start_index": 2})
+        self.repo.save_source_sync_cursor("nvd", cursor)
+        self.repo.request_sync(("nvd",))
+        result = self.service.sync_due_sources()["nvd"]
+        self.assertEqual((result["status"], result["error_code"]), ("failed", "nvd_pagination_no_progress"))
+        self.assertEqual(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"], cursor)
+
     def test_cve_program_record_path_uses_v5_year_bucket(self):
         self.assertTrue(record_path("CVE-2025-12345").endswith("/2025/12xxx/CVE-2025-12345.json"))
 

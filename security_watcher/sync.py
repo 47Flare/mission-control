@@ -55,6 +55,7 @@ SOURCE_INTERVALS = {
 MAX_SOURCE_RECORDS = 10_000
 NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
 NVD_WINDOW = timedelta(days=120)
+NVD_LIVE_OVERLAP = timedelta(hours=2)
 
 
 def _parse_utc(value, fallback):
@@ -163,7 +164,8 @@ class SecurityWatcherSyncService:
         continue_requested = bool(
             status == "healthy" and next_cursor
             and ((source_id == "nvd" and (next_cursor.startswith('{"mode":"nvd-page"')
-                                          or next_cursor.startswith('{"mode":"nvd-backfill"')))
+                                          or next_cursor.startswith('{"mode":"nvd-backfill"')
+                                          or next_cursor.startswith('{"mode":"nvd-catchup"')))
                  or (source_id == "cisa-kev" and next_cursor.startswith("kev:"))
                  or (source_id == "cve-program" and next_cursor.startswith("cve-delta:"))
                  or (source_id == "freebsd" and next_cursor != "0")
@@ -198,7 +200,8 @@ class SecurityWatcherSyncService:
         if isinstance(cursor, str) and cursor.startswith("{"):
             try:
                 candidate = json.loads(cursor)
-                if candidate.get("mode") in {"nvd-page", "nvd-backfill"}:
+                if isinstance(candidate, dict) and candidate.get("mode") in {
+                        "nvd-page", "nvd-backfill", "nvd-catchup"}:
                     page = candidate
             except (TypeError, ValueError):
                 page = None
@@ -212,15 +215,23 @@ class SecurityWatcherSyncService:
             mode = page.get("mode")
         elif live_cursor is not None:
             prior = _parse_utc(live_cursor, end - NVD_WINDOW)
-            start = max(prior - timedelta(hours=2), end - NVD_WINDOW)
+            start = max(prior - NVD_LIVE_OVERLAP, end - NVD_WINDOW)
             start_index = 0
             mode = "nvd-page"
+            catchup_start = catchup_until = None
         else:
             # Walk complete NVD history in API-compliant windows before deltas.
             start = NVD_BACKFILL_EPOCH
             end = min(start + NVD_WINDOW, now.replace(microsecond=0))
             start_index = 0
             mode = "nvd-backfill"
+            catchup_start = now.replace(microsecond=0)
+            catchup_until = None
+        if page:
+            catchup_start = _parse_utc(page.get("catchup_start"),
+                start if mode == "nvd-catchup" else NVD_BACKFILL_EPOCH)
+            catchup_until = (_parse_utc(page.get("catchup_until"), end)
+                if mode == "nvd-catchup" else None)
         if (type(start_index) is not int or start_index < 0 or start >= end
                 or end - start > NVD_WINDOW):
             raise ValueError("nvd_sync_cursor_invalid")
@@ -230,6 +241,8 @@ class SecurityWatcherSyncService:
         fetch_page = (self.sources["nvd"].fetch_published_page if mode == "nvd-backfill"
                       else self.sources["nvd"].fetch_modified_page)
         records, total = fetch_page(start, end, start_index=start_index, api_key=api_key)
+        if start_index > total or (start_index < total and not records):
+            raise FeedError("nvd", "nvd_pagination_no_progress")
         for vuln, normalized in records:
             seen += 1
             raw = {"cve_id": vuln.cve_id, "source_modified_at": vuln.source_modified_at,
@@ -264,17 +277,43 @@ class SecurityWatcherSyncService:
         next_index = start_index + len(records)
         if records and next_index < total:
             next_cursor = json.dumps({"mode": mode, "start": start.isoformat().replace("+00:00", "Z"),
-                                      "end": end.isoformat().replace("+00:00", "Z"),
-                                      "start_index": next_index}, separators=(",", ":"))
-        elif mode == "nvd-backfill" and end < now.replace(microsecond=0):
+                "end": end.isoformat().replace("+00:00", "Z"), "start_index": next_index,
+                **({"catchup_start": catchup_start.isoformat().replace("+00:00", "Z")}
+                   if mode in {"nvd-backfill", "nvd-catchup"} else {}),
+                **({"catchup_until": catchup_until.isoformat().replace("+00:00", "Z")}
+                   if mode == "nvd-catchup" else {})}, separators=(",", ":"))
+        elif mode == "nvd-backfill" and end < now.replace(microsecond=0) - NVD_LIVE_OVERLAP:
             next_start = end
             next_end = min(next_start + NVD_WINDOW, now.replace(microsecond=0))
             next_cursor = json.dumps({"mode": "nvd-backfill",
-                                      "start": next_start.isoformat().replace("+00:00", "Z"),
-                                      "end": next_end.isoformat().replace("+00:00", "Z"),
-                                      "start_index": 0}, separators=(",", ":"))
+                "start": next_start.isoformat().replace("+00:00", "Z"),
+                "end": next_end.isoformat().replace("+00:00", "Z"), "start_index": 0,
+                "catchup_start": catchup_start.isoformat().replace("+00:00", "Z")}, separators=(",", ":"))
         elif mode == "nvd-backfill":
-            next_cursor = "nvd-live:" + now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            # Reconcile modifications made while the publication-date sweep was
+            # running before recording the live watermark. This catches old CVEs
+            # whose CPE/CVSS or CNA record changed during a long bootstrap.
+            catchup_until = now.replace(microsecond=0)
+            next_start = catchup_start
+            if next_start < catchup_until:
+                next_end = min(next_start + NVD_WINDOW, catchup_until)
+                next_cursor = json.dumps({"mode": "nvd-catchup",
+                    "start": next_start.isoformat().replace("+00:00", "Z"),
+                    "end": next_end.isoformat().replace("+00:00", "Z"), "start_index": 0,
+                    "catchup_start": catchup_start.isoformat().replace("+00:00", "Z"),
+                    "catchup_until": catchup_until.isoformat().replace("+00:00", "Z")}, separators=(",", ":"))
+            else:
+                next_cursor = "nvd-live:" + catchup_until.isoformat().replace("+00:00", "Z")
+        elif mode == "nvd-catchup" and end < catchup_until:
+            next_start = end
+            next_end = min(next_start + NVD_WINDOW, catchup_until)
+            next_cursor = json.dumps({"mode": "nvd-catchup",
+                "start": next_start.isoformat().replace("+00:00", "Z"),
+                "end": next_end.isoformat().replace("+00:00", "Z"), "start_index": 0,
+                "catchup_start": catchup_start.isoformat().replace("+00:00", "Z"),
+                "catchup_until": catchup_until.isoformat().replace("+00:00", "Z")}, separators=(",", ":"))
+        elif mode == "nvd-catchup":
+            next_cursor = "nvd-live:" + catchup_until.isoformat().replace("+00:00", "Z")
         else:
             next_cursor = "nvd-live:" + end.isoformat().replace("+00:00", "Z")
         return seen, changed, next_cursor
