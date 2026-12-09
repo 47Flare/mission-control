@@ -86,6 +86,13 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         packages = self.query("SELECT package_name FROM product_packages WHERE product_id='debian'")
         self.assertEqual([row["package_name"] for row in packages], ["linux"])
 
+    def test_distro_package_observations_also_match_the_distribution_product(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        self.assertEqual(self.repo.product_package_ids("debian", "openssl"),
+                         ["debian", "openssl"])
+        self.assertEqual(self.repo.product_package_ids("ubuntu", "nginx"),
+                         ["nginx", "ubuntu"])
+
     def test_canonical_vulnerability_is_separate_from_advisory(self):
         item = Vulnerability("cve-2025-12345", "2025-02-01T00:00:00Z")
         self.repo.upsert_vulnerability(item, source_id="cve-program", source_key=item.cve_id,
@@ -124,6 +131,98 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
                                     (Advisory("vendor", "A-1", "x").advisory_id,)).__len__(), 2)
         self.assertEqual(self.query("SELECT advisory_id FROM advisory_vulnerabilities WHERE cve_id=?",
                                     ("CVE-2025-12345",)).__len__(), 2)
+
+    def test_debian_batch_is_idempotent_and_preserves_personal_state(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        vulnerability = Vulnerability("CVE-2025-12345", "2025-02-01T00:00:00Z")
+        advisory = Advisory("debian", "openssl:CVE-2025-12345", "Debian tracker: openssl",
+                            summary="fixture",
+                            url="https://security-tracker.debian.org/tracker/CVE-2025-12345",
+                            cve_ids=(vulnerability.cve_id,), raw={"package": "openssl"})
+        record = {
+            "vulnerability": vulnerability, "advisory": advisory,
+            "package_name": "openssl", "package_data": {"releases": {
+                "bookworm": {"status": "resolved", "fixed_version": "3.0.17-1"}}},
+            "description": "fixture", "source_modified_at": "2026-12-09T00:00:00Z",
+            "affected": [{"product_id": "openssl", "release_name": "bookworm",
+                          "status": "resolved", "fixed_version": "3.0.17-1",
+                          "claim": {"status": "resolved", "fixed_version": "3.0.17-1"}}],
+        }
+        self.repo.upsert_debian_batch([record])
+        self.repo.save_user_state("principal-1", advisory.advisory_id,
+                                  {"is_favorite": True, "note": "reviewed"})
+        self.repo.upsert_debian_batch([record, record])
+        self.assertEqual(len(self.query("SELECT cve_id FROM vulnerabilities")), 1)
+        self.assertEqual(len(self.query("SELECT advisory_id FROM security_advisories")), 1)
+        self.assertEqual(len(self.query("SELECT assertion_id FROM affected_versions")), 1)
+        state = self.query("SELECT is_favorite,note FROM user_advisory_state WHERE subject_id='principal-1'")[0]
+        self.assertEqual((state["is_favorite"], state["note"]), (1, "reviewed"))
+
+    def test_debian_batch_rolls_back_all_rows_on_mid_batch_error(self):
+        vulnerability = Vulnerability("CVE-2025-12345")
+        advisory = Advisory("debian", "openssl:CVE-2025-12345", "Debian tracker",
+                            cve_ids=(vulnerability.cve_id,), raw={"package": "openssl"})
+        good = {"vulnerability": vulnerability, "advisory": advisory,
+                "package_name": "openssl", "package_data": {"releases": {}},
+                "affected": []}
+        bad = {**good, "affected": [{"product_id": "openssl", "release_name": "bookworm",
+                                    "status": "resolved", "claim": {"bad": float("nan")}}]}
+        with self.assertRaises(ValueError):
+            self.repo.upsert_debian_batch([good, bad])
+        self.assertEqual(len(self.query("SELECT cve_id FROM vulnerabilities")), 0)
+        self.assertEqual(len(self.query("SELECT advisory_id FROM security_advisories")), 0)
+
+    def test_affected_assertions_preserve_exclusive_version_bounds_and_package_identity(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        for package in ("openssl", "libssl3"):
+            self.repo.save_affected_assertion(
+                cve_id="CVE-2025-12345", source_id="ubuntu", source_key="USN-1",
+                package_ecosystem="ubuntu", package_name=package, release_name="24.04:LTS",
+                status="affected", introduced="1.0", start_excluding="1.1",
+                last_affected="2.0", end_excluding="2.1", product_id="openssl",
+                claim={"package": package})
+        rows = self.query("""SELECT package_name,version_introduced,version_start_excluding,
+            version_last_affected,version_end_excluding FROM affected_versions
+            WHERE cve_id='CVE-2025-12345' ORDER BY package_name""")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["version_start_excluding"], "1.1")
+        self.assertEqual(rows[0]["version_end_excluding"], "2.1")
+
+    def test_cvss_observation_preserves_severity_and_vector(self):
+        self.repo.save_score("CVE-2025-12345", source_id="nvd", kind="CVSS",
+                             score_date="2025-02-01", score=8.1,
+                             severity="HIGH", version="NVD:3.1",
+                             vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+        row = self.query("SELECT score_value,severity,vector FROM score_observations")[0]
+        self.assertEqual((row["score_value"], row["severity"]), (8.1, "HIGH"))
+        self.assertTrue(row["vector"].startswith("CVSS:3.1/"))
+
+    def test_advisory_risk_details_join_cvss_epss_kev_and_fixes(self):
+        advisory_id = self.repo.upsert_advisory(Advisory(
+            "debian", "DSA-1", "Notice", cve_ids=("CVE-2025-12345",)))
+        self.repo.save_score("CVE-2025-12345", source_id="nvd", kind="CVSS",
+                             score_date="2025-02-01", score=8.1, severity="HIGH")
+        self.repo.save_score("CVE-2025-12345", source_id="first-epss", kind="EPSS",
+                             score_date="2025-02-02", score=0.4, percentile=0.9)
+        self.repo.save_kev({"cve_id": "CVE-2025-12345", "date_added": "2025-02-03",
+                            "required_action": "patch"})
+        self.repo.save_affected_assertion(cve_id="CVE-2025-12345", source_id="debian",
+                                          source_key="openssl", package_ecosystem="debian",
+                                          package_name="openssl", release_name="bookworm",
+                                          status="resolved", fixed="3.0.17-1")
+        detail = self.repo.advisory_risk_details([advisory_id])[advisory_id]
+        self.assertEqual({row["score_kind"] for row in detail["scores"]}, {"CVSS", "EPSS"})
+        self.assertEqual(len(detail["exploited"]), 1)
+        self.assertEqual(detail["fixed_versions"][0]["version_fixed"], "3.0.17-1")
+
+    def test_missing_source_cursor_skips_enriched_ids(self):
+        for value in ("CVE-2025-12345", "CVE-2025-12346", "CVE-2025-12347"):
+            self.repo.upsert_vulnerability(Vulnerability(value), source_id="nvd",
+                                           source_key=value, raw={}, normalized={})
+        self.repo.upsert_vulnerability(Vulnerability("CVE-2025-12345"), source_id="cve-program",
+                                       source_key="CVE-2025-12345", raw={}, normalized={})
+        self.assertEqual(self.repo.vulnerability_ids_missing_source(
+            "cve-program", limit=1, after_cve_id="CVE-2025-12345"), ["CVE-2025-12346"])
 
     def test_rejects_malformed_identifiers_and_non_https_external_url(self):
         with self.assertRaises(ValueError):

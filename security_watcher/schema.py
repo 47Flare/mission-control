@@ -99,13 +99,16 @@ def migration_1(db):
             release_name TEXT,
             status TEXT NOT NULL,
             version_introduced TEXT,
+            version_start_excluding TEXT,
             version_fixed TEXT,
             version_last_affected TEXT,
+            version_end_excluding TEXT,
             source_id TEXT NOT NULL,
             source_key TEXT NOT NULL,
             observed_at TEXT NOT NULL,
             claim_json TEXT NOT NULL,
-            UNIQUE(cve_id, source_id, source_key, claim_json, product_id)
+            UNIQUE(cve_id, source_id, source_key, package_ecosystem, package_name,
+                   release_name, claim_json, product_id)
         );
         CREATE INDEX affected_product_lookup ON affected_versions(product_id, status, cve_id);
         CREATE TABLE score_observations (
@@ -115,6 +118,7 @@ def migration_1(db):
             score_kind TEXT NOT NULL CHECK(score_kind IN ('CVSS','EPSS')),
             score_version TEXT NOT NULL DEFAULT '',
             score_value REAL,
+            severity TEXT,
             percentile REAL,
             vector TEXT,
             score_date TEXT NOT NULL,

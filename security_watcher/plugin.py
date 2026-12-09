@@ -117,6 +117,10 @@ class SecurityWatcherPlugin:
         rows = self._repository.list_advisories(limit=limit, offset=offset,
                                                 search=search, subject_id=identity.subject_id,
                                                 state_filter=state_filter)
+        details = self._repository.advisory_risk_details(
+            [row["advisory_id"] for row in rows])
+        for row in rows:
+            row.update(details.get(row["advisory_id"], {}))
         response = jsonify({"items": rows, "limit": limit, "offset": offset})
         response.headers["Cache-Control"] = "no-store"
         return response

@@ -165,6 +165,7 @@ class SecurityWatcherSyncService:
                     vuln.cve_id, source_id="nvd", kind="CVSS",
                     score_date=(vuln.source_modified_at or now.date().isoformat())[:10],
                     score=item.get("score"),
+                    severity=item.get("severity"),
                     version=f"{str(item.get('source') or 'unknown')[:64]}:{str(item.get('version') or '')[:20]}",
                     vector=item.get("vector"), raw=item,
                 )
@@ -174,8 +175,10 @@ class SecurityWatcherSyncService:
                     source_key=str(cpe.get("criteria", vuln.cve_id)),
                     package_ecosystem=None, package_name=None,
                     release_name=cpe.get("criteria"), status="affected",
-                    introduced=cpe.get("versionStartIncluding") or cpe.get("versionStartExcluding"),
+                    introduced=cpe.get("versionStartIncluding"),
+                    start_excluding=cpe.get("versionStartExcluding"),
                     last_affected=cpe.get("versionEndIncluding"),
+                    end_excluding=cpe.get("versionEndExcluding"),
                     claim=cpe, product_id=product_id,
                 )
             changed += 1
@@ -207,6 +210,10 @@ class SecurityWatcherSyncService:
         cursor = state.get("cursor") or ""
         ids = self.repository.vulnerability_ids_missing_source(
             "cve-program", limit=8, after_cve_id=cursor)
+        if not ids and cursor:
+            cursor = ""
+            ids = self.repository.vulnerability_ids_missing_source(
+                "cve-program", limit=8, after_cve_id=cursor)
         if not ids:
             return 0, 0, "0"
         seen = changed = 0
@@ -267,55 +274,65 @@ class SecurityWatcherSyncService:
     def _sync_debian(self, _now):
         state = self.repository.source_sync_states(("debian",)).get("debian", {})
         try:
-            data, etag, _url = self.sources["debian"].fetch(etag=state.get("cursor"))
+            tracked = {item["package_name"].casefold()
+                       for item in self.repository.tracked_packages("debian")}
+            product_ids = {package: self.repository.product_package_ids("debian", package)
+                           for package in tracked}
+            records = self.sources["debian"].iter_tracked_package_records(
+                tracked, last_modified=state.get("cursor"))
+            seen = changed = 0
+            batch = []
+
+            def flush_batch():
+                nonlocal changed
+                if batch:
+                    self.repository.upsert_debian_batch(batch)
+                    changed += len(batch)
+                    batch.clear()
+
+            for cve_id, package, record, package_data in records:
+                seen += 1
+                vuln = self._tracker_vulnerability(cve_id, record)
+                title = f"Debian tracker: {package} — {cve_id}"
+                advisory = Advisory(
+                    "debian", f"{package}:{cve_id}", title,
+                    summary=(record.get("description") or "")[:100_000],
+                    url=f"https://security-tracker.debian.org/tracker/{cve_id}",
+                    source_published_at=record.get("published"),
+                    source_modified_at=record.get("last_modified"),
+                    cve_ids=(cve_id,), raw={"cve_id": cve_id, "package": package,
+                                            "package_data": package_data},
+                )
+                releases = package_data.get("releases", {})
+                affected = []
+                if isinstance(releases, dict):
+                    for release, details in releases.items():
+                        if not isinstance(details, dict):
+                            continue
+                        status = str(details.get("status", "unknown"))[:64]
+                        for product_id in product_ids.get(package.casefold(), ()):
+                            affected.append({
+                                "product_id": product_id, "release_name": release,
+                                "status": status,
+                                "fixed_version": details.get("fixed_version")
+                                if status == "resolved" else None,
+                                "claim": details,
+                            })
+                batch.append({
+                    "vulnerability": vuln, "advisory": advisory,
+                    "package_name": package, "package_data": package_data,
+                    "description": record.get("description"),
+                    "source_modified_at": record.get("last_modified", record.get("modified")),
+                    "affected": affected,
+                })
+                if len(batch) >= 200:
+                    flush_batch()
+            flush_batch()
         except FeedError as exc:
             if exc.code == "not_modified":
                 return 0, 0, state.get("cursor")
             raise
-        tracked = {item["package_name"].casefold()
-                   for item in self.repository.tracked_packages("debian")}
-        seen = changed = 0
-        for cve_id, package, record, package_data in iter_tracker_records(data):
-            if package.casefold() not in tracked:
-                continue
-            seen += 1
-            normalized = {"description": record.get("description"),
-                          "package": package, "releases": package_data.get("releases", {})}
-            vuln = self._tracker_vulnerability(cve_id, record)
-            self.repository.upsert_vulnerability(
-                vuln, source_id="debian", source_key=f"{package}:{cve_id}",
-                raw={"cve_id": cve_id, "package": package, "package_data": package_data,
-                     "source_modified_at": record.get("last_modified", record.get("modified"))},
-                normalized=normalized, source_published_at=record.get("published"),
-                source_modified_at=record.get("last_modified"),
-            )
-            title = f"Debian tracker: {package} — {cve_id}"
-            advisory = Advisory(
-                "debian", f"{package}:{cve_id}", title,
-                summary=(record.get("description") or "")[:100_000],
-                url=f"https://security-tracker.debian.org/tracker/{cve_id}",
-                source_published_at=record.get("published"),
-                source_modified_at=record.get("last_modified"),
-                cve_ids=(cve_id,), raw={"cve_id": cve_id, "package": package,
-                                        "package_data": package_data},
-            )
-            self.repository.upsert_advisory(advisory)
-            releases = package_data.get("releases", {})
-            if isinstance(releases, dict):
-                for release, details in releases.items():
-                    if not isinstance(details, dict):
-                        continue
-                    status = str(details.get("status", "unknown"))[:64]
-                    for product_id in self.repository.product_package_ids("debian", package):
-                        self.repository.save_affected_assertion(
-                            cve_id=cve_id, source_id="debian", source_key=f"{package}:{release}",
-                            package_ecosystem="debian", package_name=package,
-                            release_name=release, status=status,
-                            fixed=details.get("fixed_version") if status == "resolved" else None,
-                            claim=details, product_id=product_id,
-                        )
-            changed += 1
-        return seen, changed, etag
+        return seen, changed, records.last_modified or state.get("cursor")
 
     def _sync_ubuntu(self, _now):
         packages = self.repository.tracked_packages("ubuntu")

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
+from io import BytesIO
 import json
 import unittest
+from urllib.error import HTTPError
 
 from security_watcher.models import DEFAULT_PRODUCTS, Vulnerability
 from security_watcher.repository import SecurityWatcherRepository
 from security_watcher.sources.cve_program import record_path
-from security_watcher.sources.http import FeedError, _validate_url
+from security_watcher.sources.debian import DebianSecurityTrackerSource
+from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
 from security_watcher.sources.nvd import parse_nvd_record
 from security_watcher.sources.ubuntu_osv import UbuntuOSVSource, _queries, cve_ids_from_osv
 from security_watcher.sync import SecurityWatcherSyncService
@@ -30,13 +34,19 @@ class FakeSource:
         return [], 0
 
     def fetch(self, *args, **kwargs):
-        if self.source_id == "debian":
-            return {}, "etag-1", "https://security-tracker.debian.org/tracker/data/json"
         if self.source_id == "cisa-kev":
             raise FeedError(self.source_id, "network_unavailable")
         if self.source_id == "ubuntu":
             return []
         return {"catalog_version": "1", "entries": []}
+
+    def iter_tracked_package_records(self, _packages, *, last_modified=None):
+        class Records:
+            last_modified = "Wed, 09 Dec 2026 10:28:16 GMT"
+
+            def __iter__(self):
+                return iter(())
+        return Records()
 
     def fetch_batch(self, _ids):
         return []
@@ -52,6 +62,33 @@ class PaginatedNVD(FakeSource):
         cve = "CVE-2025-12345" if start_index == 0 else "CVE-2025-12346"
         vulnerability = Vulnerability(cve, source_modified_at="2026-12-09T00:00:00Z")
         return [(vulnerability, {"summary": "fixture", "cvss": [], "cpe_matches": []})], 2
+
+
+class InterruptibleNVD(FakeSource):
+    def __init__(self):
+        super().__init__("nvd")
+        self.offsets = []
+
+    def fetch_modified_page(self, _start, _end, *, start_index, api_key=None):
+        self.offsets.append(start_index)
+        rows = []
+        for year_number in ("12345", "12346"):
+            vuln = Vulnerability(f"CVE-2025-{year_number}",
+                                 source_modified_at="2026-12-09T00:00:00Z")
+            rows.append((vuln, {"summary": "fixture", "cvss": [], "cpe_matches": []}))
+        return rows, len(rows)
+
+
+class RateLimitedCISA(FakeSource):
+    def __init__(self):
+        super().__init__("cisa-kev")
+        self.calls = 0
+
+    def fetch(self):
+        self.calls += 1
+        if self.calls == 1:
+            raise FeedError("cisa-kev", "http_429")
+        return {"catalog_version": "2", "entries": []}
 
 
 class PaginatedUbuntu(FakeSource):
@@ -115,8 +152,172 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.assertEqual(self.repo.source_health_for("cisa-kev")["status"], "failed")
         self.assertEqual(self.repo.source_health_for("debian")["status"], "healthy")
 
+    def test_rate_limit_cooldown_does_not_advance_cursor_and_recovers(self):
+        source = RateLimitedCISA()
+        self.sources["cisa-kev"] = source
+        self.repo.request_sync(("cisa-kev",))
+        first = self.service.sync_due_sources()
+        self.assertEqual(first["cisa-kev"]["error_code"], "http_429")
+        self.assertEqual(self.repo.source_sync_states(("cisa-kev",))["cisa-kev"]["cursor"], None)
+        self.now += timedelta(minutes=14)
+        self.assertEqual(self.service.sync_due_sources(), {})
+        self.now += timedelta(minutes=1)
+        second = self.service.sync_due_sources()
+        self.assertEqual(second["cisa-kev"]["status"], "healthy")
+        self.assertEqual(source.calls, 2)
+
+    def test_interrupted_nvd_page_replays_idempotently_without_cursor_loss(self):
+        source = InterruptibleNVD()
+        self.sources["nvd"] = source
+        self.repo.request_sync(("nvd",))
+        original = self.repo.upsert_vulnerability
+        calls = 0
+
+        def interrupted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("synthetic worker interruption")
+            return original(*args, **kwargs)
+
+        self.repo.upsert_vulnerability = interrupted
+        failed = self.service.sync_due_sources()
+        self.assertEqual(failed["nvd"]["status"], "failed")
+        self.assertIsNone(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"])
+        self.repo.upsert_vulnerability = original
+        self.now += timedelta(minutes=15)
+        succeeded = self.service.sync_due_sources()
+        self.assertEqual(succeeded["nvd"]["status"], "healthy")
+        self.assertEqual(source.offsets, [0, 0])
+        db = self.repo.store.connect()
+        try:
+            observations = db.execute("SELECT COUNT(*) FROM vulnerability_observations").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(observations, 2)
+
     def test_cve_program_record_path_uses_v5_year_bucket(self):
         self.assertTrue(record_path("CVE-2025-12345").endswith("/2025/12xxx/CVE-2025-12345.json"))
+
+    def test_cve_program_enrichment_rotates_after_all_records_are_seen(self):
+        class EnrichmentSource(FakeSource):
+            def __init__(self):
+                super().__init__("cve-program")
+                self.requested = []
+
+            def fetch(self, cve_id):
+                self.requested.append(cve_id)
+                vuln = Vulnerability(cve_id, source_modified_at="2026-12-09T00:00:00Z")
+                return vuln, {"cveMetadata": {"cveId": cve_id}}, {"summary": "fixture"}, "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/test.json"
+
+        source = EnrichmentSource()
+        self.sources["cve-program"] = source
+        for n in range(10):
+            cve_id = f"CVE-2025-{12345+n}"
+            self.repo.upsert_vulnerability(Vulnerability(cve_id), source_id="nvd",
+                                           source_key=cve_id, raw={}, normalized={})
+        self.repo.request_sync(("cve-program",))
+        first = self.service.sync_due_sources()["cve-program"]
+        self.assertEqual(first["records_seen"], 8)
+        self.now += timedelta(minutes=1)
+        second = self.service.sync_due_sources()["cve-program"]
+        self.assertEqual(second["records_seen"], 2)
+        self.now += timedelta(minutes=1)
+        self.repo.request_sync(("cve-program",))
+        third = self.service.sync_due_sources()["cve-program"]
+        self.assertEqual(third["records_seen"], 0)
+        new_id = "CVE-2025-12355"
+        self.repo.upsert_vulnerability(Vulnerability(new_id), source_id="nvd",
+                                       source_key=new_id, raw={}, normalized={})
+        self.repo.request_sync(("cve-program",))
+        self.now += timedelta(minutes=1)
+        fourth = self.service.sync_due_sources()["cve-program"]
+        self.assertEqual(fourth["records_seen"], 1)
+        self.assertEqual(source.requested[-1], new_id)
+
+    def test_epss_cursor_advances_across_catalog_instead_of_repeating_first_page(self):
+        class EPSSSource(FakeSource):
+            def __init__(self):
+                super().__init__("first-epss")
+                self.requested = []
+
+            def fetch_batch(self, ids):
+                self.requested.extend(ids)
+                return [{"cve_id": cve, "score": 0.1, "percentile": 0.5,
+                         "score_date": "2026-12-09", "raw": {"cve": cve}}
+                        for cve in ids]
+
+        source = EPSSSource()
+        self.sources["first-epss"] = source
+        for n in range(201):
+            cve_id = f"CVE-2025-{10000+n}"
+            self.repo.upsert_vulnerability(Vulnerability(cve_id), source_id="nvd",
+                                           source_key=cve_id, raw={}, normalized={})
+        self.repo.request_sync(("first-epss",))
+        first = self.service.sync_due_sources()["first-epss"]
+        self.assertEqual(first["records_seen"], 200)
+        self.now += timedelta(minutes=1)
+        second = self.service.sync_due_sources()["first-epss"]
+        self.assertEqual(second["records_seen"], 1)
+        self.assertEqual(len(set(source.requested)), 201)
+
+    def test_debian_stream_parses_bounded_top_level_records_and_ignores_untracked_packages(self):
+        payload = json.dumps({
+            "openssl": {"CVE-2025-12345": {"description": "fixture", "releases": {
+                "bookworm": {"status": "resolved", "fixed_version": "3.0.17-1"}}}},
+            "untracked": {"CVE-2025-12346": {"description": "fixture", "releases": {}}},
+        }, separators=(",", ":")).encode()
+
+        class TinyResponse(BytesIO):
+            def __init__(self):
+                super().__init__(payload)
+                self.headers = {"Last-Modified": "Wed, 09 Dec 2026 10:28:16 GMT"}
+
+            def geturl(self):
+                return "https://security-tracker.debian.org/tracker/data/json"
+
+            def read(self, size=-1):
+                return super().read(min(size, 7))
+
+        class FakeHTTP:
+            @contextmanager
+            def open_json_object(self, _source, _url, **_kwargs):
+                response = TinyResponse()
+                yield JSONObjectStream(response, source_id="debian", max_bytes=100_000,
+                                       max_item_bytes=10_000)
+
+        source = DebianSecurityTrackerSource(http=FakeHTTP())
+        records = source.iter_tracked_package_records(["openssl"],
+                                                       last_modified="Tue, 08 Dec 2026 00:00:00 GMT")
+        self.assertEqual([(cve, package) for cve, package, *_ in records],
+                         [("CVE-2025-12345", "openssl")])
+        self.assertEqual(records.last_modified, "Wed, 09 Dec 2026 10:28:16 GMT")
+
+    def test_stream_reader_rejects_oversize_and_invalid_trailing_json(self):
+        class Response(BytesIO):
+            def read(self, size=-1):
+                return super().read(min(size, 4))
+
+        with self.assertRaisesRegex(FeedError, "response_too_large"):
+            list(JSONObjectStream(Response(b'{"a":"123456789"}'), source_id="debian",
+                                  max_bytes=8).iter_items())
+        with self.assertRaisesRegex(FeedError, "json_invalid"):
+            list(JSONObjectStream(Response(b'{"a":1} garbage'), source_id="debian",
+                                  max_bytes=100).iter_items())
+
+    def test_transport_maps_http_429_without_leaking_server_message(self):
+        def opener_factory(_source, _hosts):
+            class Opener:
+                def open(self, request, timeout):
+                    raise HTTPError(request.full_url, 429, "synthetic rate limit", {}, None)
+            return Opener()
+
+        client = SafeHTTPClient(opener_factory=opener_factory)
+        with self.assertRaises(FeedError) as caught:
+            client.get("nvd", "https://services.nvd.nist.gov/test",
+                       allowed_hosts={"services.nvd.nist.gov"})
+        self.assertEqual(caught.exception.code, "http_429")
+        self.assertNotIn("synthetic rate limit", str(caught.exception))
 
     def test_nvd_parser_extracts_bounded_cpe_match_fields(self):
         wrapper = {"cve": {"id": "CVE-2025-12345", "published": "2025-01-01T00:00:00Z",

@@ -158,6 +158,109 @@ class SecurityWatcherRepository:
                         source_modified_at, observed_at, raw_hash, raw_json, normalized_json))
         return raw_hash
 
+    def upsert_debian_batch(self, records, *, observed_at=None):
+        """Atomically ingest a bounded Debian tracker batch with one SQLite transaction."""
+        from hashlib import sha256
+        from .models import canonical_json
+
+        observed_at = observed_at or utc_now()
+        prepared = []
+        for record in records:
+            vulnerability = record["vulnerability"]
+            advisory = record["advisory"]
+            package_name = record["package_name"]
+            raw_vulnerability = {"advisory_id": advisory.advisory_id,
+                                 "package": package_name}
+            normalized = {"advisory_id": advisory.advisory_id,
+                          "package": package_name}
+            vulnerability_raw_json = canonical_json(raw_vulnerability)
+            vulnerability_raw_hash = sha256(vulnerability_raw_json.encode("utf-8")).hexdigest()
+            advisory_raw_json = advisory.raw_json
+            advisory_raw_hash = sha256(advisory_raw_json.encode("utf-8")).hexdigest()
+            prepared.append((vulnerability, advisory, package_name,
+                             record.get("source_modified_at"), normalized,
+                             vulnerability_raw_json, vulnerability_raw_hash,
+                             canonical_json(normalized), advisory_raw_json,
+                             advisory_raw_hash, record.get("affected", ())))
+
+        with self.store.transaction() as db:
+            for (vulnerability, advisory, package_name, source_modified_at, normalized,
+                 vulnerability_raw_json, vulnerability_raw_hash, normalized_json,
+                 advisory_raw_json, advisory_raw_hash, affected) in prepared:
+                cve_id = vulnerability.cve_id
+                db.execute("""INSERT INTO vulnerabilities
+                    (cve_id,disclosed_at,state,first_imported_at,last_imported_at)
+                    VALUES (?,?,?,?,?) ON CONFLICT(cve_id) DO UPDATE SET
+                    disclosed_at=COALESCE(vulnerabilities.disclosed_at, excluded.disclosed_at),
+                    state=CASE WHEN excluded.state='REJECTED' THEN excluded.state
+                               WHEN vulnerabilities.state='REJECTED' THEN vulnerabilities.state
+                               ELSE excluded.state END,
+                    last_imported_at=excluded.last_imported_at""",
+                           (cve_id, vulnerability.disclosed_at, vulnerability.state,
+                            observed_at, observed_at))
+                db.execute("""INSERT OR IGNORE INTO vulnerability_observations
+                    (cve_id,source_id,source_key,source_published_at,source_modified_at,
+                     observed_at,raw_sha256,raw_json,normalized_json)
+                    VALUES (?,'debian',?,?,?,?,?,?,?)""",
+                           (cve_id, f"{package_name}:{cve_id}",
+                            advisory.source_published_at, source_modified_at,
+                            observed_at, vulnerability_raw_hash, vulnerability_raw_json,
+                            normalized_json))
+
+                existing = db.execute("""SELECT title,summary,url,disclosed_at,
+                    source_published_at,source_modified_at FROM security_advisories
+                    WHERE advisory_id=?""", (advisory.advisory_id,)).fetchone()
+                db.execute("""INSERT INTO security_advisories
+                    (advisory_id,source_id,external_key,title,summary,url,disclosed_at,
+                     source_published_at,source_modified_at,first_imported_at,last_imported_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(advisory_id) DO UPDATE SET
+                    title=excluded.title,summary=excluded.summary,url=excluded.url,
+                    disclosed_at=COALESCE(security_advisories.disclosed_at,excluded.disclosed_at),
+                    source_published_at=COALESCE(excluded.source_published_at,security_advisories.source_published_at),
+                    source_modified_at=COALESCE(excluded.source_modified_at,security_advisories.source_modified_at),
+                    last_imported_at=excluded.last_imported_at""",
+                           (advisory.advisory_id, advisory.source_id, advisory.external_key,
+                            advisory.title, advisory.summary, advisory.url, advisory.disclosed_at,
+                            advisory.source_published_at, advisory.source_modified_at,
+                            observed_at, observed_at))
+                db.execute("""INSERT OR IGNORE INTO advisory_observations
+                    (advisory_id,observed_at,raw_sha256,raw_json,normalized_json)
+                    VALUES (?,?,?,?,?)""",
+                           (advisory.advisory_id, observed_at, advisory_raw_hash,
+                            advisory_raw_json, canonical_json({"cve_ids": advisory.cve_ids})))
+                if existing is not None:
+                    changed = [key for key, value in {
+                        "title": advisory.title, "summary": advisory.summary,
+                        "url": advisory.url, "disclosed_at": advisory.disclosed_at,
+                        "source_published_at": advisory.source_published_at,
+                        "source_modified_at": advisory.source_modified_at,
+                    }.items() if existing[key] != value]
+                    if changed:
+                        db.execute("""INSERT INTO advisory_changes
+                            (advisory_id,source_id,changed_at,changed_fields_json,
+                             source_observation_sha256) VALUES (?,'debian',?,?,?)""",
+                                   (advisory.advisory_id, observed_at,
+                                    canonical_json(changed), advisory_raw_hash))
+                db.execute("""INSERT OR IGNORE INTO advisory_vulnerabilities
+                    (advisory_id,cve_id,linked_source_id,linked_at)
+                    VALUES (?,?,'debian',?)""",
+                           (advisory.advisory_id, cve_id, observed_at))
+                for assertion in affected:
+                    db.execute("""INSERT OR IGNORE INTO affected_versions
+                        (cve_id,product_id,package_ecosystem,package_name,release_name,status,
+                         version_introduced,version_start_excluding,version_fixed,
+                         version_last_affected,version_end_excluding,source_id,
+                         source_key,observed_at,claim_json)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?, 'debian',?,?,?)""",
+                               (cve_id, assertion.get("product_id"), "debian",
+                                package_name, assertion.get("release_name"),
+                                assertion.get("status", "unknown"), None,
+                                assertion.get("start_excluding"),
+                                assertion.get("fixed_version"), None,
+                                assertion.get("end_excluding"),
+                                f"{package_name}:{assertion.get('release_name','')}",
+                                observed_at, canonical_json(assertion.get("claim", {}))))
+
     def upsert_advisory(self, item: Advisory, *, observed_at=None):
         observed_at = observed_at or utc_now()
         raw_json = item.raw_json
@@ -283,6 +386,35 @@ class SecurityWatcherRepository:
         finally:
             db.close()
 
+    def advisory_risk_details(self, advisory_ids):
+        if not advisory_ids:
+            return {}
+        db = self.store.connect()
+        try:
+            result = {advisory_id: {"scores": [], "exploited": [], "fixed_versions": []}
+                      for advisory_id in advisory_ids}
+            for advisory_id in result:
+                rows = db.execute("""SELECT s.cve_id,s.source_id,s.score_kind,s.score_version,
+                    s.score_value,s.severity,s.percentile,s.vector,s.score_date
+                    FROM advisory_vulnerabilities av JOIN score_observations s USING(cve_id)
+                    WHERE av.advisory_id=? ORDER BY s.score_date DESC,s.source_id""",
+                                  (advisory_id,)).fetchall()
+                result[advisory_id]["scores"] = [dict(row) for row in rows]
+                result[advisory_id]["exploited"] = [dict(row) for row in db.execute("""SELECT
+                    ke.cve_id,ke.date_added,ke.due_date,ke.ransomware_use,ke.required_action
+                    FROM advisory_vulnerabilities av JOIN known_exploitation ke USING(cve_id)
+                    WHERE av.advisory_id=? ORDER BY ke.date_added""", (advisory_id,)).fetchall()]
+                result[advisory_id]["fixed_versions"] = [dict(row) for row in db.execute("""SELECT DISTINCT
+                    cve_id,product_id,package_ecosystem,package_name,release_name,version_fixed,
+                    version_last_affected,version_end_excluding,source_id FROM advisory_vulnerabilities av
+                    JOIN affected_versions USING(cve_id) WHERE av.advisory_id=?
+                    AND (version_fixed IS NOT NULL OR version_last_affected IS NOT NULL
+                         OR version_end_excluding IS NOT NULL) ORDER BY package_name,release_name""",
+                                        (advisory_id,)).fetchall()]
+            return result
+        finally:
+            db.close()
+
     def list_source_health(self, source_ids):
         db = self.store.connect()
         try:
@@ -322,7 +454,7 @@ class SecurityWatcherRepository:
         db = self.store.connect()
         try:
             return [row["cve_id"] for row in db.execute(
-                "SELECT cve_id FROM vulnerabilities ORDER BY last_imported_at DESC LIMIT ?",
+                "SELECT cve_id FROM vulnerabilities ORDER BY cve_id LIMIT ?",
                 (limit,)).fetchall()]
         finally:
             db.close()
@@ -340,12 +472,13 @@ class SecurityWatcherRepository:
         db = self.store.connect()
         try:
             return [row["cve_id"] for row in db.execute("""SELECT v.cve_id
-                FROM vulnerabilities v WHERE NOT EXISTS (
+                FROM vulnerabilities v WHERE v.cve_id>? AND NOT EXISTS (
                     SELECT 1 FROM vulnerability_observations o
-                    WHERE o.cve_id=v.cve_id AND o.source_id=?)
-                AND v.cve_id>? ORDER BY v.cve_id LIMIT ?""", (source_id, after_cve_id, limit)).fetchall()]
+                    WHERE o.cve_id=v.cve_id AND o.source_id=? AND o.source_key=v.cve_id)
+                ORDER BY v.cve_id LIMIT ?""", (after_cve_id, source_id, limit)).fetchall()]
         finally:
             db.close()
+
 
     def product_package_map(self, ecosystem):
         db = self.store.connect()
@@ -360,16 +493,23 @@ class SecurityWatcherRepository:
     def product_package_ids(self, ecosystem, package_name):
         db = self.store.connect()
         try:
-            return [row["product_id"] for row in db.execute("""SELECT DISTINCT product_id
+            product_ids = {row["product_id"] for row in db.execute("""SELECT DISTINCT product_id
                 FROM product_packages WHERE ecosystem IN (?, 'generic') AND lower(package_name)=lower(?)
-                ORDER BY product_id""", (ecosystem, package_name)).fetchall()]
+                ORDER BY product_id""", (ecosystem, package_name)).fetchall()}
+            if ecosystem in {"debian", "ubuntu"}:
+                distro = db.execute("SELECT 1 FROM products WHERE product_id=? AND enabled=1",
+                                    (ecosystem,)).fetchone()
+                if distro is not None:
+                    product_ids.add(ecosystem)
+            return sorted(product_ids)
         finally:
             db.close()
 
     def save_affected_assertion(self, *, cve_id, source_id, source_key,
                                 package_ecosystem, package_name, release_name,
                                 status, introduced=None, fixed=None,
-                                last_affected=None, claim=None, observed_at=None,
+                                last_affected=None, start_excluding=None,
+                                end_excluding=None, claim=None, observed_at=None,
                                 product_id=None):
         observed_at = observed_at or utc_now()
         mappings = self.product_package_map(package_ecosystem) if package_name else {}
@@ -386,15 +526,16 @@ class SecurityWatcherRepository:
                 last_imported_at=excluded.last_imported_at""", (cve_id, observed_at, observed_at))
             db.execute("""INSERT OR IGNORE INTO affected_versions
                 (cve_id,product_id,package_ecosystem,package_name,release_name,status,
-                 version_introduced,version_fixed,version_last_affected,source_id,
+                 version_introduced,version_start_excluding,version_fixed,
+                 version_last_affected,version_end_excluding,source_id,
                  source_key,observed_at,claim_json)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (cve_id, product_id, package_ecosystem, package_name, release_name,
-                        status, introduced, fixed, last_affected, source_id, source_key,
-                        observed_at, claim_json))
+                        status, introduced, start_excluding, fixed, last_affected,
+                        end_excluding, source_id, source_key, observed_at, claim_json))
 
     def save_score(self, cve_id, *, source_id, kind, score_date,
-                   score, percentile=None, version=None, vector=None, raw=None,
+                   score, severity=None, percentile=None, version=None, vector=None, raw=None,
                    observed_at=None):
         if (kind not in {"CVSS", "EPSS"} or not isinstance(score_date, str)
                 or not 1 <= len(score_date) <= 64):
@@ -403,6 +544,8 @@ class SecurityWatcherRepository:
             raise ValueError("score_version_invalid")
         if vector is not None and (not isinstance(vector, str) or len(vector) > 2048):
             raise ValueError("score_vector_invalid")
+        if severity is not None and (not isinstance(severity, str) or len(severity) > 40):
+            raise ValueError("score_severity_invalid")
         if score is not None and (isinstance(score, bool) or not 0 <= float(score) <= (10 if kind == "CVSS" else 1)):
             raise ValueError("score_value_invalid")
         if percentile is not None and not 0 <= float(percentile) <= 1:
@@ -415,11 +558,11 @@ class SecurityWatcherRepository:
                 last_imported_at=excluded.last_imported_at""", (cve_id, observed_at, observed_at))
             db.execute("""INSERT INTO score_observations
                 (cve_id,source_id,score_kind,score_version,score_value,percentile,
-                 vector,score_date,observed_at,raw_json)
-                VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(cve_id,source_id,score_kind,score_version,score_date)
-                DO UPDATE SET score_value=excluded.score_value,percentile=excluded.percentile,
+                 severity,vector,score_date,observed_at,raw_json)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(cve_id,source_id,score_kind,score_version,score_date)
+                DO UPDATE SET score_value=excluded.score_value,severity=excluded.severity,percentile=excluded.percentile,
                 vector=excluded.vector,observed_at=excluded.observed_at,raw_json=excluded.raw_json""",
-                       (cve_id, source_id, kind, version or "", score, percentile, vector,
+                       (cve_id, source_id, kind, version or "", score, percentile, severity, vector,
                         score_date, observed_at, canonical_json(raw or {})))
 
     def save_kev(self, item, *, observed_at=None):
