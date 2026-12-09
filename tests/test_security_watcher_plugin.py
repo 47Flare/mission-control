@@ -96,6 +96,15 @@ class SecurityWatcherPluginTests(unittest.TestCase):
                                     headers={"X-CSRF-Token": token})
         self.assertEqual(response.status_code, 202)
 
+    def test_personal_state_request_body_is_bounded(self):
+        page = self.client.get("/dashboard/security-watcher/")
+        token = re.search(rb'name="core-csrf-token" content="([^"]+)"', page.data).group(1).decode()
+        response = self.client.post("/dashboard/security-watcher/api/advisories/unknown/state",
+                                    data=b"{" + b" " * 50_001 + b"}",
+                                    content_type="application/json",
+                                    headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 413)
+
 
 if __name__ == "__main__":
     unittest.main()

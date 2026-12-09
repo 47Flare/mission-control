@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="core-csrf-token" content="{{ core_csrf_token() }}">
   <title>Security Watcher</title>
   <link rel="stylesheet" href="{{ url_for('security_watcher.static', filename='watcher.css') }}">
 </head>
 <body>
-  <meta name="core-csrf-token" content="{{ core_csrf_token() }}">
   <main class="shell">
     <header class="top">
       <div><p class="eyebrow" data-i18n="eyebrow">Catálogo global</p><h1>Security Watcher</h1>

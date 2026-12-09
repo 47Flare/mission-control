@@ -159,6 +159,8 @@ class SecurityWatcherPlugin:
 
     def save_state(self, advisory_id):
         identity = self._identity()
+        if request.content_length is not None and request.content_length > 50_000:
+            abort(413)
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             abort(400)
