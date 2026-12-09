@@ -8,7 +8,7 @@ Data de execução: 9 de dezembro de 2026. A validação foi executada a partir 
 |---|---|---|
 | CVE Program | Pedido v5 individual de um CVE devolvido pelo NVD | ID igual ao pedido, 1 afirmação `affected`, `datePublished` e `dateUpdated` presentes |
 | NVD | API 2.0, página inicial de janela de 120 dias, tamanho 2.000 | 2.000 CVEs únicas de 117.822; 2.000/2.000 com publicação e modificação; 706 observações CVSS, scores 0–10; 320 entradas CPE com limites de versão |
-| CISA KEV | Snapshot JSON integral | 1.815 entradas validadas e identificadores CVE normalizados |
+| CISA KEV | Snapshot JSON integral | Snapshot revalidado: 1.819 entradas importadas, 1.819 avisos e 1.819 sinais KEV. |
 | FIRST EPSS | Batch de 160 CVEs de amostra | 159 valores encontrados, todos datados; scores amostrados 0,00306–0,78801 |
 | Debian Security Tracker | Snapshot JSON integral via streaming | 98.827.196 bytes, 4.270 packages top-level, 9 packages configurados correspondidos, 24.716 CVE/pacote, 24.654 CVEs únicas; 96.065 assertions resolvidas com versão fixa |
 | Debian DSA / DLA | Security Tracker team raw lists via HTTPS real | DSA: 1.291.836 bytes, 264 avisos atuais para 8 packages, 8.330 relações aviso↔CVE e 322 linhas pacote/release/fix. DLA: 1.041.380 bytes, 158 avisos atuais para 8 packages, 7.414 relações aviso↔CVE e 158 linhas pacote/release/fix. ETag presente nas duas fontes; `Last-Modified` ausente. As revisões foram deduplicadas pelo ID base, escolhendo a revisão mais recente; maior aviso contém 1.564 CVEs. O refresh condicional real devolveu 304 e zero bytes. A lista não inclui a URL do mail individual; os avisos apontam para os índices oficiais DSA/DLA, sem fabricar um URL específico. |
@@ -75,6 +75,7 @@ Não houve CVE KEV no prefixo dos primeiros 160 IDs NVD observados; por isso, o 
 | DSA sem alterações, seguinte refresh | 3,0 s para par de pedidos (inicial + condicional) | não medido separadamente | não medido separadamente | segundo pedido HTTP 304; 0 bytes de corpo |
 | Import inicial VuXML (6.942 avisos, 70 ticks simulados) | 199,923 s | 139,281 s | pico de alocações Python 46.533.279 bytes | rede 10.763.496 bytes; SQLite 56.291.328 bytes; 22.833 relações CVE e 28.148 claims |
 | VuXML sem alterações, refresh seguinte | 0,408 s | — | — | HTTP 304, 0 bytes de corpo |
+| CISA KEV integral (snapshot atual, 1.819 CVEs) | 21,298 s | 13,906 s | pico tracemalloc 7.127.022 bytes | 1.924.804 bytes recebidos; SQLite 6.492.160 bytes; 1.819 avisos e sinais KEV |
 | Ubuntu USN/OpenVEX, janela RSS recente (6 importados; 4 VEX pendentes, 3 callbacks simulados) | 5,140 s | 2,703 s | pico de alocações Python 1.792.523 bytes | 473.033 bytes em respostas HTTP bem-sucedidas; SQLite 237.568 → 6.369.280 bytes; 100 relações CVE; fila 4 |
 | USN-7666-1 real, 1 CVE / 156 PURLs | 0,239 s | 0,203 s | pico de alocações Python 323.684 bytes | 18.689 bytes; SQLite 237.568 → 299.008 bytes; 22 claims corrigidas package/release |
 | Import inicial Debian, 24.716 avisos | 20,291 s | 15,938 s | working set 28,9 → 36,9 MB; pico 39,4 MB | snapshot 98,83 MB; SQLite 225.435.648 bytes; WAL 0 |
