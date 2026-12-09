@@ -11,10 +11,11 @@ from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 from urllib.request import ProxyHandler
 
-from security_watcher.models import DEFAULT_PRODUCTS, Vulnerability
+from security_watcher.models import DEFAULT_PRODUCTS, Vulnerability, stable_advisory_id
 from security_watcher.repository import SecurityWatcherRepository
 from security_watcher.sources.cve_program import CVEProgramSource, linux_kernel_cna_details, record_path
 from security_watcher.sources.debian import DebianSecurityTrackerSource
+from security_watcher.sources.debian_advisories import parse_advisory_list
 from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_advisory
 from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
@@ -671,6 +672,162 @@ signature bytes
         self.assertEqual([(cve, package) for cve, package, *_ in records],
                          [("CVE-2025-12345", "openssl")])
         self.assertEqual(records.last_modified, "Wed, 09 Dec 2026 10:28:16 GMT")
+
+    def test_debian_dsa_dla_lists_parse_exact_packages_cves_dates_and_fixes(self):
+        dsa = """[09 Dec 2026] DSA-6694-1 pgbouncer - security update
+{CVE-2026-12345}
+[trixie] - pgbouncer 1.24.1-1+deb13u3
+
+[08 Dec 2026] DSA-6693-1 openssl - security update
+{CVE-2026-12346 CVE-2026-12347}
+[bookworm] - openssl 3.0.17-1~deb12u3
+[trixie] - openssl 3.5.4-1~deb13u1
+"""
+        records = parse_advisory_list(dsa, "DSA", {"openssl"})
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["advisory_id"], "DSA-6693")
+        self.assertEqual(records[0]["revision"], 1)
+        self.assertEqual(records[0]["published_at"], "2026-12-08")
+        self.assertEqual(records[0]["cve_ids"], ("CVE-2026-12346", "CVE-2026-12347"))
+        self.assertEqual(records[0]["fixed"], [
+            {"release": "bookworm", "package": "openssl", "fixed": "3.0.17-1~deb12u3"},
+            {"release": "trixie", "package": "openssl", "fixed": "3.5.4-1~deb13u1"}])
+        dla = """[08 Dec 2026] DLA-4976-1 util-linux - security update
+{CVE-2026-98765}
+[bookworm] - util-linux 2.38.1-5+deb12u4
+"""
+        self.assertEqual(parse_advisory_list(dla, "DLA", {"util-linux"})[0]["fixed"][0]["release"],
+                         "bookworm")
+
+    def test_debian_advisory_revisions_keep_stable_identity_and_newest_scope(self):
+        payload = """[09 Dec 2026] DSA-6694-1 openssl - initial security update
+{CVE-2026-12345}
+[trixie] - openssl 3.0.17-1
+
+[10 Dec 2026] DSA-6694-2 openssl - revised security update
+{CVE-2026-12345 CVE-2026-12346}
+[trixie] - openssl 3.0.17-2
+
+[11 Dec 2026] DSA-6695-1 openssl - security update
+{CVE-2026-12347}
+[trixie] - openssl 3.0.17-3
+
+[12 Dec 2026] DSA-6695-2 unrelated - corrected package scope
+{CVE-2026-12347}
+[trixie] - unrelated 1.0
+"""
+        records = parse_advisory_list(payload, "DSA", {"openssl"})
+        self.assertEqual([item["advisory_id"] for item in records], ["DSA-6694"])
+        self.assertEqual(records[0]["revision"], 2)
+        self.assertEqual(records[0]["source_reference"], "DSA-6694-2")
+        self.assertEqual(records[0]["cve_ids"], ("CVE-2026-12345", "CVE-2026-12346"))
+
+    def test_debian_dsa_rejects_kind_mismatch_and_invalid_header_date(self):
+        with self.assertRaisesRegex(ValueError, "debian_advisory_kind_invalid"):
+            parse_advisory_list("[09 Dec 2026] DLA-4976-1 openssl - update\n", "DSA", {"openssl"})
+        with self.assertRaisesRegex(ValueError, "debian_advisory_header_invalid"):
+            parse_advisory_list("[99 Dec 2026] DSA-6694-1 openssl - update\n", "DSA", {"openssl"})
+
+    def test_debian_advisory_backfill_uses_durable_eight_item_batches(self):
+        class Source:
+            def __init__(self):
+                self.calls = 0
+                self.rows = [{"advisory_id": f"DSA-{6690+i}-1", "title": "security update",
+                    "package": "openssl", "published_at": "2026-12-08",
+                    "cve_ids": (f"CVE-2026-{12345+i}",),
+                    "fixed": [{"release": "trixie", "package": "openssl", "fixed": f"3.0.{i+1}"}]}
+                    for i in range(9)]
+
+            def fetch(self, _source_id, _packages, **_kwargs):
+                self.calls += 1
+                return self.rows, "etag-v1", None
+
+        source = Source()
+        self.sources["debian-dsa"] = source
+        first = self.service._run_source("debian-dsa", self.now)
+        self.assertEqual(first["status"], "healthy")
+        self.assertEqual(first["records_seen"], 8)
+        self.assertEqual(self.repo.source_import_queue_count("debian-dsa"), 1)
+        second = self.service._run_source("debian-dsa", self.now + timedelta(minutes=5))
+        self.assertEqual(second["records_seen"], 1)
+        self.assertEqual(self.repo.source_import_queue_count("debian-dsa"), 0)
+        self.assertEqual(source.calls, 1)
+        state = json.loads(self.repo.source_sync_states(("debian-dsa",))["debian-dsa"]["cursor"])
+        self.assertEqual(state["mode"], "complete")
+
+    def test_debian_advisory_processing_failure_replays_staged_item_without_refetch(self):
+        class Source:
+            calls = 0
+            row = {"advisory_id": "DLA-4976-1", "title": "security update",
+                "package": "openssl", "published_at": "2026-12-08",
+                "cve_ids": ("CVE-2026-98765",),
+                "fixed": [{"release": "bookworm", "package": "openssl", "fixed": "3.0.17-1"}]}
+
+            def fetch(self, _source_id, _packages, **_kwargs):
+                self.calls += 1
+                return [self.row], "etag-v1", None
+
+        source = Source()
+        self.sources["debian-dla"] = source
+        original = self.repo.complete_source_import_queue_item
+        failed_once = False
+
+        def interrupt(*args):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise RuntimeError("synthetic interruption")
+            return original(*args)
+
+        self.repo.complete_source_import_queue_item = interrupt
+        first = self.service._run_source("debian-dla", self.now)
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(self.repo.source_import_queue_count("debian-dla"), 1)
+        self.repo.complete_source_import_queue_item = original
+        second = self.service._run_source("debian-dla", self.now + timedelta(minutes=15))
+        self.assertEqual(second["status"], "healthy")
+        self.assertEqual(source.calls, 1)
+        self.assertEqual(self.repo.source_import_queue_count("debian-dla"), 0)
+        db = self.repo.store.connect()
+        try:
+            row = db.execute("SELECT cve_id FROM advisory_vulnerabilities av JOIN security_advisories a USING(advisory_id) WHERE a.external_key='DLA-4976-1'").fetchone()
+        finally:
+            db.close()
+        self.assertEqual(row[0], "CVE-2026-98765")
+
+    def test_debian_advisory_revision_preserves_internal_identity_and_personal_state(self):
+        class Source:
+            revision = 1
+
+            def fetch(self, _source_id, _packages, **_kwargs):
+                row = {"advisory_id": "DSA-6694", "revision": self.revision,
+                    "source_reference": f"DSA-6694-{self.revision}",
+                    "title": "security update", "package": "openssl",
+                    "published_at": "2026-12-08",
+                    "cve_ids": ("CVE-2026-12345",) if self.revision == 1 else
+                               ("CVE-2026-12345", "CVE-2026-12346"),
+                    "fixed": [{"release": "trixie", "package": "openssl",
+                               "fixed": f"3.0.17-{self.revision}"}]}
+                return [row], f"etag-{self.revision}", None
+
+        source = Source()
+        self.sources["debian-dsa"] = source
+        self.service._run_source("debian-dsa", self.now)
+        aid = stable_advisory_id("debian-dsa", "DSA-6694")
+        self.repo.save_user_state("subject-1", aid,
+                                  {"is_favorite": True, "note": "reviewed"})
+        source.revision = 2
+        self.service._run_source("debian-dsa", self.now + timedelta(minutes=15))
+        db = self.repo.store.connect()
+        try:
+            count = db.execute("SELECT COUNT(*) FROM security_advisories WHERE source_id='debian-dsa' AND external_key='DSA-6694'").fetchone()[0]
+            linked_cves = db.execute("SELECT COUNT(*) FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,)).fetchone()[0]
+            state = db.execute("SELECT is_favorite,note FROM user_advisory_state WHERE subject_id='subject-1' AND advisory_id=?", (aid,)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(count, 1)
+        self.assertEqual(linked_cves, 2)
+        self.assertEqual(tuple(state), (1, "reviewed"))
 
     def test_stream_reader_rejects_oversize_and_invalid_trailing_json(self):
         class Response(BytesIO):

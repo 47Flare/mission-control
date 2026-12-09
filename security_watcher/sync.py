@@ -12,6 +12,7 @@ from .models import Advisory, Vulnerability, canonical_json
 from .sources.cisa_kev import CISAKEVSource
 from .sources.cve_program import CVEProgramSource, linux_kernel_cna_details
 from .sources.debian import DebianSecurityTrackerSource, iter_tracker_records
+from .sources.debian_advisories import DebianAdvisoryListSource
 from .sources.epss import FIRSTEPSSSource
 from .sources.freebsd import FreeBSDSecurityAdvisorySource
 from .sources.apache_httpd import ApacheHTTPDAdvisorySource
@@ -29,6 +30,8 @@ SOURCE_INTERVALS = {
     "cisa-kev": timedelta(hours=6),
     "first-epss": timedelta(hours=24),
     "debian": timedelta(hours=24),
+    "debian-dsa": timedelta(hours=24),
+    "debian-dla": timedelta(hours=24),
     "ubuntu": timedelta(hours=24),
     "cve-program": timedelta(hours=24),
     "freebsd": timedelta(hours=24),
@@ -71,6 +74,8 @@ class SecurityWatcherSyncService:
                 "cisa-kev": CISAKEVSource(),
                 "first-epss": FIRSTEPSSSource(),
                 "debian": DebianSecurityTrackerSource(),
+                "debian-dsa": DebianAdvisoryListSource(),
+                "debian-dla": DebianAdvisoryListSource(),
                 "ubuntu": UbuntuOSVSource(),
                 "freebsd": FreeBSDSecurityAdvisorySource(),
                 "nginx": NginxAdvisorySource(),
@@ -154,6 +159,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "apache-httpd" and next_cursor != "0")
                  or (source_id in {"caddy", "opnsense", "stalwart", "php", "mariadb"} and next_cursor != "0")
                  or (source_id == "proxmox-ve" and next_cursor != "0")
+                 or (source_id in {"debian-dsa", "debian-dla"} and next_cursor != "0")
                  or (source_id == "linux-kernel" and next_cursor.startswith("linux-cna-more:"))
                  or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
                  or (source_id in {"first-epss", "ubuntu"}
@@ -433,6 +439,98 @@ class SecurityWatcherSyncService:
                 return 0, 0, state.get("cursor")
             raise
         return seen, changed, records.last_modified or state.get("cursor")
+
+    def _sync_debian_dsa(self, now):
+        return self._sync_debian_advisory_list("debian-dsa", now)
+
+    def _sync_debian_dla(self, now):
+        return self._sync_debian_advisory_list("debian-dla", now)
+
+    def _sync_debian_advisory_list(self, source_id, now):
+        state = self.repository.source_sync_states((source_id,)).get(source_id, {})
+        try:
+            cursor = json.loads(state.get("cursor") or "{}")
+        except (TypeError, ValueError):
+            cursor = {}
+        if not isinstance(cursor, dict):
+            cursor = {}
+        pending = self.repository.source_import_queue_count(source_id)
+        seen = changed = 0
+        if pending == 0:
+            tracked = {item["package_name"].casefold()
+                       for item in self.repository.tracked_packages("debian")}
+            query_hash = sha256(canonical_json(sorted(tracked)).encode("utf-8")).hexdigest()
+            validators_match = cursor.get("mode") == "complete" and cursor.get("query_hash") == query_hash
+            records, etag, last_modified = self.sources[source_id].fetch(
+                source_id, tracked,
+                etag=cursor.get("etag") if validators_match else None,
+                last_modified=cursor.get("last_modified") if validators_match else None)
+            if records is None:
+                return 0, 0, json.dumps({"mode": "complete", "etag": etag,
+                    "last_modified": last_modified, "query_hash": query_hash}, separators=(",", ":"))
+            staged = []
+            for record in records:
+                digest = sha256(canonical_json(record).encode("utf-8")).hexdigest()
+                if not self.repository.advisory_observation_exists(
+                        source_id, record["advisory_id"], digest):
+                    staged.append(record)
+            self.repository.stage_source_import_queue(source_id, staged,
+                queued_at=now.isoformat().replace("+00:00", "Z"))
+            cursor = {"mode": "queue", "etag": etag, "last_modified": last_modified,
+                      "query_hash": query_hash}
+            pending = len(staged)
+            if pending == 0:
+                cursor["mode"] = "complete"
+                return len(records), 0, json.dumps(cursor, separators=(",", ":"))
+
+        tracked_map = {}
+        for item in self.repository.tracked_packages("debian"):
+            tracked_map.setdefault(item["package_name"].casefold(), set()).add(item["product_id"])
+        for queued in self.repository.source_import_queue_batch(source_id, limit=8):
+            record = json.loads(queued["payload_json"])
+            package = record["package"]
+            cves = tuple(record["cve_ids"])
+            fixed = record["fixed"]
+            external_key = record["advisory_id"]
+            if source_id == "debian-dsa":
+                # The structured list has no announcement-mail URL; link to
+                # Debian's official index instead of inventing a message path.
+                url = "https://www.debian.org/security/"
+            else:
+                url = "https://www.debian.org/lts/security/"
+            fixes_text = "; ".join(f"{item['release']}: {item['fixed']}" for item in fixed)
+            summary = f"Debian package: {package}. Fixed versions: {fixes_text or 'not specified by source'}."
+            advisory = Advisory(source_id, external_key,
+                f"{external_key}: {record['title']}", summary=summary, url=url,
+                disclosed_at=record["published_at"], source_published_at=record["published_at"],
+                cve_ids=cves, raw=record)
+            aid = self.repository.upsert_advisory(advisory)
+            products = tracked_map.get(package.casefold(), set())
+            assertions_by_product = {product_id: [] for product_id in products}
+            for product_id in products:
+                self.repository.link_advisory_product(aid, product_id, source_id)
+            for fix in fixed:
+                for cve_id in cves:
+                    for product_id in products:
+                        assertions_by_product[product_id].append({
+                            "cve_id": cve_id,
+                            "source_key": f"{external_key}:{fix['release']}:{package}",
+                            "package_ecosystem": "debian", "package_name": package,
+                            "release_name": fix["release"], "status": "affected",
+                            "fixed": fix["fixed"],
+                            "claim": {"advisory_id": external_key, "package": package,
+                                      "fixed_version": fix["fixed"], "release": fix["release"]}})
+            for product_id, assertions in assertions_by_product.items():
+                self.repository.save_affected_assertions(source_id=source_id,
+                    product_id=product_id, source_key_prefix=f"{external_key}:",
+                    assertions=assertions)
+            self.repository.complete_source_import_queue_item(source_id,
+                queued["external_key"], queued["payload_sha256"])
+            seen += 1
+            changed += 1
+        remaining = self.repository.source_import_queue_count(source_id)
+        cursor["mode"] = "queue" if remaining else "complete"
+        return seen, changed, json.dumps(cursor, separators=(",", ":"))
 
     def _sync_freebsd(self, _now):
         state = self.repository.source_sync_states(("freebsd",)).get("freebsd", {})

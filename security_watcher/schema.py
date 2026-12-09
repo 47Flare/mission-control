@@ -218,4 +218,17 @@ def migration_3(db):
     db.execute("CREATE INDEX advisory_product_lookup ON advisory_products(product_id,advisory_id)")
 
 
-MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3}
+def migration_4(db):
+    db.execute("""CREATE TABLE source_import_queue (
+        queue_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_id TEXT NOT NULL,
+        external_key TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        payload_sha256 TEXT NOT NULL,
+        queued_at TEXT NOT NULL,
+        UNIQUE(source_id, external_key)
+    )""")
+    db.execute("CREATE INDEX source_import_queue_order ON source_import_queue(source_id,queue_id)")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4}

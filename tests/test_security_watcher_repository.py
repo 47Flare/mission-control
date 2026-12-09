@@ -58,7 +58,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 3)
+        self.assertEqual(self.repo.migrate(), 4)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -138,6 +138,18 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.assertEqual(self.repo.cve_program_delta_pending()[0]["cve_id"], "CVE-2025-12345")
         self.repo.complete_cve_program_delta("CVE-2025-12345")
         self.assertEqual(self.repo.cve_program_delta_count(), 0)
+
+    def test_source_import_queue_is_durable_bounded_and_acknowledged_by_payload_hash(self):
+        records = [{"advisory_id": f"DSA-{number}-1", "package": "openssl"}
+                   for number in range(10)]
+        self.assertEqual(self.repo.stage_source_import_queue("debian-dsa", records), 10)
+        batch = self.repo.source_import_queue_batch("debian-dsa", limit=8)
+        self.assertEqual(len(batch), 8)
+        self.repo.complete_source_import_queue_item("debian-dsa", batch[0]["external_key"], "wrong")
+        self.assertEqual(self.repo.source_import_queue_count("debian-dsa"), 10)
+        self.repo.complete_source_import_queue_item("debian-dsa", batch[0]["external_key"],
+                                                   batch[0]["payload_sha256"])
+        self.assertEqual(self.repo.source_import_queue_count("debian-dsa"), 9)
 
     def test_distro_package_observations_also_match_the_distribution_product(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)

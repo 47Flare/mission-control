@@ -351,7 +351,7 @@ class SecurityWatcherRepository:
         """Append a complete source snapshot and tombstone omitted old claims."""
         if (not source_id or not product_id or not isinstance(source_key_prefix, str)
                 or not source_key_prefix or len(source_key_prefix) > 512
-                or not isinstance(assertions, list) or len(assertions) > 1000):
+                or not isinstance(assertions, list) or len(assertions) > 5000):
             raise ValueError("affected_snapshot_invalid")
         observed_at = observed_at or utc_now()
         desired = set()
@@ -410,6 +410,60 @@ class SecurityWatcherRepository:
                             row["version_start_excluding"], row["version_fixed"],
                             row["version_last_affected"], row["version_end_excluding"],
                             source_id, row["source_key"], observed_at, tombstone))
+
+    def stage_source_import_queue(self, source_id, records, *, queued_at=None):
+        """Durably stage a bounded snapshot before processing it across worker leases."""
+        from hashlib import sha256
+        queued_at = queued_at or utc_now()
+        values = []
+        for item in records:
+            external_key = item.get("advisory_id")
+            payload = canonical_json(item, max_bytes=1_000_000)
+            if not isinstance(external_key, str) or not external_key or len(external_key) > 512:
+                raise ValueError("source_queue_identity_invalid")
+            values.append((source_id, external_key, payload,
+                           sha256(payload.encode("utf-8")).hexdigest(), queued_at))
+        with self.store.transaction() as db:
+            db.executemany("""INSERT OR IGNORE INTO source_import_queue
+                (source_id,external_key,payload_json,payload_sha256,queued_at)
+                VALUES (?,?,?,?,?)""", values)
+        return len(values)
+
+    def source_import_queue_batch(self, source_id, *, limit=8):
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("source_queue_limit_invalid")
+        db = self.store.connect()
+        try:
+            return [dict(row) for row in db.execute("""SELECT external_key,payload_json,payload_sha256
+                FROM source_import_queue WHERE source_id=? ORDER BY queue_id LIMIT ?""",
+                (source_id, limit))]
+        finally:
+            db.close()
+
+    def source_import_queue_count(self, source_id):
+        db = self.store.connect()
+        try:
+            return db.execute("SELECT COUNT(*) FROM source_import_queue WHERE source_id=?",
+                              (source_id,)).fetchone()[0]
+        finally:
+            db.close()
+
+    def complete_source_import_queue_item(self, source_id, external_key, payload_sha256):
+        with self.store.transaction() as db:
+            db.execute("""DELETE FROM source_import_queue
+                WHERE source_id=? AND external_key=? AND payload_sha256=?""",
+                       (source_id, external_key, payload_sha256))
+
+    def advisory_observation_exists(self, source_id, external_key, payload_sha256):
+        db = self.store.connect()
+        try:
+            row = db.execute("""SELECT 1 FROM security_advisories a
+                JOIN advisory_observations o USING(advisory_id)
+                WHERE a.source_id=? AND a.external_key=? AND o.raw_sha256=? LIMIT 1""",
+                (source_id, external_key, payload_sha256)).fetchone()
+            return row is not None
+        finally:
+            db.close()
 
     def save_user_state(self, subject_id: str, advisory_id: str,
                         changes: Mapping[str, Any], *, changed_at=None):
