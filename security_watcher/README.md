@@ -1,4 +1,4 @@
-# Security Watcher 0.2.4
+# Security Watcher 0.2.5
 
 Plugin Atlas para monitorização global de CVEs e avisos oficiais, inicialmente apenas Superadmin. O catálogo global mantém os 14 produtos aprovados: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel.
 

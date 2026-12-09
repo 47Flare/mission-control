@@ -591,7 +591,7 @@ class SecurityWatcherRepository:
         db = self.store.connect()
         try:
             return [row["cve_id"] for row in db.execute("""SELECT DISTINCT cve_id
-                FROM affected_versions WHERE product_id='linux-kernel' AND cve_id>?
+                FROM affected_versions WHERE product_id='linux-kernel' AND source_id='nvd' AND cve_id>?
                 ORDER BY cve_id LIMIT ?""", (last_cve_id, limit)).fetchall()]
         finally:
             db.close()

@@ -63,6 +63,16 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_linux_kernel_candidates_only_include_nvd_product_matches(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        for cve, source in (("CVE-2026-12001", "nvd"), ("CVE-2026-12002", "debian")):
+            self.repo.upsert_vulnerability(Vulnerability(cve), source_id=source, source_key=cve,
+                raw={}, normalized={})
+            self.repo.save_affected_assertion(cve_id=cve, source_id=source,
+                source_key=f"{source}-linux", package_ecosystem=None, package_name=None,
+                release_name=None, status="affected", claim={}, product_id="linux-kernel")
+        self.assertEqual(self.repo.linux_kernel_cve_ids_after("", limit=9), ["CVE-2026-12001"])
+
     def query(self, sql, args=()):
         db = self.store.connect()
         try:
