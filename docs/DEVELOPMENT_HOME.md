@@ -89,9 +89,9 @@ Nesta máquina, `git ls-remote` e `git fetch` falharam no sandbox normal com GCM
 
 ## Estado do inventário local/remoto
 
-Snapshot read-only de 2026-12-09, depois de `git fetch --no-tags origin` no clone central e antes de criar a worktree desta documentação: GitHub API enumerou 255 branches remotas; clone tinha 447 refs de branch locais, das quais 199 sem branch remota com o mesmo nome; 7 branches remotas não tinham ref local com o mesmo nome. Havia 445 worktrees registadas, 50 dirty e zero paths em falta. Esta worktree de documentação foi criada depois da contagem; as suas alterações estão isoladas numa branch nova.
+Snapshot read-only final de 2026-12-09, depois da publicação desta referência: GitHub API enumerou 256 branches remotas; clone tinha 448 refs de branch locais, das quais 199 sem branch remota com o mesmo nome; 7 branches remotas não tinham ref local com o mesmo nome. Havia 446 worktrees registadas, 51 dirty e zero paths em falta. A contagem inclui esta branch de documentação publicada. Nenhuma worktree dirty foi alterada ou limpa.
 
-Relação das 255 refs remotas com a base DEV: 83 são ancestrais/contidas na base, 10 têm a base DEV como ancestral, 162 divergiram. Estes números descrevem topologia Git, não atividade nem estado de abandono. A auditoria não encontrou prova suficiente para eliminar ou declarar branches/worktrees abandonadas; ownership/uso tem de ser confirmado pelo responsável. Preserva alterações locais e usa commits/PRs/ancestralidade para classificar integração, não a idade do nome da branch.
+Relação das 256 refs remotas com a base DEV: 83 são ancestrais/contidas na base, 11 têm a base DEV como ancestral, 162 divergiram. Estes números descrevem topologia Git, não atividade nem estado de abandono. A auditoria não encontrou prova suficiente para eliminar ou declarar branches/worktrees abandonadas; ownership/uso tem de ser confirmado pelo responsável. Preserva alterações locais e usa commits/PRs/ancestralidade para classificar integração, não a idade do nome da branch.
 
 ## Responsabilidades e coordenação
 
