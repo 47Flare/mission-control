@@ -93,7 +93,7 @@ CPU/memória são medições do processo Python local Windows e armazenamento é
 
 ## Execução local
 
-Em 9 de dezembro de 2026, 94 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check`, compilação Python e `git diff --check` também passaram após a regressão que restringe candidatos Linux CNA a claims NVD. A wheel 0.2.4 ficou supersedida pelo fix de escopo 0.2.5; a wheel do commit atual será registada após build/verify. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
+Em 9 de dezembro de 2026, 94 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check`, compilação Python e `git diff --check` também passaram após a regressão que restringe candidatos Linux CNA a claims NVD. A wheel 0.2.5 foi construída do archive do commit `96d057e9623a89afd28c011d711b31b8ce4291bc`, SHA-256 `3d761bccb533ed52185227b6ae382d596252ac5cefa397f788c1bff385228084`, e verificada pelo helper oficial. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
 
 ## Roadmap e cobertura
 
