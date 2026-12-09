@@ -1240,9 +1240,28 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
         self.assertEqual(source.fetch_index(etag=etag), (None, None, etag))
         self.assertEqual(len(source.http.calls), 3)
 
+    def test_ubuntu_usn_detail_must_match_indexed_git_blob_sha(self):
+        value = {"@context": "https://openvex.dev/ns/v0.2.0",
+            "@id": "https://github.com/canonical/ubuntu-security-notices/blob/main/vex/usn/USN-9727-1",
+            "author": "Canonical Ltd.", "timestamp": "2026-12-09T10:00:00Z", "version": 1,
+            "statements": [{"vulnerability": {"@id": "https://ubuntu.com/security/notices/USN-9727-1",
+                "name": "USN-9727-1", "aliases": ["CVE-2026-12345"], "description": "Fix."},
+                "timestamp": "2026-12-09T10:00:00Z", "products": [], "status": "fixed"}]}
+        body = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        expected = __import__("hashlib").sha1(b"blob " + str(len(body)).encode() + b"\0" + body).hexdigest()
+        class FakeHTTP:
+            def get(self, *_args, **_kwargs):
+                return type("R", (), {"status": 200, "headers": {}, "body": body})()
+        source = UbuntuUSNVEXSource(http=FakeHTTP())
+        parsed, _raw = source.fetch_vex("USN-9727-1", expected_sha=expected)
+        self.assertEqual(parsed["cve_ids"], ["CVE-2026-12345"])
+        with self.assertRaises(FeedError) as error:
+            source.fetch_vex("USN-9727-1", expected_sha="0" * 40)
+        self.assertEqual(error.exception.code, "ubuntu_usn_blob_sha_mismatch")
+
     def test_ubuntu_usn_archive_index_imports_history_and_reconciles_changed_blobs(self):
         class Source:
-            def __init__(self): self.revision = 1; self.vex_calls = 0
+            def __init__(self): self.revision = 1; self.vex_calls = 0; self.expected_hashes = []
             def fetch_feed(self, **_kwargs): return None, '"rss"', None
             def fetch_index(self, *, etag=None):
                 revision = self.revision
@@ -1250,8 +1269,9 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
                     "title": "USN-9727-1", "url": "https://ubuntu.com/security/notices/USN-9727-1",
                     "source_published_at": None}
                 return {"tree_sha": str(revision) * 40, "rows": [row]}, None, f'"index-{revision}"'
-            def fetch_vex(self, external_key):
+            def fetch_vex(self, external_key, *, expected_sha=None):
                 self.vex_calls += 1
+                self.expected_hashes.append(expected_sha)
                 cve = "CVE-2026-12349" if self.revision == 1 else "CVE-2026-12350"
                 return {"advisory_id": external_key, "version": self.revision,
                     "source_modified_at": f"2026-12-0{self.revision}T00:00:00Z",
@@ -1284,6 +1304,7 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
         self.assertEqual(tuple(state), (1, "keep"))
         self.assertEqual(history, 2)
         self.assertEqual(revisions, "2" * 40)
+        self.assertEqual(source.expected_hashes, ["1" * 40, "2" * 40])
 
     def test_ubuntu_usn_sync_links_fixed_package_and_preserves_feed_validators(self):
         class Source:

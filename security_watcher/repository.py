@@ -540,15 +540,31 @@ class SecurityWatcherRepository:
                 previous = db.execute("""SELECT upstream_sha FROM source_advisory_index
                     WHERE source_id=? AND external_key=?""", (source_id, key)).fetchone()
                 if previous is None or previous[0] != upstream_sha:
-                    payload = canonical_json(item, max_bytes=1_000_000)
+                    queue_item = dict(item)
+                    queued = db.execute("""SELECT payload_json FROM source_import_queue
+                        WHERE source_id=? AND external_key=?""", (source_id, key)).fetchone()
+                    if queued:
+                        try:
+                            prior_payload = json.loads(queued[0])
+                        except (TypeError, ValueError):
+                            raise ValueError("source_queue_payload_invalid") from None
+                        if isinstance(prior_payload, dict):
+                            # Keep richer RSS metadata while replacing the archive
+                            # revision hash so fetch can verify the exact Git blob.
+                            for field in ("title", "url", "source_published_at"):
+                                if prior_payload.get(field) is not None:
+                                    queue_item[field] = prior_payload[field]
+                    payload = canonical_json(queue_item, max_bytes=1_000_000)
                     staged.append((source_id, key, payload,
                         sha256(payload.encode("utf-8")).hexdigest(), queued_at))
                     db.execute("""INSERT INTO source_advisory_index(source_id,external_key,upstream_sha)
                         VALUES (?,?,?) ON CONFLICT(source_id,external_key) DO UPDATE
                         SET upstream_sha=excluded.upstream_sha""", (source_id, key, upstream_sha))
-            db.executemany("""INSERT OR IGNORE INTO source_import_queue
+            db.executemany("""INSERT INTO source_import_queue
                 (source_id,external_key,payload_json,payload_sha256,queued_at)
-                VALUES (?,?,?,?,?)""", staged)
+                VALUES (?,?,?,?,?) ON CONFLICT(source_id,external_key) DO UPDATE SET
+                payload_json=excluded.payload_json,payload_sha256=excluded.payload_sha256,
+                queued_at=excluded.queued_at,attempt_count=0,available_at=''""", staged)
         return len(staged)
 
     def replace_source_import_queue_snapshot(self, source_id, records, *, queued_at=None):

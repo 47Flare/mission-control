@@ -125,15 +125,20 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.assertEqual(status, "active")
 
     def test_upstream_advisory_index_queues_only_new_or_changed_blobs_atomically(self):
-        first = {"advisory_id": "USN-9727-1", "blob_sha": "a" * 40,
-            "title": "USN-9727-1", "url": "https://ubuntu.com/security/notices/USN-9727-1",
-            "source_published_at": None}
+        rss = {"advisory_id": "USN-9727-1", "title": "RSS title",
+            "url": "https://ubuntu.com/security/notices/USN-9727-1",
+            "source_published_at": "2026-12-08T12:00:00Z"}
+        self.repo.stage_source_import_queue("ubuntu-usn", [rss])
+        first = {**rss, "blob_sha": "a" * 40}
         changed = {**first, "blob_sha": "b" * 40}
         self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 1)
         self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 0)
         self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [changed]), 1)
         queued = self.repo.source_import_queue_batch("ubuntu-usn", limit=1)
-        self.assertEqual(json.loads(queued[0]["payload_json"])["blob_sha"], "a" * 40)
+        payload = json.loads(queued[0]["payload_json"])
+        self.assertEqual(payload["blob_sha"], "b" * 40)
+        self.assertEqual((payload["title"], payload["source_published_at"]),
+            ("RSS title", "2026-12-08T12:00:00Z"))
         with self.assertRaises(ValueError):
             self.repo.stage_source_advisory_index("ubuntu-usn", [
                 {**first, "advisory_id": "USN-9727-2"},

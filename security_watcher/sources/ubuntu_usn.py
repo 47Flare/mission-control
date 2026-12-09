@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+from hashlib import sha1
 import json
 import re
 from urllib.parse import parse_qsl
@@ -233,14 +234,26 @@ class UbuntuUSNVEXSource:
             raise FeedError(SOURCE_ID, str(exc)) from None
         return rows, new_etag, new_modified
 
-    def fetch_vex(self, external_key):
+    def fetch_vex(self, external_key, *, expected_sha=None):
         if not isinstance(external_key, str) or not NOTICE_ID.fullmatch(external_key):
             raise FeedError(SOURCE_ID, "ubuntu_usn_id_invalid")
+        if expected_sha is not None and (not isinstance(expected_sha, str)
+                or not SHA1.fullmatch(expected_sha)):
+            raise FeedError(SOURCE_ID, "ubuntu_usn_blob_sha_invalid")
         url = VEX_URL.format(key=external_key)
-        value, response = self.http.get_json(SOURCE_ID, url,
-            allowed_hosts=VEX_HOSTS, max_bytes=MAX_VEX_BYTES, timeout=20)
+        response = self.http.get(SOURCE_ID, url,
+            allowed_hosts=VEX_HOSTS, max_bytes=MAX_VEX_BYTES, timeout=20,
+            headers={"Accept": "application/json"})
         self.last_response_bytes = len(response.body)
         self.total_response_bytes += self.last_response_bytes
+        if expected_sha is not None:
+            object_header = b"blob " + str(len(response.body)).encode("ascii") + b"\0"
+            if sha1(object_header + response.body).hexdigest() != expected_sha:
+                raise FeedError(SOURCE_ID, "ubuntu_usn_blob_sha_mismatch")
+        try:
+            value = json.loads(response.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise FeedError(SOURCE_ID, "json_invalid") from None
         try:
             return parse_usn_vex(value, external_key), value
         except ValueError as exc:

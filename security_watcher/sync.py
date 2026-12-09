@@ -1317,7 +1317,11 @@ class SecurityWatcherSyncService:
         for queued in batch:
             feed_record = json.loads(queued["payload_json"])
             try:
-                vex, raw_vex = self.sources[source_id].fetch_vex(feed_record["advisory_id"])
+                if feed_record.get("blob_sha") is not None:
+                    vex, raw_vex = self.sources[source_id].fetch_vex(
+                        feed_record["advisory_id"], expected_sha=feed_record["blob_sha"])
+                else:
+                    vex, raw_vex = self.sources[source_id].fetch_vex(feed_record["advisory_id"])
             except FeedError as exc:
                 if exc.code == "http_404":
                     deferred += 1
