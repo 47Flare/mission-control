@@ -583,6 +583,19 @@ class SecurityWatcherRepository:
         finally:
             db.close()
 
+    def linux_kernel_cve_ids_after(self, last_cve_id="", *, limit=9):
+        """List CVEs with an existing explicit Linux kernel product claim."""
+        if (not isinstance(last_cve_id, str) or len(last_cve_id) > 32
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise ValueError("linux_kernel_cve_query_invalid")
+        db = self.store.connect()
+        try:
+            return [row["cve_id"] for row in db.execute("""SELECT DISTINCT cve_id
+                FROM affected_versions WHERE product_id='linux-kernel' AND cve_id>?
+                ORDER BY cve_id LIMIT ?""", (last_cve_id, limit)).fetchall()]
+        finally:
+            db.close()
+
     def vulnerability_ids_missing_source(self, source_id, *, limit=100, after_cve_id=""):
         db = self.store.connect()
         try:

@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from .models import Advisory, Vulnerability, canonical_json
 from .sources.cisa_kev import CISAKEVSource
-from .sources.cve_program import CVEProgramSource
+from .sources.cve_program import CVEProgramSource, linux_kernel_cna_details
 from .sources.debian import DebianSecurityTrackerSource, iter_tracker_records
 from .sources.epss import FIRSTEPSSSource
 from .sources.freebsd import FreeBSDSecurityAdvisorySource
@@ -39,6 +39,7 @@ SOURCE_INTERVALS = {
     "openssl": timedelta(hours=24),
     "php": timedelta(hours=24),
     "mariadb": timedelta(hours=24),
+    "linux-kernel": timedelta(hours=24),
 }
 MAX_SOURCE_RECORDS = 10_000
 NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
@@ -60,23 +61,30 @@ class SecurityWatcherSyncService:
                  clock=lambda: datetime.now(timezone.utc)):
         self.repository = repository
         self.configuration = configuration
-        self.sources = sources or {
-            "nvd": NVDSource(),
-            "cve-program": CVEProgramSource(),
-            "cisa-kev": CISAKEVSource(),
-            "first-epss": FIRSTEPSSSource(),
-            "debian": DebianSecurityTrackerSource(),
-            "ubuntu": UbuntuOSVSource(),
-            "freebsd": FreeBSDSecurityAdvisorySource(),
-            "nginx": NginxAdvisorySource(),
-            "apache-httpd": ApacheHTTPDAdvisorySource(),
-            "caddy": GitHubRepositoryAdvisorySource("caddy"),
-            "opnsense": GitHubRepositoryAdvisorySource("opnsense"),
-            "stalwart": GitHubRepositoryAdvisorySource("stalwart"),
-            "openssl": OpenSSLVulnerabilitySource(),
-            "php": GitHubRepositoryAdvisorySource("php"),
-            "mariadb": GitHubRepositoryAdvisorySource("mariadb"),
-        }
+        if sources is None:
+            cve_program_source = CVEProgramSource()
+            self.sources = {
+                "nvd": NVDSource(),
+                "cve-program": cve_program_source,
+                "cisa-kev": CISAKEVSource(),
+                "first-epss": FIRSTEPSSSource(),
+                "debian": DebianSecurityTrackerSource(),
+                "ubuntu": UbuntuOSVSource(),
+                "freebsd": FreeBSDSecurityAdvisorySource(),
+                "nginx": NginxAdvisorySource(),
+                "apache-httpd": ApacheHTTPDAdvisorySource(),
+                "caddy": GitHubRepositoryAdvisorySource("caddy"),
+                "opnsense": GitHubRepositoryAdvisorySource("opnsense"),
+                "stalwart": GitHubRepositoryAdvisorySource("stalwart"),
+                "openssl": OpenSSLVulnerabilitySource(),
+                "php": GitHubRepositoryAdvisorySource("php"),
+                "mariadb": GitHubRepositoryAdvisorySource("mariadb"),
+                # The worker task reads CVE Program records through the same safe
+                # client; the alias ensures its cursor/health state is loaded.
+                "linux-kernel": cve_program_source,
+            }
+        else:
+            self.sources = sources
         self.clock = clock
 
     def _setting(self, key, default=None, *, secret=False):
@@ -142,6 +150,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "nginx" and next_cursor != "0")
                  or (source_id == "apache-httpd" and next_cursor != "0")
                  or (source_id in {"caddy", "opnsense", "stalwart", "php", "mariadb"} and next_cursor != "0")
+                 or (source_id == "linux-kernel" and next_cursor.startswith("linux-cna-more:"))
                  or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
                  or (source_id in {"first-epss", "ubuntu"}
                      and next_cursor != "0"))
@@ -303,6 +312,7 @@ class SecurityWatcherSyncService:
                 source_published_at=vulnerability.disclosed_at,
                 source_modified_at=vulnerability.source_modified_at,
             )
+            self._upsert_linux_kernel_cna_advisory(raw, vulnerability)
             changed += 1
             self.repository.complete_cve_program_delta(cve_id)
         has_more = self.repository.cve_program_delta_count() > 0
@@ -570,6 +580,62 @@ class SecurityWatcherSyncService:
 
     def _sync_caddy(self, _now):
         return self._sync_github_repository_advisories("caddy")
+
+    def _upsert_linux_kernel_cna_advisory(self, raw, vulnerability):
+        details = linux_kernel_cna_details(raw)
+        if details is None:
+            return False
+        advisory = Advisory("linux-kernel", details["cve_id"], details["title"],
+            summary=details["summary"],
+            url=f"https://www.cve.org/CVERecord?id={details['cve_id']}",
+            source_published_at=details["published_at"] or vulnerability.disclosed_at,
+            cve_ids=(details["cve_id"],),
+            raw={"cna": "Linux", "affected": details["affected"]})
+        self.repository.upsert_advisory(advisory)
+        self.repository.link_advisory_product(advisory.advisory_id,
+            "linux-kernel", "cve-program")
+        return True
+
+    def _sync_linux_kernel(self, _now):
+        # The Linux CVE team announces assignments through lore; the network
+        # runtime currently denies that archive. Use the same signed-off CNA
+        # records in the official CVE List, restricted to existing NVD Linux
+        # product matches. NVD history completion bounds the initial snapshot.
+        nvd_cursor = self.repository.source_sync_states(("nvd",)).get("nvd", {}).get("cursor") or ""
+        if not nvd_cursor.startswith("nvd-live:"):
+            return 0, 0, "linux-cna-wait-nvd"
+        cursor = self.repository.source_sync_states(("linux-kernel",)).get("linux-kernel", {}).get("cursor") or ""
+        if cursor in {"", "0", "linux-cna-wait-nvd"}:
+            after = ""
+        elif cursor.startswith("linux-cna-done:") or cursor.startswith("linux-cna-more:"):
+            after = cursor.partition(":")[2]
+        else:
+            raise ValueError("linux_kernel_cursor_invalid")
+        candidate_ids = self.repository.linux_kernel_cve_ids_after(after, limit=9)
+        selected = candidate_ids[:8]
+        if not selected:
+            return 0, 0, "linux-cna-done:" + after
+        source = self.sources["cve-program"]
+        seen = changed = 0
+        for cve_id in selected:
+            try:
+                vulnerability, raw, normalized, _url = source.fetch(cve_id)
+            except FeedError as exc:
+                if exc.code != "http_404":
+                    raise
+                seen += 1
+                continue
+            self.repository.upsert_vulnerability(
+                vulnerability, source_id="cve-program", source_key=cve_id,
+                raw=raw, normalized=normalized,
+                source_published_at=vulnerability.disclosed_at,
+                source_modified_at=vulnerability.source_modified_at)
+            seen += 1
+            changed += int(self._upsert_linux_kernel_cna_advisory(raw, vulnerability))
+        next_after = selected[-1]
+        next_cursor = ("linux-cna-more:" if len(candidate_ids) > len(selected)
+                       else "linux-cna-done:") + next_after
+        return seen, changed, next_cursor
 
     def _sync_php(self, _now):
         return self._sync_github_repository_advisories("php")

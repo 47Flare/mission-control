@@ -13,7 +13,7 @@ from urllib.request import ProxyHandler
 
 from security_watcher.models import DEFAULT_PRODUCTS, Vulnerability
 from security_watcher.repository import SecurityWatcherRepository
-from security_watcher.sources.cve_program import CVEProgramSource, record_path
+from security_watcher.sources.cve_program import CVEProgramSource, linux_kernel_cna_details, record_path
 from security_watcher.sources.debian import DebianSecurityTrackerSource
 from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_advisory
 from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvisorySource
@@ -175,7 +175,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb", "linux-kernel")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -367,6 +367,22 @@ signature bytes
         self.assertEqual(source.listing_url(1),
                          "https://github.com/MariaDB/server/security/advisories?page=1")
         self.assertEqual(source.catalog_product_id, "mariadb")
+
+    def test_linux_cna_requires_explicit_linux_provider_and_product(self):
+        record = {"cveMetadata": {"cveId": "CVE-2026-139281",
+                                   "datePublished": "2026-11-30T00:00:00Z"},
+            "containers": {"cna": {"providerMetadata": {"shortName": "Linux"},
+                "title": "netfilter security fix", "descriptions": [{"lang": "en", "value": "Kernel issue."}],
+                "affected": [{"vendor": "Linux", "product": "Linux",
+                    "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+                    "versions": [{"version": "9fb9cbb1082d6b31fb45aa1a14432449a0df6cf1",
+                        "lessThan": "c540c1de02e9bc08a9880cee39a4757ef23365c9",
+                        "status": "affected", "versionType": "git"}]}]}}}
+        details = linux_kernel_cna_details(record)
+        self.assertEqual(details["cve_id"], "CVE-2026-139281")
+        self.assertEqual(details["affected"][0]["versions"][0]["versionType"], "git")
+        self.assertIsNone(linux_kernel_cna_details({**record, "containers": {"cna": {
+            **record["containers"]["cna"], "providerMetadata": {"shortName": "Red Hat"}}}}))
 
     def test_mariadb_advisory_keeps_each_explicit_release_fix_branch(self):
         from types import SimpleNamespace
@@ -915,6 +931,44 @@ signature bytes
             db.close()
         self.assertEqual({tuple(row) for row in rows},
                          {("10.6", "10.6.28"), ("10.11", "10.11.19")})
+
+    def test_linux_cna_backfill_links_only_explicit_vendor_record_and_keeps_git_ranges_raw(self):
+        cve_id = "CVE-2026-139281"
+        self.repo.upsert_vulnerability(Vulnerability(cve_id), source_id="nvd", source_key=cve_id,
+            raw={}, normalized={}, observed_at="2026-12-09T00:00:00Z")
+        self.repo.save_affected_assertion(cve_id=cve_id, source_id="nvd", source_key="linux-cpe",
+            package_ecosystem=None, package_name=None, release_name=None, status="affected",
+            claim={"criteria": "cpe:2.3:o:linux:linux_kernel:*"}, product_id="linux-kernel")
+        self.repo.record_source_result("nvd", status="healthy", duration_ms=1,
+            cursor="nvd-live:2026-12-09T00:00:00Z", finished_at="2026-12-09T00:00:00Z")
+        record = {"cveMetadata": {"cveId": cve_id, "datePublished": "2026-11-30T00:00:00Z"},
+            "containers": {"cna": {"providerMetadata": {"shortName": "Linux"},
+                "title": "Kernel security fix", "descriptions": [{"lang": "en", "value": "Issue details."}],
+                "affected": [{"vendor": "Linux", "product": "Linux", "versions": [
+                    {"version": "9fb9cbb1082d6b31fb45aa1a14432449a0df6cf1",
+                     "lessThan": "c540c1de02e9bc08a9880cee39a4757ef23365c9",
+                     "status": "affected", "versionType": "git"}]}]}}}
+        class CVESource:
+            def fetch(self, requested):
+                self.requested = requested
+                vuln = Vulnerability(requested, disclosed_at="2026-11-30T00:00:00Z")
+                return vuln, record, {"summary": "Issue details."}, "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/record.json"
+        source = CVESource()
+        self.sources["cve-program"] = source
+        self.repo.request_sync(("linux-kernel",))
+        result = self.service.sync_due_sources()["linux-kernel"]
+        self.assertEqual(result["status"], "healthy")
+        self.assertEqual(source.requested, cve_id)
+        advisory = self.repo.list_advisories(state_filter="all")[0]
+        self.assertEqual(advisory["product_ids"], ["linux-kernel"])
+        self.assertEqual(advisory["cve_ids"], [cve_id])
+        db = self.repo.store.connect()
+        try:
+            direct_claims = db.execute("""SELECT count(*) FROM affected_versions
+                WHERE source_id='linux-kernel' AND cve_id=?""", (cve_id,)).fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(direct_claims, 0)
 
     def test_openssl_import_resumes_by_cve_and_uses_etag_for_completed_catalog(self):
         class OpenSSLSource:

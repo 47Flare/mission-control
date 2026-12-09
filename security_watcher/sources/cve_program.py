@@ -27,6 +27,41 @@ def _text(items):
     return english or (choices[0]["value"] if choices else "")
 
 
+def linux_kernel_cna_details(record):
+    """Return a Linux-kernel CNA claim only for explicit Linux-owned records."""
+    if not isinstance(record, dict):
+        return None
+    metadata = record.get("cveMetadata", {})
+    containers = record.get("containers", {})
+    cna = containers.get("cna", {}) if isinstance(containers, dict) else {}
+    provider = cna.get("providerMetadata", {})
+    if not isinstance(provider, dict) or str(provider.get("shortName", "")).casefold() != "linux":
+        return None
+    affected = cna.get("affected", [])
+    if not isinstance(affected, list):
+        return None
+    linux_entries = [item for item in affected if isinstance(item, dict)
+                     and str(item.get("vendor", "")).casefold() == "linux"
+                     and str(item.get("product", "")).casefold() == "linux"]
+    if not linux_entries:
+        return None
+    cve_id = metadata.get("cveId") if isinstance(metadata, dict) else None
+    try:
+        cve_id = normalize_cve_id(cve_id)
+    except ValueError:
+        return None
+    descriptions = cna.get("descriptions", [])
+    title = cna.get("title")
+    if not isinstance(title, str) or not title.strip():
+        title = cve_id
+    return {"cve_id": cve_id, "title": title[:2048],
+            "summary": _text(descriptions)[:100_000],
+            # Keep source ranges verbatim. Git commit ranges are not semantic
+            # versions and must not be projected into fixed-version fields.
+            "affected": linux_entries,
+            "published_at": metadata.get("datePublished")}
+
+
 class CVEProgramSource:
     source_id = "cve-program"
 
@@ -34,6 +69,7 @@ class CVEProgramSource:
         self.http = http or SafeHTTPClient()
         self.latest_delta_time = None
         self.last_delta_bytes = 0
+        self.last_response_bytes = 0
 
     def iter_delta_changes(self, *, after_time=None):
         """Stream the official rolling change log, yielding CVE IDs after a watermark."""
@@ -80,6 +116,7 @@ class CVEProgramSource:
         metadata = value.get("cveMetadata", {}) if isinstance(value, dict) else {}
         if metadata.get("cveId", "").upper() != cve_id:
             raise ValueError("cve_program_record_id_mismatch")
+        self.last_response_bytes = len(response.body)
         containers = value.get("containers", {})
         cna = containers.get("cna", {}) if isinstance(containers, dict) else {}
         descriptions = cna.get("descriptions", [])
@@ -96,6 +133,8 @@ class CVEProgramSource:
             "state": vulnerability.state,
             "date_reserved": metadata.get("dateReserved"),
             "affected": cna.get("affected", []),
+            "cna_provider": (cna.get("providerMetadata", {}).get("shortName")
+                             if isinstance(cna.get("providerMetadata"), dict) else None),
             "containers_present": sorted(containers.keys()) if isinstance(containers, dict) else [],
         }
         return vulnerability, value, normalized, response.url
