@@ -996,6 +996,25 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
 OpenSSH 5.0 and newer are not vulnerable to CVE-2008-1483.</li></ul>'''
         with self.assertRaisesRegex(ValueError, "openssh_index_no_supported_advisories"):
             parse_security_page(positive)
+        mixed = '''<ul><li><p><b>March 29, 2002</b><br>
+OpenSSH 3.2.1 and newer are not vulnerable to the old advisory.<br>
+Versions prior to OpenSSH 3.2.1 allow privileged access if token passing is enabled.</li></ul>'''
+        prior = parse_security_page(mixed)[0]["affected"]
+        self.assertEqual(len(prior), 1)
+        self.assertEqual(prior[0]["end_excluding"], "3.2.1")
+        through = '''<ul><li><p><b>August 11, 2015</b><br>
+OpenSSH 6.7 through 6.9 assign weak permissions to TTY devices.<br>
+Keyboard-interactive authentication in OpenSSH prior to 7.0 may allow circumvention of MaxAuthTries.<br>
+These bugs are corrected in OpenSSH 7.0.</li></ul>'''
+        scopes = parse_security_page(through)[0]["affected"]
+        self.assertEqual(len(scopes), 2)
+        self.assertEqual((scopes[0]["introduced"], scopes[0]["last_affected"]), ("6.7", "6.9"))
+        self.assertEqual(scopes[1]["end_excluding"], "7.0")
+        exact = '''<ul><li><p><b>November 6, 2000</b><br>
+OpenSSH 2.3.1 was vulnerable to authentication bypass. This issue exists only in OpenSSH 2.3.1.</li></ul>'''
+        exact_scope = parse_security_page(exact)[0]["affected"]
+        self.assertEqual(len(exact_scope), 1)
+        self.assertEqual((exact_scope[0]["introduced"], exact_scope[0]["last_affected"]), ("2.3.1", "2.3.1"))
 
     def test_openssh_sync_preserves_advisory_identity_and_user_state_when_cve_is_added(self):
         old_html = '''<ul><li><p><b>February 18, 2025</b><br>

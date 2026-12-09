@@ -18,13 +18,16 @@ MAX_ENTRIES = 200
 CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.I)
 VERSION = r"[0-9]+(?:\.[0-9]+){1,2}(?:p[0-9]+)?"
 VERSION_RANGE = re.compile(
-    rf"(?:OpenSSH\s+)?(?:Portable\s+)?versions?\s+({VERSION})\s+to\s+({VERSION})\s+\(inclusive\)"
-    rf"|between\s+(?:versions?\s+)?({VERSION})\s+and\s+({VERSION})\s+\(inclusive\)", re.I)
-VERSION_PRIOR = re.compile(rf"(?:OpenSSH\s+)?prior\s+to\s+(?:version\s+)?({VERSION})", re.I)
+    rf"(?:(?:Portable\s+)?OpenSSH\s+)?(?:versions?\s+)?({VERSION})\s+(?:to|through)\s+({VERSION})(?:\s+\(inclusive\))?"
+    rf"|between\s+(?:versions?\s+)?({VERSION})\s+and\s+({VERSION})(?:\s+\(inclusive\))?", re.I)
+VERSION_PRIOR = re.compile(rf"(?:OpenSSH\s+)?(?:versions?\s+)?prior\s+to\s+(?:OpenSSH\s+)?(?:version\s+)?({VERSION})", re.I)
 VERSION_PAIR = re.compile(rf"versions?\s+({VERSION})\s+and\s+({VERSION})(?:\s|[,.;])", re.I)
+VERSION_ONLY = re.compile(rf"\bonly\s+(?:in\s+)?(?:Portable\s+)?(?:OpenSSH\s+)?(?:version\s+)?({VERSION})\b|(?:OpenSSH\s+)({VERSION})\s+\(only\)", re.I)
 CORRECTED = re.compile(rf"(?:bug|bugs)\s+(?:(?:is|are)\s+)?corrected\s+in\s+OpenSSH\s+({VERSION})\b", re.I)
 DATE = re.compile(r"\b((?:January|February|March|April|May|June|July|August|September|October|November|December)\s+[0-9]{1,2},\s+[0-9]{4})\b")
 NEGATIVE = re.compile(r"\b(?:not vulnerable|newer are not vulnerable|does not allow|does not incorrectly)\b", re.I)
+NEGATED_ASSERTION = re.compile(r"\b(?:not|never|does not|do not|did not|was not|were not)\s+(?:believed to be\s+)?(?:vulnerable|affected|allow(?:s|ed)?|permit(?:s|ted)?)\b", re.I)
+POSITIVE_ASSERTION = re.compile(r"\b(?:vulnerable|affected|allow(?:s|ed)?|permit(?:s|ted)?|can lead|could allow)\b", re.I)
 
 
 class _ListItems(HTMLParser):
@@ -66,21 +69,31 @@ class _ListItems(HTMLParser):
 
 def _scope(text):
     """Return only vendor-stated ranges; never extrapolate from release-note links."""
-    match = VERSION_RANGE.search(text)
-    if match:
+    found = []
+    for match in VERSION_RANGE.finditer(text):
         start, end = match.group(1) or match.group(3), match.group(2) or match.group(4)
-        return [{"introduced": start, "last_affected": end, "end_excluding": None,
-                 "raw": match.group(0)}]
-    match = VERSION_PRIOR.search(text)
-    if match:
-        return [{"introduced": None, "last_affected": None, "end_excluding": match.group(1),
-                 "raw": match.group(0)}]
+        found.append((match.start(), {"introduced": start, "last_affected": end,
+            "end_excluding": None, "raw": match.group(0)}))
+    for match in VERSION_PRIOR.finditer(text):
+        found.append((match.start(), {"introduced": None, "last_affected": None,
+            "end_excluding": match.group(1), "raw": match.group(0)}))
     # Explicit finite lists are exact versions, not a continuous range.
-    listed = VERSION_PAIR.search(text)
-    if listed:
-        return [{"introduced": version, "last_affected": version, "end_excluding": None,
-                 "raw": listed.group(0)} for version in listed.groups()]
-    return []
+    for match in VERSION_PAIR.finditer(text):
+        for version in match.groups():
+            found.append((match.start(), {"introduced": version, "last_affected": version,
+                "end_excluding": None, "raw": match.group(0)}))
+    for match in VERSION_ONLY.finditer(text):
+        version = match.group(1) or match.group(2)
+        found.append((match.start(), {"introduced": version, "last_affected": version,
+            "end_excluding": None, "raw": match.group(0)}))
+    output = []
+    seen = set()
+    for _position, item in sorted(found, key=lambda pair: pair[0]):
+        key = (item["introduced"], item["last_affected"], item["end_excluding"], item["raw"])
+        if key not in seen:
+            seen.add(key)
+            output.append(item)
+    return output
 
 
 def parse_security_page(html):
@@ -101,13 +114,16 @@ def parse_security_page(html):
         text = row["text"]
         date_match = DATE.search(text)
         cves = sorted({normalize_cve_id(value) for value in CVE.findall(text)})
-        if not date_match or NEGATIVE.search(text):
+        if not date_match:
             continue
         try:
             published = datetime.strptime(date_match.group(1), "%B %d, %Y").date().isoformat()
         except ValueError:
             continue
         ranges = _scope(text)
+        positive_text = NEGATED_ASSERTION.sub(" ", text)
+        if NEGATIVE.search(text) and not POSITIVE_ASSERTION.search(positive_text):
+            continue
         if not cves and not ranges:
             continue
         component_match = re.search(r"((?:sshd|ssh-agent|ssh-add|ssh|sftp-server)(?:\([0-9]+\))?)\s+in\s+OpenSSH", text, re.I)
@@ -115,6 +131,8 @@ def parse_security_page(html):
         lines = row["lines"]
         title = next((line for line in lines if line != date_match.group(1)
                       and not re.search(r"(?:OpenSSH|versions?|prior to version)\b", line, re.I)), "")
+        if not title or DATE.search(title):
+            title = CVE.sub("", text[date_match.end():]).strip()[:600]
         title = title[:600] or (cves[0] if cves else f"OpenSSH security advisory {published}")
         # OpenSSH's page does not assign an advisory key. A derived key based on
         # date/component/title remains stable when a CVE is added later.
