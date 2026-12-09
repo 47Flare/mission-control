@@ -1,0 +1,31 @@
+{
+  "name": "security-watcher",
+  "version": "0.1.0",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "entrypoint": "security_watcher:create_plugin",
+  "display_name": "47Flare Security Watcher",
+  "features": ["vulnerability-monitoring", "security-advisories", "source-health"],
+  "permissions": ["admin:security-watcher"],
+  "navigation": [
+    {"key": "security-watcher.home", "label": {"pt": "Security Watcher", "en": "Security Watcher"}, "endpoint": "security_watcher.index", "permission": "admin:security-watcher", "roles": ["superadmin"]}
+  ],
+  "configuration": [
+    "security-watcher.auto_sync", "security-watcher.nvd_api_key", "security-watcher.ubuntu_releases"
+  ],
+  "configuration_schema": [
+    {"key": "security-watcher.auto_sync", "type": "boolean", "label": {"pt": "Sincronização automática", "en": "Automatic synchronization"}, "required": true, "default": true},
+    {"key": "security-watcher.nvd_api_key", "type": "string", "label": {"pt": "Chave da API NVD (opcional)", "en": "NVD API key (optional)"}, "description": {"pt": "Aumenta os limites de pedidos da API. Gerida pelo Core e nunca apresentada após gravação.", "en": "Increases API request limits. Managed by Core and never shown after saving."}, "required": false, "secret": true, "max_length": 512},
+    {"key": "security-watcher.ubuntu_releases", "type": "string", "label": {"pt": "Ecosistemas Ubuntu OSV", "en": "Ubuntu OSV ecosystems"}, "description": {"pt": "Lista separada por vírgulas, por exemplo 22.04:LTS,24.04:LTS,26.04:LTS.", "en": "Comma-separated ecosystem labels, for example 22.04:LTS,24.04:LTS,26.04:LTS."}, "required": true, "default": "22.04:LTS,24.04:LTS,26.04:LTS", "max_length": 160}
+  ],
+  "periodic_tasks": [
+    {"id": "sync", "interval_seconds": 300, "timeout_seconds": 240}
+  ],
+  "lifecycle": ["register", "initialize", "shutdown"],
+  "data_policy": {
+    "store": "Core plugin storage only",
+    "scope": "global catalog; personal state keyed by authenticated subject_id",
+    "network": "HTTPS public vulnerability feeds only; no infrastructure connections"
+  }
+}

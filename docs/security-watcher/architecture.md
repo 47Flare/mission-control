@@ -1,0 +1,89 @@
+# Security Watcher — arquitectura inicial
+
+## Base de integração
+
+- Atlas DEV: release `atlas-patricia-associations-e709a51`, código `e709a518679ce59ce8435266862d13b469a15a15`.
+- Plugin Contract v1.0 / Core API 1.1.0, manifesto e lifecycle Core.
+- Dados do plugin apenas na store isolada `core.plugin_storage`; alterações de schema por `store.migrate()`.
+- Sincronização apenas por tarefas `periodic_tasks` executadas pelo worker dedicado do Core. Nenhum scheduler, worker ou fila próprios.
+- UI e APIs nativas via blueprint Core, protegidas por autorização Core e verificação defensiva de role Superadmin no backend; mutações usam CSRF Core. Não depende do Gateway Host.
+- A página obtém o token pelo helper Jinja público `core_csrf_token()` do Core; a interface envia `X-CSRF-Token` em POST/PUT/PATCH/DELETE. O plugin não gere sessão nem valida CSRF por conta própria.
+- Configurações pelo schema declarativo Core. A chave NVD é opcional, declarada secret e só lida pelo provider do Core; endpoints não aceitam chaves ou URLs introduzidas pelo utilizador.
+
+O worker e o contrato de tarefa periódica foram confirmados com Atlas. A operação no DEV depende de o host aprovar a distribuição e allowlistar `core.plugin_storage`; o plugin falha fechadamente sem essa porta. A tarefa declarada corre a cada 300 segundos, mas cada invocação processa uma única fonte/página para caber na lease e distribuir carga. A sincronização manual grava um pedido na store e é retomada pelo worker Core; não há scheduler, fila ou thread próprios. Uma fonte com erro tem intervalo mínimo de retry de 15 minutos.
+
+## Conceitos de domínio
+
+- **Vulnerabilidade canónica**: entidade CVE identificada pelo ID CVE. Guarda identidade e relações entre identificadores; campos enriquecidos continuam atribuídos a observações de fonte.
+- **Aviso de segurança**: publicação de uma fonte ou fabricante, com identidade interna estável e independente da existência de CVE. Um aviso pode relacionar-se com várias CVEs e uma CVE com vários avisos.
+- **Observação de fonte**: payload estruturado, hash, URL, timestamps de fonte e importação, e valores normalizados atribuídos àquela fonte.
+- **Estado pessoal**: chave `(subject_id, advisory_id)` para leitura, favorito, arquivo, relevância e notas. Uma atualização posterior que relacione uma CVE não troca `advisory_id`; notas e histórico sobrevivem.
+- **Produto**: catálogo global configurável, com fabricante/projeto e aliases explícitos. A correspondência não usa apenas texto livre.
+
+IDs internos de aviso são determinísticos a partir de `(source_id, source_advisory_key)`. Se a fonte não disponibilizar um ID, usar hash estável do conteúdo de identidade documentado, sem incorporar campos voláteis. Nunca fundir dois avisos apenas porque partilham a CVE.
+
+## Persistência proposta
+
+1. `products`, `product_aliases`, `product_packages`, `product_identifiers`: catálogo global configurável, aliases, packages e identificadores CPE revistos. Defaults são semeados só na primeira instalação e alterações Superadmin sobrevivem ao lifecycle.
+2. `vulnerabilities`: CVEs canónicas (`cve_id` único), datas CVE e estado; não contém versão instalada.
+3. `security_advisories`: identidade interna, fonte, chave externa, URL e datas distintas: `disclosed_at`, `source_published_at`, `source_modified_at`, `first_imported_at`, `last_imported_at`.
+4. `advisory_vulnerabilities`: relação N:M, com provenance da ligação e timestamps.
+5. `vulnerability_observations` e `advisory_observations`: JSON estruturado com limite de tamanho, hash, campos interpretados e `observed_at`.
+6. `affected_versions`: produto/pacote/ecossistema, release, intervalos originais e versão corrigida como afirmação de fonte; não normalizar backports para ranges upstream ambíguos.
+7. `score_observations`: fonte e versão de CVSS, vetor e score; EPSS, percentil e data do score.
+8. `known_exploitation`: observação KEV com data de adição, ação exigida, prazo e flags CISA.
+9. `advisory_changes`: histórico de alterações relevantes com fonte e campos alterados.
+10. `user_advisory_state` e `user_advisory_history`: preferências e auditoria pessoal por subject pseudonimizado pelo Core quando suportado; nunca por email.
+11. `source_sync_state` e `source_health`: cursor, janela temporal, início/fim da última tentativa, sucesso, latência e código de erro sanitizado.
+
+Tudo fica na store privada do plugin. Payload original tem limite de tamanho, JSON sem conteúdo executável e apresentação sempre escapada. Indexar CVE, fonte/chave externa, datas, produto, severidade e flags KEV.
+
+## Adaptadores aprovados para a primeira fase
+
+| Adaptador | Contrato e estratégia | Autoridade principal |
+|---|---|---|
+| CVE Program | CVE List V5 oficial; enriquecimento de 8 CVEs conhecidos por ciclo com pedido individual JSON v5 e cursor lexicográfico. A descoberta inicial de CVEs vem do NVD; delta bulk do CVE Program fica para milestone seguinte. | Identidade, descrição e datas originais do registo CVE. O CVE Services é primariamente para submissão/gestão CNA; não usar endpoint autenticado de escrita como feed. |
+| NVD | CVE API 2.0, janelas até 120 dias, páginas de 2.000 registos e cursor retomável pelo worker. O bootstrap cobre os últimos 120 dias e os ciclos seguintes sobrepõem duas horas; backfill histórico mais antigo é milestone seguinte. API key é opcional via secret Core. | CVSS, CPE e afirmações CPE/pacote apenas para correspondências explícitas do catálogo. |
+| CISA KEV | Snapshot JSON oficial, validar schema, guardar entradas e `catalogVersion` como avisos estáveis por CVE. | Inclusão explícita no KEV, data e ação CISA. |
+| FIRST EPSS | API por lotes de até 200 CVEs por ciclo, com cursor lexicográfico, guardando scores datados e históricos. | Probabilidade EPSS, percentil e data. |
+| Debian | JSON público completo do Security Tracker, ETag quando fornecido e correspondência exata para packages configurados; não equivale a ingestão de DSA/DLA estruturados. | Pacote, release Debian e estado/fix Debian, incluindo backports. |
+| Ubuntu | OSV querybatch (IDs e datas) seguido de `/v1/vulns/{id}` para conteúdo completo; paginação por `next_page_token`, cursor e até 10 detalhes por ciclo. Ecosistemas predefinidos: `Ubuntu:22.04:LTS`, `Ubuntu:24.04:LTS`, `Ubuntu:26.04:LTS`. | CVEs, avisos USN/LSN, pacote/release e intervalos OSV. Avisos sem CVE são ingeridos e podem receber CVE sem trocar identidade interna. |
+
+Um adaptador não pode substituir a afirmação de outro. As divergências permanecem visíveis por proveniência. Todos os endpoints são fixos em código/configuração aprovada, HTTPS, redirect limitado a hosts explicitamente autorizados, timeout/limite de bytes e sem cookies/headers de sessão.
+
+## Produtos e associação
+
+Os 14 produtos aprovados permanecem no catálogo inicial: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel. A primeira vaga de fontes só cobre CVE Program/NVD/KEV/EPSS e trackers Debian/Ubuntu; não inferir que isso cobre avisos completos dos restantes fabricantes.
+
+Cada produto começa com aliases, packages e identificadores CPE revistos manualmente, guardados como dados editáveis pelo Superadmin. Associações automáticas limitam-se a CPE do NVD com prefixo exato e a packages/release de Debian/Ubuntu que estejam no catálogo. Texto de título/descrição não é usado para associar produtos. Backports permanecem ligados ao release/package da distribuição.
+
+## Fronteiras de segurança
+
+- Rotas: leitura e mutações pessoais com policy Core `admin:*`, backend Superadmin-only e CSRF Core para mutações.
+- Worker: só consulta endpoints públicos fixos, não comunica com hosts 47Flare, inventário, SSH ou serviços do node1.
+- Falhas: checkpoint só avança após guardar as observações da página/transação correspondente; uma fonte falhada não bloqueia as outras.
+- Limites: uma fonte por invocação serializada pelo worker Core; limite de bytes, tempo, registos/página, retry de 15 minutos, User-Agent identificável e cursor retomável.
+- Conteúdo externo: tratar como dado hostil; escapar HTML, links apenas `https`, rejeitar URLs internas/redirecionamentos fora de allowlist, sem renderer HTML externo.
+- Risco: severidade CVSS, probabilidade EPSS e KEV são indicadores separados; sem inventário de versões, o produto não afirma exposição ou risco real da infraestrutura.
+
+## Referências Core lidas
+
+- `docs/core/PLUGIN_CONTRACT_V1.md`, `PLUGIN_SDK_V1.md`, `PLUGIN_CONFIGURATION_V1.md`.
+- `core/contracts.py`, `core/plugins.py`, `core/plugin_storage.py`, `core/plugin_scheduler.py`, `core/plugin_worker.py`.
+- `docs/AGENT_PLUGIN_DEVELOPMENT_AND_DEPLOY.md`.
+
+## Referências oficiais das fontes
+
+- [CVE List V5](https://github.com/CVEProject/cvelistV5), [CVE downloads](https://www.cve.org/Downloads).
+- [NVD Vulnerability API](https://nvd.nist.gov/developers/vulnerabilities).
+- [CISA KEV Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog).
+- [FIRST EPSS data](https://www.first.org/epss/data), [EPSS API](https://api.first.org/epss/).
+- [Debian Security data](https://www.debian.org/security/index).
+- [Ubuntu OVAL/API guidance](https://ubuntu.com/security/cves/about), [Ubuntu OSV guidance](https://documentation.ubuntu.com/security/security-updates/osv/).
+
+## Decisões de implementação e limites da primeira tranche
+
+- O OSV `querybatch` devolve IDs e `modified`, não os objetos de aviso completos; cada ID é obtido pelo endpoint de detalhe oficial `api.osv.dev/v1/vulns/{id}`. Os ecosistemas Ubuntu são versionados (`Ubuntu:YY.MM:LTS`), não codenames.
+- O catálogo pessoal e o catálogo global são separados: os avisos/CVEs e correspondências são partilhados; favoritos, leitura, arquivo, relevância, notas e histórico ficam associados a `Identity.subject_id`.
+- O NVD e CVE Program não fazem backfill de todo o histórico antes dos últimos 120 dias nesta tranche. A integração CVE delta e backfill NVD são os próximos milestones necessários para aumentar a cobertura temporal.
+- Os adaptadores Debian/Ubuntu publicam afirmações de tracker/pacote; integração dedicada a DSA/DLA/USN estruturados e fontes dos restantes produtos continua planeada. Os 14 produtos permanecem no catálogo desde já.

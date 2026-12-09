@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "47flare-security-watcher"
+version = "0.1.0"
+description = "Official security advisory and vulnerability monitoring plugin for 47Flare Mission Control"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["Flask>=2.2,<4"]
+
+[project.entry-points."47flare.core.plugins"]
+security-watcher = "security_watcher:create_plugin"
+
+[tool.setuptools]
+packages = ["security_watcher", "security_watcher.sources"]
+package-dir = {"security_watcher" = ".", "security_watcher.sources" = "sources"}
+include-package-data = false
+exclude-package-data = {"*" = ["*.py[cod]", "**/*.py[cod]"], security_watcher = ["__pycache__/*", "**/__pycache__/*", "*.py[cod]", "**/*.py[cod]"]}
+
+[tool.setuptools.package-data]
+security_watcher = ["manifest.json", "templates/security_watcher/*.html", "static/*.js", "static/*.css"]

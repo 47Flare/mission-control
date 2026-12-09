@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="{{ language }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Watcher</title>
+  <link rel="stylesheet" href="{{ url_for('security_watcher.static', filename='watcher.css') }}">
+</head>
+<body>
+  <meta name="core-csrf-token" content="{{ core_csrf_token() }}">
+  <main class="shell">
+    <header class="top">
+      <div><p class="eyebrow" data-i18n="eyebrow">Catálogo global</p><h1>Security Watcher</h1>
+        <p class="intro" data-i18n="intro">Avisos e vulnerabilidades das fontes oficiais.</p></div>
+      <button id="sync" class="primary" data-i18n="sync">Sincronizar agora</button>
+    </header>
+    <section class="panel" aria-labelledby="sources-title">
+      <div class="section-heading"><h2 id="sources-title" data-i18n="sources">Estado das fontes</h2><span id="sync-message" role="status"></span></div>
+      <div id="source-list" class="source-grid"></div>
+    </section>
+    <section class="panel" aria-labelledby="advisories-title">
+      <div class="section-heading"><h2 id="advisories-title" data-i18n="advisories">Avisos de segurança</h2></div>
+      <div class="filters"><label><span data-i18n="search">Pesquisar</span><input id="search" type="search" maxlength="160" data-i18n-placeholder="search_hint"></label>
+        <label><span data-i18n="show">Mostrar</span><select id="filter"><option value="active" data-i18n="active">Ativos</option><option value="all" data-i18n="all">Todos</option><option value="favorite" data-i18n="favorites">Favoritos</option><option value="unread" data-i18n="unread">Por ler</option><option value="archived" data-i18n="archived">Arquivados</option></select></label>
+      </div>
+      <div id="advisory-list" class="advisory-list" aria-live="polite"></div>
+      <div class="pager"><button id="previous" data-i18n="previous">Anterior</button><span id="page"></span><button id="next" data-i18n="next">Seguinte</button></div>
+    </section>
+    <section class="panel" aria-labelledby="products-title">
+      <div class="section-heading"><div><h2 id="products-title" data-i18n="products">Produtos monitorizados</h2><p class="muted" data-i18n="products_hint">Revê aliases, pacotes e identificadores antes de os usar para associação.</p></div></div>
+      <div id="product-list" class="product-grid"></div>
+    </section>
+  </main>
+  <script src="{{ url_for('security_watcher.static', filename='watcher.js') }}" defer></script>
+</body>
+</html>
