@@ -92,7 +92,7 @@ CPU/memória são medições do processo Python local Windows e armazenamento é
 
 ## Execução local
 
-Em 9 de dezembro de 2026, 91 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check`, compilação Python e `git diff --check` também passaram após as tranches PHP e MariaDB. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
+Em 9 de dezembro de 2026, 91 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check`, compilação Python e `git diff --check` também passaram após as tranches PHP e MariaDB. Wheel 0.2.3 construída do archive do commit `6684672b55720135e987786bf00234ac75e1d310`, SHA-256 `198566c314b23532a814be76174ad240342ce045a5749fe11626deb1db1c9d35`, verificada pelo helper oficial. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
 
 ## Roadmap e cobertura
 
