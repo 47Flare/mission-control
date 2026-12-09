@@ -58,7 +58,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 1)
+        self.assertEqual(self.repo.migrate(), 2)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -100,22 +100,34 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
 
     def test_product_identifier_map_prefers_verified_collision_deterministically(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO product_identifiers
+                (product_id,identifier_type,identifier,source_id,verified)
+                VALUES ('apache-http-server','cpe-prefix','shared:product','nvd',0)""")
         self.repo.update_product_mapping(
             "openssl", aliases=[], packages=[], identifiers=[
                 {"identifier_type": "cpe-prefix", "identifier": "shared:product", "source_id": "nvd"}
             ])
-        self.repo.update_product_mapping(
-            "openssh", aliases=[], packages=[], identifiers=[
-                {"identifier_type": "cpe-prefix", "identifier": "shared:product", "source_id": "nvd"}
-            ])
         mapping = self.repo.product_identifier_map()
-        self.assertEqual(mapping["shared:product"], "openssh")
+        self.assertEqual(mapping["shared:product"], "openssl")
 
     def test_product_identifier_map_excludes_disabled_products(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         with self.store.transaction() as db:
             db.execute("UPDATE products SET enabled=0 WHERE product_id='openssl'")
         self.assertNotIn("openssl:openssl", self.repo.product_identifier_map())
+
+    def test_cve_program_delta_queue_is_candidate_only_idempotent_and_acknowledgeable(self):
+        self.repo.upsert_vulnerability(Vulnerability("CVE-2025-12345"), source_id="nvd",
+                                       source_key="CVE-2025-12345", raw={}, normalized={})
+        candidates = [("CVE-2025-12345", "2026-12-09T00:00:00Z"),
+                      ("CVE-2025-12346", "2026-12-09T00:01:00Z")]
+        self.assertEqual(self.repo.enqueue_cve_program_candidates(candidates), 1)
+        self.assertEqual(self.repo.enqueue_cve_program_candidates(candidates), 0)
+        self.assertEqual(self.repo.cve_program_delta_count(), 1)
+        self.assertEqual(self.repo.cve_program_delta_pending()[0]["cve_id"], "CVE-2025-12345")
+        self.repo.complete_cve_program_delta("CVE-2025-12345")
+        self.assertEqual(self.repo.cve_program_delta_count(), 0)
 
     def test_distro_package_observations_also_match_the_distribution_product(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)

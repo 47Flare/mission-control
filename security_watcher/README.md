@@ -10,8 +10,9 @@ Plugin Atlas para monitorização global de CVEs e avisos oficiais, inicialmente
 - Tarefas exclusivamente pelo worker Core via `periodic_tasks`; sem scheduler próprio.
 - Rotas nativas via blueprint Core, autorização e CSRF Core. Superadmin validado no backend.
 - Estado pessoal indexado por `Identity.subject_id`; catálogo e mapeamentos globais.
-- Fontes nesta tranche: CVE Program, NVD, CISA KEV, FIRST EPSS, Debian Security Tracker e Ubuntu OSV.
+- Fontes implementadas: CVE Program (delta log incremental), NVD (backfill histórico por publicação e depois delta), CISA KEV, FIRST EPSS, Debian Security Tracker, Ubuntu OSV, FreeBSD base Security Advisories, Nginx e Apache HTTP Server advisories.
+- FreeBSD Ports/VuXML é uma cobertura distinta e ainda não está implementada; FreeBSD Ports/VuXML, Proxmox VE, OPNsense, Stalwart, DSA/DLA/USN dedicados e restantes advisories dos fabricantes continuam em milestones seguintes.
 
 O host ainda tem de aprovar a distribuição e conceder `core.plugin_storage`. O plugin falha fechadamente sem essa porta. Nenhuma distribuição foi publicada nem ativada no DEV.
 
-Ver [`docs/security-watcher/architecture.md`](../docs/security-watcher/architecture.md) para modelo, proveniência, limites, decisões e roadmap.
+Ver [`docs/security-watcher/architecture.md`](../docs/security-watcher/architecture.md) e [`docs/security-watcher/validation.md`](../docs/security-watcher/validation.md) para cobertura efetivamente observada por produto, modelo, proveniência, limites, decisões e roadmap. Produtos no catálogo sem evidência não são apresentados como cobertos.

@@ -198,4 +198,13 @@ def migration_1(db):
             db.execute(statement)
 
 
-MIGRATIONS = {1: migration_1}
+def migration_2(db):
+    db.execute("""CREATE TABLE cve_program_delta_queue (
+        cve_id TEXT PRIMARY KEY REFERENCES vulnerabilities(cve_id) ON DELETE CASCADE,
+        source_modified_at TEXT NOT NULL,
+        queued_at TEXT NOT NULL
+    )""")
+    db.execute("CREATE INDEX cve_program_delta_order ON cve_program_delta_queue(source_modified_at,cve_id)")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2}

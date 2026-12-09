@@ -12,8 +12,36 @@ Data de execução: 9 de dezembro de 2026. A validação foi executada a partir 
 | FIRST EPSS | Batch de 160 CVEs de amostra | 159 valores encontrados, todos datados; scores amostrados 0,00306–0,78801 |
 | Debian Security Tracker | Snapshot JSON integral via streaming | 98.827.196 bytes, 4.270 packages top-level, 9 packages configurados correspondidos, 24.716 CVE/pacote, 24.654 CVEs únicas; 96.065 assertions resolvidas com versão fixa |
 | Ubuntu OSV | Duas queries Ubuntu 24.04 e detalhe oficial do primeiro ID | 119 referências; detalhe identificado corretamente, um alias CVE e seis claims `affected` |
+| CVE List v5 deltaLog | GET real do JSON oficial `cves/deltaLog.json`, iteração streaming de todos os lotes/IDs | 85.977 IDs de alteração percorridos; watermark mais recente `2026-12-09T14:07:07.981Z`; 26.166.590 bytes, 2,31 s de parede no ensaio Windows local. A sincronização filtra para CVEs já descobertas pelo NVD/trackers e as coloca numa fila privada persistente, para não criar associação de produto baseada apenas em conteúdo CVE nem sobrecarregar o endpoint individual. |
+| NVD histórico | CVE API 2.0 com query pública por `pubStartDate/pubEndDate`, janela 1999-01-01 a 1999-04-30, página de cinco | 331 resultados reportados; cinco IDs amostrados começavam em CVE-1999; 0,62 s. Confirma que a consulta histórica usa data de publicação e que o endpoint limita cada janela a 120 dias. O backfill total continua em execução futura pelo worker, com checkpoints persistidos; não foi descarregado/importado todo o catálogo histórico neste ensaio local. |
+| FreeBSD base | Índice oficial e primeiro advisory `.asc` | 760 advisories extraídos do índice; primeiro detalhe real `FreeBSD-SA-26:104.proc` parseado com CVE-2026-127763, seis branches corrigidas e versões fixas específicas. Importação real dos primeiros oito: 258.119 bytes de rede incluindo índice/detalhes, 2,7 s parede, 0,38 s CPU, pico 39,2 MB, SQLite 442.368 bytes. A mensagem PGP é conservada integralmente; a assinatura não é verificada criptograficamente pelo plugin. Não cobre VuXML/Ports. |
+| Nginx | Índice oficial HTML do fabricante | 78 CVE advisories extraídos; amostra inicial CVE-2026-132779 validou faixa vulnerável 1.21.4–1.31.9 e versões corrigidas 1.31.10+/1.30.8+. Importação real dos primeiros oito: 27.119 bytes, 0,44 s parede, 0,16 s CPU, pico 33,4 MB, SQLite 225.280 bytes. A página não fornece data nem severidade; não são inferidas. |
+| Apache HTTP Server | Ledger oficial 2.4 | 183 CVE advisories extraídos; CVE-2026-119618 identificado como critical pelo fabricante, afetado 2.4.55–2.4.70 e corrigido em 2.4.71. Importação real dos primeiros oito: 237.665 bytes, 0,34 s parede, 0,22 s CPU, pico 34,1 MB, SQLite 270.336 bytes. Classificação textual não é convertida em CVSS; data de reporte não é tratada como divulgação. |
 
 O NVD correspondeu exatamente a 8 dos 14 produtos na primeira página: FreeBSD 138, Debian 79, Apache HTTP Server 10, PHP 79, OpenSSH 2, Linux Kernel 274, OpenSSL 72 e Ubuntu 112. Os outros seis produtos não apareceram nessa página amostrada. Isto não prova falta total de dados: a primeira página é uma janela temporal e não representa backfill completo. Debian correspondeu a `apache2`, `caddy`, `linux`, `mariadb`, `nginx`, `openssh`, `openssl`, `php8.2` e `php8.4`; os produtos de distribuição Debian e Ubuntu também recebem cada claim dos respetivos pacotes.
+
+## Cobertura efetivamente observada por produto
+
+“Parcial validada” significa que houve registo público real numa fonte e associação explícita exercitada; não significa cobertura completa de versões, releases, período histórico ou todas as fontes do fabricante.
+
+| Produto | Estado observado | Evidência / limite |
+|---|---|---|
+| Debian | Parcial validada | Tracker oficial, 9 nomes de pacote exatos no snapshot e claims de releases/fix. DSA/DLA separados continuam pendentes. |
+| Ubuntu | Parcial validada | OSV oficial, queries Ubuntu 24.04 e claims por pacote/release; ainda falta importar/medir todo o catálogo de notices por todos os releases. |
+| Proxmox VE | Ainda não validada | Advisory oficial identificado, mas não existe RSS de thread confirmado; adapter/paginação e associação por PSA/package continuam pendentes. |
+| FreeBSD | Parcial validada — base | 760 advisories no índice oficial; parser real validou PSA, CVE, versões corrigidas e branches. VuXML/Ports continua pendente e é outro domínio de produto. A assinatura PGP é preservada, não verificada pelo adapter. |
+| OPNsense | Ainda não validada | Fonte oficial GitHub advisories/release notes identificada; ingestão e associação real pendentes. |
+| Stalwart | Ainda não validada | Política remete a GitHub Security Advisories; adapter e dados publicados associados ainda não validados. |
+| Apache HTTP Server | Parcial validada | NVD CPE, Debian `apache2` e ledger oficial; primeiros oito avisos associados com severity textual e faixas/fixes explícitos. Backfill do ledger e reconciliação de módulos ficam pendentes. |
+| Caddy | Parcial validada | Debian `caddy` com associação exata; fonte direta Caddy/GitHub advisory pendente. |
+| Nginx | Parcial validada | NVD CPE, Debian `nginx` e índice oficial do fabricante; oito advisories reais importados com faixa vulnerável/corrigida. Ainda não cobre a história completa nem valida todos os ramos suportados. |
+| PHP | Parcial validada | NVD CPE e Debian `php8.2`/`php8.4`; feed direto PHP ainda pendente. |
+| MariaDB | Parcial validada | Debian `mariadb`/`mariadb-10.11`; índice oficial de CVEs MariaDB ainda pendente. |
+| OpenSSL | Parcial validada | NVD CPE e Debian `openssl`; advisories diretos OpenSSL ainda pendentes no plugin. |
+| OpenSSH | Parcial validada | NVD CPE e Debian `openssh`; advisories upstream/branch OpenBSD separados continuam pendentes. |
+| Linux Kernel | Parcial validada | NVD CPE e Debian/Ubuntu `linux`; ligação do mailing list upstream/commits por ramo ainda pendente. |
+
+Assim, há evidência parcial para 11 produtos (FreeBSD base separado dos Ports), e três sem validação de associação produto-fonte até esta execução: Proxmox VE, OPNsense e Stalwart. Nenhum destes estados equivale a cobertura completa.
 
 Não houve CVE KEV no prefixo dos primeiros 160 IDs NVD observados; por isso, o teste KEV foi feito validando o catálogo independente e joins sintéticos na store, não tratando a amostra cronológica como taxa de cobertura. A consulta Debian subsequente com `If-Modified-Since` igual ao `Last-Modified` devolveu HTTP 304 e zero bytes de corpo.
 
@@ -42,19 +70,20 @@ CPU/memória são medições do processo Python local Windows e armazenamento é
 - HTTP 429 conserva cursor e estado; o worker aplica cooldown de 15 minutos e a nova tentativa sintética recupera com sucesso.
 - Interrupção na segunda gravação de uma página NVD deixa cursor sem avanço; replay da mesma página mantém duas observações, sem duplicação.
 - Paginação NVD retoma no `startIndex` seguinte no tick subsequente.
-- Pedidos manuais permanecem duráveis enquanto existirem páginas NVD ou lotes EPSS/CVE Program/Ubuntu por processar; só limpam o estado `force_requested_at` na conclusão.
+- Pedidos manuais permanecem duráveis enquanto existirem janelas/páginas do backfill NVD, lotes EPSS/CVE Program/Ubuntu ou IDs na fila delta por processar; só limpam o estado `force_requested_at` na conclusão.
 - Respostas 404 individuais do CVE Program avançam o checkpoint para não repetir indefinidamente IDs inexistentes; falhas de transporte continuam sem avanço.
 - O snapshot KEV usa offset por `catalogVersion` quando ultrapassa 10.000 registos; alteração de versão reinicia a leitura e substitui o checkpoint.
 - Debian faz commit de batches de 200; uma falha transacional reverte a batch inteira e a repetição do snapshot é idempotente.
 - Parser streaming rejeita limite excedido, UTF-8/JSON truncado e conteúdo não JSON final; pedidos limitam hosts a HTTPS allowlisted, redirects, bytes e timeout. O transporte configura `ProxyHandler({})` explicitamente, evitando que `HTTP_PROXY`/`HTTPS_PROXY` do ambiente alterem o destino da ligação; um teste de regressão confirma o comportamento.
+- O deltaLog oficial é lido e parseado em streaming; teste sintético cobre espaços entre objetos, watermark, deduplicação de fila e retomada. O worker consome no máximo oito detalhes CVE por invocação. O deltaLog retém aproximadamente 30 dias, portanto um intervalo maior é reconciliado pela descoberta NVD, não por retenção infinita assumida.
 - Teste de retry foi injetado ao nível do HTTP 429; ainda falta um ensaio operacional sob o worker Linux efetivamente ativo no DEV.
 
 ## Execução local
 
-Em 9 de dezembro de 2026 passaram 40 testes Security Watcher após regressões de recuperação (plugin, repositório e orquestração), 18 testes Core (worker, scheduler e storage) e `node --check` para a UI. Um teste de symlink de storage foi ignorado por diferença de permissões no Windows. A composição sintética Core adicional confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
+Em 9 de dezembro de 2026, 78 testes de plugin/Core passaram (um teste POSIX omitido no Windows); `node --check` e `git diff --check` também passaram após os adaptadores FreeBSD/Nginx/Apache e cursores CVE/NVD. Gerar e validar uma nova wheel deste incremento ainda está pendente. A composição sintética Core confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
 
 ## Roadmap e cobertura
 
-Os seis adaptadores validados cobrem feeds de CVE, score/risk e trackers Debian/Ubuntu, não todos os avisos oficiais dos 14 produtos. Permanecem milestones: ingestão delta bulk do CVE Program e backfill NVD histórico; avisos estruturados DSA/DLA e USN; adaptadores/produtos Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e kernel quando as fontes oficiais forem confirmadas; validação operacional UI/persistência/worker/logs/health no DEV; cobertura, freshness e falsos positivos medidos por produto.
+Os adaptadores CVE delta, FreeBSD base, Nginx e Apache HTTP Server e o mecanismo do backfill NVD estão implementados; o backfill completo requer milhares de páginas/ciclos do worker e não está concluído nesta validação local. Permanecem milestones: completar/reconciliar backfill NVD; avisos DSA/DLA e USN dedicados; adapters Proxmox VE, OPNsense, Stalwart, Caddy, PHP, MariaDB, OpenSSL, OpenSSH e kernel; adapter VuXML/Ports quando o formato OSV anunciado se tornar oficial/operacional ou outro parser seguro ficar definido; revalidação pública real dos novos parsers; consumo/capacidade e recuperação; validação operacional UI/persistência/worker/logs/health no DEV; freshness, precisão e cobertura por produto.
 
 Referências: [CVE List V5](https://github.com/CVEProject/cvelistV5), [NVD API](https://nvd.nist.gov/developers/vulnerabilities), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [FIRST EPSS](https://api.first.org/epss/), [Debian Security Tracker](https://security-tracker.debian.org/tracker/), [Ubuntu OSV guidance](https://documentation.ubuntu.com/security/security-updates/osv/).

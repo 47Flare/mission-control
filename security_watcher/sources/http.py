@@ -203,6 +203,33 @@ class JSONObjectStream:
             if not self._next_object_separator(validate_trailing=True):
                 return
 
+    def iter_array_values(self):
+        """Yield bounded values from a top-level JSON array without retaining it."""
+        self._expect("[")
+        self._skip_space()
+        if self._position < len(self._buffer) and self._buffer[self._position] == "]":
+            self._position += 1
+        else:
+            while True:
+                self._skip_space()
+                yield self._parse_value(self.max_item_bytes)
+                self._skip_space()
+                if self._position >= len(self._buffer):
+                    raise FeedError(self.source_id, "json_invalid")
+                separator = self._buffer[self._position]
+                self._position += 1
+                if separator == "]":
+                    break
+                if separator != ",":
+                    raise FeedError(self.source_id, "json_invalid")
+        while not self._eof:
+            self._skip_space()
+            if self._position < len(self._buffer):
+                raise FeedError(self.source_id, "json_invalid")
+            self._read_more()
+        if self._position != len(self._buffer):
+            raise FeedError(self.source_id, "json_invalid")
+
     def iter_items(self):
         self._expect("{")
         self._skip_space()

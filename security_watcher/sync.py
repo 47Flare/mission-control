@@ -8,11 +8,14 @@ import json
 import time
 from urllib.parse import quote
 
-from .models import Advisory, canonical_json
+from .models import Advisory, Vulnerability, canonical_json
 from .sources.cisa_kev import CISAKEVSource
 from .sources.cve_program import CVEProgramSource
 from .sources.debian import DebianSecurityTrackerSource, iter_tracker_records
 from .sources.epss import FIRSTEPSSSource
+from .sources.freebsd import FreeBSDSecurityAdvisorySource
+from .sources.apache_httpd import ApacheHTTPDAdvisorySource
+from .sources.nginx import NginxAdvisorySource
 from .sources.http import FeedError
 from .sources.nvd import NVDSource
 from .sources.ubuntu_osv import UbuntuOSVSource, cve_ids_from_osv
@@ -25,8 +28,13 @@ SOURCE_INTERVALS = {
     "debian": timedelta(hours=24),
     "ubuntu": timedelta(hours=24),
     "cve-program": timedelta(hours=24),
+    "freebsd": timedelta(hours=24),
+    "nginx": timedelta(hours=24),
+    "apache-httpd": timedelta(hours=24),
 }
 MAX_SOURCE_RECORDS = 10_000
+NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
+NVD_WINDOW = timedelta(days=120)
 
 
 def _parse_utc(value, fallback):
@@ -51,6 +59,9 @@ class SecurityWatcherSyncService:
             "first-epss": FIRSTEPSSSource(),
             "debian": DebianSecurityTrackerSource(),
             "ubuntu": UbuntuOSVSource(),
+            "freebsd": FreeBSDSecurityAdvisorySource(),
+            "nginx": NginxAdvisorySource(),
+            "apache-httpd": ApacheHTTPDAdvisorySource(),
         }
         self.clock = clock
 
@@ -109,9 +120,14 @@ class SecurityWatcherSyncService:
             error_code = "source_processing_failed"
         continue_requested = bool(
             status == "healthy" and next_cursor
-            and ((source_id == "nvd" and next_cursor.startswith('{"mode":"nvd-page"'))
+            and ((source_id == "nvd" and (next_cursor.startswith('{"mode":"nvd-page"')
+                                          or next_cursor.startswith('{"mode":"nvd-backfill"')))
                  or (source_id == "cisa-kev" and next_cursor.startswith("kev:"))
-                 or (source_id in {"first-epss", "cve-program", "ubuntu"}
+                 or (source_id == "cve-program" and next_cursor.startswith("cve-delta:"))
+                 or (source_id == "freebsd" and next_cursor != "0")
+                 or (source_id == "nginx" and next_cursor != "0")
+                 or (source_id == "apache-httpd" and next_cursor != "0")
+                 or (source_id in {"first-epss", "ubuntu"}
                      and next_cursor != "0"))
         )
         duration_ms = max(0, int((time.monotonic() - started) * 1000))
@@ -129,32 +145,42 @@ class SecurityWatcherSyncService:
         state = self.repository.source_sync_states(("nvd",)).get("nvd", {})
         cursor = state.get("cursor")
         page = None
+        live_cursor = None
         if isinstance(cursor, str) and cursor.startswith("{"):
             try:
                 candidate = json.loads(cursor)
-                if candidate.get("mode") == "nvd-page":
+                if candidate.get("mode") in {"nvd-page", "nvd-backfill"}:
                     page = candidate
             except (TypeError, ValueError):
                 page = None
+        elif isinstance(cursor, str) and cursor.startswith("nvd-live:"):
+            live_cursor = cursor.partition(":")[2]
         end = now.replace(microsecond=0)
         if page:
             start = _parse_utc(page.get("start"), end - timedelta(days=120))
             end = _parse_utc(page.get("end"), end)
             start_index = page.get("start_index", 0)
-        else:
-            prior = _parse_utc(cursor, end - timedelta(days=120))
-            # Start with a bounded 120-day history, then overlap the last two
-            # hours on incremental windows. NVD pagination continues on later
-            # Core worker ticks via the plugin's durable source cursor.
-            start = max(prior - timedelta(hours=2), end - timedelta(days=120))
+            mode = page.get("mode")
+        elif live_cursor is not None:
+            prior = _parse_utc(live_cursor, end - NVD_WINDOW)
+            start = max(prior - timedelta(hours=2), end - NVD_WINDOW)
             start_index = 0
-        if type(start_index) is not int or start_index < 0 or start >= end:
+            mode = "nvd-page"
+        else:
+            # Walk complete NVD history in API-compliant windows before deltas.
+            start = NVD_BACKFILL_EPOCH
+            end = min(start + NVD_WINDOW, now.replace(microsecond=0))
+            start_index = 0
+            mode = "nvd-backfill"
+        if (type(start_index) is not int or start_index < 0 or start >= end
+                or end - start > NVD_WINDOW):
             raise ValueError("nvd_sync_cursor_invalid")
         api_key = self._setting("nvd_api_key", secret=True)
         cpe_products = self.repository.product_identifier_map()
         seen = changed = 0
-        records, total = self.sources["nvd"].fetch_modified_page(
-            start, end, start_index=start_index, api_key=api_key)
+        fetch_page = (self.sources["nvd"].fetch_published_page if mode == "nvd-backfill"
+                      else self.sources["nvd"].fetch_modified_page)
+        records, total = fetch_page(start, end, start_index=start_index, api_key=api_key)
         for vuln, normalized in records:
             seen += 1
             raw = {"cve_id": vuln.cve_id, "source_modified_at": vuln.source_modified_at,
@@ -188,11 +214,20 @@ class SecurityWatcherSyncService:
             changed += 1
         next_index = start_index + len(records)
         if records and next_index < total:
-            next_cursor = json.dumps({"mode": "nvd-page", "start": start.isoformat().replace("+00:00", "Z"),
+            next_cursor = json.dumps({"mode": mode, "start": start.isoformat().replace("+00:00", "Z"),
                                       "end": end.isoformat().replace("+00:00", "Z"),
                                       "start_index": next_index}, separators=(",", ":"))
+        elif mode == "nvd-backfill" and end < now.replace(microsecond=0):
+            next_start = end
+            next_end = min(next_start + NVD_WINDOW, now.replace(microsecond=0))
+            next_cursor = json.dumps({"mode": "nvd-backfill",
+                                      "start": next_start.isoformat().replace("+00:00", "Z"),
+                                      "end": next_end.isoformat().replace("+00:00", "Z"),
+                                      "start_index": 0}, separators=(",", ":"))
+        elif mode == "nvd-backfill":
+            next_cursor = "nvd-live:" + now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         else:
-            next_cursor = end.isoformat().replace("+00:00", "Z")
+            next_cursor = "nvd-live:" + end.isoformat().replace("+00:00", "Z")
         return seen, changed, next_cursor
 
     @staticmethod
@@ -212,23 +247,37 @@ class SecurityWatcherSyncService:
     def _sync_cve_program(self, _now):
         state = self.repository.source_sync_states(("cve-program",)).get("cve-program", {})
         cursor = state.get("cursor") or ""
-        ids = self.repository.vulnerability_ids_missing_source(
-            "cve-program", limit=8, after_cve_id=cursor)
-        if not ids and cursor:
-            cursor = ""
-        ids = self.repository.vulnerability_ids_missing_source(
-            "cve-program", limit=8, after_cve_id=cursor)
-        if not ids:
-            return 0, 0, "0"
+        watermark = ""
+        if cursor.startswith("cve-delta:"):
+            watermark = cursor.partition(":")[2]
+        elif cursor.startswith("cve-delta-idle:"):
+            watermark = cursor.partition(":")[2]
+        pending = self.repository.cve_program_delta_pending(limit=8)
+        scanned = queued = 0
+        source = self.sources["cve-program"]
+        if not pending:
+            batch = []
+            for cve_id, modified_at in source.iter_delta_changes(after_time=watermark or None):
+                scanned += 1
+                batch.append((cve_id, modified_at))
+                if len(batch) >= 400:
+                    queued += self.repository.enqueue_cve_program_candidates(batch)
+                    batch.clear()
+            if batch:
+                queued += self.repository.enqueue_cve_program_candidates(batch)
+            watermark = source.latest_delta_time or watermark
+            pending = self.repository.cve_program_delta_pending(limit=8)
+            if not pending:
+                return scanned, queued, "cve-delta-idle:" + watermark if watermark else "0"
         seen = changed = 0
-        checkpoint = cursor
-        for cve_id in ids:
+        for item in pending:
+            cve_id = item["cve_id"]
             try:
-                vulnerability, raw, normalized, _url = self.sources["cve-program"].fetch(cve_id)
+                vulnerability, raw, normalized, _url = source.fetch(cve_id)
             except FeedError as exc:
-                # Individual not-found records do not prevent enriching the rest.
                 if exc.code in {"http_404", "not_modified"}:
-                    checkpoint = cve_id
+                    self.repository.complete_cve_program_delta(cve_id)
+                    seen += 1
                     continue
                 raise
             seen += 1
@@ -239,9 +288,9 @@ class SecurityWatcherSyncService:
                 source_modified_at=vulnerability.source_modified_at,
             )
             changed += 1
-            checkpoint = cve_id
-        has_more = len(ids) == 8
-        return seen, changed, checkpoint if has_more else "0"
+            self.repository.complete_cve_program_delta(cve_id)
+        has_more = self.repository.cve_program_delta_count() > 0
+        return scanned + seen, changed + queued, ("cve-delta:" if has_more else "cve-delta-idle:") + watermark
 
     def _sync_cisa_kev(self, _now):
         catalog = self.sources["cisa-kev"].fetch()
@@ -354,6 +403,144 @@ class SecurityWatcherSyncService:
                 return 0, 0, state.get("cursor")
             raise
         return seen, changed, records.last_modified or state.get("cursor")
+
+    def _sync_freebsd(self, _now):
+        state = self.repository.source_sync_states(("freebsd",)).get("freebsd", {})
+        cursor = state.get("cursor") or "0"
+        entries = self.sources["freebsd"].fetch_index()
+        start = 0
+        if cursor != "0":
+            previous = next((index for index, item in enumerate(entries)
+                             if item["advisory_id"] == cursor), None)
+            if previous is not None:
+                start = previous + 1
+        selected = entries[start:start + 8]
+        seen = changed = 0
+        for entry in selected:
+            item = self.sources["freebsd"].fetch_advisory(entry)
+            announced = item.get("announced") or entry.get("date")
+            raw = item.get("raw", {})
+            normalized = {key: item.get(key) for key in
+                          ("title", "summary", "announced", "cve_ids", "affected", "corrected")}
+            for cve_id in item["cve_ids"]:
+                vulnerability = Vulnerability(cve_id, disclosed_at=announced,
+                                              source_modified_at=None, state="PUBLISHED")
+                self.repository.upsert_vulnerability(
+                    vulnerability, source_id="freebsd", source_key=item["advisory_id"],
+                    raw=raw, normalized=normalized,
+                    source_published_at=entry.get("date") or announced,
+                )
+            advisory = Advisory(
+                "freebsd", item["advisory_id"], item["title"],
+                summary=item["summary"], url=item["url"], disclosed_at=announced,
+                source_published_at=entry.get("date") or announced,
+                cve_ids=item["cve_ids"], raw=raw,
+            )
+            self.repository.upsert_advisory(advisory)
+            for cve_id in item["cve_ids"]:
+                for fixed in item["corrected"]:
+                    self.repository.save_affected_assertion(
+                        cve_id=cve_id, source_id="freebsd",
+                        source_key=f"{item['advisory_id']}:{fixed['branch']}",
+                        package_ecosystem=None, package_name=None,
+                        release_name=fixed["branch"], status="affected",
+                        fixed=fixed["fixed_version"],
+                        claim={"corrected_at": fixed["corrected_at"],
+                               "affected": item["affected"]}, product_id="freebsd",
+                    )
+            seen += 1
+            changed += 1
+        next_index = start + len(selected)
+        next_cursor = selected[-1]["advisory_id"] if selected and next_index < len(entries) else "0"
+        return seen, changed, next_cursor
+
+    def _sync_nginx(self, _now):
+        state = self.repository.source_sync_states(("nginx",)).get("nginx", {})
+        cursor = state.get("cursor") or "0"
+        advisories = self.sources["nginx"].fetch_advisories()
+        start = 0
+        if cursor != "0":
+            previous = next((index for index, item in enumerate(advisories)
+                             if item["external_key"] == cursor), None)
+            if previous is not None:
+                start = previous + 1
+        selected = advisories[start:start + 8]
+        seen = changed = 0
+        for item in selected:
+            normalized = {key: item[key] for key in ("title", "summary", "cve_ids", "fixed", "affected")}
+            for cve_id in item["cve_ids"]:
+                self.repository.upsert_vulnerability(
+                    Vulnerability(cve_id), source_id="nginx", source_key=item["external_key"],
+                    raw=item["raw"], normalized=normalized,
+                )
+            self.repository.upsert_advisory(Advisory(
+                "nginx", item["external_key"], item["title"], summary=item["summary"],
+                url="https://nginx.org/en/security_advisories.html",
+                cve_ids=item["cve_ids"], raw=item["raw"],
+            ))
+            for cve_id in item["cve_ids"]:
+                for claim_type in ("affected", "fixed"):
+                    for version in item[claim_type]:
+                        self.repository.save_affected_assertion(
+                            cve_id=cve_id, source_id="nginx",
+                            source_key=f"{item['external_key']}:{claim_type}:{version['branch']}",
+                            package_ecosystem=None, package_name=None,
+                            release_name=version["branch"], status="affected",
+                            introduced=version.get("introduced"), fixed=version.get("fixed"),
+                            last_affected=version.get("last_affected"),
+                            claim={"classification": claim_type, "text": item["summary"]},
+                            product_id="nginx",
+                        )
+            seen += 1
+            changed += 1
+        next_index = start + len(selected)
+        next_cursor = selected[-1]["external_key"] if selected and next_index < len(advisories) else "0"
+        return seen, changed, next_cursor
+
+    def _sync_apache_httpd(self, _now):
+        state = self.repository.source_sync_states(("apache-httpd",)).get("apache-httpd", {})
+        cursor = state.get("cursor") or "0"
+        advisories = self.sources["apache-httpd"].fetch_advisories()
+        start = 0
+        if cursor != "0":
+            previous = next((index for index, item in enumerate(advisories)
+                             if item["external_key"] == cursor), None)
+            if previous is not None:
+                start = previous + 1
+        selected = advisories[start:start + 8]
+        seen = changed = 0
+        for item in selected:
+            normalized = {key: item[key] for key in ("title", "summary", "cve_ids", "fixed", "affected")}
+            normalized["vendor_severity"] = item.get("severity")
+            for cve_id in item["cve_ids"]:
+                self.repository.upsert_vulnerability(
+                    Vulnerability(cve_id), source_id="apache-httpd", source_key=item["external_key"],
+                    raw=item["raw"], normalized=normalized,
+                )
+            self.repository.upsert_advisory(Advisory(
+                "apache-httpd", item["external_key"], item["title"], summary=item["summary"],
+                url="https://httpd.apache.org/security/vulnerabilities_24.html",
+                cve_ids=item["cve_ids"], raw=item["raw"],
+            ))
+            for cve_id in item["cve_ids"]:
+                for claim_type in ("affected", "fixed"):
+                    for version in item[claim_type]:
+                        self.repository.save_affected_assertion(
+                            cve_id=cve_id, source_id="apache-httpd",
+                            source_key=f"{item['external_key']}:{claim_type}:{version['branch']}",
+                            package_ecosystem=None, package_name=None,
+                            release_name=version["branch"], status="affected",
+                            introduced=version.get("introduced"), fixed=version.get("fixed"),
+                            last_affected=version.get("last_affected"),
+                            claim={"classification": claim_type, "text": item["summary"],
+                                   "vendor_severity": item.get("severity")},
+                            product_id="apache-http-server",
+                        )
+            seen += 1
+            changed += 1
+        next_index = start + len(selected)
+        next_cursor = selected[-1]["external_key"] if selected and next_index < len(advisories) else "0"
+        return seen, changed, next_cursor
 
     def _sync_ubuntu(self, _now):
         packages = self.repository.tracked_packages("ubuntu")

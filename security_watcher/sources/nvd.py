@@ -105,6 +105,7 @@ class NVDSource:
         self.http = http or SafeHTTPClient()
         self.page_size = min(2000, max(1, int(page_size)))
         self.max_records = max(1, int(max_records))
+        self.last_response_bytes = 0
 
     def fetch_modified(self, start: datetime, end: datetime, *, api_key=None):
         if start.tzinfo is None or end.tzinfo is None or start >= end:
@@ -126,6 +127,15 @@ class NVDSource:
 
     def fetch_modified_page(self, start: datetime, end: datetime, *, start_index=0,
                             api_key=None):
+        return self._fetch_date_page("lastMod", start, end,
+                                     start_index=start_index, api_key=api_key)
+
+    def fetch_published_page(self, start: datetime, end: datetime, *, start_index=0,
+                             api_key=None):
+        return self._fetch_date_page("pub", start, end,
+                                     start_index=start_index, api_key=api_key)
+
+    def _fetch_date_page(self, date_field, start, end, *, start_index=0, api_key=None):
         if start.tzinfo is None or end.tzinfo is None or start >= end:
             raise ValueError("nvd_window_invalid")
         if (end - start).total_seconds() > 120 * 24 * 3600:
@@ -134,12 +144,13 @@ class NVDSource:
             raise ValueError("nvd_pagination_invalid")
         start_text = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
         end_text = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        params = {"lastModStartDate": start_text, "lastModEndDate": end_text,
+        params = {f"{date_field}StartDate": start_text, f"{date_field}EndDate": end_text,
                   "resultsPerPage": str(self.page_size), "startIndex": str(start_index)}
         headers = {"apiKey": api_key} if api_key else None
-        payload, _response = self.http.get_json(
+        payload, response = self.http.get_json(
             self.source_id, BASE + "?" + urlencode(params), allowed_hosts=HOSTS,
             max_bytes=12_000_000, timeout=30, headers=headers)
+        self.last_response_bytes = len(response.body)
         records = payload.get("vulnerabilities", []) if isinstance(payload, dict) else None
         total = payload.get("totalResults") if isinstance(payload, dict) else None
         if not isinstance(records, list) or type(total) is not int:

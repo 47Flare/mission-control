@@ -497,6 +497,43 @@ class SecurityWatcherRepository:
         finally:
             db.close()
 
+    def enqueue_cve_program_candidates(self, candidates):
+        """Queue only delta IDs already discovered from an authoritative source."""
+        candidates = [(cve_id, modified_at, utc_now()) for cve_id, modified_at in candidates]
+        if not candidates:
+            return 0
+        inserted = 0
+        with self.store.transaction() as db:
+            for offset in range(0, len(candidates), 400):
+                batch = candidates[offset:offset + 400]
+                for cve_id, modified_at, queued_at in batch:
+                    result = db.execute("""INSERT OR IGNORE INTO cve_program_delta_queue
+                        (cve_id,source_modified_at,queued_at)
+                        SELECT cve_id,?,? FROM vulnerabilities WHERE cve_id=?""",
+                                        (modified_at, queued_at, cve_id))
+                    inserted += max(0, result.rowcount)
+        return inserted
+
+    def cve_program_delta_pending(self, *, limit=8):
+        db = self.store.connect()
+        try:
+            return [dict(row) for row in db.execute("""SELECT cve_id,source_modified_at
+                FROM cve_program_delta_queue ORDER BY source_modified_at,cve_id LIMIT ?""",
+                                                   (limit,)).fetchall()]
+        finally:
+            db.close()
+
+    def cve_program_delta_count(self):
+        db = self.store.connect()
+        try:
+            return db.execute("SELECT COUNT(*) FROM cve_program_delta_queue").fetchone()[0]
+        finally:
+            db.close()
+
+    def complete_cve_program_delta(self, cve_id):
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM cve_program_delta_queue WHERE cve_id=?", (cve_id,))
+
 
     def product_package_map(self, ecosystem):
         db = self.store.connect()

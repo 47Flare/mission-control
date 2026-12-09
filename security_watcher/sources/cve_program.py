@@ -8,6 +8,7 @@ from .http import SafeHTTPClient
 
 HOSTS = frozenset({"raw.githubusercontent.com"})
 BASE = "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves"
+DELTA_LOG = BASE + "/deltaLog.json"
 
 
 def record_path(cve_id):
@@ -31,6 +32,45 @@ class CVEProgramSource:
 
     def __init__(self, http=None):
         self.http = http or SafeHTTPClient()
+        self.latest_delta_time = None
+        self.last_delta_bytes = 0
+
+    def iter_delta_changes(self, *, after_time=None):
+        """Stream the official rolling change log, yielding CVE IDs after a watermark."""
+        self.latest_delta_time = None
+        self.last_delta_bytes = 0
+        with self.http.open_json_object(
+                self.source_id, DELTA_LOG, allowed_hosts=HOSTS,
+                max_bytes=40_000_000, timeout=90) as stream:
+            # A change-log batch can contain a large mass-update. The total
+            # response cap remains 40 MB; permit one top-level item up to it.
+            stream.max_item_bytes = 40_000_000
+            for batch in stream.iter_array_values():
+                if not isinstance(batch, dict):
+                    raise ValueError("cve_program_delta_batch_invalid")
+                fetched_at = batch.get("fetchTime")
+                if not isinstance(fetched_at, str) or len(fetched_at) > 64:
+                    raise ValueError("cve_program_delta_time_invalid")
+                if self.latest_delta_time is None or fetched_at > self.latest_delta_time:
+                    self.latest_delta_time = fetched_at
+                if after_time and fetched_at <= after_time:
+                    continue
+                for change_type in ("new", "updated", "error"):
+                    entries = batch.get(change_type, [])
+                    if not isinstance(entries, list):
+                        raise ValueError("cve_program_delta_schema_invalid")
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        try:
+                            cve_id = normalize_cve_id(entry.get("cveId", ""))
+                        except ValueError:
+                            continue
+                        changed_at = entry.get("dateUpdated")
+                        if not isinstance(changed_at, str) or len(changed_at) > 64:
+                            changed_at = fetched_at
+                        yield cve_id, changed_at
+            self.last_delta_bytes = stream.bytes_received
 
     def fetch(self, cve_id):
         cve_id = normalize_cve_id(cve_id)

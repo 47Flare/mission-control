@@ -7,15 +7,19 @@ import json
 import os
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 from urllib.request import ProxyHandler
 
 from security_watcher.models import DEFAULT_PRODUCTS, Vulnerability
 from security_watcher.repository import SecurityWatcherRepository
-from security_watcher.sources.cve_program import record_path
+from security_watcher.sources.cve_program import CVEProgramSource, record_path
 from security_watcher.sources.debian import DebianSecurityTrackerSource
+from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_advisory
+from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
+from security_watcher.sources.nginx import parse_advisories
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
-from security_watcher.sources.nvd import parse_nvd_record
+from security_watcher.sources.nvd import NVDSource, parse_nvd_record
 from security_watcher.sources.ubuntu_osv import UbuntuOSVSource, _queries, cve_ids_from_osv
 from security_watcher.sync import SecurityWatcherSyncService
 from tests.test_security_watcher_repository import TemporaryPluginStore
@@ -36,6 +40,9 @@ class FakeSource:
     def fetch_modified_page(self, *_args, **_kwargs):
         return [], 0
 
+    def fetch_published_page(self, *args, **kwargs):
+        return self.fetch_modified_page(*args, **kwargs)
+
     def fetch(self, *args, **kwargs):
         if self.source_id == "cisa-kev":
             raise FeedError(self.source_id, "network_unavailable")
@@ -53,6 +60,10 @@ class FakeSource:
 
     def fetch_batch(self, _ids):
         return []
+
+    def iter_delta_changes(self, *, after_time=None):
+        self.latest_delta_time = after_time or "2026-12-09T00:00:00Z"
+        return iter(())
 
 
 class PaginatedNVD(FakeSource):
@@ -162,7 +173,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -225,14 +236,126 @@ class SyncOrchestrationTests(unittest.TestCase):
             db.close()
         self.assertEqual(observations, 2)
 
+    def test_nvd_bootstrap_backfills_from_first_year_in_api_sized_windows(self):
+        class CaptureNVD(FakeSource):
+            def __init__(self):
+                super().__init__("nvd")
+                self.windows = []
+
+            def fetch_modified_page(self, start, end, *, start_index, api_key=None):
+                self.windows.append((start, end, start_index))
+                return [], 0
+
+        source = CaptureNVD()
+        self.sources["nvd"] = source
+        self.repo.request_sync(("nvd",))
+        self.service.sync_due_sources()
+        state = self.repo.source_sync_states(("nvd",))["nvd"]
+        cursor = json.loads(state["cursor"])
+        self.assertEqual(source.windows[0][0], datetime(1999, 1, 1, tzinfo=timezone.utc))
+        self.assertLessEqual(source.windows[0][1] - source.windows[0][0], timedelta(days=120))
+        self.assertEqual(cursor["mode"], "nvd-backfill")
+        self.assertEqual(cursor["start_index"], 0)
+        self.assertEqual(cursor["start"], "1999-05-01T00:00:00Z")
+
+    def test_nvd_historical_pagination_preserves_backfill_mode(self):
+        source = PaginatedNVD()
+        self.sources["nvd"] = source
+        self.repo.request_sync(("nvd",))
+        self.service.sync_due_sources()
+        cursor = json.loads(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"])
+        self.assertEqual(cursor["mode"], "nvd-backfill")
+        self.assertEqual(cursor["start"], "1999-01-01T00:00:00Z")
+        self.assertEqual(cursor["start_index"], 1)
+
     def test_cve_program_record_path_uses_v5_year_bucket(self):
         self.assertTrue(record_path("CVE-2025-12345").endswith("/2025/12xxx/CVE-2025-12345.json"))
+
+    def test_freebsd_official_advisory_parser_extracts_identity_cves_and_branch_fixes(self):
+        html = """<table><tr><td>2026-12-02</td><td><a href="/security/advisories/FreeBSD-SA-26%3A104.proc.asc">FreeBSD-SA-26:104.proc</a></td></tr></table>"""
+        entries = parse_advisory_index(html)
+        self.assertEqual(entries[0]["advisory_id"], "FREEBSD-SA-26:104.PROC")
+        self.assertEqual(entries[0]["date"], "2026-12-02")
+        self.assertEqual(urlsplit(entries[0]["url"]).hostname, "www.freebsd.org")
+        signed = """-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+FreeBSD-SA-26:104.proc                                      Security Advisory
+Topic:          Use-after-free via process generation counter wraparound
+Announced:      2026-12-02
+Affects:        All supported versions of FreeBSD.
+Corrected:      2026-12-02 19:25:59 UTC (stable/15, 15.2-STABLE)
+                2026-12-02 19:27:38 UTC (releng/15.2, 15.2-RC1-p1)
+CVE Name:       CVE-2026-127763
+
+-----BEGIN PGP SIGNATURE-----
+signature bytes
+-----END PGP SIGNATURE-----
+"""
+        parsed = parse_signed_advisory(signed, entries[0]["advisory_id"])
+        self.assertEqual(parsed["cve_ids"], ("CVE-2026-127763",))
+        self.assertEqual([item["fixed_version"] for item in parsed["corrected"]],
+                         ["15.2-STABLE", "15.2-RC1-p1"])
+
+    def test_nginx_manufacturer_parser_extracts_cvss_absent_version_claims_without_inference(self):
+        html = """<ul><li>Memory corruption in HTTP/2 flow control Advisory <a>CVE-2026-123007</a>
+        Not vulnerable: 1.31.9+, 1.30.7+ Vulnerable: 1.9.5-1.31.8</li></ul>"""
+        records = parse_advisories(html)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record["title"], "Memory corruption in HTTP/2 flow control")
+        self.assertEqual(record["cve_ids"], ("CVE-2026-123007",))
+        self.assertEqual([item["fixed"] for item in record["fixed"]], ["1.31.9", "1.30.7"])
+        self.assertEqual(record["affected"][0]["introduced"], "1.9.5")
+        self.assertIsNone(record.get("published_at"))
+
+    def test_apache_httpd_parser_extracts_vendor_rating_and_explicit_version_range(self):
+        html = """<h1>Fixed in Apache HTTP Server 2.4.71</h1>
+        <dt><h3 id="CVE-2026-119618"><a>CVE-2026-119618</a> (critical): mod_http2 RCE</h3></dt>
+        <p>RCE in HTTP/2.</p><table><tr><td>Affects</td><td>2.4.55 through 2.4.70</td></tr></table>"""
+        rows = parse_apache_advisories(html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["cve_ids"], ("CVE-2026-119618",))
+        self.assertEqual(rows[0]["severity"], "critical")
+        self.assertEqual(rows[0]["affected"][0]["introduced"], "2.4.55")
+        self.assertEqual(rows[0]["fixed"][0]["fixed"], "2.4.71")
+        self.assertIsNone(rows[0]["published_at"])
+
+    def test_cve_program_delta_log_streams_ids_after_watermark(self):
+        payload = json.dumps([
+            {"fetchTime": "2026-12-09T00:02:00Z", "new": [
+                {"cveId": "CVE-2025-12345", "dateUpdated": "2026-12-09T00:01:00Z"}],
+             "updated": [], "error": []},
+            {"fetchTime": "2026-12-08T23:59:00Z", "new": [], "updated": [
+                {"cveId": "CVE-2025-12346", "dateUpdated": "2026-12-08T23:58:00Z"}], "error": []},
+        ], separators=(",", ":")).encode()
+
+        class Response(BytesIO):
+            def read(self, size=-1):
+                return super().read(min(size, 5))
+
+        class HTTP:
+            @contextmanager
+            def open_json_object(self, source_id, _url, **kwargs):
+                yield JSONObjectStream(Response(payload), source_id=source_id,
+                                       max_bytes=100_000, max_item_bytes=10_000)
+
+        source = CVEProgramSource(http=HTTP())
+        changes = list(source.iter_delta_changes(after_time="2026-12-08T23:59:00Z"))
+        self.assertEqual(changes, [("CVE-2025-12345", "2026-12-09T00:01:00Z")])
+        self.assertEqual(source.latest_delta_time, "2026-12-09T00:02:00Z")
 
     def test_cve_program_enrichment_rotates_after_all_records_are_seen(self):
         class EnrichmentSource(FakeSource):
             def __init__(self):
                 super().__init__("cve-program")
                 self.requested = []
+                self.changes = []
+
+            def iter_delta_changes(self, *, after_time=None):
+                self.latest_delta_time = max([after_time or ""] + [item[1] for item in self.changes])
+                return iter((item for item in self.changes
+                             if after_time is None or item[1] > after_time))
 
             def fetch(self, cve_id):
                 self.requested.append(cve_id)
@@ -245,9 +368,10 @@ class SyncOrchestrationTests(unittest.TestCase):
             cve_id = f"CVE-2025-{12345+n}"
             self.repo.upsert_vulnerability(Vulnerability(cve_id), source_id="nvd",
                                            source_key=cve_id, raw={}, normalized={})
+            source.changes.append((cve_id, "2026-12-09T00:00:00Z"))
         self.repo.request_sync(("cve-program",))
         first = self.service.sync_due_sources()["cve-program"]
-        self.assertEqual(first["records_seen"], 8)
+        self.assertEqual(first["records_seen"], 18)  # 10 delta entries plus 8 CVE detail records.
         self.now += timedelta(minutes=1)
         second = self.service.sync_due_sources()["cve-program"]
         self.assertEqual(second["records_seen"], 2)
@@ -258,10 +382,11 @@ class SyncOrchestrationTests(unittest.TestCase):
         new_id = "CVE-2025-12355"
         self.repo.upsert_vulnerability(Vulnerability(new_id), source_id="nvd",
                                        source_key=new_id, raw={}, normalized={})
+        source.changes.append((new_id, "2026-12-09T00:02:00Z"))
         self.repo.request_sync(("cve-program",))
         self.now += timedelta(minutes=1)
         fourth = self.service.sync_due_sources()["cve-program"]
-        self.assertEqual(fourth["records_seen"], 1)
+        self.assertEqual(fourth["records_seen"], 2)  # One delta entry and its CVE detail.
         self.assertEqual(source.requested[-1], new_id)
 
     def test_cve_program_missing_record_is_checkpointed_and_does_not_repeat(self):
@@ -270,10 +395,15 @@ class SyncOrchestrationTests(unittest.TestCase):
         for value in ("CVE-2025-12345", "CVE-2025-12346"):
             self.repo.upsert_vulnerability(Vulnerability(value), source_id="nvd",
                                            source_key=value, raw={}, normalized={})
+        source.latest_delta_time = "2026-12-09T00:01:00Z"
+        changes = (("CVE-2025-12345", "2026-12-09T00:00:00Z"),
+                   ("CVE-2025-12346", "2026-12-09T00:01:00Z"))
+        source.iter_delta_changes = lambda *, after_time=None: iter(
+            item for item in changes if after_time is None or item[1] > after_time)
         self.repo.request_sync(("cve-program",))
         self.service.sync_due_sources()
         state = self.repo.source_sync_states(("cve-program",))["cve-program"]
-        self.assertEqual(state["cursor"], "0")
+        self.assertEqual(state["cursor"], "cve-delta-idle:2026-12-09T00:01:00Z")
         self.assertIsNone(state["force_requested_at"])
         self.now += timedelta(minutes=1)
         self.service.sync_due_sources()
@@ -290,8 +420,9 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.now += timedelta(minutes=1)
         self.service.sync_due_sources()
         state = self.repo.source_sync_states(("nvd",))["nvd"]
-        self.assertIsNone(state["force_requested_at"])
-        self.assertFalse(state["cursor"].startswith("{"))
+        self.assertTrue(state["force_requested_at"])
+        self.assertEqual(json.loads(state["cursor"])["mode"], "nvd-backfill")
+        self.assertEqual(json.loads(state["cursor"])["start_index"], 0)
 
     def test_kev_large_catalog_is_resumed_after_record_limit(self):
         class LimitedKEV(PaginatedKEV):
@@ -435,6 +566,26 @@ class SyncOrchestrationTests(unittest.TestCase):
             normalized["cpe_matches"], {"canonical:ubuntu_linux": "ubuntu"})
         self.assertEqual(products[0][0], "ubuntu")
 
+    def test_nvd_historical_page_filters_publication_dates(self):
+        class HTTP:
+            url = None
+
+            def get_json(self, _source, url, **_kwargs):
+                self.url = url
+                return {"vulnerabilities": [], "totalResults": 0}, type("Response", (), {"body": b""})()
+
+        http = HTTP()
+        source = NVDSource(http=http)
+        source.fetch_published_page(datetime(1999, 1, 1, tzinfo=timezone.utc),
+                                    datetime(1999, 5, 1, tzinfo=timezone.utc))
+        params = parse_qs(urlsplit(http.url).query)
+        self.assertIn("pubStartDate", params)
+        self.assertIn("pubEndDate", params)
+        self.assertNotIn("lastModStartDate", params)
+        with self.assertRaisesRegex(ValueError, "nvd_window_exceeds_api_limit"):
+            source.fetch_published_page(datetime(1999, 1, 1, tzinfo=timezone.utc),
+                                        datetime(1999, 5, 2, tzinfo=timezone.utc))
+
     def test_ubuntu_query_uses_versioned_ecosystem(self):
         query = _queries(("linux",), ("22.04:LTS", "24.04:LTS", "26.04:LTS"))
         self.assertEqual([item["package"]["ecosystem"] for item in query],
@@ -456,6 +607,113 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.assertEqual(result[0]["next_page_token"], "page-token")
         detail = source.fetch_vulnerability("USN-1000-1")
         self.assertEqual(cve_ids_from_osv(detail), ("CVE-2025-12345",))
+
+    def test_freebsd_source_paginates_and_preserves_cve_product_and_fix_claims(self):
+        class FreeBSDSource(FakeSource):
+            def __init__(self):
+                super().__init__("freebsd")
+                self.entries = [{"advisory_id": f"FreeBSD-SA-26:{index:02}.test", "date": "2026-12-01",
+                                "url": "https://www.freebsd.org/security/advisories/test.asc"}
+                               for index in range(1, 10)]
+
+            def fetch_index(self):
+                return self.entries
+
+            def fetch_advisory(self, entry):
+                number = int(entry["advisory_id"].split(":")[1].split(".")[0])
+                cve_id = f"CVE-2026-{12000 + number}"
+                return {"advisory_id": entry["advisory_id"].upper(), "title": "FreeBSD advisory",
+                        "summary": "Affected FreeBSD releases", "announced": "2026-12-01",
+                        "cve_ids": (cve_id,), "affected": "All supported versions",
+                        "corrected": [{"corrected_at": "2026-12-01", "branch": "releng/14.5",
+                                       "fixed_version": "14.5-RELEASE-p5"}],
+                        "raw": {"cleartext": "fixture", "signature_present": True},
+                        "url": entry["url"], "source_published_at": entry["date"]}
+
+        source = FreeBSDSource()
+        self.sources["freebsd"] = source
+        self.repo.request_sync(("freebsd",))
+        first = self.service.sync_due_sources()["freebsd"]
+        self.assertEqual(first["records_seen"], 8)
+        state = self.repo.source_sync_states(("freebsd",))["freebsd"]
+        self.assertTrue(state["force_requested_at"])
+        second = self.service.sync_due_sources()["freebsd"]
+        self.assertEqual(second["records_seen"], 1)
+        self.assertIsNone(self.repo.source_sync_states(("freebsd",))["freebsd"]["force_requested_at"])
+        rows = self.repo.list_advisories()
+        self.assertEqual(len(rows), 9)
+        cve = "CVE-2026-12001"
+        db = self.repo.store.connect()
+        try:
+            row = db.execute("""SELECT product_id,release_name,version_fixed FROM affected_versions
+                WHERE source_id='freebsd' AND cve_id=?""", (cve,)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(tuple(row), ("freebsd", "releng/14.5", "14.5-RELEASE-p5"))
+
+    def test_nginx_manufacturer_sync_saves_vendor_version_assertions_and_resumes(self):
+        class NginxSource(FakeSource):
+            def __init__(self):
+                super().__init__("nginx")
+                self.advisories = []
+                for n in range(1, 10):
+                    cve_id = f"CVE-2026-{13000+n}"
+                    self.advisories.append({"external_key": cve_id, "cve_ids": (cve_id,),
+                        "title": "Nginx issue", "summary": "Vulnerable: 1.30.0-1.30.2 Not vulnerable: 1.30.3+",
+                        "affected": [{"introduced": "1.30.0", "last_affected": "1.30.2",
+                                      "branch": "1.30", "fixed": None}],
+                        "fixed": [{"introduced": None, "last_affected": None,
+                                   "branch": "1.30", "fixed": "1.30.3"}],
+                        "raw": {"text": "vendor fixture"}})
+
+            def fetch_advisories(self):
+                return self.advisories
+
+        self.sources["nginx"] = NginxSource()
+        self.repo.request_sync(("nginx",))
+        first = self.service.sync_due_sources()["nginx"]
+        self.assertEqual(first["records_seen"], 8)
+        second = self.service.sync_due_sources()["nginx"]
+        self.assertEqual(second["records_seen"], 1)
+        db = self.repo.store.connect()
+        try:
+            rows = db.execute("""SELECT product_id,version_introduced,version_last_affected,
+                version_fixed FROM affected_versions WHERE source_id='nginx' AND cve_id='CVE-2026-13001'
+                ORDER BY version_fixed""").fetchall()
+        finally:
+            db.close()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["product_id"] == "nginx" for row in rows))
+        self.assertEqual({row["version_fixed"] for row in rows}, {None, "1.30.3"})
+
+    def test_apache_httpd_sync_records_cves_versions_and_paginates(self):
+        class ApacheSource(FakeSource):
+            def __init__(self):
+                super().__init__("apache-httpd")
+                self.advisories = [{"external_key": f"CVE-2026-{14000+n}",
+                    "cve_ids": (f"CVE-2026-{14000+n}",), "title": "Apache issue",
+                    "summary": "Affects | 2.4.60 through 2.4.70", "severity": "moderate",
+                    "affected": [{"introduced": "2.4.60", "last_affected": "2.4.70", "branch": "2.4", "fixed": None}],
+                    "fixed": [{"introduced": None, "last_affected": None, "branch": "2.4", "fixed": "2.4.71"}],
+                    "raw": {"text": "vendor fixture"}} for n in range(1, 10)]
+
+            def fetch_advisories(self): return self.advisories
+
+        self.sources["apache-httpd"] = ApacheSource()
+        self.repo.request_sync(("apache-httpd",))
+        self.assertEqual(self.service.sync_due_sources()["apache-httpd"]["records_seen"], 8)
+        self.assertEqual(self.service.sync_due_sources()["apache-httpd"]["records_seen"], 1)
+        db = self.repo.store.connect()
+        try:
+            rows = db.execute("""SELECT product_id,version_introduced,version_last_affected,
+                version_fixed FROM affected_versions WHERE source_id='apache-httpd' AND cve_id='CVE-2026-14001'
+                ORDER BY version_fixed""").fetchall()
+        finally:
+            db.close()
+        self.assertEqual({tuple(row) for row in rows}, {
+            ("apache-http-server", "2.4.60", "2.4.70", None),
+            ("apache-http-server", None, None, "2.4.71"),
+        })
 
     def test_ubuntu_querybatch_paginates_and_late_cve_keeps_user_state(self):
         source = PaginatedUbuntu()
@@ -504,7 +762,9 @@ class SyncOrchestrationTests(unittest.TestCase):
         second = self.service.sync_due_sources()
         self.assertEqual(second["nvd"]["records_seen"], 1)
         self.assertEqual(nvd.offsets, [0, 1])
-        self.assertFalse(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"].startswith("{"))
+        cursor = json.loads(self.repo.source_sync_states(("nvd",))["nvd"]["cursor"])
+        self.assertEqual(cursor["mode"], "nvd-backfill")
+        self.assertEqual(cursor["start_index"], 0)
 
 
 if __name__ == "__main__":
