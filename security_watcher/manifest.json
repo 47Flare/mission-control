@@ -1,6 +1,6 @@
 {
   "name": "security-watcher",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],

@@ -539,27 +539,33 @@ class SecurityWatcherRepository:
                 seen.add(key)
                 previous = db.execute("""SELECT upstream_sha FROM source_advisory_index
                     WHERE source_id=? AND external_key=?""", (source_id, key)).fetchone()
-                if previous is None or previous[0] != upstream_sha:
+                queued = db.execute("""SELECT payload_json FROM source_import_queue
+                    WHERE source_id=? AND external_key=?""", (source_id, key)).fetchone()
+                upstream_changed = previous is None or previous[0] != upstream_sha
+                queued_sha_missing = False
+                prior_payload = None
+                if queued:
+                    try:
+                        prior_payload = json.loads(queued[0])
+                    except (TypeError, ValueError):
+                        raise ValueError("source_queue_payload_invalid") from None
+                    queued_sha_missing = (not isinstance(prior_payload, dict)
+                        or prior_payload.get("blob_sha") != upstream_sha)
+                if upstream_changed or (queued and queued_sha_missing):
                     queue_item = dict(item)
-                    queued = db.execute("""SELECT payload_json FROM source_import_queue
-                        WHERE source_id=? AND external_key=?""", (source_id, key)).fetchone()
-                    if queued:
-                        try:
-                            prior_payload = json.loads(queued[0])
-                        except (TypeError, ValueError):
-                            raise ValueError("source_queue_payload_invalid") from None
-                        if isinstance(prior_payload, dict):
-                            # Keep richer RSS metadata while replacing the archive
-                            # revision hash so fetch can verify the exact Git blob.
-                            for field in ("title", "url", "source_published_at"):
-                                if prior_payload.get(field) is not None:
-                                    queue_item[field] = prior_payload[field]
+                    if isinstance(prior_payload, dict):
+                        # Keep richer RSS metadata while attaching the indexed
+                        # revision SHA before any queued detail can be fetched.
+                        for field in ("title", "url", "source_published_at"):
+                            if prior_payload.get(field) is not None:
+                                queue_item[field] = prior_payload[field]
                     payload = canonical_json(queue_item, max_bytes=1_000_000)
                     staged.append((source_id, key, payload,
                         sha256(payload.encode("utf-8")).hexdigest(), queued_at))
-                    db.execute("""INSERT INTO source_advisory_index(source_id,external_key,upstream_sha)
-                        VALUES (?,?,?) ON CONFLICT(source_id,external_key) DO UPDATE
-                        SET upstream_sha=excluded.upstream_sha""", (source_id, key, upstream_sha))
+                    if upstream_changed:
+                        db.execute("""INSERT INTO source_advisory_index(source_id,external_key,upstream_sha)
+                            VALUES (?,?,?) ON CONFLICT(source_id,external_key) DO UPDATE
+                            SET upstream_sha=excluded.upstream_sha""", (source_id, key, upstream_sha))
             db.executemany("""INSERT INTO source_import_queue
                 (source_id,external_key,payload_json,payload_sha256,queued_at)
                 VALUES (?,?,?,?,?) ON CONFLICT(source_id,external_key) DO UPDATE SET

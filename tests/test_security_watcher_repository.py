@@ -133,6 +133,13 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         changed = {**first, "blob_sha": "b" * 40}
         self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 1)
         self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 0)
+        queued = self.repo.source_import_queue_batch("ubuntu-usn", limit=1)[0]
+        self.repo.complete_source_import_queue_item("ubuntu-usn", queued["external_key"],
+            queued["payload_sha256"])
+        self.repo.stage_source_import_queue("ubuntu-usn", [rss])
+        # An RSS recheck can queue an already indexed notice after a prior import.
+        # The unchanged index must attach its SHA before the detail is fetched.
+        self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [first]), 1)
         self.assertEqual(self.repo.stage_source_advisory_index("ubuntu-usn", [changed]), 1)
         queued = self.repo.source_import_queue_batch("ubuntu-usn", limit=1)
         payload = json.loads(queued[0]["payload_json"])
