@@ -19,6 +19,7 @@ from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_
 from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
 from security_watcher.sources.nginx import parse_advisories
+from security_watcher.sources.openssl import parse_vulnerabilities
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
 from security_watcher.sources.nvd import NVDSource, parse_nvd_record
 from security_watcher.sources.ubuntu_osv import UbuntuOSVSource, _queries, cve_ids_from_osv
@@ -174,7 +175,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -354,6 +355,27 @@ signature bytes
         self.assertEqual(record["affected_text"], "<= 26.7.10")
         self.assertEqual({item["fixed"] for item in record["fixed"]}, {"26.7.11", "26.4.1p1"})
         self.assertEqual(record["summary"], "Summary Official advisory description.")
+
+    def test_openssl_ledger_parser_preserves_published_date_severity_and_exclusive_fix(self):
+        html = """<h2 id="2026">2026</h2><a href="#CVE-2026-120665"><h3 id="CVE-2026-120665">CVE-2026-120665</h3></a>
+        <div><span class="font-semibold">Severity</span></div><div>Moderate</div>
+        <div><span class="font-semibold">Published at</span></div><div>1 December 2026</div>
+        <div><span class="font-semibold">Title</span></div><div>ECH verification bypass</div>
+        <div><span class="font-semibold">Affected</span></div><div><ul><li>from 4.1.0 before 4.1.1</li></ul></div>
+        <p>Issue summary: source statement.</p><p>Description: details.</p>
+        <a href="#CVE-2026-120666"><h3 id="CVE-2026-120666">CVE-2026-120666</h3></a>
+        <div><span class="font-semibold">Severity</span></div><div>Low</div>
+        <div><span class="font-semibold">Published at</span></div><div>1 December 2026</div>
+        <div><span class="font-semibold">Title</span></div><div>Another issue</div>
+        <div><span class="font-semibold">Affected</span></div><div><ul><li>not affected in the FIPS module</li></ul></div>"""
+        records = parse_vulnerabilities(html)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0]["published_at"], "2026-12-01")
+        self.assertEqual(records[0]["severity"], "moderate")
+        self.assertEqual(records[0]["affected"][0]["introduced"], "4.1.0")
+        self.assertEqual(records[0]["affected"][0]["end_excluding"], "4.1.1")
+        self.assertIn("Issue summary: source statement.", records[0]["summary"])
+        self.assertEqual(records[1]["affected"], [])
 
     def test_cve_program_delta_log_streams_ids_after_watermark(self):
         payload = json.dumps([
@@ -570,6 +592,21 @@ signature bytes
         self.assertEqual(caught.exception.code, "http_429")
         self.assertNotIn("synthetic rate limit", str(caught.exception))
 
+    def test_transport_allows_bounded_http_304_only_when_requested(self):
+        def opener_factory(_source, _hosts):
+            class Opener:
+                def open(self, request, timeout):
+                    raise HTTPError(request.full_url, 304, "not modified", {"ETag": '"v1"'}, None)
+            return Opener()
+
+        client = SafeHTTPClient(opener_factory=opener_factory)
+        response = client.get("openssl", "https://www.openssl-library.org/news/vulnerabilities/",
+            allowed_hosts={"www.openssl-library.org"}, headers={"If-None-Match": '"v1"'},
+            allow_not_modified=True)
+        self.assertEqual(response.status, 304)
+        self.assertEqual(response.body, b"")
+        self.assertEqual(response.headers.get("ETag"), '"v1"')
+
     def test_transport_ignores_environment_proxy_configuration(self):
         class Opener:
             def open(self, request, timeout):
@@ -777,6 +814,46 @@ signature bytes
                       if item["external_key"] == "GHSA-2345-abcd-0002")
         self.assertEqual(no_cve["cve_ids"], [])
         self.assertEqual(no_cve["product_ids"], ["caddy"])
+
+    def test_openssl_import_resumes_by_cve_and_uses_etag_for_completed_catalog(self):
+        class OpenSSLSource:
+            source_id = "openssl"
+            def __init__(self):
+                self.items = []
+                for n in range(1, 42):
+                    cve = f"CVE-2025-{15000+n}"
+                    self.items.append({"external_key": cve, "cve_id": cve,
+                        "title": "OpenSSL issue", "summary": "Issue summary: fixture",
+                        "published_at": "2025-01-01", "severity": "moderate",
+                        "affected_text": ["from 3.0.0 before 3.0.1"],
+                        "affected": [{"introduced": "3.0.0", "end_excluding": "3.0.1",
+                                      "raw": "from 3.0.0 before 3.0.1"}],
+                        "raw": {"vendor_severity": "moderate"}})
+                self.etag = '"openssl-v1"'
+                self.last_modified = "Tue, 01 Jan 2025 00:00:00 GMT"
+                self.calls = []
+            def fetch_vulnerabilities(self, *, etag=None, last_modified=None):
+                self.calls.append((etag, last_modified))
+                return None if etag == self.etag else self.items
+
+        source = OpenSSLSource()
+        self.sources["openssl"] = source
+        self.repo.request_sync(("openssl",))
+        first = self.service.sync_due_sources()["openssl"]
+        second = self.service.sync_due_sources()["openssl"]
+        self.assertEqual((first["records_seen"], second["records_seen"]), (40, 1))
+        self.repo.request_sync(("openssl",))
+        third = self.service.sync_due_sources()["openssl"]
+        self.assertEqual(third["records_seen"], 0)
+        self.assertEqual(source.calls[-1][0], source.etag)
+        db = self.repo.store.connect()
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM security_advisories WHERE source_id='openssl'").fetchone()[0], 41)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM advisory_products WHERE source_id='openssl'").fetchone()[0], 41)
+            row = db.execute("SELECT version_introduced,version_end_excluding FROM affected_versions WHERE source_id='openssl' LIMIT 1").fetchone()
+            self.assertEqual(tuple(row), ("3.0.0", "3.0.1"))
+        finally:
+            db.close()
 
     def test_ubuntu_querybatch_paginates_and_late_cve_keeps_user_state(self):
         source = PaginatedUbuntu()

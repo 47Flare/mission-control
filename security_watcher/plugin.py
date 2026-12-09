@@ -12,7 +12,7 @@ from .repository import SecurityWatcherRepository
 
 
 PERMISSION = "admin:security-watcher"
-SOURCE_IDS = ("cve-program", "nvd", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart")
+SOURCE_IDS = ("cve-program", "nvd", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl")
 
 
 def load_manifest():

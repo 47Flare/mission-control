@@ -19,6 +19,7 @@ from .sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from .sources.nginx import NginxAdvisorySource
 from .sources.http import FeedError
 from .sources.nvd import NVDSource
+from .sources.openssl import OpenSSLVulnerabilitySource
 from .sources.ubuntu_osv import UbuntuOSVSource, cve_ids_from_osv
 
 
@@ -35,6 +36,7 @@ SOURCE_INTERVALS = {
     "caddy": timedelta(hours=24),
     "opnsense": timedelta(hours=24),
     "stalwart": timedelta(hours=24),
+    "openssl": timedelta(hours=24),
 }
 MAX_SOURCE_RECORDS = 10_000
 NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
@@ -69,6 +71,7 @@ class SecurityWatcherSyncService:
             "caddy": GitHubRepositoryAdvisorySource("caddy"),
             "opnsense": GitHubRepositoryAdvisorySource("opnsense"),
             "stalwart": GitHubRepositoryAdvisorySource("stalwart"),
+            "openssl": OpenSSLVulnerabilitySource(),
         }
         self.clock = clock
 
@@ -135,6 +138,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "nginx" and next_cursor != "0")
                  or (source_id == "apache-httpd" and next_cursor != "0")
                  or (source_id in {"caddy", "opnsense", "stalwart"} and next_cursor != "0")
+                 or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
                  or (source_id in {"first-epss", "ubuntu"}
                      and next_cursor != "0"))
         )
@@ -568,6 +572,63 @@ class SecurityWatcherSyncService:
 
     def _sync_stalwart(self, _now):
         return self._sync_github_repository_advisories("stalwart")
+
+    def _sync_openssl(self, _now):
+        state = self.repository.source_sync_states(("openssl",)).get("openssl", {})
+        cursor = state.get("cursor") or "0"
+        try:
+            saved = json.loads(cursor) if cursor.startswith("{") else {}
+        except (TypeError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict) or saved.get("mode") not in {None, "backfill", "complete"}:
+            raise ValueError("openssl_sync_cursor_invalid")
+        source = self.sources["openssl"]
+        conditional = saved.get("mode") == "complete"
+        records = source.fetch_vulnerabilities(
+            etag=saved.get("etag") if conditional else None,
+            last_modified=saved.get("last_modified") if conditional else None)
+        if records is None:
+            return 0, 0, cursor
+        after = saved.get("after", "") if saved.get("mode") == "backfill" else ""
+        start = 0
+        if after:
+            previous = next((index for index, item in enumerate(records)
+                             if item["cve_id"] == after), None)
+            if previous is not None:
+                start = previous + 1
+        selected = records[start:start + 40]
+        seen = changed = 0
+        for item in selected:
+            cve_id = item["cve_id"]
+            normalized = {"title": item["title"], "summary": item["summary"],
+                          "vendor_severity": item.get("severity"),
+                          "affected": item["affected"], "affected_text": item["affected_text"]}
+            self.repository.upsert_vulnerability(Vulnerability(cve_id), source_id="openssl",
+                source_key=cve_id, raw=item["raw"], normalized=normalized,
+                source_published_at=item.get("published_at"))
+            advisory = Advisory("openssl", cve_id, item["title"], summary=item["summary"],
+                url=f"https://www.openssl-library.org/news/vulnerabilities/#{cve_id}",
+                source_published_at=item.get("published_at"), cve_ids=(cve_id,), raw=item["raw"])
+            self.repository.upsert_advisory(advisory)
+            self.repository.link_advisory_product(advisory.advisory_id, "openssl", "openssl")
+            assertions = [{"cve_id": cve_id,
+                "source_key": f"{cve_id}:affected:{claim['introduced']}:{claim['end_excluding']}",
+                "package_ecosystem": None, "package_name": None, "release_name": None,
+                "status": "affected", "introduced": claim["introduced"],
+                "end_excluding": claim["end_excluding"],
+                "claim": {"range": claim["raw"]}} for claim in item["affected"]]
+            self.repository.save_affected_assertions(source_id="openssl", product_id="openssl",
+                source_key_prefix=f"{cve_id}:", assertions=assertions)
+            seen += 1
+            changed += 1
+        next_index = start + len(selected)
+        if selected and next_index < len(records):
+            next_cursor = json.dumps({"mode": "backfill", "after": selected[-1]["cve_id"]},
+                                     separators=(",", ":"))
+        else:
+            next_cursor = json.dumps({"mode": "complete", "etag": source.etag,
+                                      "last_modified": source.last_modified}, separators=(",", ":"))
+        return seen, changed, next_cursor
 
     def _sync_github_repository_advisories(self, source_id):
         state = self.repository.source_sync_states((source_id,)).get(source_id, {})

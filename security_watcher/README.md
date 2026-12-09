@@ -1,4 +1,4 @@
-# Security Watcher
+# Security Watcher 0.2.1
 
 Plugin Atlas para monitorização global de CVEs e avisos oficiais, inicialmente apenas Superadmin. O catálogo global mantém os 14 produtos aprovados: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel.
 
@@ -10,7 +10,7 @@ Plugin Atlas para monitorização global de CVEs e avisos oficiais, inicialmente
 - Tarefas exclusivamente pelo worker Core via `periodic_tasks`; sem scheduler próprio.
 - Rotas nativas via blueprint Core, autorização e CSRF Core. Superadmin validado no backend.
 - Estado pessoal indexado por `Identity.subject_id`; catálogo e mapeamentos globais.
-- Fontes implementadas: CVE Program (delta log incremental), NVD (backfill histórico por publicação e depois delta), CISA KEV, FIRST EPSS, Debian Security Tracker, Ubuntu OSV, FreeBSD base Security Advisories, Nginx e Apache HTTP Server advisories, e GitHub Security Advisories de Caddy, OPNsense e Stalwart.
+- Fontes implementadas: CVE Program (delta log incremental), NVD (backfill histórico por publicação e depois delta), CISA KEV, FIRST EPSS, Debian Security Tracker, Ubuntu OSV, FreeBSD base Security Advisories, Nginx e Apache HTTP Server advisories, e GitHub Security Advisories de Caddy, OPNsense e Stalwart, e vulnerabilidades oficiais OpenSSL.
 - FreeBSD Ports/VuXML é cobertura distinta e ainda não está implementada; Proxmox VE, DSA/DLA/USN dedicados e fontes restantes dos fabricantes continuam em milestones seguintes. 13 dos 14 produtos têm evidência parcial observada; Proxmox VE continua sem associação validada.
 
 O host ainda tem de aprovar a distribuição e conceder `core.plugin_storage`. O plugin falha fechadamente sem essa porta. Nenhuma distribuição foi publicada nem ativada no DEV.

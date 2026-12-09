@@ -299,7 +299,7 @@ def _validate_url(url, hosts):
 class SafeHTTPClient:
     """No cookies, credentials, environment proxies, arbitrary URLs or unbounded reads."""
 
-    def __init__(self, *, user_agent="47Flare-Security-Watcher/0.2.0", opener_factory=None):
+    def __init__(self, *, user_agent="47Flare-Security-Watcher/0.2.1", opener_factory=None):
         self.user_agent = user_agent
         self.opener_factory = opener_factory
 
@@ -310,7 +310,7 @@ class SafeHTTPClient:
         return build_opener(ProxyHandler({}), _BoundedRedirect(host_set), HTTPSHandler())
 
     def get(self, source_id, url, *, allowed_hosts, max_bytes=8_000_000,
-            timeout=15, headers=None):
+            timeout=15, headers=None, allow_not_modified=False):
         host_set = frozenset(h.lower().rstrip(".") for h in allowed_hosts)
         _validate_url(url, host_set)
         request_headers = {"User-Agent": self.user_agent,
@@ -336,6 +336,10 @@ class SafeHTTPClient:
         except FeedError:
             raise
         except HTTPError as exc:
+            if exc.code == 304 and allow_not_modified:
+                final_url = exc.geturl() or url
+                _validate_url(final_url, host_set)
+                return Response(304, exc.headers or {}, b"", final_url)
             code = "not_modified" if exc.code == 304 else f"http_{exc.code}"
             raise FeedError(source_id, code) from None
         except (URLError, TimeoutError, OSError):
