@@ -23,6 +23,7 @@ from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvi
 from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
 from security_watcher.sources.nginx import parse_advisories
 from security_watcher.sources.openssl import parse_vulnerabilities
+from security_watcher.sources.openssh import parse_security_page
 from security_watcher.sources.proxmox import ProxmoxAdvisorySource, parse_thread_page
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
 from security_watcher.sources.nvd import NVDSource, parse_nvd_record
@@ -180,7 +181,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "ubuntu-usn", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb", "linux-kernel", "proxmox-ve")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "ubuntu-usn", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "openssh", "php", "mariadb", "linux-kernel", "proxmox-ve")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -975,6 +976,71 @@ signature bytes
         self.assertIn("[Cancelled]", title[0])
         self.assertEqual(ambiguous, 0)
 
+    def test_openssh_security_page_extracts_only_explicit_claims_and_stable_identity(self):
+        old = '''<ul><li><p><b>February 18, 2025</b><br>
+ssh(1) in OpenSSH versions 6.8p1 to 9.9p1 (inclusive).<br>
+VerifyHostKeyDNS server impersonation.<br>
+A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</li></ul>'''
+        revised = old.replace(
+            "A logic error in ssh(1) allowed an on-path attacker to impersonate any server.",
+            "This vulnerability has been assigned CVE-2025-26465. This bug is corrected in OpenSSH 9.9p2.")
+        old_row = parse_security_page(old)[0]
+        row = parse_security_page(revised)[0]
+        self.assertEqual(old_row["external_key"], row["external_key"])
+        self.assertEqual(row["cve_ids"], ["CVE-2025-26465"])
+        self.assertEqual(row["published_at"], "2025-02-18")
+        self.assertEqual(row["affected"][0]["introduced"], "6.8p1")
+        self.assertEqual(row["affected"][0]["last_affected"], "9.9p1")
+        self.assertEqual(row["fixed_versions"], ["9.9p2"])
+        positive = '''<ul><li><p><b>April 3, 2008</b><br>
+OpenSSH 5.0 and newer are not vulnerable to CVE-2008-1483.</li></ul>'''
+        with self.assertRaisesRegex(ValueError, "openssh_index_no_supported_advisories"):
+            parse_security_page(positive)
+
+    def test_openssh_sync_preserves_advisory_identity_and_user_state_when_cve_is_added(self):
+        old_html = '''<ul><li><p><b>February 18, 2025</b><br>
+ssh(1) in OpenSSH versions 6.8p1 to 9.9p1 (inclusive).<br>
+VerifyHostKeyDNS server impersonation.<br>
+A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</li></ul>'''
+        new_html = old_html.replace(
+            "A logic error in ssh(1) allowed an on-path attacker to impersonate any server.",
+            "This vulnerability has been assigned CVE-2025-26465. This bug is corrected in OpenSSH 9.9p2.")
+        versions = [parse_security_page(old_html)[0], parse_security_page(new_html)[0]]
+
+        class Source:
+            etag = '"openssh"'
+            last_modified = "Wed, 09 Dec 2026 12:00:00 GMT"
+            def __init__(self): self.calls = 0
+            def fetch_advisories(self, **_kwargs):
+                row = versions[min(self.calls, 1)]
+                self.calls += 1
+                return [row]
+
+        source = Source()
+        self.sources["openssh"] = source
+        first = self.service._run_source("openssh", self.now)
+        db = self.repo.store.connect()
+        try:
+            aid = db.execute("SELECT advisory_id FROM security_advisories WHERE source_id='openssh'").fetchone()[0]
+        finally:
+            db.close()
+        self.repo.save_user_state("subject-1", aid, {"is_favorite": True, "note": "reviewed"})
+        second = self.service._run_source("openssh", self.now + timedelta(hours=24))
+        self.assertEqual(first["status"], "healthy")
+        self.assertEqual(second["status"], "healthy")
+        db = self.repo.store.connect()
+        try:
+            advisory = db.execute("SELECT advisory_id FROM security_advisories WHERE source_id='openssh'").fetchone()
+            cves = [row[0] for row in db.execute("SELECT cve_id FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,))]
+            state = db.execute("SELECT is_favorite,note FROM user_advisory_state WHERE subject_id='subject-1' AND advisory_id=?", (aid,)).fetchone()
+            count = db.execute("SELECT COUNT(*) FROM security_advisories WHERE source_id='openssh'").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(advisory[0], aid)
+        self.assertEqual(cves, ["CVE-2025-26465"])
+        self.assertEqual(tuple(state), (1, "reviewed"))
+        self.assertEqual(count, 1)
+
     def test_ubuntu_usn_feed_and_openvex_parser_validate_canonical_identity_and_purls(self):
         rss = b'''<rss version="2.0"><channel><item>
 <title>USN-9727-1: TinyXML2 vulnerabilities</title>
@@ -992,6 +1058,7 @@ signature bytes
                 "status": "fixed", "status_notes": "Published update."}]}
         parsed = parse_usn_vex(vex, "USN-9727-1")
         self.assertEqual(parsed["cve_ids"], ["CVE-2024-50614", "CVE-2024-50615"])
+        self.assertEqual(parsed["version"], 1)
         self.assertEqual(parsed["source_modified_at"], "2026-12-09T00:39:47.447847Z")
         product = parsed["statements"][0]["products"][0]
         self.assertEqual((product["package_name"], product["fixed_version"], product["release_name"]),
@@ -1054,6 +1121,59 @@ signature bytes
         result = self.service._run_source("ubuntu-usn", self.now + timedelta(minutes=15))
         self.assertEqual(result["status"], "healthy")
         self.assertEqual(source.feed_calls[-1], ('"feed-etag"', "Wed, 09 Dec 2026 12:00:00 GMT"))
+
+    def test_ubuntu_usn_rechecks_recent_vex_revisions_and_reconciles_old_cves(self):
+        class Source:
+            def __init__(self): self.revision = 1; self.vex_calls = 0
+            def fetch_feed(self, **_kwargs):
+                return [{"advisory_id": "USN-9727-1", "title": "USN-9727-1: PHP fix",
+                    "url": "https://ubuntu.com/security/notices/USN-9727-1",
+                    "source_published_at": "2026-12-08T16:03:02Z"}], None, None
+            def fetch_vex(self, external_key):
+                self.vex_calls += 1
+                cve = "CVE-2026-12349" if self.revision == 1 else "CVE-2026-12350"
+                version = "8.2.29-0ubuntu0.22.04.1" if self.revision == 1 else "8.2.30-0ubuntu0.22.04.1"
+                row = {"advisory_id": external_key, "version": self.revision,
+                    "source_modified_at": f"2026-12-0{8 + self.revision}T00:00:00Z",
+                    "cve_ids": [cve], "summary": "PHP security issue.",
+                    "statements": [{"cve_ids": [cve], "timestamp": "2026-12-08T16:03:02Z",
+                        "status_notes": f"Revision {self.revision}.", "products": [
+                            {"package_name": "php8.2", "fixed_version": version, "release_name": "jammy",
+                             "purl": f"pkg:deb/ubuntu/php8.2@{version}?arch=source&distro=jammy"}]}]}
+                return row, {"version": self.revision}
+
+        source = Source()
+        self.sources["ubuntu-usn"] = source
+        first = self.service._run_source("ubuntu-usn", self.now)
+        db = self.repo.store.connect()
+        try:
+            aid = db.execute("SELECT advisory_id FROM security_advisories WHERE source_id='ubuntu-usn'").fetchone()[0]
+            db.execute("UPDATE security_advisories SET last_imported_at=? WHERE advisory_id=?",
+                (self.now.isoformat().replace("+00:00", "Z"), aid))
+            db.commit()
+        finally:
+            db.close()
+        self.repo.save_user_state("subject-1", aid, {"is_favorite": True, "note": "keep this"})
+        source.revision = 2
+        early = self.service._run_source("ubuntu-usn", self.now + timedelta(hours=12))
+        self.assertEqual(early["records_seen"], 0)
+        self.assertEqual(source.vex_calls, 1)
+        revised = self.service._run_source("ubuntu-usn", self.now + timedelta(hours=36, seconds=1))
+        self.assertEqual((first["status"], revised["status"]), ("healthy", "healthy"))
+        self.assertEqual(source.vex_calls, 2)
+        db = self.repo.store.connect()
+        try:
+            advisory_cves = [row[0] for row in db.execute(
+                "SELECT cve_id FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,))]
+            history = db.execute("SELECT COUNT(*) FROM advisory_observations WHERE advisory_id=?", (aid,)).fetchone()[0]
+            latest_old_claim = db.execute("SELECT status FROM affected_versions WHERE source_id='ubuntu-usn' AND cve_id='CVE-2026-12349' ORDER BY observed_at DESC,assertion_id DESC LIMIT 1").fetchone()
+            state = db.execute("SELECT is_favorite,note FROM user_advisory_state WHERE subject_id='subject-1' AND advisory_id=?", (aid,)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(advisory_cves, ["CVE-2026-12350"])
+        self.assertEqual(history, 2)
+        self.assertEqual(latest_old_claim[0], "withdrawn")
+        self.assertEqual(tuple(state), (1, "keep this"))
 
     def test_ubuntu_usn_missing_vex_stays_queued_and_retries_on_source_cadence(self):
         class Source:

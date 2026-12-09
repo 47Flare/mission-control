@@ -22,6 +22,7 @@ from .sources.nginx import NginxAdvisorySource
 from .sources.http import FeedError
 from .sources.nvd import NVDSource
 from .sources.openssl import OpenSSLVulnerabilitySource
+from .sources.openssh import OpenSSHSecuritySource
 from .sources.proxmox import ProxmoxAdvisorySource
 from .sources.ubuntu_osv import UbuntuOSVSource, cve_ids_from_osv
 from .sources.ubuntu_usn import UbuntuUSNVEXSource
@@ -45,6 +46,7 @@ SOURCE_INTERVALS = {
     "opnsense": timedelta(hours=24),
     "stalwart": timedelta(hours=24),
     "openssl": timedelta(hours=24),
+    "openssh": timedelta(hours=24),
     "php": timedelta(hours=24),
     "mariadb": timedelta(hours=24),
     "linux-kernel": timedelta(hours=24),
@@ -90,6 +92,7 @@ class SecurityWatcherSyncService:
                 "opnsense": GitHubRepositoryAdvisorySource("opnsense"),
                 "stalwart": GitHubRepositoryAdvisorySource("stalwart"),
                 "openssl": OpenSSLVulnerabilitySource(),
+                "openssh": OpenSSHSecuritySource(),
                 "php": GitHubRepositoryAdvisorySource("php"),
                 "mariadb": GitHubRepositoryAdvisorySource("mariadb"),
                 # The worker task reads CVE Program records through the same safe
@@ -1007,6 +1010,74 @@ class SecurityWatcherSyncService:
                                       "last_modified": source.last_modified}, separators=(",", ":"))
         return seen, changed, next_cursor
 
+    def _sync_openssh(self, _now):
+        source_id = "openssh"
+        state = self.repository.source_sync_states((source_id,)).get(source_id, {})
+        cursor = state.get("cursor") or "0"
+        try:
+            saved = json.loads(cursor) if cursor.startswith("{") else {}
+        except (TypeError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict) or saved.get("mode") not in {None, "backfill", "complete"}:
+            raise ValueError("openssh_sync_cursor_invalid")
+        source = self.sources[source_id]
+        conditional = saved.get("mode") == "complete"
+        records = source.fetch_advisories(etag=saved.get("etag") if conditional else None,
+                                          last_modified=saved.get("last_modified") if conditional else None)
+        if records is None:
+            return 0, 0, cursor
+        start = 0
+        after = saved.get("after", "") if saved.get("mode") == "backfill" else ""
+        if after:
+            previous = next((index for index, row in enumerate(records)
+                             if row["external_key"] == after), None)
+            if previous is not None:
+                start = previous + 1
+        selected = records[start:start + 40]
+        seen = changed = 0
+        for item in selected:
+            cves = tuple(item["cve_ids"])
+            raw = item["raw"]
+            advisory = Advisory(source_id, item["external_key"], item["title"],
+                summary=item["summary"],
+                url="https://www.openssh.org/security.html",
+                source_published_at=item["published_at"], cve_ids=cves, raw=raw)
+            advisory_id = self.repository.upsert_advisory(advisory, replace_cve_links=True)
+            for cve_id in cves:
+                self.repository.upsert_vulnerability(Vulnerability(cve_id,
+                    disclosed_at=item["published_at"]), source_id=source_id,
+                    source_key=item["external_key"], raw=raw,
+                    normalized={"component": item["component"], "title": item["title"],
+                                "affected": item["affected"]},
+                    source_published_at=item["published_at"])
+            self.repository.link_advisory_product(advisory_id, "openssh", source_id)
+            assertions = []
+            if len(cves) == 1:
+                for index, affected in enumerate(item["affected"]):
+                    assertions.append({"cve_id": cves[0],
+                        "source_key": f"{item['external_key']}:range:{index}",
+                        "package_ecosystem": "openssh", "package_name": "openssh",
+                        "release_name": item["component"], "status": "affected",
+                        "fixed": item["fixed_versions"][0] if len(item["fixed_versions"]) == 1 else None,
+                        "introduced": affected["introduced"],
+                        "last_affected": affected["last_affected"],
+                        "end_excluding": affected["end_excluding"],
+                        "claim": {"vendor_range": affected["raw"],
+                                  "fixed_version_text": item["fixed_versions"]}})
+            self.repository.save_affected_assertions(source_id=source_id,
+                product_id="openssh", source_key_prefix=f"{item['external_key']}:range:",
+                assertions=assertions)
+            seen += 1
+            changed += 1
+        next_index = start + len(selected)
+        if selected and next_index < len(records):
+            next_cursor = json.dumps({"mode": "backfill", "after": selected[-1]["external_key"]},
+                                     separators=(",", ":"))
+        else:
+            next_cursor = json.dumps({"mode": "complete", "etag": source.etag,
+                                      "last_modified": source.last_modified}, separators=(",", ":"))
+        return seen, changed, next_cursor
+
     def _sync_github_repository_advisories(self, source_id):
         state = self.repository.source_sync_states((source_id,)).get(source_id, {})
         cursor = state.get("cursor") or "0"
@@ -1089,8 +1160,21 @@ class SecurityWatcherSyncService:
         records, etag, last_modified = self.sources[source_id].fetch_feed(
             etag=cursor.get("etag"), last_modified=cursor.get("last_modified"))
         if records is not None:
-            known = self.repository.source_advisory_external_keys(source_id)
-            staged = [row for row in records if row["advisory_id"] not in known]
+            observed = self.repository.source_advisory_last_imported(source_id)
+            refresh_before = now.astimezone(timezone.utc) - timedelta(hours=24)
+            staged = []
+            for row in records:
+                last_seen = observed.get(row["advisory_id"])
+                if last_seen is None:
+                    staged.append(row)
+                    continue
+                try:
+                    last_seen_at = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+                except (TypeError, ValueError):
+                    staged.append(row)
+                    continue
+                if last_seen_at.tzinfo is None or last_seen_at.astimezone(timezone.utc) <= refresh_before:
+                    staged.append(row)
             queued_keys = {row["external_key"] for row in self.repository.source_import_queue_batch(
                 source_id, limit=100, ready_only=False)}
             staged = [row for row in staged if row["advisory_id"] not in queued_keys]

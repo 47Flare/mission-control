@@ -371,6 +371,16 @@ class SecurityWatcherRepository:
         finally:
             db.close()
 
+    def source_advisory_last_imported(self, source_id):
+        """Return the last successful observation time for source-owned advisories."""
+        db = self.store.connect()
+        try:
+            return {row[0]: row[1] for row in db.execute(
+                "SELECT external_key,last_imported_at FROM security_advisories WHERE source_id=?",
+                (source_id,)).fetchall()}
+        finally:
+            db.close()
+
     def save_affected_assertions(self, *, source_id, product_id, source_key_prefix,
                                  assertions, observed_at=None):
         """Append a complete source snapshot and tombstone omitted old claims."""

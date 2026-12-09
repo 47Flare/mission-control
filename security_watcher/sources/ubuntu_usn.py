@@ -158,6 +158,7 @@ def parse_usn_vex(value, external_key):
                            "status_notes": str(statement.get("status_notes") or "")[:5000],
                            "products": parsed_products})
     return {"advisory_id": external_key, "source_modified_at": modified,
+            "version": value["version"],
             "cve_ids": sorted(all_cves), "summary": "\n\n".join(sorted(descriptions))[:20_000],
             "statements": statements}
 
