@@ -22,6 +22,7 @@ MAX_RANGES_PER_GROUP = 100
 MAX_RANGE_CLAIMS = 5_000
 PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.-]{0,254}$")
 VERSION = re.compile(r"^[^\s<>]{1,256}$")
+RANGE_OPERATORS = frozenset({"eq", "ge", "gt", "le", "lt"})
 DOCTYPE = re.compile(
     rb'<!DOCTYPE vuxml PUBLIC "-//vuxml.org//DTD VuXML 1\.1//EN" '
     rb'"http://www\.vuxml\.org/dtd/vuxml-1/vuxml-11\.dtd"\s*\['
@@ -119,8 +120,16 @@ def _parse_vulnerability(element):
                 for bound in list(range_element):
                     operator = bound.tag.rsplit("}", 1)[-1]
                     value = _text(bound, 256)
-                    if VERSION.fullmatch(value):
-                        bounds.append({"operator": operator, "version": value})
+                    if operator not in RANGE_OPERATORS:
+                        raise ValueError("vuxml_comparator_invalid")
+                    if not VERSION.fullmatch(value):
+                        raise ValueError("vuxml_version_invalid")
+                    bounds.append({"operator": operator, "version": value})
+                operators = [item["operator"] for item in bounds]
+                if len(set(operators)) != len(operators):
+                    raise ValueError("vuxml_comparator_duplicate")
+                if "eq" in operators and len(bounds) != 1:
+                    raise ValueError("vuxml_exact_range_conflict")
                 if bounds:
                     ranges.append(bounds)
             if names:

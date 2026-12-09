@@ -681,11 +681,13 @@ class SecurityWatcherSyncService:
                                 normalized = {"introduced": None, "start_excluding": None,
                                     "last_affected": None, "end_excluding": None}
                                 for bound in bounds:
-                                    field = {"ge": "introduced", "gt": "start_excluding",
-                                             "le": "last_affected", "lt": "end_excluding"}.get(
-                                                 bound.get("operator"))
+                                    field = {"eq": "introduced", "ge": "introduced",
+                                             "gt": "start_excluding", "le": "last_affected",
+                                             "lt": "end_excluding"}.get(bound.get("operator"))
                                     if field:
                                         normalized[field] = bound.get("version")
+                                    if bound.get("operator") == "eq":
+                                        normalized["last_affected"] = bound.get("version")
                                 suffix = sha256(canonical_json({"package": package_name,
                                     "group": group_index, "range": range_index,
                                     "bounds": bounds}).encode("utf-8")).hexdigest()[:20]

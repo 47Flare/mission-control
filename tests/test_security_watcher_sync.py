@@ -872,6 +872,14 @@ signature bytes
         with self.assertRaisesRegex(ValueError, "vuxml_entity_refused"):
             parse_vuxml(hostile)
 
+        exact = document.replace(b"<ge>3.0.0</ge><lt>3.0.8</lt>", b"<eq>3.0.7</eq>")
+        exact_row = parse_vuxml(exact)[0]
+        self.assertEqual(exact_row["packages"][0]["ranges"], [[
+            {"operator": "eq", "version": "3.0.7"}]])
+        unsupported = document.replace(b"<ge>3.0.0</ge>", b"<approximately>3.0.0</approximately>")
+        with self.assertRaisesRegex(ValueError, "vuxml_comparator_invalid"):
+            parse_vuxml(unsupported)
+
     def test_freebsd_vuxml_source_uses_etag_and_accepts_empty_304(self):
         from types import SimpleNamespace
 
@@ -918,6 +926,13 @@ signature bytes
                               {"names": ["bar"], "ranges": [[{"operator": "lt", "version": "3.0"}]]}],
                  "discovery_date": None, "entry_date": "2026-12-02",
                  "modified_date": None, "cancelled": False, "summary_truncated": False},
+                {"advisory_id": "3a69be7f-7e54-4924-aa4c-0baa8aeb38a1", "title": "Exact version",
+                 "summary": "The issue affects exactly one package version.",
+                 "cve_ids": ["CVE-2026-12348"],
+                 "packages": [{"names": ["foo"], "ranges": [[
+                     {"operator": "eq", "version": "3.0.7"}]]}],
+                 "discovery_date": None, "entry_date": "2026-12-02",
+                 "modified_date": None, "cancelled": False, "summary_truncated": False},
             ]
             generation = 1
 
@@ -934,8 +949,16 @@ signature bytes
             claim_count = db.execute("SELECT COUNT(*) FROM affected_versions WHERE source_id='freebsd-vuxml'").fetchone()[0]
         finally:
             db.close()
-        self.assertEqual(linked, 2)
-        self.assertEqual(claim_count, 1)
+        self.assertEqual(linked, 3)
+        self.assertEqual(claim_count, 2)
+        db = self.repo.store.connect()
+        try:
+            exact = db.execute("""SELECT version_introduced,version_last_affected
+                FROM affected_versions WHERE source_id='freebsd-vuxml' AND cve_id='CVE-2026-12348'
+                ORDER BY assertion_id DESC LIMIT 1""").fetchone()
+        finally:
+            db.close()
+        self.assertEqual(tuple(exact), ("3.0.7", "3.0.7"))
         source.generation = 2
         source.rows = [dict(source.rows[0], cancelled=True), source.rows[1]]
         second = self.service._run_source("freebsd-vuxml", self.now + timedelta(minutes=15))
