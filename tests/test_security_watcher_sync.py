@@ -175,7 +175,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -355,6 +355,31 @@ signature bytes
         self.assertEqual(record["affected_text"], "<= 26.7.10")
         self.assertEqual({item["fixed"] for item in record["fixed"]}, {"26.7.11", "26.4.1p1"})
         self.assertEqual(record["summary"], "Summary Official advisory description.")
+
+    def test_php_source_is_scoped_to_official_upstream_repository(self):
+        source = GitHubRepositoryAdvisorySource("php")
+        self.assertEqual(source.listing_url(1),
+                         "https://github.com/php/php-src/security/advisories?page=1")
+        self.assertEqual(source.catalog_product_id, "php")
+
+    def test_php_detail_without_patched_version_does_not_infer_a_fix(self):
+        from types import SimpleNamespace
+        listing = b'<a href="/php/php-src/security/advisories/GHSA-jm4m-qfqx-967m">PHP advisory</a>'
+        detail = b'''<h1>PHP-FPM issue</h1><a href="/php/php-src/security/advisories/GHSA-JM4M-QFQX-967M">GHSA</a>
+        <h3>CVE ID</h3><div>CVE-2026-129291</div>
+        <relative-time datetime="2026-11-19T14:05:55Z"></relative-time>
+        <span title="Severity: high">High</span><h2>Affected versions</h2><div>&gt;= 8.1.20, &lt;= 8.1.34</div>
+        <div class="markdown-body comment-body"><p>Official PHP detail.</p></div>'''
+        class HTTP:
+            def get(self, _source, url, **_kwargs):
+                body = listing if "?page=" in url else detail
+                return SimpleNamespace(status=200, headers={}, body=body, url=url)
+        source = GitHubRepositoryAdvisorySource("php", http=HTTP())
+        record = source.fetch_advisory("GHSA-JM4M-QFQX-967M")
+        self.assertEqual(record["cve_ids"], ("CVE-2026-129291",))
+        self.assertEqual(record["severity"], "high")
+        self.assertEqual(record["affected_text"], ">= 8.1.20, <= 8.1.34")
+        self.assertEqual(record["fixed"], [])
 
     def test_openssl_ledger_parser_preserves_published_date_severity_and_exclusive_fix(self):
         html = """<h2 id="2026">2026</h2><a href="#CVE-2026-120665"><h3 id="CVE-2026-120665">CVE-2026-120665</h3></a>
@@ -814,6 +839,27 @@ signature bytes
                       if item["external_key"] == "GHSA-2345-abcd-0002")
         self.assertEqual(no_cve["cve_ids"], [])
         self.assertEqual(no_cve["product_ids"], ["caddy"])
+
+    def test_php_advisory_sync_attaches_upstream_notice_to_php_product(self):
+        class PHPSource:
+            source_id = "php"
+            catalog_product_id = "php"
+            owner, repo = "php", "php-src"
+            def fetch_listing(self, page):
+                return ([{"id": "GHSA-2345-abcd-efgh"}], None)
+            def fetch_advisory(self, ghsa_id):
+                return {"external_key": ghsa_id, "cve_ids": ("CVE-2025-12345",),
+                    "title": "PHP security issue", "summary": "official summary",
+                    "published_at": "2025-01-02T03:04:05Z", "severity": "high",
+                    "affected_text": "< 8.4.2", "fixed": [],
+                    "raw": {"html_url": "https://github.com/php/php-src/security/advisories/" + ghsa_id}}
+        self.sources["php"] = PHPSource()
+        self.repo.request_sync(("php",))
+        result = self.service.sync_due_sources()["php"]
+        self.assertEqual(result["status"], "healthy")
+        advisory = self.repo.list_advisories(state_filter="all")[0]
+        self.assertEqual(advisory["product_ids"], ["php"])
+        self.assertEqual(advisory["cve_ids"], ["CVE-2025-12345"])
 
     def test_openssl_import_resumes_by_cve_and_uses_etag_for_completed_catalog(self):
         class OpenSSLSource:

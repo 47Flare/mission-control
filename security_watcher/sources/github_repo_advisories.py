@@ -18,6 +18,8 @@ from .http import SafeHTTPClient
 
 HOSTS = frozenset({"github.com"})
 REPOSITORIES = {
+    # PHP's upstream security team publishes GHSA advisories in php/php-src.
+    "php": ("php", "php-src", "php"),
     "caddy": ("caddyserver", "caddy", "caddy"),
     "opnsense": ("opnsense", "core", "opnsense"),
     "stalwart": ("stalwartlabs", "stalwart", "stalwart"),

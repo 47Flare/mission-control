@@ -37,6 +37,7 @@ SOURCE_INTERVALS = {
     "opnsense": timedelta(hours=24),
     "stalwart": timedelta(hours=24),
     "openssl": timedelta(hours=24),
+    "php": timedelta(hours=24),
 }
 MAX_SOURCE_RECORDS = 10_000
 NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
@@ -72,6 +73,7 @@ class SecurityWatcherSyncService:
             "opnsense": GitHubRepositoryAdvisorySource("opnsense"),
             "stalwart": GitHubRepositoryAdvisorySource("stalwart"),
             "openssl": OpenSSLVulnerabilitySource(),
+            "php": GitHubRepositoryAdvisorySource("php"),
         }
         self.clock = clock
 
@@ -137,7 +139,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "freebsd" and next_cursor != "0")
                  or (source_id == "nginx" and next_cursor != "0")
                  or (source_id == "apache-httpd" and next_cursor != "0")
-                 or (source_id in {"caddy", "opnsense", "stalwart"} and next_cursor != "0")
+                 or (source_id in {"caddy", "opnsense", "stalwart", "php"} and next_cursor != "0")
                  or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
                  or (source_id in {"first-epss", "ubuntu"}
                      and next_cursor != "0"))
@@ -566,6 +568,9 @@ class SecurityWatcherSyncService:
 
     def _sync_caddy(self, _now):
         return self._sync_github_repository_advisories("caddy")
+
+    def _sync_php(self, _now):
+        return self._sync_github_repository_advisories("php")
 
     def _sync_opnsense(self, _now):
         return self._sync_github_repository_advisories("opnsense")
