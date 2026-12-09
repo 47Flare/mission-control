@@ -9,7 +9,7 @@ import json
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import (HTTPRedirectHandler, Request, build_opener,
-                            HTTPSHandler)
+                            HTTPSHandler, ProxyHandler)
 
 
 class FeedError(RuntimeError):
@@ -270,11 +270,17 @@ def _validate_url(url, hosts):
 
 
 class SafeHTTPClient:
-    """No cookies, credentials, proxy state, arbitrary URLs or unbounded reads."""
+    """No cookies, credentials, environment proxies, arbitrary URLs or unbounded reads."""
 
     def __init__(self, *, user_agent="47Flare-Security-Watcher/0.1.0", opener_factory=None):
         self.user_agent = user_agent
         self.opener_factory = opener_factory
+
+    def _opener(self, source_id, host_set):
+        if self.opener_factory:
+            return self.opener_factory(source_id, host_set)
+        # urllib otherwise inherits HTTP(S)_PROXY from the process environment.
+        return build_opener(ProxyHandler({}), _BoundedRedirect(host_set), HTTPSHandler())
 
     def get(self, source_id, url, *, allowed_hosts, max_bytes=8_000_000,
             timeout=15, headers=None):
@@ -292,8 +298,7 @@ class SafeHTTPClient:
             request_headers[key] = value
         req = Request(url, headers=request_headers, method="GET")
         try:
-            opener = (self.opener_factory(source_id, host_set) if self.opener_factory
-                      else build_opener(_BoundedRedirect(host_set), HTTPSHandler()))
+            opener = self._opener(source_id, host_set)
             with opener.open(req, timeout=timeout) as response:
                 final_url = response.geturl()
                 _validate_url(final_url, host_set)
@@ -332,8 +337,7 @@ class SafeHTTPClient:
             request_headers[key] = value
         req = Request(url, headers=request_headers, method="GET")
         try:
-            opener = (self.opener_factory(source_id, host_set) if self.opener_factory
-                      else build_opener(_BoundedRedirect(host_set), HTTPSHandler()))
+            opener = self._opener(source_id, host_set)
             with opener.open(req, timeout=timeout) as response:
                 _validate_url(response.geturl(), host_set)
                 length = response.headers.get("Content-Length") if response.headers else None
@@ -368,8 +372,7 @@ class SafeHTTPClient:
             raise FeedError(source_id, "request_body_too_large")
         req = Request(url, data=encoded, headers=request_headers, method="POST")
         try:
-            opener = (self.opener_factory(source_id, host_set) if self.opener_factory
-                      else build_opener(_BoundedRedirect(host_set), HTTPSHandler()))
+            opener = self._opener(source_id, host_set)
             with opener.open(req, timeout=timeout) as response:
                 final_url = response.geturl()
                 _validate_url(final_url, host_set)

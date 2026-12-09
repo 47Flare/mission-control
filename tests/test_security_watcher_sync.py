@@ -4,8 +4,11 @@ from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from io import BytesIO
 import json
+import os
 import unittest
 from urllib.error import HTTPError
+from unittest.mock import patch
+from urllib.request import ProxyHandler
 
 from security_watcher.models import DEFAULT_PRODUCTS, Vulnerability
 from security_watcher.repository import SecurityWatcherRepository
@@ -318,6 +321,23 @@ class SyncOrchestrationTests(unittest.TestCase):
                        allowed_hosts={"services.nvd.nist.gov"})
         self.assertEqual(caught.exception.code, "http_429")
         self.assertNotIn("synthetic rate limit", str(caught.exception))
+
+    def test_transport_ignores_environment_proxy_configuration(self):
+        class Opener:
+            def open(self, request, timeout):
+                raise HTTPError(request.full_url, 429, "fixture", {}, None)
+
+        with patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:8080",
+                                     "https_proxy": "http://127.0.0.1:8080"}), \
+             patch("security_watcher.sources.http.build_opener", return_value=Opener()) as build:
+            client = SafeHTTPClient()
+            with self.assertRaises(FeedError):
+                client.get("nvd", "https://services.nvd.nist.gov/test",
+                           allowed_hosts={"services.nvd.nist.gov"})
+        handlers = build.call_args.args
+        proxy_handlers = [handler for handler in handlers if isinstance(handler, ProxyHandler)]
+        self.assertEqual(len(proxy_handlers), 1)
+        self.assertEqual(proxy_handlers[0].proxies, {})
 
     def test_nvd_parser_extracts_bounded_cpe_match_fields(self):
         wrapper = {"cve": {"id": "CVE-2025-12345", "published": "2025-01-01T00:00:00Z",
