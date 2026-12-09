@@ -11,6 +11,7 @@ from core.contracts import AuthorizationDecision, CoreServices, Identity, Plugin
 from core.csrf import SessionCSRF
 from core.plugin_storage import SQLitePluginStorageProvider
 from core.plugins import PluginSource
+from security_watcher.models import Advisory
 from security_watcher.plugin import SecurityWatcherPlugin
 
 
@@ -76,6 +77,30 @@ class SecurityWatcherPluginTests(unittest.TestCase):
     def test_api_responses_are_not_cached(self):
         response = self.client.get("/dashboard/security-watcher/api/advisories")
         self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+
+    def test_api_includes_severity_epss_kev_and_fixed_versions(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        plugin = manager._instances["security-watcher"][0]
+        advisory_id = plugin._repository.upsert_advisory(Advisory(
+            "debian", "DSA-1", "Notice", cve_ids=("CVE-2025-12345",)))
+        plugin._repository.save_score("CVE-2025-12345", source_id="nvd", kind="CVSS",
+                                      score_date="2025-02-01", score=8.1,
+                                      severity="HIGH", version="NVD:3.1")
+        plugin._repository.save_score("CVE-2025-12345", source_id="first-epss", kind="EPSS",
+                                      score_date="2025-02-02", score=0.4, percentile=0.9)
+        plugin._repository.save_kev({"cve_id": "CVE-2025-12345", "date_added": "2025-02-03"})
+        plugin._repository.save_affected_assertion(
+            cve_id="CVE-2025-12345", source_id="debian", source_key="openssl",
+            package_ecosystem="debian", package_name="openssl", release_name="bookworm",
+            status="resolved", fixed="3.0.17-1")
+        response = self.client.get("/dashboard/security-watcher/api/advisories")
+        self.assertEqual(response.status_code, 200)
+        item = response.json["items"][0]
+        self.assertEqual(item["advisory_id"], advisory_id)
+        self.assertIn("HIGH", [score["severity"] for score in item["scores"]])
+        self.assertIn("EPSS", [score["score_kind"] for score in item["scores"]])
+        self.assertEqual(len(item["exploited"]), 1)
+        self.assertEqual(item["fixed_versions"][0]["version_fixed"], "3.0.17-1")
 
     def test_backend_role_guard_rejects_non_superadmin_and_core_enforces_csrf(self):
         self.host.role = "client"

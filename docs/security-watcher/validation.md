@@ -48,7 +48,7 @@ CPU/memória são medições do processo Python local Windows e armazenamento é
 
 ## Execução local
 
-Em 9 de dezembro de 2026 passaram 34 testes Security Watcher (plugin, repositório e orquestração), 18 testes Core (worker, scheduler e storage) e `node --check` para a UI. Um teste de symlink de storage foi ignorado por diferença de permissões no Windows. A composição sintética Core adicional confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
+Em 9 de dezembro de 2026 passaram 35 testes Security Watcher (plugin, repositório e orquestração), 18 testes Core (worker, scheduler e storage) e `node --check` para a UI. Um teste de symlink de storage foi ignorado por diferença de permissões no Windows. A composição sintética Core adicional confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
 
 ## Roadmap e cobertura
 
