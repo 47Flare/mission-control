@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha1
+import base64
+import binascii
 import json
 import re
 from urllib.parse import parse_qsl
@@ -22,8 +24,10 @@ INDEX_HOSTS = frozenset({"api.github.com"})
 VEX_URL = "https://raw.githubusercontent.com/canonical/ubuntu-security-notices/main/vex/usn/{key}.json"
 VEX_DIRECTORY_URL = "https://api.github.com/repos/canonical/ubuntu-security-notices/contents/vex?ref=main"
 TREE_URL = "https://api.github.com/repos/canonical/ubuntu-security-notices/git/trees/{sha}"
+BLOB_URL = "https://api.github.com/repos/canonical/ubuntu-security-notices/git/blobs/{sha}"
 MAX_FEED_BYTES = 1_000_000
 MAX_VEX_BYTES = 2_000_000
+MAX_BLOB_API_BYTES = 3_000_000
 MAX_FEED_ITEMS = 100
 MAX_STATEMENTS = 500
 MAX_PRODUCTS_PER_STATEMENT = 10_000
@@ -246,12 +250,37 @@ class UbuntuUSNVEXSource:
             headers={"Accept": "application/json"})
         self.last_response_bytes = len(response.body)
         self.total_response_bytes += self.last_response_bytes
+        body = response.body
         if expected_sha is not None:
-            object_header = b"blob " + str(len(response.body)).encode("ascii") + b"\0"
-            if sha1(object_header + response.body).hexdigest() != expected_sha:
-                raise FeedError(SOURCE_ID, "ubuntu_usn_blob_sha_mismatch")
+            object_header = b"blob " + str(len(body)).encode("ascii") + b"\0"
+            if sha1(object_header + body).hexdigest() != expected_sha:
+                # The mutable /main/ URL can advance between index and detail
+                # requests. Fetch the exact immutable Git object before retrying
+                # the whole worker interval; normal reads still use raw hosting.
+                blob, blob_response = self.http.get_json(SOURCE_ID,
+                    BLOB_URL.format(sha=expected_sha), allowed_hosts=INDEX_HOSTS,
+                    max_bytes=MAX_BLOB_API_BYTES, timeout=20,
+                    headers={"Accept": "application/vnd.github+json"})
+                self.last_response_bytes += len(blob_response.body)
+                self.total_response_bytes += len(blob_response.body)
+                if (not isinstance(blob, dict) or blob.get("sha") != expected_sha
+                        or blob.get("encoding") != "base64"
+                        or not isinstance(blob.get("content"), str)
+                        or not isinstance(blob.get("size"), int)
+                        or blob["size"] < 0 or blob["size"] > MAX_VEX_BYTES):
+                    raise FeedError(SOURCE_ID, "ubuntu_usn_blob_invalid")
+                try:
+                    encoded_content = blob["content"].replace("\r", "").replace("\n", "")
+                    exact_body = base64.b64decode(encoded_content, validate=True)
+                except (binascii.Error, ValueError):
+                    raise FeedError(SOURCE_ID, "ubuntu_usn_blob_invalid") from None
+                if (len(exact_body) != blob["size"]
+                        or sha1(b"blob " + str(len(exact_body)).encode("ascii")
+                                + b"\0" + exact_body).hexdigest() != expected_sha):
+                    raise FeedError(SOURCE_ID, "ubuntu_usn_blob_sha_mismatch")
+                body = exact_body
         try:
-            value = json.loads(response.body.decode("utf-8"))
+            value = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise FeedError(SOURCE_ID, "json_invalid") from None
         try:

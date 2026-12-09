@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from io import BytesIO
+import base64
 import json
 import os
 import unittest
@@ -1251,7 +1252,14 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
         expected = __import__("hashlib").sha1(b"blob " + str(len(body)).encode() + b"\0" + body).hexdigest()
         class FakeHTTP:
             def get(self, *_args, **_kwargs):
-                return type("R", (), {"status": 200, "headers": {}, "body": body})()
+                return type("R", (), {"status": 200, "headers": {}, "body": body + b" "})()
+            def get_json(self, _source, url, **_kwargs):
+                requested_sha = url.rsplit("/", 1)[-1]
+                encoded_body = base64.b64encode(body).decode()
+                blob = {"sha": requested_sha, "encoding": "base64",
+                    "content": encoded_body[:60] + "\n" + encoded_body[60:], "size": len(body)}
+                encoded = json.dumps(blob).encode()
+                return blob, type("R", (), {"body": encoded})()
         source = UbuntuUSNVEXSource(http=FakeHTTP())
         parsed, _raw = source.fetch_vex("USN-9727-1", expected_sha=expected)
         self.assertEqual(parsed["cve_ids"], ["CVE-2026-12345"])
