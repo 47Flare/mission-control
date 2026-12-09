@@ -17,7 +17,7 @@ Qualquer agente que crie ou adapte um plugin tem de começar por [`docs/core/PLU
 
 ### Referência de contratos
 
-O snapshot de integração Resource Registry está publicado em `feature/atlas-resource-registry`, código `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; o registo da release DEV está no commit `635d5b3e8fbbd3938b3e251c3505241a17ed9e03`. A branch é a referência viva para os documentos atuais. O contrato base continua a ser Plugin Contract v1.0 / Core API 1.1.0. Resource Registry v1 está implementado e publicado no DEV como extensão Python in-process, com scopes de leitura aprovados pelo host. Consulte sempre o guia de entrada para alterações posteriores.
+O ponto de entrada atualizado para o repositório, release DEV, versões instaladas, base de plugin, capabilities e onboarding é [`docs/DEVELOPMENT_HOME.md`](docs/DEVELOPMENT_HOME.md). O snapshot verificado em 2026-12-09 aponta para `origin/integration/patricia-core-dev-release` em `e709a518679ce59ce8435266862d13b469a15a15`; `feature/atlas-resource-registry` é uma referência histórica e não a base atual. O contrato base é Plugin Contract v1.0 / Core API 1.1.0. Continua obrigatório ler [`docs/core/PLUGIN_AGENT_START_HERE.md`](docs/core/PLUGIN_AGENT_START_HERE.md) e os contratos específicos antes de desenvolver.
 
 As ações tipadas para assistentes continuam experimentais; email/templates e eventos continuam declarações sem serviços comuns operacionais. Capacidades futuras ou experimentais não devem ser descritas como estáveis.
 
@@ -69,7 +69,7 @@ Abrir `http://127.0.0.1:18769/__fixture/admin` ou `/__fixture/client`. É um amb
 
 ## Branches e colaboração
 
-Criar uma branch e worktree exclusivas por tarefa paralela, a partir da referência adequada confirmada com `git fetch origin`. A base funcional habitual é `origin/feature/mission-control`; confirmar as instruções da tarefa antes de escolher outra base. Criar worktrees dentro de `C:\Users\Montas\Documents\47Flare\worktrees`:
+Criar uma branch e worktree exclusivas por tarefa, a partir da referência adequada confirmada com `git fetch origin`. Para novos plugins, a base verificada está em [`docs/DEVELOPMENT_HOME.md`](docs/DEVELOPMENT_HOME.md); para alterações de Core, confirmar a referência indicada pela missão e a release DEV atual antes de escolher base. Criar worktrees dentro de `C:\Users\Montas\Documents\47Flare\worktrees`:
 
 ```powershell
 Set-Location C:\Users\Montas\Documents\47Flare\panel

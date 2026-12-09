@@ -54,7 +54,7 @@ Uma permissão revogada bloqueia novos pedidos. O plugin deve repetir a validaç
 
 Para a configuração v1, o plugin declara esquema e labels; o Core renderiza e valida o formulário, exige sessão Superadmin, autorização e CSRF, audita sem guardar valores secretos e oferece ao plugin uma leitura namespaced. A credencial nunca regressa ao browser. Alterar o esquema ou ativar uma extensão experimental de configuração requer revisão do contrato e dos stores; não alterar o schema v1 silenciosamente.
 
-O Resource Registry v1 indexa referências e metadata allowlisted; não substitui a store operacional do plugin. A extensão `PLUGIN_HOST_CAPABILITIES_V1.md` implementa nesta branch `core.plugin_storage` para um SQLite privado por plugin, `core.account_context` para contexto de conta Superadmin autorizado e `context.resources.own_services(...)` para resolver associações ativas do provider. Ainda não estão na release DEV b4f8953. Não abrir a SQLite do Core nem a dados de outros plugins.
+O Resource Registry v1 indexa referências e metadata allowlisted; não substitui a store operacional do plugin. A base Core DEV indicada em [`DEVELOPMENT_HOME.md`](../DEVELOPMENT_HOME.md) inclui `core.plugin_storage` para SQLite privado por plugin, `core.account_context` para contexto de conta Superadmin autorizado e `context.resources.own_services(...)` para resolver associações ativas do provider. O acesso às portas continua condicionado à allowlist host-owned da distribuição. Não abrir a SQLite do Core nem dados de outros plugins.
 
 ## Pacotes, serviços e lifecycle
 

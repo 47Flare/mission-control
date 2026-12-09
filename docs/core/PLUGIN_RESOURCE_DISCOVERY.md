@@ -2,7 +2,7 @@
 
 **Contrato:** Resource Registry v1, extensão declarativa opcional ao Plugin Contract v1.0 / Core API 1.1.0.
 **Código:** `core/resource_registry.py`, `core/contracts.py`, `core/plugin_registry.py`, `core/plugins.py`.
-**Estado:** Resource Registry v1 está publicado no standalone DEV `atlas-resource-registry-798cde5`. A extensão opcional de leitura com contexto administrativo está implementada nesta branch e aguarda publicação DEV. Nenhum plugin especializado é alterado por esta extensão; a adoção cabe aos respetivos agentes.
+**Estado:** Resource Registry v1 está publicado no standalone DEV (`atlas-resource-registry-798cde5` é o registo histórico de publicação). A base Core DEV verificada em [`DEVELOPMENT_HOME.md`](../DEVELOPMENT_HOME.md) inclui a extensão de leitura com contexto administrativo; a chamada continua dependente de scopes/portas host-owned e autorização revalidada. Nenhum plugin especializado é alterado por esta extensão; a adoção cabe aos respetivos agentes.
 
 ## Modelo existente e decisão
 

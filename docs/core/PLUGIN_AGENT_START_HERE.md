@@ -24,9 +24,10 @@ Esta diretriz orienta apenas desenvolvimento novo; não pede reescrita preventiv
 
 - **Contrato normativo v1.0:** `feature/atlas-plugin-contract-v1`, commit `1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09).
 - **SDK e exercício standalone:** `feature/atlas-plugin-standalone`, commit `8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5). A branch pode avançar com este guia; o commit acima identifica a versão validada original.
-- **Referência atual para desenvolver plugins:** `feature/atlas-resource-registry`, código e Resource Registry v1 no commit `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; relatório da release DEV no commit `635d5b3e8fbbd3938b3e251c3505241a17ed9e03` — [branch publicada no GitHub](https://github.com/47Flare/mission-control/tree/feature/atlas-resource-registry). Confirma o HEAD remoto antes de começar, pois podem existir atualizações compatíveis posteriores.
+- **Base atual para novos plugins (verificada em 2026-12-09):** `integration/patricia-core-dev-release` em `e709a518679ce59ce8435266862d13b469a15a15`, correspondente à release Atlas DEV `atlas-patricia-associations-e709a51`. Confirma a release e o HEAD remoto com [`docs/DEVELOPMENT_HOME.md`](../DEVELOPMENT_HOME.md) antes de começar.
+- `feature/atlas-resource-registry` e `798cde5ac570fa18068ac8e3c062d76d79a4c7ad` continuam a documentar uma release histórica do Registry; esse branch está 270 commits atrás da base DEV verificada e não deve ser usado como base atual.
 
-Antes de começar, regista as versões do Plugin Contract, Core API e extensões que o plugin utilizará. Usa como base atual `origin/feature/atlas-resource-registry`, salvo se o Atlas publicar uma referência posterior compatível. Não uses `feature/atlas-core2-consolidation` como base: é uma linha divergente.
+Antes de começar, regista as versões do Plugin Contract, Core API e extensões que o plugin utilizará. Usa `origin/integration/patricia-core-dev-release` no SHA verificado em `DEVELOPMENT_HOME.md`. Não bases um plugin em branches candidatas que estejam à frente da release operacional nem em branches históricos só por serem citados em exemplos antigos.
 
 ## Documentação e exemplos
 
@@ -38,9 +39,9 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 - Pacotes e serviços: [`PLUGIN_PACKAGES_SERVICES_V1.md`](PLUGIN_PACKAGES_SERVICES_V1.md)
 - Migração de módulos BO: [`PLUGIN_MIGRATION_GUIDE_V1.md`](PLUGIN_MIGRATION_GUIDE_V1.md)
 - Instalação, ciclo de vida e testes: [`PLUGIN_INSTALL_UNINSTALL_V1.md`](PLUGIN_INSTALL_UNINSTALL_V1.md)
-- Infraestrutura operacional partilhada (estado e limites): [`PLUGIN_HOST_INFRASTRUCTURE_V1.md`](PLUGIN_HOST_INFRASTRUCTURE_V1.md). As extensões desta branch ainda não estão publicadas no DEV; valida o commit remoto e release antes de as usar.
-- Eventos notificáveis, destinatários, preferências, worker e email: [`NOTIFICATION_DISPATCHER_V1.md`](NOTIFICATION_DISPATCHER_V1.md). Até confirmação da publicação DEV, considera a integração candidata.
-- Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Esta extensão está implementada nesta branch Atlas, mas ainda não publicada no DEV.
+- Infraestrutura operacional partilhada (estado e limites): [`PLUGIN_HOST_INFRASTRUCTURE_V1.md`](PLUGIN_HOST_INFRASTRUCTURE_V1.md). O Core API/worker da release DEV contêm as APIs descritas; disponibilidade para um plugin continua dependente da allowlist host-owned.
+- Eventos notificáveis, destinatários, preferências, worker e email: [`NOTIFICATION_DISPATCHER_V1.md`](NOTIFICATION_DISPATCHER_V1.md). A publicação está registada; cada plugin continua a precisar de política `notification_events` aprovada e email está desligado por omissão.
+- Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). O código está na base DEV atual, mas cada `port_key` tem de ser aprovado no catálogo privado antes de ser injetado.
 - Referência sem permissões próprias: [`sdk/examples/47flare_core2_reference_plugin/`](../../sdk/examples/47flare_core2_reference_plugin/)
 - Exemplo com permissões próprias, GET/POST e CSRF: [`sdk/examples/47flare_example_plugin/`](../../sdk/examples/47flare_example_plugin/)
 - Prova independente do Core: [`sdk/independent_demo/`](../../sdk/independent_demo/)
@@ -48,13 +49,14 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 
 ## Criar a worktree do plugin
 
-Partir da referência atual de integração, que contém o SDK, configurações e Resource Registry publicados no DEV. Criar branch e worktree próprias; substituir `ticker` por `maily`, `filer` ou `sql-eler` conforme o módulo:
+Partir da base DEV atual indicada em `DEVELOPMENT_HOME.md`. Criar branch e worktree próprias; substituir `ticker` pelo plugin/tarefa:
 
 ```powershell
 Set-Location C:\Users\Montas\Documents\47flare\panel
-git fetch origin
-git worktree add -b feature/ticker-plugin ..\worktrees\ticker-plugin origin/feature/atlas-resource-registry
-Set-Location ..\worktrees\ticker-plugin
+git fetch --no-tags origin
+$task = 'security-watcher'
+git worktree add -b "codex/$task" "..\worktrees\$task" origin/integration/patricia-core-dev-release
+Set-Location "..\worktrees\$task"
 ```
 
 Se a branch já existir, não a recriar nem a mover: abrir a worktree atribuída ao agente e confirmar `git status` e `git branch --show-current`. Não editar a branch de contrato ou a worktree de outro agente.
@@ -120,11 +122,11 @@ Crie um teste do package instalado usando `sdk/tests/test_installed_example_plug
 
 Para integrar uma aplicação Web externa através de um gateway, consulta [`APPLICATION_GATEWAY_AUTHORIZATION_V1.md`](APPLICATION_GATEWAY_AUTHORIZATION_V1.md), [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md) e [`APPLICATION_GATEWAY_LAB_DEMO.md`](APPLICATION_GATEWAY_LAB_DEMO.md). A extensão `application-gateway-authorization/1.1.0` está operacional no Atlas DEV com upstream sintético. Para SQL Manager/phpMyAdmin, seguir também [`APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`](APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md): target/service/permission/resource usam IDs exatos declarados, o Core revalida cada pedido, e recibos só passam server-to-server por mTLS. O protocolo host-side está publicado, mas a política DEV não configura broker nem target SQL; phpMyAdmin não está integrado. Cada aplicação real exige política host-owned, upstream isolado por ACL/mTLS e validação de isolamento antes de ser apontada pelo Gateway.
 
-Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core API 1.1.0): manifestos v1 e compatibilidade, fontes explicitamente aprovadas e import lazy, lifecycle básico, rotas protegidas por autorização Core, CSRF central, permissões opcionais, navegação PT/EN, portas `plugin_ports` aprovadas pelo host, configurações declarativas administradas pelo Core e Resource Registry v1 por `context.resources`. A distribuição/instalação e alteração do catálogo continuam operações privadas do host. Não existe instalação self-service pelo browser.
+Implementado na referência Core DEV (Plugin Contract v1.0 / Core API 1.1.0): manifestos v1 e compatibilidade, fontes explicitamente aprovadas e import lazy, lifecycle básico, rotas protegidas por autorização Core, CSRF central, permissões, navegação PT/EN, configurações declarativas, Resource Registry v1 e worker separado. `core.plugin_storage`, `core.account_context`, `core.account_directory`, `core.service_entitlements`, `context.resources.own_services(...)`, `resolve_service_id(service_key, ...)` e `navigation.roles` estão implementados na base DEV. A presença de uma API não concede acesso: o catálogo privado do host tem de allowlistar cada `port_key`, capability e configuração para a distribuição concreta. A distribuição/instalação e alteração do catálogo continuam operações privadas do host; não existe instalação self-service pelo browser.
 
 Ainda indisponível ou dependente de integração específica do host:
 
-- `core.plugin_storage`, `core.account_context`, `core.account_directory`, `core.service_entitlements`, `core.dns_resolver`, `context.resources.own_services(...)`, `resolve_service_id(service_key, ...)` e `navigation.roles` estão publicados no standalone DEV `atlas-core-maily-service-catalog-4bf5107`. O catálogo privado do host continua a controlar quais as distribuições e chaves aprovadas; a presença de uma porta no Core não a concede a todos os plugins.
+- A disponibilidade operacional de cada `port_key`, incluindo `core.plugin_storage`, `core.account_context`, `core.account_directory`, `core.service_entitlements` e `core.dns_resolver`, depende da allowlist da distribuição no catálogo privado do host; a presença de uma porta no Core não a concede a todos os plugins.
 - serviço comum de email/templates utilizável pelos plugins;
 - criação/provisionamento automático de serviços a partir do manifesto;
 - executor de produção para `assistant_actions` (a superfície tipada atual é experimental);
