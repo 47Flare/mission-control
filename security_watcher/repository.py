@@ -117,7 +117,7 @@ class SecurityWatcherRepository:
         try:
             return [dict(row) for row in db.execute("""SELECT p.product_id,p.name,p.vendor,
                 pp.package_name,pp.ecosystem FROM product_packages pp JOIN products p USING(product_id)
-                WHERE p.enabled=1 AND pp.ecosystem=? ORDER BY pp.package_name""", (ecosystem,))]
+                WHERE p.enabled=1 AND pp.ecosystem=? ORDER BY p.product_id,pp.package_name""", (ecosystem,))]
         finally:
             db.close()
 
@@ -127,7 +127,21 @@ class SecurityWatcherRepository:
             return {row["identifier"].casefold(): row["product_id"] for row in db.execute("""
                 SELECT i.identifier,p.product_id FROM product_identifiers i
                 JOIN products p USING(product_id) WHERE p.enabled=1 AND i.identifier_type=?
-                ORDER BY i.verified DESC""", (identifier_type,))}
+                ORDER BY i.verified DESC,i.product_id""", (identifier_type,))}
+        finally:
+            db.close()
+
+    def product_alias_map(self, source_id):
+        db = self.store.connect()
+        try:
+            rows = db.execute("""SELECT a.normalized_alias,a.product_id
+                FROM product_aliases a JOIN products p USING(product_id)
+                WHERE p.enabled=1 AND a.source_id IN (?, 'catalog')
+                ORDER BY a.verified DESC,a.product_id""", (source_id,)).fetchall()
+            output = {}
+            for row in rows:
+                output.setdefault(row["normalized_alias"], row["product_id"])
+            return output
         finally:
             db.close()
 
@@ -604,7 +618,7 @@ class SecurityWatcherRepository:
 
     def record_source_result(self, source_id, *, status, duration_ms,
                              records_seen=0, records_changed=0, error_code=None,
-                             cursor=None, finished_at=None):
+                             cursor=None, finished_at=None, continue_requested=False):
         if status not in {"healthy", "degraded", "failed"}:
             raise ValueError("source_health_status_invalid")
         finished_at = finished_at or utc_now()
@@ -612,16 +626,20 @@ class SecurityWatcherRepository:
             db.execute("""INSERT INTO source_sync_state
                 (source_id,last_attempt_at,last_success_at,last_duration_ms,last_error_code,
                  records_seen,records_changed,force_requested_at,cursor)
-                VALUES (?,?,?,?,?,?,?,NULL,?) ON CONFLICT(source_id) DO UPDATE SET
+                VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET
                 last_attempt_at=excluded.last_attempt_at,
                 last_success_at=CASE WHEN ? THEN excluded.last_success_at ELSE source_sync_state.last_success_at END,
                 last_duration_ms=excluded.last_duration_ms,last_error_code=excluded.last_error_code,
                 records_seen=excluded.records_seen,records_changed=excluded.records_changed,
-                force_requested_at=CASE WHEN ? THEN NULL ELSE source_sync_state.force_requested_at END,
+                force_requested_at=CASE WHEN ? AND ? THEN COALESCE(excluded.force_requested_at,
+                    source_sync_state.force_requested_at)
+                    WHEN ? THEN NULL ELSE source_sync_state.force_requested_at END,
                 cursor=COALESCE(excluded.cursor,source_sync_state.cursor)""",
                        (source_id, finished_at, finished_at if status == "healthy" else None,
-                        duration_ms, error_code, records_seen, records_changed, cursor, status == "healthy",
-                        status == "healthy"))
+                        duration_ms, error_code, records_seen, records_changed,
+                        finished_at if status == "healthy" and continue_requested else None,
+                        cursor, status == "healthy", status == "healthy",
+                        bool(continue_requested), status == "healthy"))
             db.execute("""INSERT INTO source_health
                 (source_id,status,checked_at,last_success_at,last_error_at,error_code,
                  records_seen,records_changed,duration_ms)

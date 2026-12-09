@@ -67,6 +67,32 @@ class PaginatedNVD(FakeSource):
         return [(vulnerability, {"summary": "fixture", "cvss": [], "cpe_matches": []})], 2
 
 
+class PaginatedKEV(FakeSource):
+    def __init__(self):
+        super().__init__("cisa-kev")
+        self.calls = 0
+
+    def fetch(self):
+        self.calls += 1
+        return {"catalog_version": "kev-v1", "entries": [
+            {"cve_id": f"CVE-2025-{12345 + index}"}
+            for index in range(10_001)
+        ]}
+
+
+class MissingCVEProgram(FakeSource):
+    def __init__(self):
+        super().__init__("cve-program")
+        self.requested = []
+
+    def fetch(self, cve_id):
+        self.requested.append(cve_id)
+        if cve_id.endswith("12345"):
+            raise FeedError("cve-program", "http_404")
+        vuln = Vulnerability(cve_id, source_modified_at="2026-12-09T00:00:00Z")
+        return vuln, {"cveMetadata": {"cveId": cve_id}}, {"summary": "fixture"}, "https://example.test"
+
+
 class InterruptibleNVD(FakeSource):
     def __init__(self):
         super().__init__("nvd")
@@ -237,6 +263,63 @@ class SyncOrchestrationTests(unittest.TestCase):
         fourth = self.service.sync_due_sources()["cve-program"]
         self.assertEqual(fourth["records_seen"], 1)
         self.assertEqual(source.requested[-1], new_id)
+
+    def test_cve_program_missing_record_is_checkpointed_and_does_not_repeat(self):
+        source = MissingCVEProgram()
+        self.sources["cve-program"] = source
+        for value in ("CVE-2025-12345", "CVE-2025-12346"):
+            self.repo.upsert_vulnerability(Vulnerability(value), source_id="nvd",
+                                           source_key=value, raw={}, normalized={})
+        self.repo.request_sync(("cve-program",))
+        self.service.sync_due_sources()
+        state = self.repo.source_sync_states(("cve-program",))["cve-program"]
+        self.assertEqual(state["cursor"], "0")
+        self.assertIsNone(state["force_requested_at"])
+        self.now += timedelta(minutes=1)
+        self.service.sync_due_sources()
+        self.assertEqual(source.requested, ["CVE-2025-12345", "CVE-2025-12346"])
+
+    def test_manual_sync_request_survives_partial_page_checkpoint(self):
+        nvd = PaginatedNVD()
+        self.sources["nvd"] = nvd
+        self.repo.request_sync(("nvd",))
+        self.service.sync_due_sources()
+        state = self.repo.source_sync_states(("nvd",))["nvd"]
+        self.assertTrue(state["force_requested_at"])
+        self.assertEqual(json.loads(state["cursor"])["start_index"], 1)
+        self.now += timedelta(minutes=1)
+        self.service.sync_due_sources()
+        state = self.repo.source_sync_states(("nvd",))["nvd"]
+        self.assertIsNone(state["force_requested_at"])
+        self.assertFalse(state["cursor"].startswith("{"))
+
+    def test_kev_large_catalog_is_resumed_after_record_limit(self):
+        class LimitedKEV(PaginatedKEV):
+            def __init__(self):
+                super().__init__()
+                self.entries = []
+
+            def fetch(self):
+                self.calls += 1
+                return {"catalog_version": "kev-v1", "entries": self.entries}
+
+        source = LimitedKEV()
+        self.sources["cisa-kev"] = source
+        self.repo.record_source_result("cisa-kev", status="healthy", duration_ms=1,
+                                       cursor="kev:kev-v1:10000", continue_requested=True,
+                                       finished_at=self.now.isoformat().replace("+00:00", "Z"))
+        self.service._sync_cisa_kev = lambda _now: (0, 0, "kev:kev-v1:10000")
+        self.repo.request_sync(("cisa-kev",))
+        self.service.sync_due_sources()
+        state = self.repo.source_sync_states(("cisa-kev",))["cisa-kev"]
+        self.assertEqual(state["cursor"], "kev:kev-v1:10000")
+        self.assertTrue(state["force_requested_at"])
+        self.now += timedelta(minutes=1)
+        self.service._sync_cisa_kev = lambda _now: (0, 0, "kev-v1")
+        self.service.sync_due_sources()
+        state = self.repo.source_sync_states(("cisa-kev",))["cisa-kev"]
+        self.assertEqual(state["cursor"], "kev-v1")
+        self.assertIsNone(state["force_requested_at"])
 
     def test_epss_cursor_advances_across_catalog_instead_of_repeating_first_page(self):
         class EPSSSource(FakeSource):

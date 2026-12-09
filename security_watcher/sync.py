@@ -107,17 +107,21 @@ class SecurityWatcherSyncService:
             # untrusted and may contain private content or secret-bearing URLs.
             status = "failed"
             error_code = "source_processing_failed"
+        continue_requested = bool(
+            status == "healthy" and next_cursor
+            and ((source_id == "nvd" and next_cursor.startswith('{"mode":"nvd-page"'))
+                 or (source_id == "cisa-kev" and next_cursor.startswith("kev:"))
+                 or (source_id in {"first-epss", "cve-program", "ubuntu"}
+                     and next_cursor != "0"))
+        )
         duration_ms = max(0, int((time.monotonic() - started) * 1000))
         self.repository.record_source_result(
             source_id, status=status, duration_ms=duration_ms,
             records_seen=seen, records_changed=changed, error_code=error_code,
             cursor=next_cursor,
+            continue_requested=continue_requested,
             finished_at=self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         )
-        if ((source_id == "nvd" and next_cursor and next_cursor.startswith("{\"mode\":\"nvd-page\""))
-                or (source_id in {"first-epss", "cve-program", "ubuntu"}
-                    and next_cursor and next_cursor != "0")):
-            self.repository.request_sync((source_id,), requested_at=self.clock().isoformat().replace("+00:00", "Z"))
         return {"status": status, "records_seen": seen,
                 "records_changed": changed, "error_code": error_code}
 
@@ -212,17 +216,19 @@ class SecurityWatcherSyncService:
             "cve-program", limit=8, after_cve_id=cursor)
         if not ids and cursor:
             cursor = ""
-            ids = self.repository.vulnerability_ids_missing_source(
-                "cve-program", limit=8, after_cve_id=cursor)
+        ids = self.repository.vulnerability_ids_missing_source(
+            "cve-program", limit=8, after_cve_id=cursor)
         if not ids:
             return 0, 0, "0"
         seen = changed = 0
+        checkpoint = cursor
         for cve_id in ids:
             try:
                 vulnerability, raw, normalized, _url = self.sources["cve-program"].fetch(cve_id)
             except FeedError as exc:
                 # Individual not-found records do not prevent enriching the rest.
                 if exc.code in {"http_404", "not_modified"}:
+                    checkpoint = cve_id
                     continue
                 raise
             seen += 1
@@ -233,12 +239,25 @@ class SecurityWatcherSyncService:
                 source_modified_at=vulnerability.source_modified_at,
             )
             changed += 1
-        return seen, changed, ids[-1] if len(ids) == 8 else "0"
+            checkpoint = cve_id
+        has_more = len(ids) == 8
+        return seen, changed, checkpoint if has_more else "0"
 
     def _sync_cisa_kev(self, _now):
         catalog = self.sources["cisa-kev"].fetch()
         seen = changed = 0
-        for item in catalog["entries"][:MAX_SOURCE_RECORDS]:
+        entries = catalog["entries"]
+        cursor = self.repository.source_sync_states(("cisa-kev",)).get("cisa-kev", {}).get("cursor")
+        offset = 0
+        if isinstance(cursor, str) and cursor.startswith("kev:"):
+            try:
+                _mode, catalog_version, raw_offset = cursor.split(":", 2)
+                if catalog_version == str(catalog.get("catalog_version") or ""):
+                    offset = max(0, min(len(entries), int(raw_offset)))
+            except (TypeError, ValueError):
+                offset = 0
+        end = min(offset + MAX_SOURCE_RECORDS, len(entries))
+        for item in entries[offset:end]:
             seen += 1
             self.repository.save_kev(item)
             advisory = Advisory(
@@ -251,7 +270,9 @@ class SecurityWatcherSyncService:
             )
             self.repository.upsert_advisory(advisory)
             changed += 1
-        return seen, changed, catalog.get("catalog_version")
+        has_more = end < len(entries)
+        return seen, changed, (f"kev:{catalog.get('catalog_version') or ''}:{end}"
+                               if has_more else catalog.get("catalog_version"))
 
     def _sync_first_epss(self, _now):
         state = self.repository.source_sync_states(("first-epss",)).get("first-epss", {})

@@ -86,6 +86,18 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         packages = self.query("SELECT package_name FROM product_packages WHERE product_id='debian'")
         self.assertEqual([row["package_name"] for row in packages], ["linux"])
 
+    def test_product_alias_map_respects_source_and_approved_catalog_aliases(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        self.repo.update_product_mapping(
+            "nginx", aliases=[{"alias": "Nginx Web Server", "source_id": "catalog"},
+                             {"alias": "nginx.org", "source_id": "nvd"}],
+            packages=[], identifiers=[])
+        nvd = self.repo.product_alias_map("nvd")
+        debian = self.repo.product_alias_map("debian")
+        self.assertEqual(nvd["nginx.org"], "nginx")
+        self.assertNotIn("nginx.org", debian)
+        self.assertEqual(debian["nginx web server"], "nginx")
+
     def test_distro_package_observations_also_match_the_distribution_product(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.assertEqual(self.repo.product_package_ids("debian", "openssl"),

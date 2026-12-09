@@ -42,13 +42,16 @@ CPU/memória são medições do processo Python local Windows e armazenamento é
 - HTTP 429 conserva cursor e estado; o worker aplica cooldown de 15 minutos e a nova tentativa sintética recupera com sucesso.
 - Interrupção na segunda gravação de uma página NVD deixa cursor sem avanço; replay da mesma página mantém duas observações, sem duplicação.
 - Paginação NVD retoma no `startIndex` seguinte no tick subsequente.
+- Pedidos manuais permanecem duráveis enquanto existirem páginas NVD ou lotes EPSS/CVE Program/Ubuntu por processar; só limpam o estado `force_requested_at` na conclusão.
+- Respostas 404 individuais do CVE Program avançam o checkpoint para não repetir indefinidamente IDs inexistentes; falhas de transporte continuam sem avanço.
+- O snapshot KEV usa offset por `catalogVersion` quando ultrapassa 10.000 registos; alteração de versão reinicia a leitura e substitui o checkpoint.
 - Debian faz commit de batches de 200; uma falha transacional reverte a batch inteira e a repetição do snapshot é idempotente.
 - Parser streaming rejeita limite excedido, UTF-8/JSON truncado e conteúdo não JSON final; pedidos limitam hosts a HTTPS allowlisted, redirects, bytes e timeout. O transporte configura `ProxyHandler({})` explicitamente, evitando que `HTTP_PROXY`/`HTTPS_PROXY` do ambiente alterem o destino da ligação; um teste de regressão confirma o comportamento.
 - Teste de retry foi injetado ao nível do HTTP 429; ainda falta um ensaio operacional sob o worker Linux efetivamente ativo no DEV.
 
 ## Execução local
 
-Em 9 de dezembro de 2026 passaram 36 testes Security Watcher (plugin, repositório e orquestração), 18 testes Core (worker, scheduler e storage) e `node --check` para a UI. Um teste de symlink de storage foi ignorado por diferença de permissões no Windows. A composição sintética Core adicional confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
+Em 9 de dezembro de 2026 passaram 40 testes Security Watcher após regressões de recuperação (plugin, repositório e orquestração), 18 testes Core (worker, scheduler e storage) e `node --check` para a UI. Um teste de symlink de storage foi ignorado por diferença de permissões no Windows. A composição sintética Core adicional confirma blueprint, Superadmin backend, CSRF, store scoped e registo da tarefa declarada. A aprovação host-owned e o teste de tarefa periódica real no DEV continuam pendentes de DevOps. O Core health endpoint não é health individual do plugin.
 
 ## Roadmap e cobertura
 

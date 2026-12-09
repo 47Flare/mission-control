@@ -42,9 +42,9 @@ Tudo fica na store privada do plugin. Payload original tem limite de tamanho, JS
 
 | Adaptador | Contrato e estratégia | Autoridade principal |
 |---|---|---|
-| CVE Program | CVE List V5 oficial; enriquecimento de 8 CVEs conhecidos por ciclo com pedido individual JSON v5 e cursor lexicográfico. A descoberta inicial de CVEs vem do NVD; delta bulk do CVE Program fica para milestone seguinte. | Identidade, descrição e datas originais do registo CVE. O CVE Services é primariamente para submissão/gestão CNA; não usar endpoint autenticado de escrita como feed. |
+| CVE Program | CVE List V5 oficial; enriquecimento de 8 CVEs conhecidos por ciclo com pedido individual JSON v5 e cursor lexicográfico. IDs examinados são checkpointados mesmo quando o repositório devolve 404; erros de rede/rate limit deixam o checkpoint anterior intacto. A descoberta inicial de CVEs vem do NVD; delta bulk do CVE Program fica para milestone seguinte. | Identidade, descrição e datas originais do registo CVE. O CVE Services é primariamente para submissão/gestão CNA; não usar endpoint autenticado de escrita como feed. |
 | NVD | CVE API 2.0, janelas até 120 dias, páginas de 2.000 registos e cursor retomável pelo worker. O bootstrap cobre os últimos 120 dias e os ciclos seguintes sobrepõem duas horas; backfill histórico mais antigo é milestone seguinte. API key é opcional via secret Core. | CVSS, CPE e afirmações CPE/pacote apenas para correspondências explícitas do catálogo. |
-| CISA KEV | Snapshot JSON oficial, validar schema, guardar entradas e `catalogVersion` como avisos estáveis por CVE. | Inclusão explícita no KEV, data e ação CISA. |
+| CISA KEV | Snapshot JSON oficial, validar schema, guardar entradas e `catalogVersion` como avisos estáveis por CVE. Limites de registos usam offset persistido por versão do catálogo, para o snapshot seguinte retomar ou reiniciar se a versão mudar. | Inclusão explícita no KEV, data e ação CISA. |
 | FIRST EPSS | API por lotes de até 200 CVEs por ciclo, com cursor lexicográfico, guardando scores datados e históricos. | Probabilidade EPSS, percentil e data. |
 | Debian | JSON público completo do Security Tracker transmitido em streaming, `If-Modified-Since`/`Last-Modified` e correspondência exata para packages configurados; não equivale a ingestão de DSA/DLA estruturados. | Pacote, release Debian e estado/fix Debian, incluindo backports. |
 | Ubuntu | OSV querybatch (IDs e datas) seguido de `/v1/vulns/{id}` para conteúdo completo; paginação por `next_page_token`, cursor e até 10 detalhes por ciclo. Ecosistemas predefinidos: `Ubuntu:22.04:LTS`, `Ubuntu:24.04:LTS`, `Ubuntu:26.04:LTS`. | CVEs, avisos USN/LSN, pacote/release e intervalos OSV. Avisos sem CVE são ingeridos e podem receber CVE sem trocar identidade interna. |
@@ -55,13 +55,13 @@ Um adaptador não pode substituir a afirmação de outro. As divergências perma
 
 Os 14 produtos aprovados permanecem no catálogo inicial: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel. A primeira vaga de fontes só cobre CVE Program/NVD/KEV/EPSS e trackers Debian/Ubuntu; não inferir que isso cobre avisos completos dos restantes fabricantes.
 
-Cada produto começa com aliases, packages e identificadores CPE revistos manualmente, guardados como dados editáveis pelo Superadmin. Associações automáticas limitam-se a CPE do NVD com prefixo exato e a packages/release de Debian/Ubuntu que estejam no catálogo. Texto de título/descrição não é usado para associar produtos. Backports permanecem ligados ao release/package da distribuição.
+Cada produto começa com aliases, packages e identificadores CPE revistos manualmente, guardados como dados editáveis pelo Superadmin. Consultas de aliases filtram pelo source ID e incluem aliases globais `catalog`; packages e identificadores CPE também são explícitos e fonte-específicos. Associações automáticas limitam-se a CPE do NVD com prefixo exato e a packages/release de Debian/Ubuntu que estejam no catálogo. Texto de título/descrição não é usado para associar produtos. Backports permanecem ligados ao release/package da distribuição.
 
 ## Fronteiras de segurança
 
 - Rotas: leitura e mutações pessoais com policy Core `admin:*`, backend Superadmin-only e CSRF Core para mutações.
 - Worker: só consulta endpoints públicos fixos, não comunica com hosts 47Flare, inventário, SSH ou serviços do node1.
-- Falhas: checkpoint só avança após guardar as observações da página/transação correspondente; uma fonte falhada não bloqueia as outras.
+- Falhas: checkpoint só avança após guardar as observações da página/transação correspondente; 404 isolado no CVE Program é checkpointado, falhas de transporte não avançam o cursor, e continuations mantêm o pedido manual até terminar. Uma fonte falhada não bloqueia as outras.
 - Limites: uma fonte por invocação serializada pelo worker Core; limite de bytes, tempo, registos/página, retry de 15 minutos, User-Agent identificável e cursor retomável.
 - Conteúdo externo: tratar como dado hostil; escapar HTML, links apenas `https`, rejeitar URLs internas/redirecionamentos fora de allowlist, sem renderer HTML externo.
 - Risco: severidade CVSS, probabilidade EPSS e KEV são indicadores separados; sem inventário de versões, o produto não afirma exposição ou risco real da infraestrutura.
