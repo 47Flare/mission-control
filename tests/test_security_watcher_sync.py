@@ -1314,6 +1314,37 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
         self.assertEqual(revisions, "2" * 40)
         self.assertEqual(source.expected_hashes, ["1" * 40, "2" * 40])
 
+    def test_ubuntu_usn_blob_api_rate_limit_keeps_sha_queue_and_recovers(self):
+        class Source:
+            calls = 0
+            row = {"advisory_id": "USN-9727-1", "blob_sha": "a" * 40,
+                "title": "USN-9727-1", "url": "https://ubuntu.com/security/notices/USN-9727-1",
+                "source_published_at": None}
+            def fetch_feed(self, **_kwargs): return None, None, None
+            def fetch_index(self, **_kwargs):
+                return {"tree_sha": "b" * 40, "rows": [self.row]}, None, '"tree"'
+            def fetch_vex(self, external_key, *, expected_sha=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise FeedError("ubuntu-usn", "http_429")
+                self.asserted_sha = expected_sha
+                return {"advisory_id": external_key, "version": 1,
+                    "source_modified_at": "2026-12-09T10:00:00Z", "cve_ids": [],
+                    "summary": "USN body", "statements": []}, {"recovered": True}
+
+        source = Source()
+        self.sources["ubuntu-usn"] = source
+        self.repo.request_sync(("ubuntu-usn",))
+        failed = self.service.sync_due_sources()["ubuntu-usn"]
+        self.assertEqual((failed["status"], failed["error_code"]), ("failed", "http_429"))
+        queued = self.repo.source_import_queue_batch("ubuntu-usn", limit=1)[0]
+        self.assertEqual(json.loads(queued["payload_json"])["blob_sha"], "a" * 40)
+        self.now += timedelta(minutes=15)
+        recovered = self.service.sync_due_sources()["ubuntu-usn"]
+        self.assertEqual((recovered["status"], recovered["records_seen"]), ("healthy", 1))
+        self.assertEqual(source.asserted_sha, "a" * 40)
+        self.assertEqual(self.repo.source_import_queue_count("ubuntu-usn"), 0)
+
     def test_ubuntu_usn_sync_links_fixed_package_and_preserves_feed_validators(self):
         class Source:
             feed_calls = []
