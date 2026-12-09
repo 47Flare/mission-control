@@ -175,7 +175,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -361,6 +361,31 @@ signature bytes
         self.assertEqual(source.listing_url(1),
                          "https://github.com/php/php-src/security/advisories?page=1")
         self.assertEqual(source.catalog_product_id, "php")
+
+    def test_mariadb_source_is_scoped_to_official_upstream_repository(self):
+        source = GitHubRepositoryAdvisorySource("mariadb")
+        self.assertEqual(source.listing_url(1),
+                         "https://github.com/MariaDB/server/security/advisories?page=1")
+        self.assertEqual(source.catalog_product_id, "mariadb")
+
+    def test_mariadb_advisory_keeps_each_explicit_release_fix_branch(self):
+        from types import SimpleNamespace
+        detail = b'''<h1>MariaDB server issue</h1><a href="/MariaDB/server/security/advisories/GHSA-M5GF-432R-G5JW">GHSA</a>
+        <h3>CVE ID</h3><div>CVE-2026-107814</div>
+        <relative-time datetime="2026-09-21T17:34:15Z"></relative-time>
+        <span title="Severity: high">High</span>
+        <h2>Affected versions</h2><div>10.6.1-10.6.27, 10.11.1-10.11.18, 11.4.1-11.4.12</div>
+        <h2>Patched versions</h2><div>10.6.28, 10.11.19, 11.4.13</div>
+        <div class="markdown-body comment-body"><p>MariaDB issue summary.</p></div>'''
+        class HTTP:
+            def get(self, _source, url, **_kwargs):
+                return SimpleNamespace(status=200, headers={}, body=detail, url=url)
+        record = GitHubRepositoryAdvisorySource("mariadb", http=HTTP()).fetch_advisory(
+            "GHSA-M5GF-432R-G5JW")
+        self.assertEqual(record["cve_ids"], ("CVE-2026-107814",))
+        self.assertEqual({(item["branch"], item["fixed"]) for item in record["fixed"]},
+                         {("10.6", "10.6.28"), ("10.11", "10.11.19"),
+                          ("11.4", "11.4.13")})
 
     def test_php_detail_without_patched_version_does_not_infer_a_fix(self):
         from types import SimpleNamespace
@@ -860,6 +885,36 @@ signature bytes
         advisory = self.repo.list_advisories(state_filter="all")[0]
         self.assertEqual(advisory["product_ids"], ["php"])
         self.assertEqual(advisory["cve_ids"], ["CVE-2025-12345"])
+
+    def test_mariadb_advisory_sync_preserves_product_and_fixed_branch_claims(self):
+        class MariaDBSource:
+            source_id = "mariadb"
+            catalog_product_id = "mariadb"
+            owner, repo = "MariaDB", "server"
+            def fetch_listing(self, page):
+                return ([{"id": "GHSA-m5gf-432r-g5jw"}], None)
+            def fetch_advisory(self, ghsa_id):
+                return {"external_key": ghsa_id, "cve_ids": ("CVE-2026-107814",),
+                    "title": "MariaDB server issue", "summary": "official summary",
+                    "published_at": "2026-09-21T17:34:15Z", "severity": "high",
+                    "affected_text": "10.6.1-10.6.27, 10.11.1-10.11.18",
+                    "fixed": [{"branch": "10.6", "fixed": "10.6.28"},
+                              {"branch": "10.11", "fixed": "10.11.19"}],
+                    "raw": {"html_url": "https://github.com/MariaDB/server/security/advisories/" + ghsa_id}}
+        self.sources["mariadb"] = MariaDBSource()
+        self.repo.request_sync(("mariadb",))
+        result = self.service.sync_due_sources()["mariadb"]
+        self.assertEqual(result["status"], "healthy")
+        advisory = self.repo.list_advisories(state_filter="all")[0]
+        self.assertEqual(advisory["product_ids"], ["mariadb"])
+        db = self.repo.store.connect()
+        try:
+            rows = db.execute("""SELECT release_name,version_fixed FROM affected_versions
+                WHERE source_id='mariadb' AND cve_id='CVE-2026-107814'""").fetchall()
+        finally:
+            db.close()
+        self.assertEqual({tuple(row) for row in rows},
+                         {("10.6", "10.6.28"), ("10.11", "10.11.19")})
 
     def test_openssl_import_resumes_by_cve_and_uses_etag_for_completed_catalog(self):
         class OpenSSLSource:

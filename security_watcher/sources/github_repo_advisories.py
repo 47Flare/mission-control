@@ -20,6 +20,8 @@ HOSTS = frozenset({"github.com"})
 REPOSITORIES = {
     # PHP's upstream security team publishes GHSA advisories in php/php-src.
     "php": ("php", "php-src", "php"),
+    # MariaDB's upstream security advisories are published in MariaDB/server.
+    "mariadb": ("MariaDB", "server", "mariadb"),
     "caddy": ("caddyserver", "caddy", "caddy"),
     "opnsense": ("opnsense", "core", "opnsense"),
     "stalwart": ("stalwartlabs", "stalwart", "stalwart"),
