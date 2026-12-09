@@ -241,4 +241,9 @@ def migration_6(db):
     db.execute("CREATE INDEX source_import_queue_ready ON source_import_queue(source_id,available_at,queue_id)")
 
 
-MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5, 6: migration_6}
+def migration_7(db):
+    db.execute("ALTER TABLE security_advisories ADD COLUMN source_status TEXT NOT NULL DEFAULT 'active'")
+    db.execute("CREATE INDEX advisory_source_status ON security_advisories(source_id,source_status,external_key)")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5, 6: migration_6, 7: migration_7}

@@ -168,7 +168,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "cve-program" and next_cursor.startswith("cve-delta:"))
                  or (source_id == "freebsd" and next_cursor != "0")
                  or (source_id == "nginx" and next_cursor != "0")
-                 or (source_id == "apache-httpd" and next_cursor != "0")
+                 or (source_id == "apache-httpd" and next_cursor.startswith('{"mode":"queue"'))
                  or (source_id in {"caddy", "opnsense", "stalwart", "php", "mariadb"} and next_cursor != "0")
                  or (source_id == "proxmox-ve" and next_cursor != "0")
                  or (source_id in {"debian-dsa", "debian-dla"} and next_cursor != "0")
@@ -767,53 +767,128 @@ class SecurityWatcherSyncService:
         return seen, changed, next_cursor
 
     def _sync_apache_httpd(self, _now):
-        state = self.repository.source_sync_states(("apache-httpd",)).get("apache-httpd", {})
+        source_id = "apache-httpd"
+        state = self.repository.source_sync_states((source_id,)).get(source_id, {})
         cursor = state.get("cursor") or "0"
-        advisories = self.sources["apache-httpd"].fetch_advisories()
-        start = 0
-        if cursor != "0":
-            previous = next((index for index, item in enumerate(advisories)
-                             if item["external_key"] == cursor), None)
-            if previous is not None:
-                start = previous + 1
-        selected = advisories[start:start + 8]
+        try:
+            saved = json.loads(cursor) if cursor.startswith("{") else {}
+        except (TypeError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict) or saved.get("mode") not in {None, "queue", "complete"}:
+            raise ValueError("apache_httpd_sync_cursor_invalid")
+        source = self.sources[source_id]
+        conditional = saved.get("mode") in {"queue", "complete"}
+        advisories = source.fetch_advisories(etag=saved.get("etag") if conditional else None,
+            last_modified=saved.get("last_modified") if conditional else None)
+        queue_now = _now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if advisories is not None and source.snapshot_sha256 != saved.get("snapshot_sha256"):
+            snapshot_keys = {item["external_key"] for item in advisories}
+            tombstones = [{"external_key": external_key, "source_status": "withdrawn",
+                "withdrawn": True, "raw": {"state": "absent_from_official_snapshot"}}
+                for external_key in sorted(
+                    self.repository.source_advisory_active_external_keys(source_id) - snapshot_keys)]
+            self.repository.replace_source_import_queue_snapshot(source_id,
+                advisories + tombstones, queued_at=queue_now)
+            saved = {"mode": "queue", "etag": source.etag,
+                     "last_modified": source.last_modified,
+                     "snapshot_sha256": source.snapshot_sha256}
+        elif advisories is not None:
+            if source.etag:
+                saved["etag"] = source.etag
+            if source.last_modified:
+                saved["last_modified"] = source.last_modified
+        saved["mode"] = "queue"
+        if source.etag:
+            saved["etag"] = source.etag
+        if source.last_modified:
+            saved["last_modified"] = source.last_modified
+        if source.snapshot_sha256:
+            saved["snapshot_sha256"] = source.snapshot_sha256
+        # Persist the continuation before touching individual rows. If a batch
+        # fails or the worker restarts, the durable queue resumes without a
+        # full snapshot download or replacement of already completed records.
+        self.repository.save_source_sync_cursor(source_id,
+            json.dumps(saved, separators=(",", ":")))
+        batch = self.repository.source_import_queue_batch(source_id, limit=8,
+            not_before=queue_now)
+        existing_keys = self.repository.source_advisory_external_keys(source_id)
         seen = changed = 0
-        for item in selected:
-            normalized = {key: item[key] for key in ("title", "summary", "cve_ids", "fixed", "affected")}
+        for queued in batch:
+            item = json.loads(queued["payload_json"])
+            source_status = item.get("source_status", "active")
+            if source_status not in {"active", "unpublished", "withdrawn"}:
+                raise ValueError("apache_httpd_source_status_invalid")
+            if source_status != "active":
+                external_key = item["external_key"]
+                if external_key in existing_keys:
+                    changed_now = self.repository.mark_advisory_inactive(source_id,
+                        external_key, source_status=source_status,
+                        raw=item.get("raw") or {"state": source_status})
+                    if changed_now:
+                        self.repository.save_affected_assertions(source_id=source_id,
+                            product_id="apache-http-server",
+                            source_key_prefix=f"{external_key}:", assertions=[])
+                        changed += 1
+                self.repository.complete_source_import_queue_item(source_id,
+                    queued["external_key"], queued["payload_sha256"])
+                seen += 1
+                continue
+            cve_id = item["external_key"]
+            normalized = {key: item[key] for key in
+                ("title", "summary", "cve_ids", "fixed", "affected")}
             normalized["vendor_severity"] = item.get("severity")
-            for cve_id in item["cve_ids"]:
-                self.repository.upsert_vulnerability(
-                    Vulnerability(cve_id), source_id="apache-httpd", source_key=item["external_key"],
-                    raw=item["raw"], normalized=normalized,
-                )
+            normalized["source_modified_at"] = item.get("source_modified_at")
+            self.repository.upsert_vulnerability(Vulnerability(cve_id,
+                disclosed_at=item.get("published_at"),
+                source_modified_at=item.get("source_modified_at")),
+                source_id=source_id, source_key=item["external_key"],
+                raw=item["raw"], normalized=normalized,
+                source_published_at=item.get("published_at"),
+                source_modified_at=item.get("source_modified_at"))
             advisory = Advisory(
-                "apache-httpd", item["external_key"], item["title"], summary=item["summary"],
-                url="https://httpd.apache.org/security/vulnerabilities_24.html",
-                cve_ids=item["cve_ids"], raw=item["raw"],
+                source_id, item["external_key"], item["title"], summary=item["summary"],
+                url="https://httpd.apache.org/security/vulnerabilities-httpd.json",
+                source_published_at=item.get("published_at"),
+                source_modified_at=item.get("source_modified_at"),
+                cve_ids=tuple(item["cve_ids"]), raw=item["raw"],
             )
-            self.repository.upsert_advisory(advisory)
+            advisory_id = self.repository.upsert_advisory(advisory, replace_cve_links=True,
+                vendor_severity=item.get("severity"), source_status="active")
             self.repository.link_advisory_product(advisory.advisory_id,
-                "apache-http-server", "apache-httpd")
+                "apache-http-server", source_id)
             assertions = []
             for cve_id in item["cve_ids"]:
                 for claim_type in ("affected", "fixed"):
-                    for version in item[claim_type]:
+                    for index, version in enumerate(item[claim_type]):
                         branch = version.get("branch")
                         assertions.append({"cve_id": cve_id,
-                            "source_key": f"{item['external_key']}:{claim_type}:{branch or 'all'}",
+                            "source_key": f"{item['external_key']}:{claim_type}:{branch or 'all'}:{index}",
                             "package_ecosystem": None, "package_name": None,
                             "release_name": branch, "status": "affected",
-                            "introduced": version.get("introduced"), "fixed": version.get("fixed"),
+                            "introduced": version.get("introduced"),
+                            "start_excluding": version.get("start_excluding"),
+                            "end_excluding": version.get("end_excluding"),
+                            "fixed": version.get("fixed"),
                             "last_affected": version.get("last_affected"),
-                            "claim": {"classification": claim_type, "text": item["summary"],
+                            "claim": {"classification": claim_type,
+                                      "version_record": version.get("raw"),
                                       "vendor_severity": item.get("severity")}})
             self.repository.save_affected_assertions(source_id="apache-httpd",
                 product_id="apache-http-server", source_key_prefix=f"{item['external_key']}:",
                 assertions=assertions)
+            self.repository.complete_source_import_queue_item(source_id,
+                queued["external_key"], queued["payload_sha256"])
             seen += 1
             changed += 1
-        next_index = start + len(selected)
-        next_cursor = selected[-1]["external_key"] if selected and next_index < len(advisories) else "0"
+        pending = self.repository.source_import_queue_count(source_id)
+        saved["mode"] = "queue" if pending else "complete"
+        if not saved.get("etag"):
+            saved["etag"] = source.etag
+        if not saved.get("last_modified"):
+            saved["last_modified"] = source.last_modified
+        if not saved.get("snapshot_sha256"):
+            saved["snapshot_sha256"] = source.snapshot_sha256
+        next_cursor = json.dumps(saved, separators=(",", ":"))
         return seen, changed, next_cursor
 
     def _sync_caddy(self, _now):

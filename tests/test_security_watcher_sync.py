@@ -20,7 +20,7 @@ from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_
 from security_watcher.sources.freebsd_vuxml import parse_vuxml
 from security_watcher.sources.freebsd_vuxml import FreeBSDVuXMLSource
 from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvisorySource
-from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
+from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories, parse_vulnerabilities_json
 from security_watcher.sources.nginx import parse_advisories
 from security_watcher.sources.openssl import parse_vulnerabilities
 from security_watcher.sources.openssh import parse_security_page
@@ -330,6 +330,72 @@ signature bytes
         self.assertEqual(rows[0]["affected"][0]["introduced"], "2.4.55")
         self.assertEqual(rows[0]["fixed"][0]["fixed"], "2.4.71")
         self.assertIsNone(rows[0]["published_at"])
+
+    def test_apache_httpd_json_parses_legacy_and_cve5_records_and_skips_unpublished(self):
+        legacy = {"CVE_data_meta": {"ID": "CVE-2026-12001", "STATE": "PUBLIC",
+                "TITLE": "Apache legacy issue", "DATE_PUBLIC": "2026-05-01"},
+            "description": {"description_data": [{"lang": "eng", "value": "Legacy summary."}]},
+            "impact": [{"other": "critical"}],
+            "timeline": [{"time": "2026-05-02", "value": "2.4.71 released"}],
+            "affects": {"vendor": {"vendor_data": [{"vendor_name": "Apache Software Foundation",
+                "product": {"product_data": [{"product_name": "Apache HTTP Server", "version": {
+                    "version_data": [{"version_name": "2.4", "version_affected": "=", "version_value": "2.4.70"},
+                                     {"version_name": "2.4", "version_affected": "?=", "version_value": "2.4.69"}]}}]}}]}}}
+        modern = {"cveMetadata": {"cveId": "CVE-2026-12002", "state": "PUBLISHED",
+                "datePublished": "2026-05-03T12:00:00Z", "dateUpdated": "2026-05-04T12:00:00Z"},
+            "containers": {"cna": {"title": "Apache CVE 5 issue",
+                "descriptions": [{"lang": "en", "value": "Modern summary."}],
+                "metrics": [{"other": {"content": {"text": "important"}}}],
+                "affected": [{"vendor": "Apache Software Foundation", "product": "Apache HTTP Server",
+                    "versions": [{"version": "2.4.55", "lessThanOrEqual": "2.4.70",
+                                  "status": "affected", "versionType": "semver"}]}],
+                "timeline": [{"value": "fixed in 2.4.x by abc"}, {"value": "2.4.71 released"}]}}}
+        review = {**legacy, "CVE_data_meta": {**legacy["CVE_data_meta"],
+            "ID": "CVE-2026-12003", "STATE": "REVIEW"}}
+        exact_version = {**modern, "cveMetadata": {**modern["cveMetadata"],
+            "cveId": "CVE-2026-12007"}, "containers": {"cna": {
+                **modern["containers"]["cna"], "affected": [{
+                    "vendor": "Apache Software Foundation", "product": "Apache HTTP Server",
+                    "versions": [{"version": "2.4.61", "status": "affected"}]}],
+                "timeline": [{"value": "2.4.71 released"}]}}}
+        rows = parse_vulnerabilities_json([legacy, modern, review, exact_version])
+        self.assertEqual([row["external_key"] for row in rows], [
+            "CVE-2026-12001", "CVE-2026-12002", "CVE-2026-12003", "CVE-2026-12007"])
+        self.assertEqual(rows[0]["published_at"], "2026-05-01")
+        self.assertEqual(rows[0]["severity"], "critical")
+        self.assertEqual(len(rows[0]["affected"]), 1)  # Unknown ?= semantics stay raw-only.
+        self.assertEqual(rows[0]["affected"][0]["last_affected"], "2.4.70")
+        self.assertEqual(rows[0]["fixed"], [{"branch": "2.4", "fixed": "2.4.71"}])
+        self.assertEqual(rows[1]["published_at"], "2026-05-03")
+        self.assertEqual(rows[1]["severity"], "important")
+        self.assertEqual(rows[1]["affected"][0]["introduced"], "2.4.55")
+        self.assertEqual(rows[1]["affected"][0]["last_affected"], "2.4.70")
+        self.assertEqual(rows[1]["fixed"][0]["fixed"], "2.4.71")
+        self.assertEqual((rows[2]["source_status"], rows[2]["cve_ids"],
+            rows[2]["affected"]), ("unpublished", (), []))
+        self.assertEqual(rows[3]["affected"][0]["last_affected"], "2.4.61")
+        self.assertEqual(rows[3]["fixed"], [])
+        exclusive_fix = dict(modern)
+        exclusive_fix["cveMetadata"] = {**modern["cveMetadata"], "cveId": "CVE-2026-12006"}
+        exclusive_fix["containers"] = {"cna": {**modern["containers"]["cna"],
+            "affected": [{"vendor": "Apache Software Foundation", "product": "Apache HTTP Server",
+                "versions": [{"version": "2.4.55", "lessThan": "2.4.71",
+                    "status": "affected", "versionType": "semver"}]}],
+            "timeline": [{"value": "2.4.71 released"}]}}
+        self.assertEqual(parse_vulnerabilities_json([exclusive_fix])[0]["fixed"],
+            [{"branch": "2.4", "fixed": "2.4.71"}])
+        future_fix = dict(modern)
+        future_fix["cveMetadata"] = {**modern["cveMetadata"], "cveId": "CVE-2026-12004"}
+        future_fix["containers"] = {"cna": {**modern["containers"]["cna"],
+            "timeline": [{"value": "2.4.69 released"}]}}
+        self.assertEqual(parse_vulnerabilities_json([future_fix])[0]["fixed"], [])
+        ambiguous_range = dict(modern)
+        ambiguous_range["cveMetadata"] = {**modern["cveMetadata"], "cveId": "CVE-2026-12005"}
+        ambiguous_range["containers"] = {"cna": {**modern["containers"]["cna"],
+            "affected": [{"vendor": "Apache Software Foundation", "product": "Apache HTTP Server",
+                "versions": [{"version": "2.4.55", "lessThan": "2.4.70",
+                    "lessThanOrEqual": "2.4.69", "status": "affected", "versionType": "semver"}]}]}}
+        self.assertEqual(parse_vulnerabilities_json([ambiguous_range])[0]["affected"], [])
 
     def test_github_official_advisory_pages_extract_identity_versions_and_pagination(self):
         from types import SimpleNamespace
@@ -1421,19 +1487,36 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
         class ApacheSource(FakeSource):
             def __init__(self):
                 super().__init__("apache-httpd")
+                self.etag = '"fixture-apache"'
+                self.last_modified = "Wed, 09 Dec 2026 16:00:00 GMT"
+                self.snapshot_sha256 = "fixture-snapshot"
                 self.advisories = [{"external_key": f"CVE-2026-{14000+n}",
                     "cve_ids": (f"CVE-2026-{14000+n}",), "title": "Apache issue",
-                    "summary": "Affects | 2.4.60 through 2.4.70", "severity": "moderate",
+                    "summary": "Affects | 2.4.60 through 2.4.70",
+                    "severity": "important" if n == 2 else "moderate",
                     "affected": [{"introduced": "2.4.60", "last_affected": "2.4.70", "branch": "2.4", "fixed": None}],
                     "fixed": [{"introduced": None, "last_affected": None, "branch": "2.4", "fixed": "2.4.71"}],
                     "raw": {"text": "vendor fixture"}} for n in range(1, 10)]
 
-            def fetch_advisories(self): return self.advisories
+            def fetch_advisories(self, *, etag=None, last_modified=None):
+                self.assert_conditionals = (etag, last_modified)
+                return None if etag else self.advisories
 
         self.sources["apache-httpd"] = ApacheSource()
         self.repo.request_sync(("apache-httpd",))
         self.assertEqual(self.service.sync_due_sources()["apache-httpd"]["records_seen"], 8)
         self.assertEqual(self.service.sync_due_sources()["apache-httpd"]["records_seen"], 1)
+        self.assertEqual(self.service._sync_apache_httpd(self.service.clock())[0], 0)
+        self.assertEqual(self.sources["apache-httpd"].assert_conditionals,
+            ('"fixture-apache"', "Wed, 09 Dec 2026 16:00:00 GMT"))
+        self.assertEqual(self.repo.source_import_queue_count("apache-httpd"), 0)
+        from security_watcher.models import stable_advisory_id
+        advisory_id = stable_advisory_id("apache-httpd", "CVE-2026-14001")
+        self.assertEqual(self.repo.advisory_risk_details([advisory_id])[advisory_id]["vendor_severity"],
+            [{"source_id": "apache-httpd", "severity": "moderate"}])
+        important_id = stable_advisory_id("apache-httpd", "CVE-2026-14002")
+        self.assertEqual(self.repo.advisory_risk_details([important_id])[important_id]["vendor_severity"],
+            [{"source_id": "apache-httpd", "severity": "important"}])
         db = self.repo.store.connect()
         try:
             rows = db.execute("""SELECT product_id,version_introduced,version_last_affected,
@@ -1445,6 +1528,159 @@ A logic error in ssh(1) allowed an on-path attacker to impersonate any server.</
             ("apache-http-server", "2.4.60", "2.4.70", None),
             ("apache-http-server", None, None, "2.4.71"),
         })
+
+    def test_apache_changed_snapshot_replaces_queue_with_current_records(self):
+        self.repo.replace_source_import_queue_snapshot("apache-httpd", [
+            {"external_key": "CVE-2026-12001", "title": "old"},
+            {"external_key": "CVE-2026-12002", "title": "retained"},
+        ], queued_at="2026-12-09T10:00:00Z")
+        self.repo.replace_source_import_queue_snapshot("apache-httpd", [
+            {"external_key": "CVE-2026-12002", "title": "updated"},
+            {"external_key": "CVE-2026-12003", "title": "new"},
+        ], queued_at="2026-12-09T11:00:00Z")
+        rows = self.repo.source_import_queue_batch("apache-httpd", limit=10)
+        self.assertEqual([row["external_key"] for row in rows],
+            ["CVE-2026-12002", "CVE-2026-12003"])
+        self.assertEqual([__import__("json").loads(row["payload_json"])["title"] for row in rows],
+            ["updated", "new"])
+        self.assertEqual(self.repo.source_import_queue_count("apache-httpd"), 2)
+
+    def test_apache_queue_recovers_after_interrupted_batch_without_redownloading_snapshot(self):
+        class ApacheSource(FakeSource):
+            etag = '"fixture-apache-recovery"'
+            last_modified = "Wed, 09 Dec 2026 16:00:00 GMT"
+            snapshot_sha256 = "fixture-apache-recovery-hash"
+            def __init__(self):
+                super().__init__("apache-httpd")
+                self.advisories = [{"external_key": f"CVE-2026-{15000+n}",
+                    "cve_ids": (f"CVE-2026-{15000+n}",), "title": "Apache recovery",
+                    "summary": "Vendor fixture", "severity": None,
+                    "affected": [], "fixed": [], "raw": {"record": n}}
+                    for n in range(1, 4)]
+            def fetch_advisories(self, *, etag=None, last_modified=None):
+                if etag:
+                    self.conditional_seen = (etag, last_modified)
+                    return None
+                return self.advisories
+
+        source = ApacheSource()
+        self.sources["apache-httpd"] = source
+        original = self.repo.upsert_advisory
+        fail_once = {"armed": True}
+        def interrupted(item, **kwargs):
+            if item.external_key.endswith("15002") and fail_once["armed"]:
+                fail_once["armed"] = False
+                raise OSError("temporary storage interruption")
+            return original(item, **kwargs)
+        self.repo.upsert_advisory = interrupted
+        first = self.service._run_source("apache-httpd", self.now)
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(self.repo.source_import_queue_count("apache-httpd"), 2)
+        self.repo.upsert_advisory = original
+        second = self.service._run_source("apache-httpd", self.now)
+        self.assertEqual((second["status"], second["records_seen"]), ("healthy", 2))
+        self.assertEqual(source.conditional_seen,
+            ('"fixture-apache-recovery"', "Wed, 09 Dec 2026 16:00:00 GMT"))
+        self.assertEqual(self.repo.source_import_queue_count("apache-httpd"), 0)
+        db = self.repo.store.connect()
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM security_advisories WHERE source_id='apache-httpd'").fetchone()[0], 3)
+        finally:
+            db.close()
+
+    def test_apache_snapshot_reconciles_unpublished_and_removed_records(self):
+        class ApacheSnapshotSource(FakeSource):
+            def __init__(self):
+                super().__init__("apache-httpd")
+                self.etag = '"snapshot-one"'
+                self.last_modified = "Wed, 09 Dec 2026 16:00:00 GMT"
+                self.snapshot_sha256 = "snapshot-one"
+                self.advisories = []
+            def fetch_advisories(self, *, etag=None, last_modified=None):
+                self.conditional_seen = (etag, last_modified)
+                return self.advisories
+
+        def advisory(cve_id, *, source_status="active"):
+            return {"external_key": cve_id,
+                "cve_ids": (cve_id,) if source_status == "active" else (),
+                "title": f"Apache {cve_id}", "summary": "Official fixture",
+                "severity": "important" if source_status == "active" else None,
+                "published_at": "2026-01-02" if source_status == "active" else None,
+                "source_modified_at": None,
+                "source_status": source_status,
+                "affected": ([{"introduced": "2.4.60", "last_affected": "2.4.70",
+                    "branch": "2.4", "raw": {"version_affected": "<="}}]
+                    if source_status == "active" else []),
+                "fixed": ([{"fixed": "2.4.71", "branch": "2.4", "raw": {"release": "2.4.71"}}]
+                    if source_status == "active" else []),
+                "raw": {"state": "PUBLIC" if source_status == "active" else "REVIEW"}}
+
+        source = ApacheSnapshotSource()
+        self.sources["apache-httpd"] = source
+        first_cve, removed_cve, current_cve = ("CVE-2026-15101", "CVE-2026-15102", "CVE-2026-15103")
+        source.advisories = [advisory(first_cve), advisory(removed_cve)]
+        self.assertEqual(self.service._run_source("apache-httpd", self.now)["status"], "healthy")
+        first_id = stable_advisory_id("apache-httpd", first_cve)
+        removed_id = stable_advisory_id("apache-httpd", removed_cve)
+        self.repo.save_user_state("principal-opaque", first_id,
+            {"is_favorite": True, "note": "Vigiar revisão"})
+        self.repo.save_user_state("principal-opaque", removed_id,
+            {"is_favorite": True, "note": "Vigiar remoção"})
+        source.etag = '"snapshot-two"'
+        source.last_modified = "Wed, 09 Dec 2026 17:00:00 GMT"
+        source.snapshot_sha256 = "snapshot-two"
+        source.advisories = [advisory(first_cve, source_status="unpublished"),
+                             advisory(current_cve)]
+        second = self.service._run_source("apache-httpd", self.now)
+        self.assertEqual((second["status"], second["records_seen"]), ("healthy", 3))
+        self.assertEqual(source.conditional_seen,
+            ('"snapshot-one"', "Wed, 09 Dec 2026 16:00:00 GMT"))
+        rows = {row["external_key"]: row for row in
+            self.repo.list_advisories(limit=20, subject_id="principal-opaque", state_filter="all")}
+        self.assertEqual(rows[first_cve]["source_status"], "unpublished")
+        self.assertEqual(rows[removed_cve]["source_status"], "withdrawn")
+        self.assertEqual(rows[current_cve]["source_status"], "active")
+        for cve, state in ((first_cve, rows[first_cve]), (removed_cve, rows[removed_cve])):
+            self.assertEqual((state["cve_ids"], state["product_ids"]), ([], []))
+            self.assertTrue(state["is_favorite"])
+            self.assertIn("Vigiar", state["note"])
+            aid = stable_advisory_id("apache-httpd", cve)
+            self.assertEqual(self.repo.advisory_risk_details([aid])[aid]["fixed_versions"], [])
+        self.assertEqual(self.repo.source_import_queue_count("apache-httpd"), 0)
+
+    def test_apache_rate_limit_keeps_cursor_and_recovers_after_cooldown(self):
+        from security_watcher.sources.http import FeedError
+        class RateLimitedApacheSource(FakeSource):
+            etag = '"rate-limit-fixture"'
+            last_modified = "Wed, 09 Dec 2026 16:00:00 GMT"
+            snapshot_sha256 = "rate-limit-fixture-hash"
+            def __init__(self):
+                super().__init__("apache-httpd")
+                self.fail = True
+                self.advisories = [{"external_key": "CVE-2026-15199",
+                    "cve_ids": ("CVE-2026-15199",), "title": "Apache retry",
+                    "summary": "Fixture", "severity": None,
+                    "published_at": None, "source_modified_at": None,
+                    "affected": [], "fixed": [], "raw": {"record": "retry"}}]
+            def fetch_advisories(self, *, etag=None, last_modified=None):
+                if self.fail:
+                    raise FeedError("apache-httpd", "http_429")
+                return None if etag else self.advisories
+
+        source = RateLimitedApacheSource()
+        self.sources["apache-httpd"] = source
+        self.repo.request_sync(("apache-httpd",))
+        first = self.service.sync_due_sources()["apache-httpd"]
+        state = self.repo.source_sync_states(("apache-httpd",))["apache-httpd"]
+        self.assertEqual((first["status"], first["error_code"], state.get("cursor")),
+            ("failed", "http_429", None))
+        self.now += timedelta(minutes=14)
+        self.assertEqual(self.service.sync_due_sources(), {})
+        source.fail = False
+        self.now += timedelta(minutes=1)
+        recovered = self.service.sync_due_sources()["apache-httpd"]
+        self.assertEqual((recovered["status"], recovered["records_seen"]), ("healthy", 1))
+        self.assertEqual(self.repo.source_import_queue_count("apache-httpd"), 0)
 
     def test_github_repository_sync_keeps_no_cve_advisory_attached_to_product(self):
         class GitHubSource:

@@ -6,7 +6,7 @@ from dataclasses import asdict
 import json
 from typing import Any, Mapping
 
-from .models import Advisory, Vulnerability, canonical_json, utc_now
+from .models import Advisory, Vulnerability, canonical_json, stable_advisory_id, utc_now
 from .schema import MIGRATIONS
 
 
@@ -281,7 +281,10 @@ class SecurityWatcherRepository:
                                 observed_at, canonical_json(assertion.get("claim", {}))))
 
     def upsert_advisory(self, item: Advisory, *, observed_at=None,
-                        replace_cve_links=False):
+                        replace_cve_links=False, vendor_severity=None,
+                        source_status="active"):
+        if source_status not in {"active", "unpublished", "withdrawn"}:
+            raise ValueError("advisory_source_status_invalid")
         observed_at = observed_at or utc_now()
         raw_json = item.raw_json
         from hashlib import sha256
@@ -295,33 +298,37 @@ class SecurityWatcherRepository:
                                (aid, *item.cve_ids))
                 else:
                     db.execute("DELETE FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,))
-            existing = db.execute("SELECT title,summary,url,disclosed_at,source_published_at,source_modified_at FROM security_advisories WHERE advisory_id=?", (aid,)).fetchone()
+            existing = db.execute("SELECT title,summary,url,disclosed_at,source_published_at,source_modified_at,source_status FROM security_advisories WHERE advisory_id=?", (aid,)).fetchone()
             db.execute("""INSERT INTO security_advisories
                 (advisory_id,source_id,external_key,title,summary,url,disclosed_at,
-                 source_published_at,source_modified_at,first_imported_at,last_imported_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(advisory_id) DO UPDATE SET
+                 source_published_at,source_modified_at,first_imported_at,last_imported_at,source_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(advisory_id) DO UPDATE SET
                 title=excluded.title, summary=excluded.summary, url=excluded.url,
                 disclosed_at=COALESCE(security_advisories.disclosed_at,excluded.disclosed_at),
                 source_published_at=COALESCE(excluded.source_published_at,security_advisories.source_published_at),
                 source_modified_at=COALESCE(excluded.source_modified_at,security_advisories.source_modified_at),
-                last_imported_at=excluded.last_imported_at""",
+                last_imported_at=excluded.last_imported_at,source_status=excluded.source_status""",
                        (aid, item.source_id, item.external_key, item.title, item.summary,
                         item.url, item.disclosed_at, item.source_published_at,
-                        item.source_modified_at, observed_at, observed_at))
+                        item.source_modified_at, observed_at, observed_at, source_status))
+            if vendor_severity is None:
+                vendor_severity = item.raw.get("vendor_severity")
+            if vendor_severity not in {"critical", "high", "important", "moderate", "low"}:
+                vendor_severity = None
             db.execute("""INSERT OR IGNORE INTO advisory_observations
                 (advisory_id,observed_at,raw_sha256,raw_json,normalized_json)
                 VALUES (?,?,?,?,?)""",
                        (aid, observed_at, digest, raw_json,
                         canonical_json({"cve_ids": item.cve_ids,
-                            "vendor_severity": item.raw.get("vendor_severity")
-                            if item.raw.get("vendor_severity") in {"critical", "high", "moderate", "low"}
-                            else None})))
+                            "vendor_severity": vendor_severity,
+                            "source_status": source_status})))
             if existing is not None:
                 changed = [key for key, value in {
                     "title": item.title, "summary": item.summary, "url": item.url,
                     "disclosed_at": item.disclosed_at,
                     "source_published_at": item.source_published_at,
                     "source_modified_at": item.source_modified_at,
+                    "source_status": source_status,
                 }.items() if existing[key] != value]
                 if changed:
                     db.execute("""INSERT INTO advisory_changes
@@ -370,6 +377,51 @@ class SecurityWatcherRepository:
                 "SELECT external_key FROM security_advisories WHERE source_id=?", (source_id,))}
         finally:
             db.close()
+
+    def source_advisory_active_external_keys(self, source_id):
+        db = self.store.connect()
+        try:
+            return {row[0] for row in db.execute(
+                "SELECT external_key FROM security_advisories WHERE source_id=? AND source_status='active'",
+                (source_id,))}
+        finally:
+            db.close()
+
+    def mark_advisory_inactive(self, source_id, external_key, *, source_status, raw,
+                               observed_at=None):
+        if source_status not in {"unpublished", "withdrawn"}:
+            raise ValueError("advisory_source_status_invalid")
+        observed_at = observed_at or utc_now()
+        advisory_id = stable_advisory_id(source_id, external_key)
+        raw_json = canonical_json(raw)
+        from hashlib import sha256
+        digest = sha256(raw_json.encode("utf-8")).hexdigest()
+        normalized_json = canonical_json({"cve_ids": [], "vendor_severity": None,
+                                          "source_status": source_status})
+        with self.store.transaction() as db:
+            existing = db.execute("SELECT source_id,external_key,source_status FROM security_advisories WHERE advisory_id=?",
+                                  (advisory_id,)).fetchone()
+            if existing is None:
+                return False
+            if existing["source_id"] != source_id or existing["external_key"] != external_key:
+                raise ValueError("advisory_source_identity_mismatch")
+            db.execute("UPDATE security_advisories SET source_status=?,last_imported_at=? WHERE advisory_id=?",
+                       (source_status, observed_at, advisory_id))
+            db.execute("""INSERT OR IGNORE INTO advisory_observations
+                (advisory_id,observed_at,raw_sha256,raw_json,normalized_json)
+                VALUES (?,?,?,?,?)""",
+                (advisory_id, observed_at, digest, raw_json, normalized_json))
+            if existing["source_status"] != source_status:
+                db.execute("""INSERT INTO advisory_changes
+                    (advisory_id,source_id,changed_at,changed_fields_json,source_observation_sha256)
+                    VALUES (?,?,?,?,?)""",
+                    (advisory_id, source_id, observed_at,
+                     json.dumps(["source_status"]), digest))
+            db.execute("DELETE FROM advisory_vulnerabilities WHERE advisory_id=? AND linked_source_id=?",
+                       (advisory_id, source_id))
+            db.execute("DELETE FROM advisory_products WHERE advisory_id=? AND source_id=?",
+                       (advisory_id, source_id))
+        return True
 
     def source_advisory_last_imported(self, source_id):
         """Return the last successful observation time for source-owned advisories."""
@@ -465,6 +517,40 @@ class SecurityWatcherRepository:
                 (source_id,external_key,payload_json,payload_sha256,queued_at)
                 VALUES (?,?,?,?,?)""", values)
         return len(values)
+
+    def replace_source_import_queue_snapshot(self, source_id, records, *, queued_at=None):
+        """Atomically replace a source's pending snapshot after an upstream change."""
+        from hashlib import sha256
+        if (not isinstance(source_id, str) or not source_id or len(source_id) > 80
+                or not isinstance(records, list) or len(records) > 10_000):
+            raise ValueError("source_queue_snapshot_invalid")
+        queued_at = queued_at or utc_now()
+        values = []
+        seen = set()
+        for item in records:
+            external_key = item.get("external_key")
+            payload = canonical_json(item, max_bytes=1_000_000)
+            if (not isinstance(external_key, str) or not external_key or len(external_key) > 512
+                    or external_key in seen):
+                raise ValueError("source_queue_identity_invalid")
+            seen.add(external_key)
+            values.append((source_id, external_key, payload,
+                sha256(payload.encode("utf-8")).hexdigest(), queued_at))
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM source_import_queue WHERE source_id=?", (source_id,))
+            db.executemany("""INSERT INTO source_import_queue
+                (source_id,external_key,payload_json,payload_sha256,queued_at)
+                VALUES (?,?,?,?,?)""", values)
+        return len(values)
+
+    def save_source_sync_cursor(self, source_id, cursor):
+        if (not isinstance(source_id, str) or not source_id or len(source_id) > 80
+                or not isinstance(cursor, str) or len(cursor) > 4096):
+            raise ValueError("source_sync_cursor_invalid")
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO source_sync_state(source_id,cursor) VALUES (?,?)
+                ON CONFLICT(source_id) DO UPDATE SET cursor=excluded.cursor""",
+                (source_id, cursor))
 
     def source_import_queue_batch(self, source_id, *, limit=8, not_before=None, ready_only=True):
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -573,7 +659,7 @@ class SecurityWatcherRepository:
             clauses.append("(a.title LIKE ? ESCAPE '\\' OR a.summary LIKE ? ESCAPE '\\' OR a.external_key LIKE ? ESCAPE '\\')")
             params.extend([f"%{escaped}%"] * 3)
         if state_filter == "active":
-            clauses.append("COALESCE(s.is_archived,0)=0")
+            clauses.append("a.source_status='active' AND COALESCE(s.is_archived,0)=0")
         elif state_filter == "favorite":
             clauses.append("COALESCE(s.is_favorite,0)=1 AND COALESCE(s.is_archived,0)=0")
         elif state_filter == "unread":
@@ -587,7 +673,7 @@ class SecurityWatcherRepository:
         try:
             rows = db.execute("""SELECT a.advisory_id,a.source_id,a.external_key,a.title,
                 a.summary,a.url,a.disclosed_at,a.source_published_at,a.source_modified_at,
-                a.first_imported_at,a.last_imported_at,
+                a.first_imported_at,a.last_imported_at,a.source_status,
                 COALESCE(group_concat(DISTINCT av.cve_id), '') AS cve_ids,
                 COALESCE(group_concat(DISTINCT ap.product_id), '') AS product_ids,
                 COALESCE(s.is_read,0) AS is_read,COALESCE(s.is_favorite,0) AS is_favorite,
@@ -620,7 +706,7 @@ class SecurityWatcherRepository:
                     "source_id": db.execute("SELECT source_id FROM security_advisories WHERE advisory_id=?",
                                              (advisory_id,)).fetchone()[0],
                     "severity": normalized["vendor_severity"]}]
-                    if normalized.get("vendor_severity") in {"critical", "high", "moderate", "low"} else [])
+                    if normalized.get("vendor_severity") in {"critical", "high", "important", "moderate", "low"} else [])
                 rows = db.execute("""SELECT s.cve_id,s.source_id,s.score_kind,s.score_version,
                     s.score_value,s.severity,s.percentile,s.vector,s.score_date
                     FROM advisory_vulnerabilities av JOIN score_observations s USING(cve_id)

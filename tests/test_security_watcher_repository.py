@@ -59,7 +59,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 6)
+        self.assertEqual(self.repo.migrate(), 7)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -91,15 +91,37 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.assertEqual(retried["attempt_count"], 1)
         self.assertEqual(retried["available_at"], "2026-12-09T10:15:00Z")
 
-    def test_migration_six_adds_retry_state_without_losing_existing_queue_rows(self):
+    def test_source_queue_snapshot_replacement_is_atomic_and_rejects_duplicate_ids(self):
+        self.repo.replace_source_import_queue_snapshot("apache-httpd", [
+            {"external_key": "CVE-2026-12001", "title": "old"},
+        ], queued_at="2026-12-09T10:00:00Z")
+        with self.assertRaises(ValueError):
+            self.repo.replace_source_import_queue_snapshot("apache-httpd", [
+                {"external_key": "CVE-2026-12002", "title": "new"},
+                {"external_key": "CVE-2026-12002", "title": "duplicate"},
+            ], queued_at="2026-12-09T11:00:00Z")
+        rows = self.repo.source_import_queue_batch("apache-httpd", limit=10)
+        self.assertEqual([row["external_key"] for row in rows], ["CVE-2026-12001"])
+
+    def test_migration_seven_adds_advisory_source_state_without_losing_old_rows(self):
         legacy_store = TemporaryPluginStore(Path(self.temp.name) / "legacy-v5.sqlite3")
-        legacy_store.migrate(MIGRATIONS, target_version=5)
+        legacy_store.migrate(MIGRATIONS, target_version=6)
+        with legacy_store.transaction() as db:
+            db.execute("""INSERT INTO security_advisories
+                (advisory_id,source_id,external_key,title,first_imported_at,last_imported_at)
+                VALUES ('legacy-advisory','apache-httpd','CVE-2025-12345','Legacy','t0','t0')""")
         legacy_repo = SecurityWatcherRepository(legacy_store)
         legacy_repo.stage_source_import_queue("ubuntu-usn", [{"advisory_id": "USN-9727-1"}],
             queued_at="2026-12-09T10:00:00Z")
-        self.assertEqual(legacy_repo.migrate(), 6)
+        self.assertEqual(legacy_repo.migrate(), 7)
         row = legacy_repo.source_import_queue_batch("ubuntu-usn", limit=1)[0]
         self.assertEqual((row["attempt_count"], row["available_at"]), (0, ""))
+        legacy_db = legacy_store.connect()
+        try:
+            status = legacy_db.execute("SELECT source_status FROM security_advisories WHERE advisory_id='legacy-advisory'").fetchone()[0]
+        finally:
+            legacy_db.close()
+        self.assertEqual(status, "active")
 
     def query(self, sql, args=()):
         db = self.store.connect()
@@ -238,6 +260,37 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.assertEqual(row["product_ids"], ["opnsense"])
         self.assertEqual(self.repo.advisory_risk_details([aid])[aid]["vendor_severity"],
                          [{"source_id": "opnsense", "severity": "moderate"}])
+
+    def test_inactive_source_advisory_tombstones_current_relations_but_preserves_personal_history(self):
+        self.repo.seed_products(DEFAULT_PRODUCTS)
+        item = Advisory("apache-httpd", "CVE-2025-12345", "Apache issue",
+            cve_ids=("CVE-2025-12345",), raw={"vendor_severity": "critical"})
+        aid = self.repo.upsert_advisory(item)
+        self.repo.link_advisory_product(aid, "apache-http-server", "apache-httpd")
+        self.repo.save_affected_assertions(source_id="apache-httpd",
+            product_id="apache-http-server", source_key_prefix="CVE-2025-12345:",
+            assertions=[{"cve_id": "CVE-2025-12345", "source_key": "CVE-2025-12345:fixed:2.4",
+                         "release_name": "2.4", "fixed": "2.4.71", "claim": {"fixed": "2.4.71"}}],
+            observed_at="2026-12-09T10:00:00Z")
+        self.repo.save_user_state("principal-opaque", aid,
+            {"is_favorite": True, "note": "Rever a alteração da fonte"})
+        self.assertTrue(self.repo.mark_advisory_inactive("apache-httpd", "CVE-2025-12345",
+            source_status="withdrawn", raw={"state": "absent_from_official_snapshot"},
+            observed_at="2026-12-09T11:00:00Z"))
+        self.repo.save_affected_assertions(source_id="apache-httpd",
+            product_id="apache-http-server", source_key_prefix="CVE-2025-12345:",
+            assertions=[], observed_at="2026-12-09T11:00:00Z")
+        row = next(item for item in self.repo.list_advisories(state_filter="all")
+                   if item["advisory_id"] == aid)
+        state = self.query("SELECT * FROM user_advisory_state WHERE subject_id=? AND advisory_id=?",
+                           ("principal-opaque", aid))[0]
+        self.assertEqual(row["source_status"], "withdrawn")
+        self.assertEqual((row["cve_ids"], row["product_ids"]), ([], []))
+        self.assertNotIn(aid, {item["advisory_id"] for item in self.repo.list_advisories()})
+        self.assertTrue(state["is_favorite"])
+        self.assertEqual(state["note"], "Rever a alteração da fonte")
+        self.assertEqual(len(self.query("SELECT history_id FROM user_advisory_history WHERE advisory_id=?", (aid,))), 1)
+        self.assertEqual(self.repo.advisory_risk_details([aid])[aid]["fixed_versions"], [])
 
     def test_latest_vendor_version_claim_replaces_old_and_withdrawn_claims(self):
         self.repo.seed_products(DEFAULT_PRODUCTS)
