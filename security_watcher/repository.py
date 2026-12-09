@@ -456,14 +456,19 @@ class SecurityWatcherRepository:
                 VALUES (?,?,?,?,?)""", values)
         return len(values)
 
-    def source_import_queue_batch(self, source_id, *, limit=8):
+    def source_import_queue_batch(self, source_id, *, limit=8, not_before=None, ready_only=True):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("source_queue_limit_invalid")
+        not_before = not_before or utc_now()
         db = self.store.connect()
         try:
-            return [dict(row) for row in db.execute("""SELECT external_key,payload_json,payload_sha256
-                FROM source_import_queue WHERE source_id=? ORDER BY queue_id LIMIT ?""",
-                (source_id, limit))]
+            if not_before is not None and (not isinstance(not_before, str) or len(not_before) > 64):
+                raise ValueError("source_queue_timestamp_invalid")
+            ready_clause = "AND (available_at='' OR available_at<=?)" if ready_only else ""
+            params = (source_id, not_before, limit) if ready_only else (source_id, limit)
+            return [dict(row) for row in db.execute(f"""SELECT external_key,payload_json,payload_sha256,
+                attempt_count,available_at FROM source_import_queue WHERE source_id=? {ready_clause}
+                ORDER BY queue_id LIMIT ?""", params)]
         finally:
             db.close()
 
@@ -474,6 +479,25 @@ class SecurityWatcherRepository:
                               (source_id,)).fetchone()[0]
         finally:
             db.close()
+
+    def source_import_queue_ready_count(self, source_id, *, not_before=None):
+        not_before = not_before or utc_now()
+        db = self.store.connect()
+        try:
+            return db.execute("""SELECT COUNT(*) FROM source_import_queue
+                WHERE source_id=? AND (available_at='' OR available_at<=?)""",
+                (source_id, not_before)).fetchone()[0]
+        finally:
+            db.close()
+
+    def defer_source_import_queue_item(self, source_id, external_key, payload_sha256, *, available_at):
+        if (not isinstance(available_at, str) or len(available_at) > 64
+                or not source_id or not external_key or not payload_sha256):
+            raise ValueError("source_queue_defer_invalid")
+        with self.store.transaction() as db:
+            db.execute("""UPDATE source_import_queue SET attempt_count=attempt_count+1,available_at=?
+                WHERE source_id=? AND external_key=? AND payload_sha256=?""",
+                (available_at, source_id, external_key, payload_sha256))
 
     def complete_source_import_queue_item(self, source_id, external_key, payload_sha256):
         with self.store.transaction() as db:

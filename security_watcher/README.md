@@ -1,4 +1,4 @@
-# Security Watcher 0.2.9
+# Security Watcher 0.2.10
 
 Plugin Atlas para monitorização global de CVEs e avisos oficiais, inicialmente apenas Superadmin. O catálogo global mantém os 14 produtos aprovados: Debian, Ubuntu, Proxmox VE, FreeBSD, OPNsense, Stalwart, Apache HTTP Server, Caddy, Nginx, PHP, MariaDB, OpenSSL, OpenSSH e Linux Kernel.
 
@@ -11,7 +11,7 @@ Plugin Atlas para monitorização global de CVEs e avisos oficiais, inicialmente
 - Rotas nativas via blueprint Core, autorização e CSRF Core. Superadmin validado no backend.
 - Estado pessoal indexado por `Identity.subject_id`; catálogo e mapeamentos globais.
 - Fontes implementadas: CVE Program (delta log incremental e Linux CNA advisories), NVD (backfill histórico por publicação e depois delta), CISA KEV, FIRST EPSS, Debian Security Tracker e listas oficiais DSA/DLA, Ubuntu OSV, Proxmox PSA oficial, FreeBSD base Security Advisories e VuXML/Ports, Nginx e Apache HTTP Server advisories, GitHub Security Advisories oficiais de PHP, MariaDB, Caddy, OPNsense e Stalwart, e vulnerabilidades oficiais OpenSSL.
-- USN dedicado e as restantes fontes dos fabricantes continuam em milestones seguintes. Há evidência parcial para os 14 produtos, mas nenhum estado parcial representa cobertura completa de versões ou histórico. Proxmox usa parser HTML paginado e não dispõe de severidade estruturada; VuXML conserva comparadores de Ports sem inferir correções; os limites estão documentados.
+- Ubuntu USN usa o RSS oficial para IDs recentes e os documentos OpenVEX de Canonical para CVEs e versões fixas; a janela RSS não cobre o histórico completo. As restantes fontes dos fabricantes continuam em milestones seguintes. Há evidência parcial para os 14 produtos, mas nenhum estado parcial representa cobertura completa de versões ou histórico. Proxmox usa parser HTML paginado e não dispõe de severidade estruturada; VuXML conserva comparadores de Ports sem inferir correções; os limites estão documentados.
 
 O host ainda tem de aprovar a distribuição e conceder `core.plugin_storage`. O plugin falha fechadamente sem essa porta. Nenhuma distribuição foi publicada nem ativada no DEV.
 

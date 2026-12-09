@@ -8,6 +8,7 @@ import unittest
 
 from security_watcher.models import Advisory, DEFAULT_PRODUCTS, Vulnerability
 from security_watcher.repository import SecurityWatcherRepository
+from security_watcher.schema import MIGRATIONS
 
 
 class TemporaryPluginStore:
@@ -58,7 +59,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 5)
+        self.assertEqual(self.repo.migrate(), 6)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -72,6 +73,33 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
                 source_key=f"{source}-linux", package_ecosystem=None, package_name=None,
                 release_name=None, status="affected", claim={}, product_id="linux-kernel")
         self.assertEqual(self.repo.linux_kernel_cve_ids_after("", limit=9), ["CVE-2026-12001"])
+
+    def test_import_queue_defers_missing_source_documents_until_retry_time(self):
+        self.repo.stage_source_import_queue("ubuntu-usn", [{"advisory_id": "USN-9727-1"}],
+            queued_at="2026-12-09T10:00:00Z")
+        row = self.repo.source_import_queue_batch("ubuntu-usn", limit=1,
+            not_before="2026-12-09T10:00:00Z")[0]
+        self.repo.defer_source_import_queue_item("ubuntu-usn", row["external_key"],
+            row["payload_sha256"], available_at="2026-12-09T10:15:00Z")
+        self.assertEqual(self.repo.source_import_queue_count("ubuntu-usn"), 1)
+        self.assertEqual(self.repo.source_import_queue_ready_count("ubuntu-usn",
+            not_before="2026-12-09T10:14:59Z"), 0)
+        self.assertEqual(self.repo.source_import_queue_batch("ubuntu-usn", limit=1,
+            not_before="2026-12-09T10:14:59Z"), [])
+        retried = self.repo.source_import_queue_batch("ubuntu-usn", limit=1,
+            not_before="2026-12-09T10:15:00Z")[0]
+        self.assertEqual(retried["attempt_count"], 1)
+        self.assertEqual(retried["available_at"], "2026-12-09T10:15:00Z")
+
+    def test_migration_six_adds_retry_state_without_losing_existing_queue_rows(self):
+        legacy_store = TemporaryPluginStore(Path(self.temp.name) / "legacy-v5.sqlite3")
+        legacy_store.migrate(MIGRATIONS, target_version=5)
+        legacy_repo = SecurityWatcherRepository(legacy_store)
+        legacy_repo.stage_source_import_queue("ubuntu-usn", [{"advisory_id": "USN-9727-1"}],
+            queued_at="2026-12-09T10:00:00Z")
+        self.assertEqual(legacy_repo.migrate(), 6)
+        row = legacy_repo.source_import_queue_batch("ubuntu-usn", limit=1)[0]
+        self.assertEqual((row["attempt_count"], row["available_at"]), (0, ""))
 
     def query(self, sql, args=()):
         db = self.store.connect()

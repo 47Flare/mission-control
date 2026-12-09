@@ -235,4 +235,10 @@ def migration_5(db):
     db.execute("CREATE INDEX affected_source_product_key ON affected_versions(source_id,product_id,source_key)")
 
 
-MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5}
+def migration_6(db):
+    db.execute("ALTER TABLE source_import_queue ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0")
+    db.execute("ALTER TABLE source_import_queue ADD COLUMN available_at TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE INDEX source_import_queue_ready ON source_import_queue(source_id,available_at,queue_id)")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5, 6: migration_6}

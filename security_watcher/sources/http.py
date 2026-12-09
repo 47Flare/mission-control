@@ -13,10 +13,13 @@ from urllib.request import (HTTPRedirectHandler, Request, build_opener,
 
 
 class FeedError(RuntimeError):
-    def __init__(self, source_id, code):
+    def __init__(self, source_id, code, *, records_seen=0, records_changed=0, cursor=None):
         super().__init__(f"{source_id}:{code}")
         self.source_id = source_id
         self.code = code
+        self.records_seen = records_seen
+        self.records_changed = records_changed
+        self.cursor = cursor
 
 
 @dataclass(frozen=True)
@@ -299,7 +302,7 @@ def _validate_url(url, hosts):
 class SafeHTTPClient:
     """No cookies, credentials, environment proxies, arbitrary URLs or unbounded reads."""
 
-    def __init__(self, *, user_agent="47Flare-Security-Watcher/0.2.6", opener_factory=None):
+    def __init__(self, *, user_agent="47Flare-Security-Watcher/0.2.10", opener_factory=None):
         self.user_agent = user_agent
         self.opener_factory = opener_factory
 

@@ -27,6 +27,7 @@ from security_watcher.sources.proxmox import ProxmoxAdvisorySource, parse_thread
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
 from security_watcher.sources.nvd import NVDSource, parse_nvd_record
 from security_watcher.sources.ubuntu_osv import UbuntuOSVSource, _queries, cve_ids_from_osv
+from security_watcher.sources.ubuntu_usn import UbuntuUSNVEXSource, parse_usn_feed, parse_usn_vex
 from security_watcher.sync import SecurityWatcherSyncService
 from tests.test_security_watcher_repository import TemporaryPluginStore
 
@@ -179,7 +180,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb", "linux-kernel", "proxmox-ve")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "ubuntu-usn", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb", "linux-kernel", "proxmox-ve")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -973,6 +974,118 @@ signature bytes
         self.assertEqual(latest[0], "withdrawn")
         self.assertIn("[Cancelled]", title[0])
         self.assertEqual(ambiguous, 0)
+
+    def test_ubuntu_usn_feed_and_openvex_parser_validate_canonical_identity_and_purls(self):
+        rss = b'''<rss version="2.0"><channel><item>
+<title>USN-9727-1: TinyXML2 vulnerabilities</title>
+<link>https://ubuntu.com/security/notices/USN-9727-1</link>
+<pubDate>Tue, 08 Dec 2026 16:03:02 +0000</pubDate></item></channel></rss>'''
+        item = parse_usn_feed(rss)[0]
+        self.assertEqual(item["advisory_id"], "USN-9727-1")
+        vex = {"@context": "https://openvex.dev/ns/v0.2.0",
+            "@id": "https://github.com/canonical/ubuntu-security-notices/blob/main/vex/usn/USN-9727-1",
+            "author": "Canonical Ltd.", "timestamp": "2026-12-09T00:39:47.447847Z", "version": 1,
+            "statements": [{"vulnerability": {"@id": item["url"], "name": "USN-9727-1",
+                "description": "TinyXML2 security issue.", "aliases": ["CVE-2024-50614", "CVE-2024-50615"]},
+                "timestamp": "2026-12-08T16:03:02Z", "products": [
+                    {"@id": "pkg:deb/ubuntu/tinyxml2@9.0.0+dfsg-3ubuntu0.22.04.1?arch=source&distro=jammy"}],
+                "status": "fixed", "status_notes": "Published update."}]}
+        parsed = parse_usn_vex(vex, "USN-9727-1")
+        self.assertEqual(parsed["cve_ids"], ["CVE-2024-50614", "CVE-2024-50615"])
+        self.assertEqual(parsed["source_modified_at"], "2026-12-09T00:39:47.447847Z")
+        product = parsed["statements"][0]["products"][0]
+        self.assertEqual((product["package_name"], product["fixed_version"], product["release_name"]),
+                         ("tinyxml2", "9.0.0+dfsg-3ubuntu0.22.04.1", "jammy"))
+        with self.assertRaisesRegex(ValueError, "ubuntu_usn_feed_link_invalid"):
+            parse_usn_feed(rss.replace(b"ubuntu.com", b"evil.example"))
+        invalid = json.loads(json.dumps(vex))
+        invalid["statements"][0]["status"] = "affected"
+        with self.assertRaisesRegex(ValueError, "ubuntu_usn_vex_status_invalid"):
+            parse_usn_vex(invalid, "USN-9727-1")
+
+    def test_ubuntu_usn_sync_links_fixed_package_and_preserves_feed_validators(self):
+        class Source:
+            feed_calls = []
+
+            def fetch_feed(self, *, etag=None, last_modified=None):
+                self.feed_calls.append((etag, last_modified))
+                if etag:
+                    return None, etag, last_modified
+                return [{"advisory_id": key, "title": f"{key}: PHP fix",
+                    "url": f"https://ubuntu.com/security/notices/{key}",
+                    "source_published_at": "2026-12-08T16:03:02Z"}
+                    for key in ("USN-9727-1", "USN-9727-2")], '"feed-etag"', "Wed, 09 Dec 2026 12:00:00 GMT"
+
+            def fetch_vex(self, external_key):
+                self.keys = getattr(self, "keys", []) + [external_key]
+                cves = ["CVE-2026-12349"] if external_key.endswith("1") else ["CVE-2026-12350", "CVE-2026-12351"]
+                row = {"advisory_id": external_key, "source_modified_at": "2026-12-09T00:39:47Z",
+                    "cve_ids": cves, "summary": "PHP security issue.",
+                    "statements": [{"cve_ids": cves, "timestamp": "2026-12-08T16:03:02Z",
+                        "status_notes": "Fixed.", "products": [{"package_name": "php8.2",
+                            "fixed_version": "8.2.30-0ubuntu0.22.04.1", "release_name": "jammy",
+                            "purl": f"pkg:deb/ubuntu/php8.2@8.2.30-0ubuntu0.22.04.1?arch=source&distro=jammy"}]}]}
+                return row, {"fixture": "openvex"}
+
+        source = Source()
+        self.sources["ubuntu-usn"] = source
+        result = self.service._run_source("ubuntu-usn", self.now)
+        self.assertEqual(result["status"], "healthy")
+        self.assertEqual((result["records_seen"], result["records_changed"]), (2, 2))
+        self.assertEqual(source.keys, ["USN-9727-1", "USN-9727-2"])
+        db = self.repo.store.connect()
+        try:
+            links = [row[0] for row in db.execute("""SELECT p.product_id FROM advisory_products p
+                JOIN security_advisories a USING(advisory_id) WHERE a.source_id='ubuntu-usn'""").fetchall()]
+            fixed = db.execute("""SELECT product_id,package_name,release_name,version_fixed,claim_json
+                FROM affected_versions WHERE source_id='ubuntu-usn' AND status='affected'""").fetchall()
+            ambiguous_fixed = db.execute("""SELECT COUNT(*) FROM affected_versions WHERE source_id='ubuntu-usn'
+                AND cve_id IN ('CVE-2026-12350','CVE-2026-12351')""").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(set(links), {"ubuntu", "php"})
+        self.assertIn(("php", "php8.2", "jammy", "8.2.30-0ubuntu0.22.04.1"),
+                      [tuple(row[:4]) for row in fixed])
+        self.assertIn("Fixed.", json.loads(fixed[0][4])["status_notes"])
+        self.assertEqual(ambiguous_fixed, 0)
+        cursor = json.loads(self.repo.source_sync_states(("ubuntu-usn",))["ubuntu-usn"]["cursor"])
+        self.assertEqual(cursor["etag"], '"feed-etag"')
+        self.assertEqual(self.repo.source_import_queue_count("ubuntu-usn"), 0)
+        result = self.service._run_source("ubuntu-usn", self.now + timedelta(minutes=15))
+        self.assertEqual(result["status"], "healthy")
+        self.assertEqual(source.feed_calls[-1], ('"feed-etag"', "Wed, 09 Dec 2026 12:00:00 GMT"))
+
+    def test_ubuntu_usn_missing_vex_stays_queued_and_retries_on_source_cadence(self):
+        class Source:
+            missing_calls = 0
+
+            def fetch_feed(self, **_kwargs):
+                return [{"advisory_id": key, "title": f"{key}: PHP fix",
+                    "url": f"https://ubuntu.com/security/notices/{key}",
+                    "source_published_at": "2026-12-08T16:03:02Z"}
+                    for key in ("USN-9727-1", "USN-9727-2")], None, None
+
+            def fetch_vex(self, key):
+                if key.endswith("-2"):
+                    self.missing_calls += 1
+                if key.endswith("-2") and self.missing_calls == 1:
+                    raise FeedError("ubuntu-usn", "http_404")
+                return {"advisory_id": key, "source_modified_at": "2026-12-09T00:39:47Z",
+                    "cve_ids": [], "summary": "No CVE in fixture.", "statements": []}, {"fixture": True}
+
+        source = Source()
+        self.sources["ubuntu-usn"] = source
+        failed = self.service._run_source("ubuntu-usn", self.now)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["error_code"], "vex_document_not_published")
+        self.assertEqual((failed["records_seen"], failed["records_changed"]), (1, 1))
+        self.assertEqual(self.repo.source_import_queue_count("ubuntu-usn"), 1)
+        cursor = json.loads(self.repo.source_sync_states(("ubuntu-usn",))["ubuntu-usn"]["cursor"])
+        self.assertEqual(cursor["mode"], "complete")
+        succeeded = self.service._run_source("ubuntu-usn", self.now + timedelta(minutes=15))
+        self.assertEqual(succeeded["status"], "healthy")
+        self.assertEqual(succeeded["records_seen"], 1)
+        self.assertEqual(self.repo.source_import_queue_count("ubuntu-usn"), 0)
 
     def test_stream_reader_rejects_oversize_and_invalid_trailing_json(self):
         class Response(BytesIO):

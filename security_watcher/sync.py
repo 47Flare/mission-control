@@ -24,6 +24,7 @@ from .sources.nvd import NVDSource
 from .sources.openssl import OpenSSLVulnerabilitySource
 from .sources.proxmox import ProxmoxAdvisorySource
 from .sources.ubuntu_osv import UbuntuOSVSource, cve_ids_from_osv
+from .sources.ubuntu_usn import UbuntuUSNVEXSource
 
 
 SOURCE_INTERVALS = {
@@ -34,6 +35,7 @@ SOURCE_INTERVALS = {
     "debian-dsa": timedelta(hours=24),
     "debian-dla": timedelta(hours=24),
     "ubuntu": timedelta(hours=24),
+    "ubuntu-usn": timedelta(minutes=15),
     "cve-program": timedelta(hours=24),
     "freebsd": timedelta(hours=24),
     "freebsd-vuxml": timedelta(hours=24),
@@ -79,6 +81,7 @@ class SecurityWatcherSyncService:
                 "debian-dsa": DebianAdvisoryListSource(),
                 "debian-dla": DebianAdvisoryListSource(),
                 "ubuntu": UbuntuOSVSource(),
+                "ubuntu-usn": UbuntuUSNVEXSource(),
                 "freebsd": FreeBSDSecurityAdvisorySource(),
                 "freebsd-vuxml": FreeBSDVuXMLSource(),
                 "nginx": NginxAdvisorySource(),
@@ -146,6 +149,9 @@ class SecurityWatcherSyncService:
         except FeedError as exc:
             status = "failed"
             error_code = exc.code[:80]
+            seen = getattr(exc, "records_seen", 0)
+            changed = getattr(exc, "records_changed", 0)
+            next_cursor = getattr(exc, "cursor", None)
         except Exception:
             # Do not persist an exception message: feed data and configuration are
             # untrusted and may contain private content or secret-bearing URLs.
@@ -163,6 +169,7 @@ class SecurityWatcherSyncService:
                  or (source_id in {"caddy", "opnsense", "stalwart", "php", "mariadb"} and next_cursor != "0")
                  or (source_id == "proxmox-ve" and next_cursor != "0")
                  or (source_id in {"debian-dsa", "debian-dla"} and next_cursor != "0")
+                 or (source_id == "ubuntu-usn" and next_cursor.startswith('{"mode":"queue"'))
                  or (source_id == "freebsd-vuxml" and next_cursor.startswith('{"mode":"queue"'))
                  or (source_id == "linux-kernel" and next_cursor.startswith("linux-cna-more:"))
                  or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
@@ -1067,6 +1074,127 @@ class SecurityWatcherSyncService:
         else:
             next_cursor = "0"
         return seen, changed, next_cursor
+
+    def _sync_ubuntu_usn(self, now):
+        source_id = "ubuntu-usn"
+        state = self.repository.source_sync_states((source_id,)).get(source_id, {})
+        try:
+            cursor = json.loads(state.get("cursor") or "{}")
+        except (TypeError, ValueError):
+            cursor = {}
+        if not isinstance(cursor, dict):
+            cursor = {}
+        queue_now = now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        seen = changed = 0
+        records, etag, last_modified = self.sources[source_id].fetch_feed(
+            etag=cursor.get("etag"), last_modified=cursor.get("last_modified"))
+        if records is not None:
+            known = self.repository.source_advisory_external_keys(source_id)
+            staged = [row for row in records if row["advisory_id"] not in known]
+            queued_keys = {row["external_key"] for row in self.repository.source_import_queue_batch(
+                source_id, limit=100, ready_only=False)}
+            staged = [row for row in staged if row["advisory_id"] not in queued_keys]
+            # The RSS is newest-first; oldest-first queue order minimizes the
+            # chance that a just-published VEX file temporarily blocks older items.
+            staged.sort(key=lambda row: (row["source_published_at"], row["advisory_id"]))
+            self.repository.stage_source_import_queue(source_id, staged,
+                queued_at=queue_now)
+            cursor = {"mode": "complete", "etag": etag, "last_modified": last_modified}
+
+        deferred = 0
+        batch = self.repository.source_import_queue_batch(source_id, limit=8,
+            not_before=queue_now)
+        for queued in batch:
+            feed_record = json.loads(queued["payload_json"])
+            try:
+                vex, raw_vex = self.sources[source_id].fetch_vex(feed_record["advisory_id"])
+            except FeedError as exc:
+                if exc.code == "http_404":
+                    deferred += 1
+                    retry_at = (now + timedelta(minutes=15)).astimezone(timezone.utc)
+                    self.repository.defer_source_import_queue_item(source_id,
+                        queued["external_key"], queued["payload_sha256"],
+                        available_at=retry_at.isoformat(timespec="seconds").replace("+00:00", "Z"))
+                    continue
+                raise
+            external_key = feed_record["advisory_id"]
+            cves = tuple(vex["cve_ids"])
+            products = {"ubuntu"}
+            package_versions = {}
+            purl_values = {}
+            package_notes = {}
+            for statement in vex["statements"]:
+                statement_cves = statement["cve_ids"]
+                for package in statement["products"]:
+                    package_name = package["package_name"]
+                    release_name = package["release_name"]
+                    package_products = set(self.repository.product_package_ids(
+                        "ubuntu", package_name))
+                    products.update(package_products)
+                    if len(statement_cves) == 1:
+                        key = (statement_cves[0], package_name, release_name)
+                        package_versions.setdefault(key, set()).add(package["fixed_version"])
+                        purl_values.setdefault(key, set()).add(package["purl"])
+                        package_notes.setdefault(key, set()).add(statement["status_notes"])
+
+            projections = {product_id: [] for product_id in products}
+            for (cve_id, package_name, release_name), versions in package_versions.items():
+                if len(versions) != 1:
+                    continue
+                fixed_version = next(iter(versions))
+                assertion = {"cve_id": cve_id,
+                    "source_key": f"{external_key}:fixed:{sha256(canonical_json([cve_id, package_name, release_name]).encode('utf-8')).hexdigest()[:24]}",
+                    "package_ecosystem": "ubuntu", "package_name": package_name,
+                    "release_name": release_name, "status": "affected", "fixed": fixed_version,
+                    "claim": {"usn_id": external_key, "fixed_purls": sorted(purl_values[(cve_id, package_name, release_name)])[:50],
+                              "status": "fixed", "status_notes": sorted(package_notes[(cve_id, package_name, release_name)])[:20]}}
+                for product_id in self.repository.product_package_ids("ubuntu", package_name):
+                    projections.setdefault(product_id, []).append(assertion)
+
+            projection_warnings = []
+            total_assertions = sum(len(rows) for rows in projections.values())
+            if total_assertions > 5000:
+                projection_warnings.append("claims_over_limit")
+                projections = {product_id: [] for product_id in products}
+            raw = {"feed": feed_record, "vex": raw_vex,
+                   "projection_warnings": projection_warnings}
+            advisory = Advisory(source_id, external_key, feed_record["title"],
+                summary=vex["summary"] or feed_record["title"], url=feed_record["url"],
+                source_published_at=feed_record["source_published_at"],
+                source_modified_at=vex["source_modified_at"], cve_ids=cves, raw=raw)
+            advisory_id = self.repository.upsert_advisory(advisory, replace_cve_links=True)
+            for cve_id in cves:
+                self.repository.upsert_vulnerability(
+                    Vulnerability(cve_id, disclosed_at=feed_record["source_published_at"],
+                                  source_modified_at=vex["source_modified_at"]),
+                    source_id=source_id, source_key=external_key, raw=raw,
+                    normalized={"usn_id": external_key, "summary": vex["summary"][:20_000]},
+                    source_published_at=feed_record["source_published_at"])
+            previous_products = set(self.repository.advisory_product_ids(advisory_id, source_id))
+            for stale_product in previous_products - products:
+                self.repository.save_affected_assertions(source_id=source_id,
+                    product_id=stale_product, source_key_prefix=f"{external_key}:", assertions=[])
+                self.repository.unlink_advisory_product(advisory_id, stale_product, source_id)
+            for product_id in products:
+                self.repository.link_advisory_product(advisory_id, product_id, source_id)
+                self.repository.save_affected_assertions(source_id=source_id,
+                    product_id=product_id, source_key_prefix=f"{external_key}:",
+                    assertions=projections.get(product_id, []))
+            self.repository.complete_source_import_queue_item(source_id,
+                queued["external_key"], queued["payload_sha256"])
+            seen += 1
+            changed += 1
+
+        ready_remaining = self.repository.source_import_queue_ready_count(
+            source_id, not_before=queue_now)
+        # A 404 can mean that Canonical has not published the VEX object yet.
+        # Defer that queue row to the next source interval so it cannot spin the worker.
+        cursor["mode"] = "queue" if ready_remaining else "complete"
+        cursor_value = json.dumps(cursor, separators=(",", ":"))
+        if deferred:
+            raise FeedError(source_id, "vex_document_not_published", records_seen=seen,
+                            records_changed=changed, cursor=cursor_value)
+        return seen, changed, cursor_value
 
     def _sync_ubuntu(self, _now):
         packages = self.repository.tracked_packages("ubuntu")
