@@ -299,7 +299,7 @@ def _validate_url(url, hosts):
 class SafeHTTPClient:
     """No cookies, credentials, environment proxies, arbitrary URLs or unbounded reads."""
 
-    def __init__(self, *, user_agent="47Flare-Security-Watcher/0.2.5", opener_factory=None):
+    def __init__(self, *, user_agent="47Flare-Security-Watcher/0.2.6", opener_factory=None):
         self.user_agent = user_agent
         self.opener_factory = opener_factory
 

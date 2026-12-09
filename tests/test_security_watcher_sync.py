@@ -20,6 +20,7 @@ from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvi
 from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
 from security_watcher.sources.nginx import parse_advisories
 from security_watcher.sources.openssl import parse_vulnerabilities
+from security_watcher.sources.proxmox import ProxmoxAdvisorySource, parse_thread_page
 from security_watcher.sources.http import FeedError, JSONObjectStream, SafeHTTPClient, _validate_url
 from security_watcher.sources.nvd import NVDSource, parse_nvd_record
 from security_watcher.sources.ubuntu_osv import UbuntuOSVSource, _queries, cve_ids_from_osv
@@ -175,7 +176,7 @@ class SyncOrchestrationTests(unittest.TestCase):
         self.repo.seed_products(DEFAULT_PRODUCTS)
         self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         self.sources = {name: FakeSource(name) for name in
-                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb", "linux-kernel")}
+                        ("nvd", "cve-program", "cisa-kev", "first-epss", "debian", "ubuntu", "freebsd", "nginx", "apache-httpd", "caddy", "opnsense", "stalwart", "openssl", "php", "mariadb", "linux-kernel", "proxmox-ve")}
         self.service = SecurityWatcherSyncService(
             repository=self.repo, configuration=Config(), sources=self.sources,
             clock=lambda: self.now,
@@ -367,6 +368,45 @@ signature bytes
         self.assertEqual(source.listing_url(1),
                          "https://github.com/MariaDB/server/security/advisories?page=1")
         self.assertEqual(source.catalog_product_id, "mariadb")
+
+    def test_proxmox_thread_parser_keeps_psa_identity_cve_packages_and_explicit_fixes(self):
+        html = """<a href="/threads/topic.1/page-2">2</a><a href="/threads/topic.1/page-3">3</a>
+        <a href="/threads/topic.1/page-6">6</a>
+        <article class="message-body"><div>Subject: PSA-2026-00116-1: incomplete privilege checks</div>
+        <div>PSA-2026-00116-1</div>
+        <p>Advisory date: 2026-11-27</p><p>Packages: pve-access-control</p>
+        <p>For Proxmox VE, update CVE-2026-123456.</p>
+        <p>Fixed in: - libpve-access-control >= 9.2.1</p></article>
+        <article class="message-body"><p>PSA-2026-00117-1</p><p>Packages: proxmox-backup-manager, pmg-api</p>
+        <p>CVE-2026-234567</p><p>Fixed in: proxmox-backup-manager >= 4.1.2</p>
+        <p>This does mention Proxmox VE, but it contains no PVE packages.</p></article>
+        <article class="message-body"><p>Subject: PSA-2026-00118-1: package issue</p>
+        <p>Packages: pve-manager</p><p>CVE-2026-345678, CVE-2026-456789</p>
+        <p>Fixed in: - pve-manager >= 9.2.3</p></article>
+        <article class="message-body"><p>PSA-2026-00119-1</p><p>Packages: rrdcached</p>
+        <p>Fixed in: - rrdcached >= 1.7.2-4.2+pve5</p></article>
+        <article class="message-body"><p>PSA-2026-00120-1</p><p>Packages: rrdcached</p>
+        <p>Fixed in: - rrdcached >= 1.7.2-4.2</p><p>Proxmox VE is mentioned in related context.</p></article>"""
+        rows, next_page = parse_thread_page(html, 1)
+        self.assertEqual(next_page, 2)
+        self.assertEqual(rows[0]["external_key"], "PSA-2026-00116")
+        self.assertEqual(rows[0]["title"], "incomplete privilege checks")
+        self.assertEqual(rows[0]["published_at"], "2026-11-27")
+        self.assertEqual(rows[0]["cve_ids"], ("CVE-2026-123456",))
+        self.assertEqual(rows[0]["fixed"], [{"package": "libpve-access-control", "fixed": "9.2.1"}])
+        self.assertTrue(rows[0]["product_match"])
+        self.assertFalse(rows[1]["product_match"])
+        self.assertEqual(rows[2]["cve_ids"], ("CVE-2026-345678", "CVE-2026-456789"))
+        self.assertEqual(len(rows[2]["fixed"]), 1)
+        self.assertTrue(rows[3]["product_match"])
+        self.assertEqual(rows[3]["fixed"], [{"package": "rrdcached", "fixed": "1.7.2-4.2+pve5"}])
+        self.assertFalse(rows[4]["product_match"])
+
+    def test_proxmox_source_uses_official_thread_pagination_route(self):
+        self.assertEqual(ProxmoxAdvisorySource.page_url(1),
+            "https://forum.proxmox.com/threads/proxmox-virtual-environment-security-advisories.149331/")
+        self.assertTrue(ProxmoxAdvisorySource.page_url(6).endswith("page-6"))
+
 
     def test_linux_cna_requires_explicit_linux_provider_and_product(self):
         record = {"cveMetadata": {"cveId": "CVE-2026-139281",
@@ -931,6 +971,112 @@ signature bytes
             db.close()
         self.assertEqual({tuple(row) for row in rows},
                          {("10.6", "10.6.28"), ("10.11", "10.11.19")})
+
+    def test_proxmox_keeps_non_pve_notice_unlinked_and_preserves_explicit_fix_claim(self):
+        class ProxmoxSource:
+            source_id = "proxmox-ve"
+            def __init__(self):
+                self.calls = []
+            @staticmethod
+            def page_url(page):
+                return f"https://forum.proxmox.com/threads/topic/page-{page}"
+            def fetch_listing(self, page):
+                self.calls.append(page)
+                return ([{"external_key": "PSA-2026-00116", "revision": "1",
+                    "cve_ids": ("CVE-2026-123456",), "published_at": "2026-11-27",
+                    "packages": ["pve-access-control"], "fixed": [
+                        {"package": "libpve-access-control", "fixed": "9.2.1"}],
+                    "product_match": True, "title": "Proxmox security advisory PSA-2026-00116",
+                    "summary": "Official Proxmox security advisory PSA-2026-00116.",
+                    "raw": {"psa_id": "PSA-2026-00116", "revision": "1"}},
+                    {"external_key": "PSA-2026-00117", "revision": "1", "cve_ids": (),
+                     "published_at": "2026-11-27", "packages": ["pmg-api"], "fixed": [],
+                     "product_match": False, "title": "Proxmox security advisory PSA-2026-00117",
+                     "summary": "Official Proxmox security advisory PSA-2026-00117.",
+                     "raw": {"psa_id": "PSA-2026-00117", "revision": "1"}},
+                    {"external_key": "PSA-2026-00118", "revision": "1",
+                     "cve_ids": ("CVE-2026-123458", "CVE-2026-123459"),
+                     "published_at": "2026-11-28", "packages": ["pve-manager"],
+                     "fixed": [{"package": "pve-manager", "fixed": "9.2.3"}],
+                     "product_match": True, "title": "Multi-CVE Proxmox advisory",
+                     "summary": "Official multi-CVE advisory.",
+                     "raw": {"psa_id": "PSA-2026-00118", "revision": "1"}}], None)
+        source = ProxmoxSource()
+        self.sources["proxmox-ve"] = source
+        self.repo.request_sync(("proxmox-ve",))
+        result = self.service.sync_due_sources()["proxmox-ve"]
+        self.assertEqual(result["status"], "healthy")
+        self.assertEqual(result["records_seen"], 3)
+        self.assertEqual(result["records_changed"], 3)
+        advisories = self.repo.list_advisories(state_filter="all")
+        self.assertEqual(len(advisories), 3)
+        self.assertEqual(sum(row["product_ids"] == ["proxmox-ve"] for row in advisories), 2)
+        db = self.repo.store.connect()
+        try:
+            row = db.execute("""SELECT package_name,version_fixed FROM affected_versions
+                WHERE source_id='proxmox-ve' AND cve_id='CVE-2026-123456'
+                AND status='affected'""").fetchone()
+            ambiguous_fixes = db.execute("""SELECT count(*) FROM affected_versions
+                WHERE source_id='proxmox-ve' AND cve_id IN ('CVE-2026-123458','CVE-2026-123459')
+                AND status='affected'""").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(tuple(row), ("libpve-access-control", "9.2.1"))
+        self.assertEqual(ambiguous_fixes, 0)
+
+    def test_proxmox_rate_limit_keeps_cursor_and_recovers(self):
+        class ProxmoxSource:
+            calls = 0
+            @staticmethod
+            def page_url(page):
+                return f"https://forum.proxmox.com/threads/topic/page-{page}"
+            def fetch_listing(self, _page):
+                self.calls += 1
+                if self.calls == 1:
+                    raise FeedError("proxmox-ve", "http_429")
+                return ([{"external_key": "PSA-2026-00120", "revision": "1",
+                    "cve_ids": (), "published_at": "2026-11-29", "packages": ["pbs-manager"],
+                    "fixed": [], "product_match": False, "title": "PBS advisory",
+                    "summary": "Official Proxmox advisory.", "raw": {"psa_id": "PSA-2026-00120"}}], None)
+        source = ProxmoxSource(); self.sources["proxmox-ve"] = source
+        self.repo.request_sync(("proxmox-ve",))
+        failed = self.service.sync_due_sources()["proxmox-ve"]
+        self.assertEqual(failed["error_code"], "http_429")
+        self.assertIsNone(self.repo.source_sync_states(("proxmox-ve",))["proxmox-ve"]["cursor"])
+        self.now += timedelta(minutes=16)
+        recovered = self.service.sync_due_sources()["proxmox-ve"]
+        self.assertEqual(recovered["status"], "healthy")
+        self.assertEqual(source.calls, 2)
+        self.assertEqual(self.repo.source_sync_states(("proxmox-ve",))["proxmox-ve"]["cursor"], "0")
+
+    def test_proxmox_revision_removes_stale_product_link_and_tombstones_old_fix(self):
+        class ProxmoxSource:
+            source_id = "proxmox-ve"
+            def __init__(self): self.revision = 1
+            @staticmethod
+            def page_url(page): return f"https://forum.proxmox.com/threads/topic/page-{page}"
+            def fetch_listing(self, _page):
+                is_pve = self.revision == 1
+                return ([{"external_key": "PSA-2026-00121", "revision": str(self.revision),
+                    "cve_ids": ("CVE-2026-123457",), "published_at": "2026-11-29",
+                    "packages": ["pve-manager"] if is_pve else ["proxmox-backup-manager"],
+                    "fixed": ([{"package": "pve-manager", "fixed": "9.2.3"}] if is_pve else []),
+                    "product_match": is_pve, "title": "PSA revision", "summary": "Official PSA.",
+                    "raw": {"psa_id": "PSA-2026-00121", "revision": str(self.revision)}}], None)
+        source = ProxmoxSource(); self.sources["proxmox-ve"] = source
+        self.repo.request_sync(("proxmox-ve",)); self.service.sync_due_sources()
+        self.assertEqual(self.repo.list_advisories(state_filter="all")[0]["product_ids"], ["proxmox-ve"])
+        source.revision = 2
+        self.repo.request_sync(("proxmox-ve",)); self.service.sync_due_sources()
+        self.assertEqual(self.repo.list_advisories(state_filter="all")[0]["product_ids"], [])
+        db = self.repo.store.connect()
+        try:
+            rows = db.execute("""SELECT status FROM affected_versions
+                WHERE source_id='proxmox-ve' AND cve_id='CVE-2026-123457'
+                ORDER BY observed_at DESC,assertion_id DESC""").fetchall()
+        finally: db.close()
+        self.assertEqual(rows[0]["status"], "withdrawn")
+        self.assertIn("affected", [row["status"] for row in rows])
 
     def test_linux_cna_backfill_links_only_explicit_vendor_record_and_keeps_git_ranges_raw(self):
         cve_id = "CVE-2026-139281"

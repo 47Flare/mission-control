@@ -20,6 +20,7 @@ from .sources.nginx import NginxAdvisorySource
 from .sources.http import FeedError
 from .sources.nvd import NVDSource
 from .sources.openssl import OpenSSLVulnerabilitySource
+from .sources.proxmox import ProxmoxAdvisorySource
 from .sources.ubuntu_osv import UbuntuOSVSource, cve_ids_from_osv
 
 
@@ -40,6 +41,7 @@ SOURCE_INTERVALS = {
     "php": timedelta(hours=24),
     "mariadb": timedelta(hours=24),
     "linux-kernel": timedelta(hours=24),
+    "proxmox-ve": timedelta(hours=24),
 }
 MAX_SOURCE_RECORDS = 10_000
 NVD_BACKFILL_EPOCH = datetime(1999, 1, 1, tzinfo=timezone.utc)
@@ -82,6 +84,7 @@ class SecurityWatcherSyncService:
                 # The worker task reads CVE Program records through the same safe
                 # client; the alias ensures its cursor/health state is loaded.
                 "linux-kernel": cve_program_source,
+                "proxmox-ve": ProxmoxAdvisorySource(),
             }
         else:
             self.sources = sources
@@ -150,6 +153,7 @@ class SecurityWatcherSyncService:
                  or (source_id == "nginx" and next_cursor != "0")
                  or (source_id == "apache-httpd" and next_cursor != "0")
                  or (source_id in {"caddy", "opnsense", "stalwart", "php", "mariadb"} and next_cursor != "0")
+                 or (source_id == "proxmox-ve" and next_cursor != "0")
                  or (source_id == "linux-kernel" and next_cursor.startswith("linux-cna-more:"))
                  or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
                  or (source_id in {"first-epss", "ubuntu"}
@@ -642,6 +646,72 @@ class SecurityWatcherSyncService:
 
     def _sync_mariadb(self, _now):
         return self._sync_github_repository_advisories("mariadb")
+
+    def _sync_proxmox_ve(self, _now):
+        state = self.repository.source_sync_states(("proxmox-ve",)).get("proxmox-ve", {})
+        cursor = state.get("cursor") or "0"
+        try:
+            saved = json.loads(cursor) if cursor.startswith("{") else {}
+        except (TypeError, ValueError):
+            saved = {}
+        if (not isinstance(saved, dict) or type(saved.get("page", 1)) is not int
+                or not isinstance(saved.get("after", ""), str)):
+            raise ValueError("proxmox_cursor_invalid")
+        page = saved.get("page", 1)
+        after = saved.get("after", "")
+        source = self.sources["proxmox-ve"]
+        listing, next_page = source.fetch_listing(page)
+        start = 0
+        if after:
+            previous = next((index for index, item in enumerate(listing)
+                             if item["external_key"] == after), None)
+            if previous is not None:
+                start = previous + 1
+        selected = listing[start:start + 8]
+        seen = changed = 0
+        for item in selected:
+            seen += 1
+            advisory = Advisory("proxmox-ve", item["external_key"], item["title"],
+                summary=item["summary"], url=source.page_url(page),
+                source_published_at=item["published_at"], cve_ids=item["cve_ids"],
+                raw=item["raw"])
+            self.repository.upsert_advisory(advisory)
+            if item["product_match"]:
+                self.repository.link_advisory_product(advisory.advisory_id, "proxmox-ve", "proxmox-ve")
+            else:
+                self.repository.unlink_advisory_product(advisory.advisory_id, "proxmox-ve", "proxmox-ve")
+            for cve_id in item["cve_ids"]:
+                self.repository.upsert_vulnerability(
+                    Vulnerability(cve_id, disclosed_at=item["published_at"]),
+                    source_id="proxmox-ve", source_key=item["external_key"],
+                    raw=item["raw"], normalized={"advisory_id": item["external_key"],
+                        "packages": item["packages"], "fixed": item["fixed"]},
+                    source_published_at=item["published_at"])
+            # A multi-CVE PSA does not state which fix belongs to which CVE.
+            # Keep its package/version data in provenance without inventing CVE joins.
+            assertions = []
+            if len(item["cve_ids"]) == 1:
+                cve_id = item["cve_ids"][0]
+                for fixed in item["fixed"]:
+                    if fixed["package"]:
+                        assertions.append({"cve_id": cve_id,
+                            "source_key": f"{item['external_key']}:fixed:{fixed['package']}",
+                            "package_ecosystem": "generic", "package_name": fixed["package"],
+                            "release_name": None, "status": "affected", "fixed": fixed["fixed"],
+                            "claim": {"psa_id": item["external_key"], "revision": item["revision"]}})
+            self.repository.save_affected_assertions(source_id="proxmox-ve",
+                product_id="proxmox-ve", source_key_prefix=f"{item['external_key']}:fixed:",
+                assertions=assertions)
+            changed += 1
+        next_index = start + len(selected)
+        if selected and next_index < len(listing):
+            next_cursor = json.dumps({"page": page, "after": selected[-1]["external_key"]},
+                                     separators=(",", ":"))
+        elif next_page:
+            next_cursor = json.dumps({"page": next_page, "after": ""}, separators=(",", ":"))
+        else:
+            next_cursor = "0"
+        return seen, changed, next_cursor
 
     def _sync_opnsense(self, _now):
         return self._sync_github_repository_advisories("opnsense")

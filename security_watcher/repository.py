@@ -339,6 +339,13 @@ class SecurityWatcherRepository:
                 (advisory_id,product_id,source_id,linked_at) VALUES (?,?,?,?)""",
                        (advisory_id, product_id, source_id, linked_at))
 
+    def unlink_advisory_product(self, advisory_id, product_id, source_id):
+        """Remove a current source-owned product match while retaining advisory history."""
+        with self.store.transaction() as db:
+            db.execute("""DELETE FROM advisory_products
+                WHERE advisory_id=? AND product_id=? AND source_id=?""",
+                       (advisory_id, product_id, source_id))
+
     def save_affected_assertions(self, *, source_id, product_id, source_key_prefix,
                                  assertions, observed_at=None):
         """Append a complete source snapshot and tombstone omitted old claims."""
