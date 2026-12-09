@@ -17,6 +17,8 @@ from security_watcher.sources.cve_program import CVEProgramSource, linux_kernel_
 from security_watcher.sources.debian import DebianSecurityTrackerSource
 from security_watcher.sources.debian_advisories import parse_advisory_list
 from security_watcher.sources.freebsd import parse_advisory_index, parse_signed_advisory
+from security_watcher.sources.freebsd_vuxml import parse_vuxml
+from security_watcher.sources.freebsd_vuxml import FreeBSDVuXMLSource
 from security_watcher.sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from security_watcher.sources.apache_httpd import parse_advisories as parse_apache_advisories
 from security_watcher.sources.nginx import parse_advisories
@@ -721,6 +723,10 @@ signature bytes
         self.assertEqual(records[0]["revision"], 2)
         self.assertEqual(records[0]["source_reference"], "DSA-6694-2")
         self.assertEqual(records[0]["cve_ids"], ("CVE-2026-12345", "CVE-2026-12346"))
+        scoped = parse_advisory_list(payload, "DSA", {"openssl"}, {"DSA-6695"})
+        self.assertEqual({item["advisory_id"] for item in scoped}, {"DSA-6694", "DSA-6695"})
+        self.assertEqual(next(item for item in scoped if item["advisory_id"] == "DSA-6695")["package"],
+                         "unrelated")
 
     def test_debian_dsa_rejects_kind_mismatch_and_invalid_header_date(self):
         with self.assertRaisesRegex(ValueError, "debian_advisory_kind_invalid"):
@@ -802,10 +808,12 @@ signature bytes
             def fetch(self, _source_id, _packages, **_kwargs):
                 row = {"advisory_id": "DSA-6694", "revision": self.revision,
                     "source_reference": f"DSA-6694-{self.revision}",
-                    "title": "security update", "package": "openssl",
+                    "title": "security update",
                     "published_at": "2026-12-08",
+                    "package": "openssl" if self.revision == 1 else
+                               "nginx" if self.revision == 2 else "untracked-port",
                     "cve_ids": ("CVE-2026-12345",) if self.revision == 1 else
-                               ("CVE-2026-12345", "CVE-2026-12346"),
+                               ("CVE-2026-12346",) if self.revision == 2 else ("CVE-2026-12347",),
                     "fixed": [{"release": "trixie", "package": "openssl",
                                "fixed": f"3.0.17-{self.revision}"}]}
                 return [row], f"etag-{self.revision}", None
@@ -821,13 +829,127 @@ signature bytes
         db = self.repo.store.connect()
         try:
             count = db.execute("SELECT COUNT(*) FROM security_advisories WHERE source_id='debian-dsa' AND external_key='DSA-6694'").fetchone()[0]
-            linked_cves = db.execute("SELECT COUNT(*) FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,)).fetchone()[0]
+            linked_cves = db.execute("SELECT cve_id FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,)).fetchall()
+            products = db.execute("SELECT product_id FROM advisory_products WHERE advisory_id=? AND source_id='debian-dsa'", (aid,)).fetchall()
             state = db.execute("SELECT is_favorite,note FROM user_advisory_state WHERE subject_id='subject-1' AND advisory_id=?", (aid,)).fetchone()
         finally:
             db.close()
         self.assertEqual(count, 1)
-        self.assertEqual(linked_cves, 2)
+        self.assertEqual([row[0] for row in linked_cves], ["CVE-2026-12346"])
+        self.assertEqual([row[0] for row in products], ["nginx"])
         self.assertEqual(tuple(state), (1, "reviewed"))
+        source.revision = 3
+        self.service._run_source("debian-dsa", self.now + timedelta(minutes=30))
+        db = self.repo.store.connect()
+        try:
+            products = db.execute("SELECT product_id FROM advisory_products WHERE advisory_id=? AND source_id='debian-dsa'", (aid,)).fetchall()
+            claims = db.execute("SELECT status FROM affected_versions WHERE source_id='debian-dsa' AND source_key LIKE 'DSA-6694:%' AND product_id='nginx' ORDER BY assertion_id DESC LIMIT 1").fetchone()
+            linked_cves = db.execute("SELECT cve_id FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,)).fetchall()
+        finally:
+            db.close()
+        self.assertEqual(products, [])
+        self.assertEqual(claims[0], "withdrawn")
+        self.assertEqual([row[0] for row in linked_cves], ["CVE-2026-12347"])
+
+    def test_freebsd_vuxml_parser_keeps_exact_package_ranges_without_external_entities(self):
+        document = b'''<?xml version="1.0"?>
+<!DOCTYPE vuxml PUBLIC "-//vuxml.org//DTD VuXML 1.1//EN" "http://www.vuxml.org/dtd/vuxml-1/vuxml-11.dtd" [
+<!ENTITY vuln-2026 SYSTEM "vuln/2026.xml">
+]>
+<vuxml xmlns="http://www.vuxml.org/apps/vuxml-1"><vuln vid="1a69be7f-7e54-4924-aa4c-0baa8aeb38a1">
+<topic>OpenSSL range</topic><affects><package><name>openssl</name><range><ge>3.0.0</ge><lt>3.0.8</lt></range></package></affects>
+<description><body xmlns="http://www.w3.org/1999/xhtml"><p>Security update.</p></body></description>
+<references><cvename>CVE-2026-12345</cvename><cvename>CAN-2005-0077</cvename></references><dates><discovery>2026-12-01</discovery><entry>2026-12-02</entry><modified>2026-12-03</modified></dates>
+</vuln></vuxml>'''
+        rows = parse_vuxml(document)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["cve_ids"], ["CVE-2026-12345"])
+        self.assertEqual(rows[0]["other_vulnerability_names"], ["CAN-2005-0077"])
+        self.assertEqual(rows[0]["packages"], [{"names": ["openssl"], "ranges": [[
+            {"operator": "ge", "version": "3.0.0"}, {"operator": "lt", "version": "3.0.8"}]]}])
+        self.assertEqual(rows[0]["summary"], "Security update.")
+        hostile = document.replace(b"<vuxml xmlns=", b"<!ENTITY x SYSTEM \"file:///secret\">\n<vuxml xmlns=")
+        with self.assertRaisesRegex(ValueError, "vuxml_entity_refused"):
+            parse_vuxml(hostile)
+
+    def test_freebsd_vuxml_source_uses_etag_and_accepts_empty_304(self):
+        from types import SimpleNamespace
+
+        class HTTP:
+            calls = 0
+
+            def get(self, source_id, url, **kwargs):
+                self.calls += 1
+                self.assert_values = (source_id, url, kwargs)
+                if self.calls == 1:
+                    body = b'''<?xml version="1.0"?>
+<!DOCTYPE vuxml PUBLIC "-//vuxml.org//DTD VuXML 1.1//EN" "http://www.vuxml.org/dtd/vuxml-1/vuxml-11.dtd" [
+<!ENTITY vuln-2026 SYSTEM "vuln/2026.xml">
+]>
+<vuxml xmlns="http://www.vuxml.org/apps/vuxml-1"><vuln vid="1a69be7f-7e54-4924-aa4c-0baa8aeb38a1"><topic>Sample</topic></vuln></vuxml>'''
+                    return SimpleNamespace(status=200, headers={"ETag": '"sample"',
+                        "Last-Modified": "Wed, 09 Dec 2026 10:00:00 GMT"}, body=body)
+                self.assert_values = (kwargs["headers"]["If-None-Match"], kwargs["headers"]["If-Modified-Since"])
+                return SimpleNamespace(status=304, headers={}, body=b"")
+
+        http = HTTP()
+        source = FreeBSDVuXMLSource(http=http)
+        rows, etag, modified = source.fetch()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((etag, modified), ('"sample"', "Wed, 09 Dec 2026 10:00:00 GMT"))
+        rows, etag, modified = source.fetch(etag=etag, last_modified=modified)
+        self.assertIsNone(rows)
+        self.assertEqual(source.last_response_bytes, 0)
+        self.assertEqual(http.assert_values, ('"sample"', "Wed, 09 Dec 2026 10:00:00 GMT"))
+
+    def test_freebsd_vuxml_sync_reconciles_cancellation_and_skips_ambiguous_cve_package_pairs(self):
+        class Source:
+            rows = [
+                {"advisory_id": "1a69be7f-7e54-4924-aa4c-0baa8aeb38a1", "title": "OpenSSL issue",
+                 "summary": "Explicit upstream range.", "cve_ids": ["CVE-2026-12345"],
+                 "packages": [{"names": ["openssl"], "ranges": [[
+                     {"operator": "ge", "version": "3.0.0"},
+                     {"operator": "lt", "version": "3.0.8"}]]}],
+                 "discovery_date": "2026-12-01", "entry_date": "2026-12-02",
+                 "modified_date": None, "cancelled": False, "summary_truncated": False},
+                {"advisory_id": "2a69be7f-7e54-4924-aa4c-0baa8aeb38a1", "title": "Several packages",
+                 "summary": "Ambiguous cross mapping.", "cve_ids": ["CVE-2026-12346", "CVE-2026-12347"],
+                 "packages": [{"names": ["foo"], "ranges": [[{"operator": "lt", "version": "2.0"}]]},
+                              {"names": ["bar"], "ranges": [[{"operator": "lt", "version": "3.0"}]]}],
+                 "discovery_date": None, "entry_date": "2026-12-02",
+                 "modified_date": None, "cancelled": False, "summary_truncated": False},
+            ]
+            generation = 1
+
+            def fetch(self, **_kwargs):
+                return self.rows, f"etag-{self.generation}", None
+
+        source = Source()
+        self.sources["freebsd-vuxml"] = source
+        first = self.service._run_source("freebsd-vuxml", self.now)
+        self.assertEqual(first["status"], "healthy")
+        db = self.repo.store.connect()
+        try:
+            linked = db.execute("SELECT COUNT(*) FROM advisory_products WHERE source_id='freebsd-vuxml' AND product_id='freebsd'").fetchone()[0]
+            claim_count = db.execute("SELECT COUNT(*) FROM affected_versions WHERE source_id='freebsd-vuxml'").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(linked, 2)
+        self.assertEqual(claim_count, 1)
+        source.generation = 2
+        source.rows = [dict(source.rows[0], cancelled=True), source.rows[1]]
+        second = self.service._run_source("freebsd-vuxml", self.now + timedelta(minutes=15))
+        self.assertEqual(second["status"], "healthy")
+        db = self.repo.store.connect()
+        try:
+            latest = db.execute("SELECT status FROM affected_versions WHERE source_id='freebsd-vuxml' ORDER BY assertion_id DESC LIMIT 1").fetchone()
+            title = db.execute("SELECT title FROM security_advisories WHERE source_id='freebsd-vuxml' AND external_key=?", (source.rows[0]["advisory_id"],)).fetchone()
+            ambiguous = db.execute("SELECT COUNT(*) FROM affected_versions WHERE source_id='freebsd-vuxml' AND cve_id IN ('CVE-2026-12346','CVE-2026-12347')").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(latest[0], "withdrawn")
+        self.assertIn("[Cancelled]", title[0])
+        self.assertEqual(ambiguous, 0)
 
     def test_stream_reader_rejects_oversize_and_invalid_trailing_json(self):
         class Response(BytesIO):

@@ -58,7 +58,7 @@ class SecurityWatcherRepositoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = TemporaryPluginStore(Path(self.temp.name) / "plugin.sqlite3")
         self.repo = SecurityWatcherRepository(self.store)
-        self.assertEqual(self.repo.migrate(), 4)
+        self.assertEqual(self.repo.migrate(), 5)
 
     def tearDown(self):
         self.temp.cleanup()

@@ -280,13 +280,21 @@ class SecurityWatcherRepository:
                                 f"{package_name}:{assertion.get('release_name','')}",
                                 observed_at, canonical_json(assertion.get("claim", {}))))
 
-    def upsert_advisory(self, item: Advisory, *, observed_at=None):
+    def upsert_advisory(self, item: Advisory, *, observed_at=None,
+                        replace_cve_links=False):
         observed_at = observed_at or utc_now()
         raw_json = item.raw_json
         from hashlib import sha256
         digest = sha256(raw_json.encode("utf-8")).hexdigest()
         aid = item.advisory_id
         with self.store.transaction() as db:
+            if replace_cve_links:
+                if item.cve_ids:
+                    placeholders = ",".join("?" for _ in item.cve_ids)
+                    db.execute(f"DELETE FROM advisory_vulnerabilities WHERE advisory_id=? AND cve_id NOT IN ({placeholders})",
+                               (aid, *item.cve_ids))
+                else:
+                    db.execute("DELETE FROM advisory_vulnerabilities WHERE advisory_id=?", (aid,))
             existing = db.execute("SELECT title,summary,url,disclosed_at,source_published_at,source_modified_at FROM security_advisories WHERE advisory_id=?", (aid,)).fetchone()
             db.execute("""INSERT INTO security_advisories
                 (advisory_id,source_id,external_key,title,summary,url,disclosed_at,
@@ -346,6 +354,23 @@ class SecurityWatcherRepository:
                 WHERE advisory_id=? AND product_id=? AND source_id=?""",
                        (advisory_id, product_id, source_id))
 
+    def advisory_product_ids(self, advisory_id, source_id):
+        db = self.store.connect()
+        try:
+            return [row[0] for row in db.execute("""SELECT product_id FROM advisory_products
+                WHERE advisory_id=? AND source_id=? ORDER BY product_id""",
+                (advisory_id, source_id)).fetchall()]
+        finally:
+            db.close()
+
+    def source_advisory_external_keys(self, source_id):
+        db = self.store.connect()
+        try:
+            return {row[0] for row in db.execute(
+                "SELECT external_key FROM security_advisories WHERE source_id=?", (source_id,))}
+        finally:
+            db.close()
+
     def save_affected_assertions(self, *, source_id, product_id, source_key_prefix,
                                  assertions, observed_at=None):
         """Append a complete source snapshot and tombstone omitted old claims."""
@@ -389,8 +414,10 @@ class SecurityWatcherRepository:
                             item.get("last_affected"), item.get("end_excluding"),
                             source_id, source_key, observed_at, claim_json))
             rows = db.execute("""SELECT * FROM affected_versions WHERE source_id=?
-                AND product_id=? AND substr(source_key,1,?)=? ORDER BY observed_at,assertion_id""",
-                              (source_id, product_id, len(source_key_prefix), source_key_prefix)).fetchall()
+                AND product_id=? AND source_key>=? AND source_key<?
+                ORDER BY observed_at,assertion_id""",
+                              (source_id, product_id, source_key_prefix,
+                               source_key_prefix + "\uffff")).fetchall()
             latest = {}
             for row in rows:
                 latest[(row["cve_id"], row["source_key"])] = row

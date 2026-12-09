@@ -25,12 +25,14 @@ def _date(value):
         return None
 
 
-def parse_advisory_list(text, kind, tracked_packages):
+def parse_advisory_list(text, kind, tracked_packages, known_advisories=()):
     """Parse the official three-line advisory records, retaining exact package fixes."""
     if kind not in {"DSA", "DLA"} or not isinstance(text, str) or len(text.encode("utf-8")) > 8_000_000:
         raise ValueError("debian_advisory_list_invalid")
     tracked = {value.casefold() for value in tracked_packages
                if isinstance(value, str) and PACKAGE.fullmatch(value)}
+    known = {value for value in known_advisories
+             if isinstance(value, str) and 1 <= len(value) <= 512}
     results_by_id = {}
     latest_revision = {}
     current = None
@@ -46,7 +48,7 @@ def parse_advisory_list(text, kind, tracked_packages):
         latest_revision[key] = current["revision"]
         # A newer revision may narrow the package scope. A previously matched
         # older revision must then disappear from this source snapshot.
-        if current["package"].casefold() in tracked:
+        if current["package"].casefold() in tracked or key in known:
             results_by_id[key] = current
         else:
             results_by_id.pop(key, None)
@@ -102,7 +104,8 @@ class DebianAdvisoryListSource:
         self.http = http or SafeHTTPClient()
         self.last_response_bytes = 0
 
-    def fetch(self, source_id, tracked_packages, *, etag=None, last_modified=None):
+    def fetch(self, source_id, tracked_packages, *, known_advisories=(), etag=None,
+              last_modified=None):
         if source_id not in KINDS:
             raise ValueError("debian_advisory_source_invalid")
         kind = KINDS[source_id]
@@ -124,4 +127,4 @@ class DebianAdvisoryListSource:
             text = response.body.decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError("debian_advisory_list_encoding_invalid") from None
-        return parse_advisory_list(text, kind, tracked_packages), new_etag, new_modified
+        return parse_advisory_list(text, kind, tracked_packages, known_advisories), new_etag, new_modified

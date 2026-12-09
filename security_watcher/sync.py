@@ -15,6 +15,7 @@ from .sources.debian import DebianSecurityTrackerSource, iter_tracker_records
 from .sources.debian_advisories import DebianAdvisoryListSource
 from .sources.epss import FIRSTEPSSSource
 from .sources.freebsd import FreeBSDSecurityAdvisorySource
+from .sources.freebsd_vuxml import FreeBSDVuXMLSource
 from .sources.apache_httpd import ApacheHTTPDAdvisorySource
 from .sources.github_repo_advisories import GitHubRepositoryAdvisorySource
 from .sources.nginx import NginxAdvisorySource
@@ -35,6 +36,7 @@ SOURCE_INTERVALS = {
     "ubuntu": timedelta(hours=24),
     "cve-program": timedelta(hours=24),
     "freebsd": timedelta(hours=24),
+    "freebsd-vuxml": timedelta(hours=24),
     "nginx": timedelta(hours=24),
     "apache-httpd": timedelta(hours=24),
     "caddy": timedelta(hours=24),
@@ -78,6 +80,7 @@ class SecurityWatcherSyncService:
                 "debian-dla": DebianAdvisoryListSource(),
                 "ubuntu": UbuntuOSVSource(),
                 "freebsd": FreeBSDSecurityAdvisorySource(),
+                "freebsd-vuxml": FreeBSDVuXMLSource(),
                 "nginx": NginxAdvisorySource(),
                 "apache-httpd": ApacheHTTPDAdvisorySource(),
                 "caddy": GitHubRepositoryAdvisorySource("caddy"),
@@ -160,6 +163,7 @@ class SecurityWatcherSyncService:
                  or (source_id in {"caddy", "opnsense", "stalwart", "php", "mariadb"} and next_cursor != "0")
                  or (source_id == "proxmox-ve" and next_cursor != "0")
                  or (source_id in {"debian-dsa", "debian-dla"} and next_cursor != "0")
+                 or (source_id == "freebsd-vuxml" and next_cursor.startswith('{"mode":"queue"'))
                  or (source_id == "linux-kernel" and next_cursor.startswith("linux-cna-more:"))
                  or (source_id == "openssl" and next_cursor.startswith('{"mode":"backfill"'))
                  or (source_id in {"first-epss", "ubuntu"}
@@ -459,10 +463,11 @@ class SecurityWatcherSyncService:
         if pending == 0:
             tracked = {item["package_name"].casefold()
                        for item in self.repository.tracked_packages("debian")}
+            known_advisories = self.repository.source_advisory_external_keys(source_id)
             query_hash = sha256(canonical_json(sorted(tracked)).encode("utf-8")).hexdigest()
             validators_match = cursor.get("mode") == "complete" and cursor.get("query_hash") == query_hash
             records, etag, last_modified = self.sources[source_id].fetch(
-                source_id, tracked,
+                source_id, tracked, known_advisories=known_advisories,
                 etag=cursor.get("etag") if validators_match else None,
                 last_modified=cursor.get("last_modified") if validators_match else None)
             if records is None:
@@ -474,6 +479,12 @@ class SecurityWatcherSyncService:
                 if not self.repository.advisory_observation_exists(
                         source_id, record["advisory_id"], digest):
                     staged.append(record)
+            current_ids = {record["advisory_id"] for record in records}
+            for missing_id in sorted(known_advisories - current_ids):
+                missing = {"advisory_id": missing_id, "removed": True}
+                digest = sha256(canonical_json(missing).encode("utf-8")).hexdigest()
+                if not self.repository.advisory_observation_exists(source_id, missing_id, digest):
+                    staged.append(missing)
             self.repository.stage_source_import_queue(source_id, staged,
                 queued_at=now.isoformat().replace("+00:00", "Z"))
             cursor = {"mode": "queue", "etag": etag, "last_modified": last_modified,
@@ -488,9 +499,10 @@ class SecurityWatcherSyncService:
             tracked_map.setdefault(item["package_name"].casefold(), set()).add(item["product_id"])
         for queued in self.repository.source_import_queue_batch(source_id, limit=8):
             record = json.loads(queued["payload_json"])
-            package = record["package"]
-            cves = tuple(record["cve_ids"])
-            fixed = record["fixed"]
+            removed = record.get("removed") is True
+            package = "" if removed else record["package"]
+            cves = tuple(record.get("cve_ids", ()))
+            fixed = record.get("fixed", [])
             external_key = record["advisory_id"]
             if source_id == "debian-dsa":
                 # The structured list has no announcement-mail URL; link to
@@ -500,12 +512,19 @@ class SecurityWatcherSyncService:
                 url = "https://www.debian.org/lts/security/"
             fixes_text = "; ".join(f"{item['release']}: {item['fixed']}" for item in fixed)
             summary = f"Debian package: {package}. Fixed versions: {fixes_text or 'not specified by source'}."
+            if removed:
+                summary = "This advisory is no longer present in the official Debian snapshot."
             advisory = Advisory(source_id, external_key,
-                f"{external_key}: {record['title']}", summary=summary, url=url,
-                disclosed_at=record["published_at"], source_published_at=record["published_at"],
+                f"{external_key}: {('Removed upstream' if removed else record['title'])}", summary=summary, url=url,
+                disclosed_at=record.get("published_at"), source_published_at=record.get("published_at"),
                 cve_ids=cves, raw=record)
-            aid = self.repository.upsert_advisory(advisory)
-            products = tracked_map.get(package.casefold(), set())
+            aid = self.repository.upsert_advisory(advisory, replace_cve_links=True)
+            products = set() if removed else tracked_map.get(package.casefold(), set())
+            previous_products = set(self.repository.advisory_product_ids(aid, source_id))
+            for stale_product in previous_products - products:
+                self.repository.save_affected_assertions(source_id=source_id,
+                    product_id=stale_product, source_key_prefix=f"{external_key}:", assertions=[])
+                self.repository.unlink_advisory_product(aid, stale_product, source_id)
             assertions_by_product = {product_id: [] for product_id in products}
             for product_id in products:
                 self.repository.link_advisory_product(aid, product_id, source_id)
@@ -583,6 +602,111 @@ class SecurityWatcherSyncService:
         next_index = start + len(selected)
         next_cursor = selected[-1]["advisory_id"] if selected and next_index < len(entries) else "0"
         return seen, changed, next_cursor
+
+    def _sync_freebsd_vuxml(self, now):
+        source_id = "freebsd-vuxml"
+        state = self.repository.source_sync_states((source_id,)).get(source_id, {})
+        try:
+            cursor = json.loads(state.get("cursor") or "{}")
+        except (TypeError, ValueError):
+            cursor = {}
+        if not isinstance(cursor, dict):
+            cursor = {}
+        pending = self.repository.source_import_queue_count(source_id)
+        seen = changed = 0
+        if pending == 0:
+            known_ids = self.repository.source_advisory_external_keys(source_id)
+            rows, etag, last_modified = self.sources[source_id].fetch(
+                etag=cursor.get("etag") if cursor.get("mode") == "complete" else None,
+                last_modified=cursor.get("last_modified") if cursor.get("mode") == "complete" else None)
+            if rows is None:
+                return 0, 0, json.dumps({"mode": "complete", "etag": etag,
+                    "last_modified": last_modified}, separators=(",", ":"))
+            row_ids = {row["advisory_id"] for row in rows}
+            staged = []
+            for row in rows:
+                digest = sha256(canonical_json(row).encode("utf-8")).hexdigest()
+                if not self.repository.advisory_observation_exists(source_id,
+                        row["advisory_id"], digest):
+                    staged.append(row)
+            for missing_id in sorted(known_ids - row_ids):
+                missing = {"advisory_id": missing_id, "removed": True}
+                digest = sha256(canonical_json(missing).encode("utf-8")).hexdigest()
+                if not self.repository.advisory_observation_exists(source_id, missing_id, digest):
+                    staged.append(missing)
+            self.repository.stage_source_import_queue(source_id, staged,
+                queued_at=now.isoformat().replace("+00:00", "Z"))
+            cursor = {"mode": "queue", "etag": etag, "last_modified": last_modified}
+            if not staged:
+                cursor["mode"] = "complete"
+                return len(rows), 0, json.dumps(cursor, separators=(",", ":"))
+
+        batch = self.repository.source_import_queue_batch(source_id, limit=100)
+        for queued in batch:
+            row = json.loads(queued["payload_json"])
+            removed = row.get("removed") is True
+            external_key = row["advisory_id"]
+            cves = tuple(row.get("cve_ids", ()))
+            packages = [] if removed else row.get("packages", [])
+            cancelled = row.get("cancelled") is True
+            title = (f"[Removed upstream] {external_key}" if removed else
+                     f"[Cancelled] {row['title']}" if cancelled else row["title"])
+            advisory = Advisory(source_id, external_key, title,
+                summary=("This VuXML entry was removed from the official snapshot." if removed
+                         else row.get("summary", "")),
+                url=f"https://vuxml.freebsd.org/freebsd/{external_key}.html",
+                disclosed_at=row.get("discovery_date"),
+                source_published_at=row.get("entry_date"),
+                source_modified_at=row.get("modified_date"),
+                cve_ids=cves, raw=row)
+            aid = self.repository.upsert_advisory(advisory, replace_cve_links=True)
+            desired_products = set() if removed else {"freebsd"}
+            previous_products = set(self.repository.advisory_product_ids(aid, source_id))
+            for stale_product in previous_products - desired_products:
+                self.repository.save_affected_assertions(source_id=source_id,
+                    product_id=stale_product, source_key_prefix=f"{external_key}:", assertions=[])
+                self.repository.unlink_advisory_product(aid, stale_product, source_id)
+            for product_id in desired_products:
+                self.repository.link_advisory_product(aid, product_id, source_id)
+
+            assertions = []
+            can_map_cves_to_packages = len(cves) <= 1 or len(packages) <= 1
+            if not removed and not cancelled and cves and can_map_cves_to_packages:
+                prospective = sum(len(group.get("names", [])) * len(group.get("ranges", []))
+                                  for group in packages) * len(cves)
+                if prospective <= 5000:
+                    for group_index, group in enumerate(packages):
+                        for package_name in group.get("names", []):
+                            for range_index, bounds in enumerate(group.get("ranges", [])):
+                                normalized = {"introduced": None, "start_excluding": None,
+                                    "last_affected": None, "end_excluding": None}
+                                for bound in bounds:
+                                    field = {"ge": "introduced", "gt": "start_excluding",
+                                             "le": "last_affected", "lt": "end_excluding"}.get(
+                                                 bound.get("operator"))
+                                    if field:
+                                        normalized[field] = bound.get("version")
+                                suffix = sha256(canonical_json({"package": package_name,
+                                    "group": group_index, "range": range_index,
+                                    "bounds": bounds}).encode("utf-8")).hexdigest()[:20]
+                                for cve_id in cves:
+                                    assertions.append({"cve_id": cve_id,
+                                        "source_key": f"{external_key}:{package_name}:{suffix}",
+                                        "package_ecosystem": "freebsd-ports",
+                                        "package_name": package_name, "release_name": "ports",
+                                        "status": "affected", **normalized,
+                                        "claim": {"vuxml_id": external_key, "bounds": bounds,
+                                                  "cve_package_mapping": "single_cvE_or_single_package_group"}})
+            if desired_products:
+                self.repository.save_affected_assertions(source_id=source_id,
+                    product_id="freebsd", source_key_prefix=f"{external_key}:",
+                    assertions=assertions)
+            self.repository.complete_source_import_queue_item(source_id,
+                queued["external_key"], queued["payload_sha256"])
+            seen += 1
+            changed += 1
+        cursor["mode"] = "queue" if self.repository.source_import_queue_count(source_id) else "complete"
+        return seen, changed, json.dumps(cursor, separators=(",", ":"))
 
     def _sync_nginx(self, _now):
         state = self.repository.source_sync_states(("nginx",)).get("nginx", {})

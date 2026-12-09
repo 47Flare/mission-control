@@ -231,4 +231,8 @@ def migration_4(db):
     db.execute("CREATE INDEX source_import_queue_order ON source_import_queue(source_id,queue_id)")
 
 
-MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4}
+def migration_5(db):
+    db.execute("CREATE INDEX affected_source_product_key ON affected_versions(source_id,product_id,source_key)")
+
+
+MIGRATIONS = {1: migration_1, 2: migration_2, 3: migration_3, 4: migration_4, 5: migration_5}
