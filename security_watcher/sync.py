@@ -1,0 +1,511 @@
+"""Bounded source orchestration; scheduling and leases remain Core-owned."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import time
+from urllib.parse import quote
+
+from .models import Advisory, canonical_json
+from .sources.cisa_kev import CISAKEVSource
+from .sources.cve_program import CVEProgramSource
+from .sources.debian import DebianSecurityTrackerSource, iter_tracker_records
+from .sources.epss import FIRSTEPSSSource
+from .sources.http import FeedError
+from .sources.nvd import NVDSource
+from .sources.ubuntu_osv import UbuntuOSVSource, cve_ids_from_osv
+
+
+SOURCE_INTERVALS = {
+    "nvd": timedelta(hours=2),
+    "cisa-kev": timedelta(hours=6),
+    "first-epss": timedelta(hours=24),
+    "debian": timedelta(hours=24),
+    "ubuntu": timedelta(hours=24),
+    "cve-program": timedelta(hours=24),
+}
+MAX_SOURCE_RECORDS = 10_000
+
+
+def _parse_utc(value, fallback):
+    if not value:
+        return fallback
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return fallback
+
+
+class SecurityWatcherSyncService:
+    def __init__(self, *, repository, configuration, sources=None,
+                 clock=lambda: datetime.now(timezone.utc)):
+        self.repository = repository
+        self.configuration = configuration
+        self.sources = sources or {
+            "nvd": NVDSource(),
+            "cve-program": CVEProgramSource(),
+            "cisa-kev": CISAKEVSource(),
+            "first-epss": FIRSTEPSSSource(),
+            "debian": DebianSecurityTrackerSource(),
+            "ubuntu": UbuntuOSVSource(),
+        }
+        self.clock = clock
+
+    def _setting(self, key, default=None, *, secret=False):
+        getter = getattr(self.configuration, "get_secret" if secret else "get", None)
+        if not callable(getter):
+            return default
+        try:
+            value = getter(f"security-watcher.{key}")
+        except Exception:
+            return default
+        return default if value is None else value
+
+    def sync_due_sources(self):
+        now = self.clock().astimezone(timezone.utc)
+        ids = tuple(self.sources)
+        states = self.repository.source_sync_states(ids)
+        auto_sync = self._setting("auto_sync", True) is not False
+        due_sources = []
+        for source_id, interval in SOURCE_INTERVALS.items():
+            state = states.get(source_id, {})
+            forced = bool(state.get("force_requested_at"))
+            last_success = _parse_utc(state.get("last_success_at"), None)
+            health = self.repository.source_health_for(source_id) or {}
+            last_attempt = _parse_utc(health.get("checked_at"), None)
+            if health.get("status") == "failed" and last_attempt and now - last_attempt < timedelta(minutes=15):
+                continue
+            due = forced or (auto_sync and (last_success is None or now - last_success >= interval))
+            if not due:
+                continue
+            due_sources.append((last_attempt or datetime.min.replace(tzinfo=timezone.utc), source_id))
+        # One bounded source operation per worker invocation keeps each run
+        # inside the Core lease/timeout and gives every due source a fair turn.
+        if not due_sources:
+            return {}
+        _attempt, source_id = min(due_sources)
+        return {source_id: self._run_source(source_id, now)}
+
+    def _run_source(self, source_id, now):
+        started = time.monotonic()
+        self.repository.record_source_start(source_id, started_at=now.isoformat().replace("+00:00", "Z"))
+        seen = changed = 0
+        next_cursor = None
+        try:
+            handler = getattr(self, f"_sync_{source_id.replace('-', '_')}")
+            seen, changed, next_cursor = handler(now)
+            status = "healthy"
+            error_code = None
+        except FeedError as exc:
+            status = "failed"
+            error_code = exc.code[:80]
+        except Exception:
+            # Do not persist an exception message: feed data and configuration are
+            # untrusted and may contain private content or secret-bearing URLs.
+            status = "failed"
+            error_code = "source_processing_failed"
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        self.repository.record_source_result(
+            source_id, status=status, duration_ms=duration_ms,
+            records_seen=seen, records_changed=changed, error_code=error_code,
+            cursor=next_cursor,
+            finished_at=self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        )
+        if ((source_id == "nvd" and next_cursor and next_cursor.startswith("{\"mode\":\"nvd-page\""))
+                or (source_id in {"first-epss", "cve-program", "ubuntu"}
+                    and next_cursor and next_cursor != "0")):
+            self.repository.request_sync((source_id,), requested_at=self.clock().isoformat().replace("+00:00", "Z"))
+        return {"status": status, "records_seen": seen,
+                "records_changed": changed, "error_code": error_code}
+
+    def _sync_nvd(self, now):
+        state = self.repository.source_sync_states(("nvd",)).get("nvd", {})
+        cursor = state.get("cursor")
+        page = None
+        if isinstance(cursor, str) and cursor.startswith("{"):
+            try:
+                candidate = json.loads(cursor)
+                if candidate.get("mode") == "nvd-page":
+                    page = candidate
+            except (TypeError, ValueError):
+                page = None
+        end = now.replace(microsecond=0)
+        if page:
+            start = _parse_utc(page.get("start"), end - timedelta(days=120))
+            end = _parse_utc(page.get("end"), end)
+            start_index = page.get("start_index", 0)
+        else:
+            prior = _parse_utc(cursor, end - timedelta(days=120))
+            # Start with a bounded 120-day history, then overlap the last two
+            # hours on incremental windows. NVD pagination continues on later
+            # Core worker ticks via the plugin's durable source cursor.
+            start = max(prior - timedelta(hours=2), end - timedelta(days=120))
+            start_index = 0
+        if type(start_index) is not int or start_index < 0 or start >= end:
+            raise ValueError("nvd_sync_cursor_invalid")
+        api_key = self._setting("nvd_api_key", secret=True)
+        cpe_products = self.repository.product_identifier_map()
+        seen = changed = 0
+        records, total = self.sources["nvd"].fetch_modified_page(
+            start, end, start_index=start_index, api_key=api_key)
+        for vuln, normalized in records:
+            seen += 1
+            raw = {"cve_id": vuln.cve_id, "source_modified_at": vuln.source_modified_at,
+                   "normalized": normalized}
+            self.repository.upsert_vulnerability(
+                vuln, source_id="nvd", source_key=vuln.cve_id, raw=raw,
+                normalized=normalized, source_published_at=vuln.disclosed_at,
+                source_modified_at=vuln.source_modified_at,
+            )
+            for item in normalized.get("cvss", []):
+                self.repository.save_score(
+                    vuln.cve_id, source_id="nvd", kind="CVSS",
+                    score_date=(vuln.source_modified_at or now.date().isoformat())[:10],
+                    score=item.get("score"),
+                    version=f"{str(item.get('source') or 'unknown')[:64]}:{str(item.get('version') or '')[:20]}",
+                    vector=item.get("vector"), raw=item,
+                )
+            for product_id, cpe in self._nvd_product_matches(normalized.get("cpe_matches", []), cpe_products):
+                self.repository.save_affected_assertion(
+                    cve_id=vuln.cve_id, source_id="nvd",
+                    source_key=str(cpe.get("criteria", vuln.cve_id)),
+                    package_ecosystem=None, package_name=None,
+                    release_name=cpe.get("criteria"), status="affected",
+                    introduced=cpe.get("versionStartIncluding") or cpe.get("versionStartExcluding"),
+                    last_affected=cpe.get("versionEndIncluding"),
+                    claim=cpe, product_id=product_id,
+                )
+            changed += 1
+        next_index = start_index + len(records)
+        if records and next_index < total:
+            next_cursor = json.dumps({"mode": "nvd-page", "start": start.isoformat().replace("+00:00", "Z"),
+                                      "end": end.isoformat().replace("+00:00", "Z"),
+                                      "start_index": next_index}, separators=(",", ":"))
+        else:
+            next_cursor = end.isoformat().replace("+00:00", "Z")
+        return seen, changed, next_cursor
+
+    @staticmethod
+    def _nvd_product_matches(configurations, product_map):
+        matches = {}
+        for cpe in configurations if isinstance(configurations, list) else ():
+            if not isinstance(cpe, dict) or cpe.get("vulnerable") is not True:
+                continue
+            criteria = cpe.get("criteria", "")
+            parts = criteria.split(":") if isinstance(criteria, str) else []
+            if len(parts) >= 6 and parts[0:2] == ["cpe", "2.3"] and parts[2] in {"a", "o", "h"}:
+                product_id = product_map.get(f"{parts[3]}:{parts[4]}".casefold())
+                if product_id:
+                    matches[(product_id, criteria)] = (product_id, cpe)
+        return tuple(matches.values())
+
+    def _sync_cve_program(self, _now):
+        state = self.repository.source_sync_states(("cve-program",)).get("cve-program", {})
+        cursor = state.get("cursor") or ""
+        ids = self.repository.vulnerability_ids_missing_source(
+            "cve-program", limit=8, after_cve_id=cursor)
+        if not ids:
+            return 0, 0, "0"
+        seen = changed = 0
+        for cve_id in ids:
+            try:
+                vulnerability, raw, normalized, _url = self.sources["cve-program"].fetch(cve_id)
+            except FeedError as exc:
+                # Individual not-found records do not prevent enriching the rest.
+                if exc.code in {"http_404", "not_modified"}:
+                    continue
+                raise
+            seen += 1
+            self.repository.upsert_vulnerability(
+                vulnerability, source_id="cve-program", source_key=cve_id,
+                raw=raw, normalized=normalized,
+                source_published_at=vulnerability.disclosed_at,
+                source_modified_at=vulnerability.source_modified_at,
+            )
+            changed += 1
+        return seen, changed, ids[-1] if len(ids) == 8 else "0"
+
+    def _sync_cisa_kev(self, _now):
+        catalog = self.sources["cisa-kev"].fetch()
+        seen = changed = 0
+        for item in catalog["entries"][:MAX_SOURCE_RECORDS]:
+            seen += 1
+            self.repository.save_kev(item)
+            advisory = Advisory(
+                "cisa-kev", item["cve_id"],
+                f"CISA KEV: {item['cve_id']}",
+                summary=item.get("required_action") or "Vulnerability included in CISA KEV catalog.",
+                url="https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                source_published_at=item.get("date_added"), cve_ids=(item["cve_id"],),
+                raw=item.get("raw", {}),
+            )
+            self.repository.upsert_advisory(advisory)
+            changed += 1
+        return seen, changed, catalog.get("catalog_version")
+
+    def _sync_first_epss(self, _now):
+        state = self.repository.source_sync_states(("first-epss",)).get("first-epss", {})
+        cursor = state.get("cursor") or ""
+        ids = self.repository.vulnerability_ids_after(cursor, limit=200)
+        if not ids:
+            return 0, 0, "0"
+        seen = changed = 0
+        for offset in range(0, len(ids), 80):
+            for item in self.sources["first-epss"].fetch_batch(ids[offset:offset + 80]):
+                seen += 1
+                self.repository.save_score(
+                    item["cve_id"], source_id="first-epss", kind="EPSS",
+                    score_date=item["score_date"], score=item["score"],
+                    percentile=item["percentile"], version="1", raw=item["raw"],
+                )
+                changed += 1
+        return seen, changed, ids[-1] if len(ids) == 200 else "0"
+
+    def _sync_debian(self, _now):
+        state = self.repository.source_sync_states(("debian",)).get("debian", {})
+        try:
+            data, etag, _url = self.sources["debian"].fetch(etag=state.get("cursor"))
+        except FeedError as exc:
+            if exc.code == "not_modified":
+                return 0, 0, state.get("cursor")
+            raise
+        tracked = {item["package_name"].casefold()
+                   for item in self.repository.tracked_packages("debian")}
+        seen = changed = 0
+        for cve_id, package, record, package_data in iter_tracker_records(data):
+            if package.casefold() not in tracked:
+                continue
+            seen += 1
+            normalized = {"description": record.get("description"),
+                          "package": package, "releases": package_data.get("releases", {})}
+            vuln = self._tracker_vulnerability(cve_id, record)
+            self.repository.upsert_vulnerability(
+                vuln, source_id="debian", source_key=f"{package}:{cve_id}",
+                raw={"cve_id": cve_id, "package": package, "package_data": package_data,
+                     "source_modified_at": record.get("last_modified", record.get("modified"))},
+                normalized=normalized, source_published_at=record.get("published"),
+                source_modified_at=record.get("last_modified"),
+            )
+            title = f"Debian tracker: {package} — {cve_id}"
+            advisory = Advisory(
+                "debian", f"{package}:{cve_id}", title,
+                summary=(record.get("description") or "")[:100_000],
+                url=f"https://security-tracker.debian.org/tracker/{cve_id}",
+                source_published_at=record.get("published"),
+                source_modified_at=record.get("last_modified"),
+                cve_ids=(cve_id,), raw={"cve_id": cve_id, "package": package,
+                                        "package_data": package_data},
+            )
+            self.repository.upsert_advisory(advisory)
+            releases = package_data.get("releases", {})
+            if isinstance(releases, dict):
+                for release, details in releases.items():
+                    if not isinstance(details, dict):
+                        continue
+                    status = str(details.get("status", "unknown"))[:64]
+                    for product_id in self.repository.product_package_ids("debian", package):
+                        self.repository.save_affected_assertion(
+                            cve_id=cve_id, source_id="debian", source_key=f"{package}:{release}",
+                            package_ecosystem="debian", package_name=package,
+                            release_name=release, status=status,
+                            fixed=details.get("fixed_version") if status == "resolved" else None,
+                            claim=details, product_id=product_id,
+                        )
+            changed += 1
+        return seen, changed, etag
+
+    def _sync_ubuntu(self, _now):
+        packages = self.repository.tracked_packages("ubuntu")
+        package_names = sorted({item["package_name"] for item in packages})
+        releases_value = self._setting("ubuntu_releases", "22.04:LTS,24.04:LTS,26.04:LTS")
+        releases = [part.strip() for part in str(releases_value).split(",") if part.strip()]
+        source = self.sources["ubuntu"]
+        queries = source.build_queries(package_names, releases)
+        query_hash = sha256(canonical_json(queries).encode("utf-8")).hexdigest()
+        cursor_value = self.repository.source_sync_states(("ubuntu",)).get("ubuntu", {}).get("cursor")
+        try:
+            state = json.loads(cursor_value) if cursor_value and cursor_value != "0" else {}
+        except (TypeError, ValueError):
+            state = {}
+        if (not isinstance(state, dict) or state.get("mode") != "ubuntu-osv"
+                or state.get("query_hash") != query_hash):
+            state = {"mode": "ubuntu-osv", "query_hash": query_hash,
+                     "query_offset": 0, "active": [], "pending": []}
+        if not queries:
+            return 0, 0, "0"
+
+        pending = state.get("pending", [])
+        active = state.get("active", [])
+        if not isinstance(pending, list) or not isinstance(active, list):
+            raise ValueError("ubuntu_osv_cursor_invalid")
+        if not pending:
+            descriptors = []
+            if active:
+                descriptors = active[:10]
+                state["active"] = active[10:]
+            else:
+                offset = state.get("query_offset", 0)
+                if type(offset) is not int or offset < 0:
+                    raise ValueError("ubuntu_osv_cursor_invalid")
+                if offset >= len(queries):
+                    return 0, 0, "0"
+                descriptors = [{"query": q, "page_token": None}
+                               for q in queries[offset:offset + 10]]
+                state["query_offset"] = offset + len(descriptors)
+            response = source.query_batch([
+                {**item["query"], **({"page_token": item["page_token"]}
+                                     if item.get("page_token") else {})}
+                for item in descriptors
+            ])
+            refs, next_pages = [], []
+            for descriptor, result in zip(descriptors, response):
+                for ref in result["vulns"]:
+                    refs.append({"id": ref["id"]})
+                if result.get("next_page_token"):
+                    next_pages.append({"query": descriptor["query"],
+                                       "page_token": result["next_page_token"]})
+            state["active"] = next_pages + state.get("active", [])
+            seen_ids = set()
+            state["pending"] = [item for item in refs
+                                 if not (item["id"] in seen_ids or seen_ids.add(item["id"]))]
+            pending = state["pending"]
+
+        batch, remaining = pending[:10], pending[10:]
+        seen = changed = 0
+        for reference in batch:
+            try:
+                record = source.fetch_vulnerability(reference["id"])
+            except FeedError as exc:
+                if exc.code == "http_404":
+                    continue
+                raise
+            seen += 1
+            changed += self._save_ubuntu_record(record)
+        state["pending"] = remaining
+        if not state["pending"] and not state["active"] and state.get("query_offset", 0) >= len(queries):
+            next_cursor = "0"
+        else:
+            next_cursor = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return seen, changed, next_cursor
+
+    def _save_ubuntu_record(self, record):
+        cve_ids = cve_ids_from_osv(record)
+        affected = record.get("affected", [])
+        if not isinstance(affected, list):
+            affected = []
+        tracked_names = {item["package_name"].casefold()
+                         for item in self.repository.tracked_packages("ubuntu")}
+        relevant_affected = []
+        for item in affected:
+            if not isinstance(item, dict):
+                continue
+            package = item.get("package")
+            if (not isinstance(package, dict) or not isinstance(package.get("name"), str)
+                    or package["name"].casefold() not in tracked_names
+                    or not str(package.get("ecosystem", "")).startswith("Ubuntu:")):
+                continue
+            reduced_ranges = []
+            ranges = item.get("ranges", [])
+            for range_item in (ranges[:30] if isinstance(ranges, list) else []):
+                if not isinstance(range_item, dict):
+                    continue
+                events = range_item.get("events", [])
+                reduced_ranges.append({"type": str(range_item.get("type", ""))[:40],
+                                       "events": [{str(key)[:40]: str(value)[:255]
+                                                   for key, value in event.items()
+                                                   if key in {"introduced", "fixed", "last_affected"}}
+                                                   for event in events[:50] if isinstance(event, dict)]
+                                       if isinstance(events, list) else []})
+            versions = item.get("versions", [])
+            relevant_affected.append({
+                "package": {"name": package["name"][:255],
+                            "ecosystem": str(package.get("ecosystem", ""))[:80]},
+                "ranges": reduced_ranges,
+                "versions": [str(value)[:255] for value in versions[:200]
+                             if isinstance(value, str)] if isinstance(versions, list) else [],
+            })
+            if len(relevant_affected) >= 100:
+                break
+        title = str(record.get("summary") or record.get("id") or "Ubuntu security notice")[:2048]
+        notice_id = str(record.get("id") or "")
+        if not notice_id:
+            return 0
+        normalized = {"osv_id": notice_id, "summary": str(record.get("summary") or "")[:20_000],
+                      "details": str(record.get("details") or "")[:100_000],
+                      "affected": relevant_affected}
+        raw = {"id": notice_id,
+               "aliases": [str(value)[:255] for value in record.get("aliases", [])[:50]
+                           if isinstance(value, str)] if isinstance(record.get("aliases"), list) else [],
+               "upstream": [str(value)[:255] for value in record.get("upstream", [])[:50]
+                            if isinstance(value, str)] if isinstance(record.get("upstream"), list) else [],
+               "published": record.get("published"), "modified": record.get("modified")}
+        for cve_id in cve_ids:
+            vulnerability = self._tracker_vulnerability(cve_id, record)
+            self.repository.upsert_vulnerability(
+                vulnerability, source_id="ubuntu", source_key=notice_id,
+                raw=raw, normalized=normalized, source_published_at=record.get("published"),
+                source_modified_at=record.get("modified"),
+            )
+        advisory = Advisory(
+            "ubuntu", notice_id, title,
+            summary=str(record.get("details") or record.get("summary") or "")[:100_000],
+            url=f"https://osv.dev/vulnerability/{quote(notice_id, safe='')}",
+            source_published_at=record.get("published"),
+            source_modified_at=record.get("modified"), cve_ids=cve_ids, raw=raw,
+        )
+        self.repository.upsert_advisory(advisory)
+        for affected_item in relevant_affected:
+            if not isinstance(affected_item, dict):
+                continue
+            package = affected_item.get("package")
+            if not isinstance(package, dict) or not isinstance(package.get("name"), str):
+                continue
+            ecosystem = str(package.get("ecosystem") or "")
+            if not ecosystem.startswith("Ubuntu:"):
+                continue
+            release = ecosystem.partition(":")[2]
+            product_ids = self.repository.product_package_ids("ubuntu", package["name"])
+            for cve_id in cve_ids:
+                for range_item in affected_item.get("ranges", []):
+                    if not isinstance(range_item, dict):
+                        continue
+                    events = range_item.get("events", [])
+                    if not isinstance(events, list):
+                        continue
+                    introduced = next((event.get("introduced") for event in events
+                                       if isinstance(event, dict) and "introduced" in event), None)
+                    fixed = next((event.get("fixed") for event in events
+                                  if isinstance(event, dict) and "fixed" in event), None)
+                    last = next((event.get("last_affected") for event in events
+                                 if isinstance(event, dict) and "last_affected" in event), None)
+                    for product_id in product_ids:
+                        self.repository.save_affected_assertion(
+                            cve_id=cve_id, source_id="ubuntu", source_key=notice_id,
+                            package_ecosystem="ubuntu", package_name=package["name"],
+                            release_name=release, status="affected", introduced=introduced,
+                            fixed=fixed, last_affected=last,
+                            claim={"type": range_item.get("type"), "events": events},
+                            product_id=product_id,
+                        )
+                versions = affected_item.get("versions", [])
+                if isinstance(versions, list) and versions:
+                    for product_id in product_ids:
+                        self.repository.save_affected_assertion(
+                            cve_id=cve_id, source_id="ubuntu", source_key=notice_id,
+                            package_ecosystem="ubuntu", package_name=package["name"],
+                            release_name=release, status="affected",
+                            claim={"versions": versions}, product_id=product_id,
+                        )
+        return max(1, len(cve_ids))
+
+    @staticmethod
+    def _tracker_vulnerability(cve_id, record):
+        from .models import Vulnerability
+        status = str(record.get("state", record.get("status", "PUBLISHED"))).upper()
+        return Vulnerability(
+            cve_id, record.get("published"), record.get("last_modified", record.get("modified")),
+            "REJECTED" if status in {"REJECTED", "REJECT"} else "PUBLISHED",
+        )
