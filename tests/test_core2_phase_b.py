@@ -1546,7 +1546,9 @@ class Core2PhaseBTests(unittest.TestCase):
                        "roles": ["client"], "label": {"pt": "Email", "en": "Email"}}]
         manager.sources["maily"] = SimpleNamespace(manifest=SimpleNamespace(navigation=navigation))
         manager.states["maily"] = "enabled"
-        manager.menus.append(dict(navigation[0]))
+        # Blueprint endpoint names are independent of the manifest/plugin ID.
+        registered_menu = {**navigation[0], "plugin_id": "maily"}
+        manager.menus.append(registered_menu)
 
         route_app = Flask("service-navigation-test")
         route_app.register_blueprint(blueprint)
@@ -1565,11 +1567,11 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(cards[0]["state"], "available")
         with route_app.test_request_context():
             self.assertTrue(_plugin_menu_allowed_for_dashboard(
-                route_app, fake_manager, identity, navigation[0]))
+                route_app, fake_manager, identity, registered_menu))
         self.store.update_account_service(self.actor, association, {"status": "unprovisioned"})
         with route_app.test_request_context():
             self.assertTrue(_plugin_menu_allowed_for_dashboard(
-                route_app, fake_manager, identity, navigation[0]))
+                route_app, fake_manager, identity, registered_menu))
         with route_app.test_request_context():
             pending_cards = _client_service_cards(fake_manager, identity,
                 self.store.client_services(user, account), route_app)
@@ -1611,6 +1613,16 @@ class Core2PhaseBTests(unittest.TestCase):
                 self.store.client_services(user, account), route_app)
         self.assertEqual(denied_cards[0]["path"], None)
         self.assertEqual(denied_cards[0]["state"], "denied")
+        navigation[0]["permission"] = "core:authenticated"
+        navigation[0]["path"] = "/dashboard/manifest-path-mismatch"
+        fake_manager.menus[-1]["permission"] = "core:authenticated"
+        with route_app.test_request_context():
+            mismatched_cards = _client_service_cards(fake_manager, identity,
+                self.store.client_services(user, account), route_app)
+            self.assertFalse(_plugin_menu_allowed_for_dashboard(
+                route_app, fake_manager, identity, registered_menu))
+        self.assertEqual(mismatched_cards[0]["path"], None)
+        self.assertEqual(mismatched_cards[0]["state"], "unavailable")
 
     def test_customer_infrastructure_hides_global_mail_settings_link(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Mail Admin Account"})

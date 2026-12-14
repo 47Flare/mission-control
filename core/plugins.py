@@ -828,7 +828,9 @@ class PluginManager:
             ) from exc
 
         for name, plugin, context, stage in candidates:
-            self.menus.extend(stage.menus)
+            # The owning plugin is host-assigned metadata.  Endpoint prefixes
+            # are blueprint implementation details and are not the plugin ID.
+            self.menus.extend({**item, "plugin_id": name} for item in stage.menus)
             self.permissions.update(stage.permissions)
             for permission in stage.permissions:
                 if permission == "core:authenticated":

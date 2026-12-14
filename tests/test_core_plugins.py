@@ -144,7 +144,8 @@ class PluginManagerTests(unittest.TestCase):
         self.assertEqual(manager.menus, [{"key": "sample.home",
                                           "label": {"pt": "sample", "en": "sample"},
                                           "endpoint": "sample.index",
-                                          "permission": "sample:view"}])
+                                          "permission": "sample:view",
+                                          "plugin_id": "sample"}])
 
     def test_superadmin_navigation_role_is_hidden_and_enforced_on_route(self):
         host = services()

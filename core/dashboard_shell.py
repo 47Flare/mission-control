@@ -173,6 +173,15 @@ def _plugin_menu_allowed_for_dashboard(app, manager, identity, item):
     endpoint = item.get("endpoint")
     if not isinstance(endpoint, str) or endpoint not in app.view_functions:
         return False
+    plugin_id = item.get("plugin_id")
+    source = getattr(manager, "sources", {}).get(plugin_id)
+    manifest = getattr(source, "manifest", None)
+    declaration = next((entry for entry in getattr(manifest, "navigation", ())
+                        if entry.get("key") == item.get("key")), None)
+    if (declaration is None
+            or declaration.get("permission") != item.get("permission")
+            or set(declaration.get("roles", ())) != set(item.get("roles", ()))):
+        return False
     from flask import url_for
     try:
         path = url_for(endpoint)
@@ -183,7 +192,6 @@ def _plugin_menu_allowed_for_dashboard(app, manager, identity, item):
     if identity.role == "client":
         store = app.extensions.get("47flare.administration.store")
         account_id = identity.account_id
-        plugin_id = endpoint.split(".", 1)[0]
         if store is None or not isinstance(account_id, str) or not account_id:
             return False
         try:
@@ -194,6 +202,8 @@ def _plugin_menu_allowed_for_dashboard(app, manager, identity, item):
                    and row.get("status") in {"active", "unprovisioned"}
                    and row.get("catalog_status") == "active" for row in services):
             return False
+    if path != declaration.get("path"):
+        return False
     try:
         decision = manager.services.authorization.authorize(AuthorizationRequest(
             identity=identity, permission=item.get("permission") or "core:authenticated"))

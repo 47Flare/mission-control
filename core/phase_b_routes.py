@@ -144,8 +144,7 @@ def _client_service_cards(manager, identity, rows, app):
     """Project contracted account services onto authorized, official plugin entry points."""
     menus_by_plugin = {}
     for item in getattr(manager, "menus", ()):
-        endpoint = item.get("endpoint", "")
-        plugin_id = endpoint.split(".", 1)[0] if isinstance(endpoint, str) else ""
+        plugin_id = item.get("plugin_id")
         roles = item.get("roles", ())
         if plugin_id and (not roles or "client" in roles):
             menus_by_plugin.setdefault(plugin_id, []).append(item)
@@ -177,7 +176,9 @@ def _client_service_cards(manager, identity, rows, app):
                         getattr(source.manifest, "navigation", ())}
             for menu in menus_by_plugin.get(plugin_id, ()):
                 declaration = declared.get(menu.get("key"))
-                if declaration is None or declaration.get("endpoint") != menu.get("endpoint"):
+                if (declaration is None
+                        or declaration.get("permission") != menu.get("permission")
+                        or set(declaration.get("roles", ())) != set(menu.get("roles", ()))):
                     continue
                 if menu.get("endpoint") not in app.view_functions:
                     continue
@@ -186,6 +187,8 @@ def _client_service_cards(manager, identity, rows, app):
                 except (BuildError, KeyError):
                     continue
                 if not path.startswith("/") or path.startswith("//") or "\\" in path:
+                    continue
+                if path != declaration.get("path"):
                     continue
                 try:
                     decision = manager.services.authorization.authorize(AuthorizationRequest(
