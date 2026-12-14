@@ -1460,14 +1460,22 @@ def associate_remote_domain():
     service_id = request.form.get("service_id", "")
     if not DOMAIN.fullmatch(domain) or not account_id or not service_id:
         abort(400)
+    correlation_id = request.environ.get("flarebo.correlation_id")
+    if not isinstance(correlation_id, str) or not re.fullmatch(r"[0-9a-f]{24}", correlation_id):
+        correlation_id = secrets.token_hex(12)
+    stage = "provider_inventory"
+    registered_resource = None
+    committed = False
     try:
         observed = inventory(adapter())
         if domain not in {item.get("name", "").casefold() for item in observed["domains"]}:
             abort(409)
+        stage = "account_context"
         account_context = core.account_context(account_id)
         if (account_context is None
                 or account_context.access_account_id != account_id):
             abort(403)
+        stage = "service_association"
         services = core.resource_context.own_services(context=account_context)
         selected = next((item for item in services
                          if item.get("id") == service_id
@@ -1483,11 +1491,23 @@ def associate_remote_domain():
                 return redirect('/dashboard/email?operation=association_saved', code=303)
             abort(409)
         association_id = uuid.uuid4().hex
+        stage = "resource_registry"
         resource = core.resource_context.register(
             account_context.access_account_id, service_id, "maily.domain", association_id,
             {"domain": domain})
+        registered_resource = resource
         resource_id = getattr(resource, "id", None)
+        stage = "plugin_storage"
         with core.plugin_storage.transaction() as db:
+            # Recheck under the write transaction: two administrators must not
+            # be able to race an active domain from one account to another.
+            current = db.execute(
+                "SELECT account_id,service_id,state FROM maily_domain_service_links "
+                "WHERE domain=? COLLATE NOCASE", (domain,)).fetchone()
+            if current and current["state"] == "active":
+                if current["account_id"] != account_id or current["service_id"] != service_id:
+                    abort(409)
+                abort(409)
             db.execute("""INSERT INTO maily_domain_service_links
                 (domain,account_id,service_id,resource_id,created_at,association_id,
                  resource_revision,state,revoked_at,registry_state)
@@ -1496,7 +1516,8 @@ def associate_remote_domain():
                 service_id=excluded.service_id,resource_id=excluded.resource_id,
                 created_at=excluded.created_at,association_id=excluded.association_id,
                 resource_revision=excluded.resource_revision,state='active',revoked_at=NULL,
-                registry_state='active'""",
+                registry_state='active'
+                WHERE maily_domain_service_links.state!='active'""",
                 (domain, account_context.access_account_id, service_id, resource_id, stamp(),
                  association_id, max(1, int(getattr(resource, "revision", 1))), "active"))
             db.execute("""INSERT INTO maily_association_audit
@@ -1504,11 +1525,43 @@ def associate_remote_domain():
                 VALUES(?,?,?,?,?,?,?,?)""",
                 (stamp(), str(core.identity.admin_subject()), "associate", "domain",
                  association_id, account_id, service_id, domain))
+        committed = True
+        stage = "audit"
         core.audit.record("superadmin", "domain.associated", domain, "service=maily.email")
         return redirect('/dashboard/email?operation=association_saved', code=303)
     except HTTPException:
+        if registered_resource is not None and not committed:
+            try:
+                core.resource_context.invalidate(
+                    registered_resource.id,
+                    expected_revision=max(1, int(getattr(registered_resource, "revision", 1))))
+            except Exception:
+                current_app.logger.warning(
+                    "maily_domain_association_resource_cleanup_failed correlation_id=%s",
+                    correlation_id)
         raise
-    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
+    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError) as exc:
+        if isinstance(exc, EmailProviderError):
+            failure_code = safe_provider_error_code(exc)
+        elif isinstance(exc, MailyServiceUnavailable):
+            failure_code = exc.code
+        else:
+            failure_code = "operation_failed"
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", failure_code):
+            failure_code = "operation_failed"
+        current_app.logger.warning(
+            "maily_domain_association_failed correlation_id=%s stage=%s "
+            "exception_type=%s reason_code=%s",
+            correlation_id, stage, type(exc).__name__, failure_code)
+        if registered_resource is not None and not committed:
+            try:
+                core.resource_context.invalidate(
+                    registered_resource.id,
+                    expected_revision=max(1, int(getattr(registered_resource, "revision", 1))))
+            except Exception:
+                current_app.logger.warning(
+                    "maily_domain_association_resource_cleanup_failed correlation_id=%s",
+                    correlation_id)
         abort(503)
 
 

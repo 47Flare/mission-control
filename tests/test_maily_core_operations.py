@@ -23,6 +23,7 @@ class Resources:
     def __init__(self):
         self.service_id = "svc-lab"
         self.revoked = set()
+        self.registered = []
 
     def resolve_service_id(self, _key, *, permission, context=None):
         return self.service_id
@@ -34,6 +35,7 @@ class Resources:
         return None if resource_id in self.revoked else {"id": resource_id}
 
     def register(self, _account_id, _service_id, _kind, external_ref, _metadata):
+        self.registered.append((_account_id, _service_id, _kind, external_ref))
         return SimpleNamespace(id="new-resource-" + external_ref, revision=1)
 
     def invalidate(self, _resource_id, *, expected_revision):
@@ -116,6 +118,60 @@ class CoreWriteTests(unittest.TestCase):
                 ("mailbox-assoc", "meireles.47flare.com", "remote-box",
                  "maily-test@meireles.47flare.com", "account-lab", "svc-lab",
                  "mailbox-resource"))
+
+    def test_domain_association_is_idempotent_and_records_the_account_edge(self):
+        provider_inventory = {"domains": [{"name": "47flare.com"}], "accounts": []}
+        with patch.object(email_manager, "adapter", return_value=self.provider), \
+             patch.object(email_manager, "inventory", return_value=provider_inventory):
+            client = self.app.test_client()
+            response = client.post("/dashboard/email/associations", data={
+                "domain": "47flare.com", "account_id": "account-lab", "service_id": "svc-lab"})
+            replay = client.post("/dashboard/email/associations", data={
+                "domain": "47flare.com", "account_id": "account-lab", "service_id": "svc-lab"})
+        self.assertEqual((response.status_code, replay.status_code), (303, 303))
+        with self.storage.transaction() as db:
+            link = db.execute(
+                "SELECT account_id,service_id,state,registry_state FROM maily_domain_service_links "
+                "WHERE domain=?", ("47flare.com",)).fetchone()
+            audits = db.execute(
+                "SELECT action,resource_type,account_id,service_id,resource_ref "
+                "FROM maily_association_audit WHERE resource_ref=?", ("47flare.com",)).fetchall()
+        self.assertEqual(tuple(link), ("account-lab", "svc-lab", "active", "active"))
+        self.assertEqual(len(audits), 1)
+        self.assertEqual(tuple(audits[0]),
+                         ("associate", "domain", "account-lab", "svc-lab", "47flare.com"))
+        self.assertEqual(len(self.resources.registered), 1)
+
+    def test_domain_association_cannot_reassign_an_active_domain_between_accounts(self):
+        self.services.account_context = lambda _account: ClientContext("account-b", "account-b", False)
+        provider_inventory = {"domains": [{"name": "meireles.47flare.com"}], "accounts": []}
+        with patch.object(email_manager, "adapter", return_value=self.provider), \
+             patch.object(email_manager, "inventory", return_value=provider_inventory):
+            response = self.app.test_client().post("/dashboard/email/associations", data={
+                "domain": "meireles.47flare.com", "account_id": "account-b", "service_id": "svc-lab"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.resources.registered, [])
+        with self.storage.transaction() as db:
+            link = db.execute(
+                "SELECT account_id,service_id,state FROM maily_domain_service_links "
+                "WHERE domain=?", ("meireles.47flare.com",)).fetchone()
+        self.assertEqual(tuple(link), ("account-lab", "svc-lab", "active"))
+
+    def test_domain_association_logs_only_sanitized_failure_stage(self):
+        self.resources.register = Mock(side_effect=RuntimeError("SECRET_SENTINEL sensitive detail"))
+        provider_inventory = {"domains": [{"name": "47flare.com"}], "accounts": []}
+        with patch.object(email_manager, "adapter", return_value=self.provider), \
+             patch.object(email_manager, "inventory", return_value=provider_inventory), \
+             self.assertLogs(self.app.logger.name, level="WARNING") as captured:
+            response = self.app.test_client().post("/dashboard/email/associations", data={
+                "domain": "47flare.com", "account_id": "account-lab", "service_id": "svc-lab"})
+        rendered = "\n".join(captured.output)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("maily_domain_association_failed", rendered)
+        self.assertIn("stage=resource_registry", rendered)
+        self.assertIn("exception_type=RuntimeError", rendered)
+        self.assertNotIn("SECRET_SENTINEL", rendered)
+        self.assertNotIn("account-lab", rendered)
 
     def test_authorized_scoped_operation_reaches_jmap_adapter(self):
         from maily.adapters import stalwart_write

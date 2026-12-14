@@ -1,6 +1,6 @@
 # 47Flare Maily
 
-## Maily 1.8.1 — correção do detalhe mobile
+## Maily 1.8.2 — associação de domínio resiliente e observável
 
 A vista de detalhe de domínio força a quebra de nomes longos, endereços e
 valores DNS para manter o conteúdo dentro do Dashboard Shell em ecrãs estreitos.
