@@ -345,8 +345,12 @@ class DomainWatcherTests(unittest.TestCase):
         package = Path(__file__).parents[1] / "domain_watcher"
         manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
         project = (package / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertEqual(manifest["version"], "0.2.7")
+        self.assertEqual(manifest["version"], "0.2.9")
         self.assertIn(f'version = "{manifest["version"]}"', project)
+        navigation = {entry["key"]: entry for entry in manifest["navigation"]}
+        self.assertEqual(navigation["domain-watcher.home"]["path"], "/domain-watcher/")
+        self.assertEqual(navigation["domain-watcher.home"]["permission"], "domain-watcher:view")
+        self.assertEqual(navigation["domain-watcher.home"].get("roles", []), [])
         policies = {item["event"]: item for item in manifest["notification_events"]}
         self.assertEqual(set(policies), set(manifest["events"]))
         self.assertEqual(set(policies), {
