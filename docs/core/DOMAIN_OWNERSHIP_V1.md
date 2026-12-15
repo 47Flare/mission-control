@@ -1,6 +1,8 @@
 # Core Domain Ownership V1
 
-**Estado:** candidato Core em implementação. O contrato não altera manifests de
+**Estado:** implementado no Core DEV, inicialmente publicado em
+`atlas-resource-registry-admin-cebe89d` e revisto/estendido em
+`atlas-client-experience-core-1e231b1`. O contrato não altera manifests de
 plugins. A integração de cada plugin exige aprovação host-owned da capability e
 coordenação com o respetivo responsável.
 

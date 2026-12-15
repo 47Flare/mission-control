@@ -318,6 +318,16 @@ class DomainOwnershipStore:
                 );
                 CREATE INDEX IF NOT EXISTS core_domain_migration_crosswalk_resolution_lookup
                     ON core_domain_migration_crosswalk_resolutions(snapshot_id,proposal_id,created_at);
+                CREATE TRIGGER IF NOT EXISTS core_domain_migration_crosswalk_resolutions_no_update
+                BEFORE UPDATE ON core_domain_migration_crosswalk_resolutions
+                BEGIN
+                    SELECT RAISE(ABORT, 'append_only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS core_domain_migration_crosswalk_resolutions_no_delete
+                BEFORE DELETE ON core_domain_migration_crosswalk_resolutions
+                BEGIN
+                    SELECT RAISE(ABORT, 'append_only');
+                END;
                 CREATE TABLE IF NOT EXISTS core_domain_migration_import_plans (
                     plan_digest TEXT PRIMARY KEY,
                     operation_id TEXT NOT NULL,

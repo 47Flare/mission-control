@@ -65,6 +65,33 @@ class DomainOwnershipStoreTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_domain(value)
 
+    def test_domain_migration_crosswalk_resolution_history_is_append_only(self):
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("""INSERT INTO core_domain_migration_snapshots
+                (snapshot_id,operation_id,schema_version,created_at,expires_at,complete,
+                 sections_json,checksum,created_by_ref)
+                VALUES('snapshot-test','operation-test',1,'2026-12-15T00:00:00Z',
+                       '2026-12-16T00:00:00Z',1,'{}',?,?)""",
+                ("a" * 64, "actor-ref"))
+            db.execute("""INSERT INTO core_domain_migration_crosswalk_staging
+                (proposal_id,snapshot_id,plugin_domain_id,account_id,canonical_domain,
+                 resource_id,state,reason_code,actor_hash,created_at)
+                VALUES('proposal-test','snapshot-test','plugin-domain','acct-a',
+                       'a.example.test','resource-a','pending_review','candidate_validated',
+                       'actor-hash','2026-12-15T00:00:00Z')""")
+            db.execute("""INSERT INTO core_domain_migration_crosswalk_resolutions
+                (resolution_id,snapshot_id,proposal_id,source_domain_id,account_id,
+                 canonical_domain,resource_id,state,actor_hash,reason,created_at)
+                VALUES('resolution-test','snapshot-test','proposal-test','domain-test',
+                       'acct-a','a.example.test','resource-a','linked','actor-hash',
+                       'synthetic approval','2026-12-15T00:00:00Z')""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("UPDATE core_domain_migration_crosswalk_resolutions "
+                           "SET state='linked' WHERE resolution_id='resolution-test'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("DELETE FROM core_domain_migration_crosswalk_resolutions "
+                           "WHERE resolution_id='resolution-test'")
+
     def test_admin_association_is_confirmed_audited_and_account_unique(self):
         with self.assertRaises(DomainOwnershipError) as required:
             self.store.associate_admin("acct-a", "example.test", "admin",
