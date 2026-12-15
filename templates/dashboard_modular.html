@@ -14,9 +14,10 @@
     .client-security{margin:24px 0;padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--panel)}.client-security p{color:var(--muted)}.client-security form{display:inline-block;margin:6px 8px 6px 0}.client-security button,.client-security a{display:inline-block;padding:10px 14px;border:1px solid var(--line);border-radius:10px;color:var(--text);background:transparent;font:inherit;text-decoration:none;cursor:pointer}.client-security button:hover,.client-security a:hover{border-color:var(--accent)}
     @media(max-width:700px){main{padding-bottom:180px}}
   </style>
+  {% if core_identity_role|default('') == 'client' %}<link rel="stylesheet" href="/dashboard/client-experience.css?v=20261215-client-1">{% endif %}
   <script src="/dashboard/preferences.js" defer></script>
 </head>
-<body>
+<body{% if core_identity_role|default('') == 'client' %} class="client-experience"{% endif %}>
   <main>
     <div class="brand">47Flare Mission Control <span class="description">{% if dashboard_role_label == 'Administração' %}<span class="command-pt">/ Administração</span><span class="command-en">/ Administration</span>{% else %}<span class="command-pt">/ Área de cliente</span><span class="command-en">/ Client area</span>{% endif %}{% if dashboard_identity_label %} · {{ dashboard_identity_label }}{% endif %}</span></div>
     <section class="intro"><h1>{% if dashboard_role_label == 'Administração' %}<span class="command-pt">O teu centro de operações</span><span class="command-en">Your operations centre</span>{% else %}<span class="command-pt">A tua conta 47Flare</span><span class="command-en">Your 47Flare account</span>{% endif %}</h1><p>{% if dashboard_role_label == 'Administração' %}<span class="command-pt">Interfaces disponíveis nesta composição. O estado operacional não é consultado por esta página.</span><span class="command-en">Interfaces available in this composition. This page does not query operational status.</span>{% else %}<span class="command-pt">Recursos disponíveis para o contexto de conta selecionado.</span><span class="command-en">Resources available to the selected account context.</span>{% endif %}</p>
