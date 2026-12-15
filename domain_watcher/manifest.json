@@ -1,12 +1,20 @@
 {
   "name": "domain-watcher",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
   "entrypoint": "domain_watcher.plugin:create_plugin",
   "services": [
     "domain-watcher.domains"
+  ],
+  "navigation": [
+    {
+      "key": "domain-watcher.home",
+      "path": "/domain-watcher/",
+      "label": {"pt": "Domainer — Domínios", "en": "Domainer — Domains"},
+      "permission": "domain-watcher:view"
+    }
   ],
   "events": [
     "domain_watcher.incident.opened",
