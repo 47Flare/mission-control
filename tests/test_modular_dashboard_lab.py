@@ -460,6 +460,11 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertEqual(client_css.status_code, 200)
         self.assertTrue(client_css.content_type.startswith("text/css"))
         self.assertEqual(client_css.headers.get("X-Content-Type-Options"), "nosniff")
+        client_css_csp = client_css.headers.get("Content-Security-Policy", "")
+        self.assertIn("default-src 'none'", client_css_csp)
+        self.assertIn("style-src 'unsafe-inline'", client_css_csp)
+        self.assertIn("base-uri 'none'", client_css_csp)
+        self.assertIn("frame-ancestors 'none'", client_css_csp)
         serve.assert_called_once_with(
             Path(__file__).resolve().parents[1] / "static",
             "client-experience.css", mimetype="text/css")
