@@ -1,6 +1,8 @@
 # Core domain ownership migration v2
 
-**Implementation:** Core DEV release `atlas-client-experience-core-1e231b1`.
+**Implementation:** Core DEV release `atlas-domainer-append-only-e7dc804`
+(with client shell and ownership link validation from
+`atlas-client-experience-core-1e231b1`).
 **Scope:** contract and operator handoff only. It does not authorize a DEV
 data migration, Domainer activation, or cutover.
 
@@ -104,8 +106,8 @@ The Core route is
 The corresponding `DomainOwnershipMigrationView` can stage proposals and read
 the latest decisions, but cannot resolve them. Core rejects cross-account,
 inactive, stale-epoch, mismatched-service/type/provider/resource and duplicate
-links. The decision history is append-only at the application layer; a follow-
-up hardens the SQLite table against direct update/delete.
+links. The decision history is append-only and the current Core release
+enforces it with SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers.
 
 `core.domain_ownership_provider` is an approved hook. Its provider callback is
 limited to the active `domain-watcher` source. The Core consumer revalidates

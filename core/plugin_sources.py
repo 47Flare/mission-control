@@ -51,6 +51,14 @@ _CATALOG = (
      "hosting_plugin", "hosting_plugin", ("hosting",), True),
 )
 
+# Static host-owned Resource Registry read scopes. A manifest can declare a
+# resource type but cannot grant its own Core read access. Keep the scope exact
+# to the trusted consumer and its declared resource types.
+_RESOURCE_READ_TYPES = {
+    "maily": ("maily.domain", "maily.mailbox"),
+}
+_RESOURCE_READ_RELATIONS = {}
+
 _SOURCE_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -409,6 +417,8 @@ def core_plugin_sources(*, package_root=None, allow_source_tree=False,
             loader=loader,
             port_keys=port_keys,
             initialize_on_startup=initialize_on_startup,
+            resource_read_types=_RESOURCE_READ_TYPES.get(name, ()),
+            resource_read_relations=_RESOURCE_READ_RELATIONS.get(name, ()),
         ))
     for spec in specs:
         try:
