@@ -99,6 +99,11 @@ class CorePluginCatalogTests(unittest.TestCase):
         maily = next(source for source in sources if source.manifest.name == "maily")
         self.assertEqual(ticker.port_keys,
                          ("core.plugin_storage", "core.account_context"))
+        self.assertEqual(maily.resource_read_types,
+                         ("maily.domain", "maily.mailbox"))
+        self.assertEqual(maily.resource_read_relations, ())
+        self.assertEqual(next(source for source in sources if source.manifest.name == "ticker")
+                         .resource_read_types, ())
         self.assertIn("core.dns_resolver", maily.port_keys)
         self.assertIn("core.customer_storage", maily.port_keys)
         storage_approvals = {

@@ -1,6 +1,9 @@
 # Core Domain Ownership V1
 
-**Estado:** candidato Core em implementação. O contrato não altera manifests de
+**Estado:** implementado no Core DEV, inicialmente publicado em
+`atlas-resource-registry-admin-cebe89d` e revisto/estendido em
+`atlas-client-experience-core-1e231b1`; o reforço append-only está em
+`atlas-domainer-append-only-e7dc804`. O contrato não altera manifests de
 plugins. A integração de cada plugin exige aprovação host-owned da capability e
 coordenação com o respetivo responsável.
 
@@ -84,11 +87,28 @@ plugin chamador. A resposta nunca inclui token DNS, motivo administrativo, ator 
 histórico. Os resource IDs são expostos apenas dentro da ligação do plugin
 autorizado.
 
-O host ainda tem de aprovar `core.domain_ownership` individualmente para cada
-plugin no catálogo privado. Domain Watcher e Maily não foram alterados por este
-trabalho; até ao seu acordo e declaração no manifesto, esta capability não lhes é
-entregue. O mapa inicial de permissions/services é mantido no Core para impedir
-que um plugin escolha livremente a permissão ou serviço usados na revalidação.
+Depois do marcador atómico de cutover, a fonte desta vista é exclusivamente o
+provider Domainer aprovado; indisponibilidade falha fechadamente, sem fallback
+para o inventário Core. O Core valida cada chamada antes e depois do provider:
+identidade, contexto de conta, plugin ativo, associação e permissão do serviço
+concreto. Cada ligação devolvida pelo provider para o plugin chamador é verificada
+no Resource Registry por conta, provider, service ID resolvido pelo Core, tipo,
+ID, estado e época atuais. O Core compara ainda a metadata de domínio allowlisted
+(`fqdn` para `domain-watcher`, `domain` para `maily`) com o domínio retornado.
+Links malformados, repetidos, desconhecidos, revogados, pertencentes a outra
+conta ou inconsistentes falham fechadamente.
+
+O host aprova `core.domain_ownership` individualmente para cada distribuição no
+catálogo privado; um manifesto não se autoaprova. O mapa Core associa
+`domain-watcher` a `domain-watcher:view` / `domain-watcher.domains` / `domain` e
+`maily` a `email:view` / `maily.email` / `maily.domain`, impedindo o plugin de
+escolher permissão, service key ou tipo usados na revalidação. Maily ainda não
+declara nem consome esta porta: o plugin usa o contrato `hosting` para
+`domain_email_authorized`, enquanto `maily/core_limits.py` resolve
+`maily.email` e consulta `core.service_entitlements` no contexto de cada pedido.
+O bridge de leitura Core já suporta e valida um link Registry Maily, mas a
+integração funcional de domínios de email com a fonte canónica Domainer exige
+alteração e revisão próprias do plugin Maily antes do cutover.
 
 ## Auditoria
 

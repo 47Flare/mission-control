@@ -28,6 +28,7 @@ _PLUGIN_DOMAIN_SERVICES = {
     "domain-watcher": ("domain-watcher:view", "domain-watcher.domains", "domain"),
     "maily": ("email:view", "maily.email", "maily.domain"),
 }
+_PLUGIN_DOMAIN_METADATA_KEYS = {"domain-watcher": "fqdn", "maily": "domain"}
 
 
 def emit_domain_core_audit(audit, identity, event, result, *, account_id=None,
@@ -317,6 +318,16 @@ class DomainOwnershipStore:
                 );
                 CREATE INDEX IF NOT EXISTS core_domain_migration_crosswalk_resolution_lookup
                     ON core_domain_migration_crosswalk_resolutions(snapshot_id,proposal_id,created_at);
+                CREATE TRIGGER IF NOT EXISTS core_domain_migration_crosswalk_resolutions_no_update
+                BEFORE UPDATE ON core_domain_migration_crosswalk_resolutions
+                BEGIN
+                    SELECT RAISE(ABORT, 'append_only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS core_domain_migration_crosswalk_resolutions_no_delete
+                BEFORE DELETE ON core_domain_migration_crosswalk_resolutions
+                BEGIN
+                    SELECT RAISE(ABORT, 'append_only');
+                END;
                 CREATE TABLE IF NOT EXISTS core_domain_migration_import_plans (
                     plan_digest TEXT PRIMARY KEY,
                     operation_id TEXT NOT NULL,
@@ -1863,7 +1874,7 @@ class DomainOwnershipDirectory:
     def __init__(self, store, *, identity, authorization, client_context,
                  account_context_resolver, service_id_resolver,
                  service_is_active, plugin_is_active,
-                 ownership_source_resolver=None, audit=None):
+                 ownership_source_resolver=None, resource_metadata_resolver=None, audit=None):
         self._store = store
         self._identity = identity
         self._authorization = authorization
@@ -1873,6 +1884,7 @@ class DomainOwnershipDirectory:
         self._service_is_active = service_is_active
         self._plugin_is_active = plugin_is_active
         self._ownership_source_resolver = ownership_source_resolver
+        self._resource_metadata_resolver = resource_metadata_resolver
         self._audit = audit
 
     def for_plugin(self, plugin_id):
@@ -1899,7 +1911,9 @@ class _PluginDomainOwnershipView:
         required_permission, service_key, resource_type = _PLUGIN_DOMAIN_SERVICES[plugin_id]
         if identity.role == "client":
             current = host._client_context()
-            if not isinstance(current, ClientContext) or (context is not None and context != current):
+            if (not isinstance(current, ClientContext)
+                    or current.access_account_id != identity.account_id
+                    or (context is not None and context != current)):
                 raise DomainOwnershipError("account_context_invalid")
             client = current
         elif identity.role == "superadmin":
@@ -1959,9 +1973,17 @@ class _PluginDomainOwnershipView:
     def _list_from_domainer(self, identity, client, plugin_id, service_key, limit):
         host = self._directory
         resolver = host._ownership_source_resolver
-        if not callable(resolver):
+        resource_metadata_resolver = host._resource_metadata_resolver
+        required_permission, _, resource_type = _PLUGIN_DOMAIN_SERVICES[plugin_id]
+        metadata_key = _PLUGIN_DOMAIN_METADATA_KEYS[plugin_id]
+        if not callable(resolver) or not callable(resource_metadata_resolver):
             raise DomainOwnershipError("domain_ownership_provider_unavailable")
         try:
+            service_id = host._service_id_resolver(
+                client.access_account_id, service_key, plugin_id)
+            if (not service_id or host._service_is_active(
+                    client.access_account_id, service_id, plugin_id) is not True):
+                raise ValueError("service unavailable")
             provider = resolver(plugin_id)
             if provider is None or not callable(getattr(provider, "list_domains", None)):
                 raise ValueError("provider unavailable")
@@ -1976,17 +1998,52 @@ class _PluginDomainOwnershipView:
             if not isinstance(result, (tuple, list)) or len(result) > limit:
                 raise ValueError("invalid provider result")
             output = []
+            seen_domain_ids = set()
+            seen_links = set()
             for row in result:
                 if (not isinstance(row, dict)
                         or not isinstance(row.get("id"), str)
                         or not isinstance(row.get("domain"), str)
                         or not isinstance(row.get("services"), (tuple, list))):
                     raise ValueError("invalid provider result")
-                services = tuple(item for item in row["services"]
-                    if isinstance(item, dict) and item.get("plugin_id") == plugin_id)
+                if row["id"] in seen_domain_ids:
+                    raise ValueError("duplicate provider domain")
+                seen_domain_ids.add(row["id"])
+                canonical_domain = normalize_domain(row["domain"])
+                services = []
+                for item in row["services"]:
+                    if (not isinstance(item, dict)
+                            or set(item) != {"plugin_id", "resource_type", "resource_id"}
+                            or item.get("plugin_id") not in _PLUGIN_DOMAIN_SERVICES):
+                        raise ValueError("invalid provider result")
+                    link_key = (item["plugin_id"], item["resource_type"], item["resource_id"])
+                    if link_key in seen_links:
+                        raise ValueError("duplicate provider resource link")
+                    seen_links.add(link_key)
+                    linked_plugin = item["plugin_id"]
+                    _, _, linked_resource_type = _PLUGIN_DOMAIN_SERVICES[linked_plugin]
+                    resource_id = item.get("resource_id")
+                    if (item.get("resource_type") != linked_resource_type
+                            or not isinstance(resource_id, str) or not resource_id):
+                        raise ValueError("invalid provider resource link")
+                    if linked_plugin != plugin_id:
+                        continue
+                    # The Domainer owns canonical domain data after cutover;
+                    # Core still checks the exact account/provider/service/type/
+                    # epoch/resource in Registry and matches the FQDN metadata.
+                    metadata = resource_metadata_resolver(
+                        account_id=client.access_account_id, plugin_id=plugin_id,
+                        service_id=service_id, resource_type=resource_type,
+                        resource_id=resource_id, allowed_metadata_keys=(metadata_key,))
+                    if (not isinstance(metadata, dict)
+                            or not isinstance(metadata.get(metadata_key), str)
+                            or normalize_domain(metadata[metadata_key]) != canonical_domain):
+                        raise ValueError("provider resource link is not current")
+                    services.append(item)
+                services = tuple(services)
                 if not services:
                     continue
-                output.append({"id": row["id"], "domain": row["domain"],
+                output.append({"id": row["id"], "domain": canonical_domain,
                     "state": row.get("state", "unknown"),
                     "verification_method": row.get("verification_method"),
                     "verified_at": row.get("verified_at"),
@@ -1995,6 +2052,37 @@ class _PluginDomainOwnershipView:
             raise
         except Exception:
             raise DomainOwnershipError("domain_ownership_provider_unavailable") from None
+        # Close revocation races while the provider was running. The response is
+        # released only if the same live identity, account context, service and
+        # permission still authorize this exact request.
+        current = host._identity.current_identity()
+        if (current is None or current.authenticated is not True
+                or current.subject_id != identity.subject_id
+                or current.role != identity.role
+                or host._plugin_is_active(plugin_id) is not True):
+            raise DomainOwnershipError("permission_denied")
+        if (identity.role == "client"
+                and current.account_id != client.access_account_id):
+            raise DomainOwnershipError("account_context_invalid")
+        if identity.role == "client":
+            live_client = host._client_context()
+        else:
+            live_client = host._account_context_resolver(client.access_account_id)
+        if live_client != client:
+            raise DomainOwnershipError("account_context_invalid")
+        try:
+            live_service_id = host._service_id_resolver(
+                client.access_account_id, service_key, plugin_id)
+            live_decision = host._authorization.authorize(AuthorizationRequest(
+                identity=current, permission=required_permission, client=live_client,
+                resource_type=resource_type))
+        except Exception:
+            raise DomainOwnershipError("permission_denied") from None
+        if (live_service_id != service_id
+                or host._service_is_active(client.access_account_id,
+                    live_service_id, plugin_id) is not True
+                or getattr(live_decision, "allowed", False) is not True):
+            raise DomainOwnershipError("permission_denied")
         if host._audit is not None:
             emit_domain_core_audit(host._audit, identity,
                 "domain.ownership_directory_read", "success",

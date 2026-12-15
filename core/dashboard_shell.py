@@ -553,6 +553,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         return send_from_directory(static_root, "preferences.js",
                                    mimetype="application/javascript")
 
+    @app.get("/dashboard/client-experience.css", endpoint="core_dashboard_client_experience_css")
+    def modular_client_experience_css():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "client-experience.css",
+                                   mimetype="text/css")
+
     @app.get("/dashboard/core-customers.js", endpoint="core_dashboard_customers_js")
     def modular_core_customers_js():
         if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():

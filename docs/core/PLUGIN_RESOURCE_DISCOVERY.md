@@ -2,7 +2,7 @@
 
 **Contrato:** Resource Registry v1, extensão declarativa opcional ao Plugin Contract v1.0 / Core API 1.1.0.
 **Código:** `core/resource_registry.py`, `core/contracts.py`, `core/plugin_registry.py`, `core/plugins.py`.
-**Estado:** Resource Registry v1 está publicado no standalone DEV `atlas-resource-registry-798cde5`. A extensão opcional de leitura com contexto administrativo está implementada nesta branch e aguarda publicação DEV. Nenhum plugin especializado é alterado por esta extensão; a adoção cabe aos respetivos agentes.
+**Estado:** Resource Registry v1 e as leituras com contexto administrativo estão publicados no standalone DEV. O catálogo host-owned limita os tipos e relações por consumidor; declarações de manifesto não concedem scopes.
 
 ### Projeção comum de domínios por conta
 
@@ -126,7 +126,7 @@ Declara `database`, regista a referência à base associada ao serviço SQL-eler
 
 ### Maily
 
-Declara `maily.domain` com `domain_key: "domain"`; o Core pode então exibir os domínios ligados ao serviço Maily sem exigir uma segunda relação Maily domínio↔conta. O plugin continua a descobrir recursos pela conta atual e pelas permissões aprovadas. Credenciais Stalwart e operações de caixas permanecem no plugin/Secret Store.
+O catálogo estático host-owned limita o Maily aos tipos `maily.domain` e `maily.mailbox`; o plugin só recebe os recursos ativos, associados à conta/serviço selecionados e permitidos pelo contexto e autorização Core. O manifesto não pode ampliar esse scope. `maily.domain` declara `domain_key: "domain"`, permitindo ao Core apresentar domínios ligados a serviços sem criar uma segunda relação Maily domínio↔conta. O plugin continua a descobrir recursos pela conta atual e permissões aprovadas. Credenciais Stalwart e operações de caixas permanecem no plugin/Secret Store.
 
 ### Ações futuras da Kiki
 

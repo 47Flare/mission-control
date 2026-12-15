@@ -14,8 +14,10 @@ from core.domain_ownership import (
     emit_domain_core_audit,
     normalize_domain,
 )
-from core.contracts import ClientContext
+from core.contracts import AuthorizationDecision, ClientContext, Identity
 from core.audit_center import _category, _event_source
+from core.plugin_registry import manifest_from_mapping
+from core.resource_registry import SQLiteResourceRegistry
 
 
 class Clock:
@@ -62,6 +64,33 @@ class DomainOwnershipStoreTests(unittest.TestCase):
         for value in ("https://example.com", "a..example.com", "*.example.com", "localhost"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_domain(value)
+
+    def test_domain_migration_crosswalk_resolution_history_is_append_only(self):
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("""INSERT INTO core_domain_migration_snapshots
+                (snapshot_id,operation_id,schema_version,created_at,expires_at,complete,
+                 sections_json,checksum,created_by_ref)
+                VALUES('snapshot-test','operation-test',1,'2026-12-15T00:00:00Z',
+                       '2026-12-16T00:00:00Z',1,'{}',?,?)""",
+                ("a" * 64, "actor-ref"))
+            db.execute("""INSERT INTO core_domain_migration_crosswalk_staging
+                (proposal_id,snapshot_id,plugin_domain_id,account_id,canonical_domain,
+                 resource_id,state,reason_code,actor_hash,created_at)
+                VALUES('proposal-test','snapshot-test','plugin-domain','acct-a',
+                       'a.example.test','resource-a','pending_review','candidate_validated',
+                       'actor-hash','2026-12-15T00:00:00Z')""")
+            db.execute("""INSERT INTO core_domain_migration_crosswalk_resolutions
+                (resolution_id,snapshot_id,proposal_id,source_domain_id,account_id,
+                 canonical_domain,resource_id,state,actor_hash,reason,created_at)
+                VALUES('resolution-test','snapshot-test','proposal-test','domain-test',
+                       'acct-a','a.example.test','resource-a','linked','actor-hash',
+                       'synthetic approval','2026-12-15T00:00:00Z')""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("UPDATE core_domain_migration_crosswalk_resolutions "
+                           "SET state='linked' WHERE resolution_id='resolution-test'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("DELETE FROM core_domain_migration_crosswalk_resolutions "
+                           "WHERE resolution_id='resolution-test'")
 
     def test_admin_association_is_confirmed_audited_and_account_unique(self):
         with self.assertRaises(DomainOwnershipError) as required:
@@ -189,6 +218,267 @@ class DomainOwnershipStoreTests(unittest.TestCase):
         with self.assertRaises(DomainOwnershipError) as mismatch:
             view.list_domains(context=ClientContext("acct-b", "acct-b"))
         self.assertEqual(mismatch.exception.code, "account_context_invalid")
+
+    def test_domainer_provider_read_revalidates_registry_link_and_account_scope(self):
+        account = {"value": "acct-a"}
+        identity = type("Identity", (), {"subject_id": "client-a", "account_id": "acct-a",
+            "role": "client", "authenticated": True})()
+        context = ClientContext("acct-a", "acct-a")
+        class IdentityService:
+            def current_identity(self):
+                return identity
+        class Provider:
+            def list_domains(self, host_context, *, limit):
+                self.context = host_context
+                self.limit = limit
+                return ({"id": "dom-a", "domain": "a.example.test", "state": "active",
+                    "services": ({"plugin_id": "domain-watcher", "resource_type": "domain",
+                                  "resource_id": "res-a"},)},)
+        provider = Provider()
+        checked = []
+        directory = DomainOwnershipDirectory(self.store,
+            identity=IdentityService(),
+            authorization=type("Authorization", (), {"authorize": lambda *_args:
+                type("Decision", (), {"allowed": True})()})(),
+            client_context=lambda: context,
+            account_context_resolver=lambda _account: context,
+            service_id_resolver=lambda *_args: "service-a",
+            service_is_active=lambda *_args: True,
+            plugin_is_active=lambda _plugin: True,
+            ownership_source_resolver=lambda _plugin: provider,
+            resource_metadata_resolver=lambda **values: checked.append(values) or
+                ({"fqdn": "a.example.test"} if values["account_id"] == account["value"]
+                 and values["service_id"] == "service-a" and values["resource_id"] == "res-a"
+                 else None))
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1 WHERE singleton=1")
+            db.commit()
+        rows = directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual([row["domain"] for row in rows], ["a.example.test"])
+        self.assertEqual(rows[0]["services"][0]["resource_id"], "res-a")
+        self.assertEqual(checked, [{"account_id": "acct-a", "plugin_id": "domain-watcher",
+            "service_id": "service-a", "resource_type": "domain", "resource_id": "res-a",
+            "allowed_metadata_keys": ("fqdn",)}])
+        self.assertEqual(provider.context.account_id, "acct-a")
+        self.assertTrue(provider.context.authorization_checked)
+
+        # A provider cannot make a B-owned resource visible under A's context.
+        account["value"] = "acct-b"
+        with self.assertRaises(DomainOwnershipError) as denied:
+            directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual(denied.exception.code, "domain_ownership_provider_unavailable")
+
+    def test_domainer_provider_rejects_duplicate_resource_links(self):
+        identity = type("Identity", (), {"subject_id": "client-a", "account_id": "acct-a",
+            "role": "client", "authenticated": True})()
+        context = ClientContext("acct-a", "acct-a")
+        class Provider:
+            def list_domains(self, _context, *, limit):
+                link = {"plugin_id": "domain-watcher", "resource_type": "domain",
+                        "resource_id": "res-a"}
+                return ({"id": "dom-a", "domain": "a.example.test",
+                    "services": (link, dict(link))},)
+        directory = DomainOwnershipDirectory(self.store,
+            identity=type("IdentityService", (), {"current_identity": lambda _self: identity})(),
+            authorization=type("Authorization", (), {"authorize": lambda *_args:
+                type("Decision", (), {"allowed": True})()})(),
+            client_context=lambda: context,
+            account_context_resolver=lambda _account: context,
+            service_id_resolver=lambda *_args: "service-a",
+            service_is_active=lambda *_args: True,
+            plugin_is_active=lambda _plugin: True,
+            ownership_source_resolver=lambda _plugin: Provider(),
+            resource_metadata_resolver=lambda **_values: {"fqdn": "a.example.test"})
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1 WHERE singleton=1")
+            db.commit()
+        with self.assertRaises(DomainOwnershipError) as denied:
+            directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual(denied.exception.code, "domain_ownership_provider_unavailable")
+
+    def test_domainer_provider_rechecks_permission_and_service_after_callback(self):
+        state = {"allowed": True, "active": True, "account": "acct-a",
+                 "mutation": "account"}
+        context = ClientContext("acct-a", "acct-a")
+        class Provider:
+            def list_domains(self, _context, *, limit):
+                if state["mutation"] == "account":
+                    state["account"] = "acct-b"
+                else:
+                    state["allowed"] = False
+                    state["active"] = False
+                return ({"id": "dom-a", "domain": "a.example.test",
+                    "services": ({"plugin_id": "domain-watcher", "resource_type": "domain",
+                                  "resource_id": "res-a"},)},)
+        class IdentityService:
+            def current_identity(self):
+                return type("Identity", (), {"subject_id": "client-a",
+                    "account_id": state["account"], "role": "client",
+                    "authenticated": True})()
+        class Authorization:
+            def authorize(self, *_args):
+                return type("Decision", (), {"allowed": state["allowed"]})()
+        directory = DomainOwnershipDirectory(self.store,
+            identity=IdentityService(),
+            authorization=Authorization(), client_context=lambda: context,
+            account_context_resolver=lambda _account: context,
+            service_id_resolver=lambda *_args: "service-a",
+            service_is_active=lambda *_args: state["active"],
+            plugin_is_active=lambda _plugin: True,
+            ownership_source_resolver=lambda _plugin: Provider(),
+            resource_metadata_resolver=lambda **_values: {"fqdn": "a.example.test"})
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1 WHERE singleton=1")
+            db.commit()
+        with self.assertRaises(DomainOwnershipError) as denied:
+            directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual(denied.exception.code, "account_context_invalid")
+
+        state.update(account="acct-a", mutation="revoke")
+        with self.assertRaises(DomainOwnershipError) as denied:
+            directory.for_plugin("domain-watcher").list_domains(context=context)
+        self.assertEqual(denied.exception.code, "permission_denied")
+
+    def test_domainer_provider_uses_live_registry_metadata_for_account_and_revocation(self):
+        service_map = {("acct-a", "service-a"): True, ("acct-b", "service-b"): True,
+                       ("acct-a", "maily-service-a"): True}
+        active = {"domain-watcher": True, "maily": True}
+        registry = SQLiteResourceRegistry(Path(self.temp.name) / "resource-registry.sqlite3",
+            service_is_active=lambda account, service, plugin:
+                plugin in {"domain-watcher", "maily"}
+                and service_map.get((account, service)) is True,
+            services_for_account=lambda _account: (),
+            core_servers_for_account=lambda _account: ())
+        registry.initialize_schema()
+        registry.synchronize_lifecycle(active)
+        manifest = manifest_from_mapping({
+            "name": "domain-watcher", "version": "0.2.9",
+            "entrypoint": "domain_watcher.plugin:create_plugin",
+            "api_min": "1.1.0", "api_max": "1.1.0", "dependencies": [],
+            "services": ["domain-watcher.domains"],
+            "permissions": ["domain-watcher:manage"],
+            "resource_registry": {"version": 1, "types": [
+                {"id": "domain", "version": "1.0.0", "metadata": {"fqdn": "string"}}],
+                "relations": []}})
+        maily_manifest = manifest_from_mapping({
+            "name": "maily", "version": "1.8.3",
+            "entrypoint": "maily.plugin:create_plugin",
+            "api_min": "1.1.0", "api_max": "1.1.0", "dependencies": [],
+            "services": ["maily.email"], "permissions": ["email:view"],
+            "resource_registry": {"version": 1, "types": [
+                {"id": "maily.domain", "version": "1.0.0", "metadata": {"domain": "string"}}],
+                "relations": []}})
+        current_account = {"value": "acct-a"}
+        identity = Identity("client-a", "acct-a", "client")
+        class RegistrationIdentity:
+            def __init__(self, account):
+                self.account = account
+            def current_identity(self):
+                return Identity("client-provider", self.account, "client")
+        class IdentityService:
+            def current_identity(self):
+                return identity
+        class Authorization:
+            def authorize(self, _request):
+                return AuthorizationDecision(True, "allowed")
+        def registry_view(account):
+            return registry.for_plugin("domain-watcher", manifest,
+                readable_types=("domain",), identity=RegistrationIdentity(account),
+                client_context=lambda: ClientContext(account, account),
+                authorization=Authorization(), active_plugin=lambda plugin:
+                    active.get(plugin) is True)
+        resource_a = registry_view("acct-a").register(
+            "acct-a", "service-a", "domain", "domain-a", {"fqdn": "a.example.test"})
+        resource_b = registry_view("acct-b").register(
+            "acct-b", "service-b", "domain", "domain-b", {"fqdn": "b.example.test"})
+        maily_resource = registry.for_plugin("maily", maily_manifest,
+            readable_types=("maily.domain",), identity=RegistrationIdentity("acct-a"),
+            client_context=lambda: ClientContext("acct-a", "acct-a"),
+            authorization=Authorization(), active_plugin=lambda plugin:
+                active.get(plugin) is True).register(
+                    "acct-a", "maily-service-a", "maily.domain", "mail-domain-a",
+                    {"domain": "a.example.test"})
+        class Provider:
+            def __init__(self):
+                self.resource_id = resource_a.id
+            def list_domains(self, context, *, limit):
+                return ({"id": "dom-a", "domain": "a.example.test", "state": "active",
+                    "services": ({"plugin_id": "domain-watcher", "resource_type": "domain",
+                                  "resource_id": self.resource_id},)},)
+        provider = Provider()
+        registry_identity = IdentityService()
+        directory = DomainOwnershipDirectory(self.store,
+            identity=registry_identity, authorization=Authorization(),
+            client_context=lambda: ClientContext(current_account["value"], current_account["value"]),
+            account_context_resolver=lambda account: ClientContext(account, account),
+            service_id_resolver=lambda account, _key, _plugin:
+                {"acct-a": "service-a", "acct-b": "service-b"}.get(account),
+            service_is_active=lambda account, service, plugin:
+                plugin == "domain-watcher" and service_map.get((account, service)) is True,
+            plugin_is_active=lambda plugin: active.get(plugin) is True,
+            ownership_source_resolver=lambda _plugin: provider,
+            resource_metadata_resolver=lambda **values:
+                registry.resolve_active_resource_metadata(**values,
+                    active_plugin=lambda plugin: active.get(plugin) is True))
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1 WHERE singleton=1")
+            db.commit()
+        self.assertEqual([row["domain"] for row in
+            directory.for_plugin("domain-watcher").list_domains(context=ClientContext("acct-a", "acct-a"))],
+            ["a.example.test"])
+
+        # A provider cannot relabel a B-owned Resource Registry entry as A.
+        provider.resource_id = resource_b.id
+        with self.assertRaises(DomainOwnershipError) as denied:
+            directory.for_plugin("domain-watcher").list_domains(context=ClientContext("acct-a", "acct-a"))
+        self.assertEqual(denied.exception.code, "domain_ownership_provider_unavailable")
+
+        provider.resource_id = resource_a.id
+        service_map[("acct-a", "service-a")] = False
+        with self.assertRaises(DomainOwnershipError) as revoked_service:
+            directory.for_plugin("domain-watcher").list_domains(context=ClientContext("acct-a", "acct-a"))
+        self.assertEqual(revoked_service.exception.code, "service_inactive")
+
+        service_map[("acct-a", "service-a")] = True
+        active["domain-watcher"] = False
+        registry.synchronize_lifecycle(active)
+        with self.assertRaises(DomainOwnershipError) as revoked_provider:
+            directory.for_plugin("domain-watcher").list_domains(context=ClientContext("acct-a", "acct-a"))
+        self.assertEqual(revoked_provider.exception.code, "plugin_unavailable")
+
+        # Maily's declared service key and resource type are resolved separately;
+        # the provider cannot reuse a Domain Watcher resource in its view.
+        active["domain-watcher"] = True
+        service_map[("acct-a", "service-a")] = True
+        class MailyProvider:
+            def __init__(self):
+                self.resource_id = maily_resource.id
+            def list_domains(self, _context, *, limit):
+                return ({"id": "mail-dom-a", "domain": "a.example.test", "state": "active",
+                    "services": ({"plugin_id": "maily", "resource_type": "maily.domain",
+                                  "resource_id": self.resource_id},)},)
+        maily_provider = MailyProvider()
+        maily_directory = DomainOwnershipDirectory(self.store,
+            identity=registry_identity, authorization=Authorization(),
+            client_context=lambda: ClientContext("acct-a", "acct-a"),
+            account_context_resolver=lambda account: ClientContext(account, account),
+            service_id_resolver=lambda account, key, plugin:
+                "maily-service-a" if account == "acct-a" and key == "maily.email"
+                and plugin == "maily" else None,
+            service_is_active=lambda account, service, plugin:
+                plugin == "maily" and service_map.get((account, service)) is True,
+            plugin_is_active=lambda plugin: active.get(plugin) is True,
+            ownership_source_resolver=lambda _plugin: maily_provider,
+            resource_metadata_resolver=lambda **values:
+                registry.resolve_active_resource_metadata(**values,
+                    active_plugin=lambda plugin: active.get(plugin) is True))
+        self.assertEqual([row["domain"] for row in
+            maily_directory.for_plugin("maily").list_domains(context=ClientContext("acct-a", "acct-a"))],
+            ["a.example.test"])
+        maily_provider.resource_id = resource_a.id
+        with self.assertRaises(DomainOwnershipError) as wrong_type:
+            maily_directory.for_plugin("maily").list_domains(context=ClientContext("acct-a", "acct-a"))
+        self.assertEqual(wrong_type.exception.code, "domain_ownership_provider_unavailable")
 
     def test_audit_event_is_core_owned_account_scoped_and_sanitized(self):
         calls = []
