@@ -51,7 +51,7 @@ Conta inexistente/inativa, contexto fabricado, expirado ou de outra conta, falta
 
 Clientes continuam vinculados ao contexto Core da sessão. Sem `context`, as chamadas preservam o comportamento anterior e revalidam os grants/denies normais por recurso. Se um cliente passar um contexto, este só é aceite quando coincide exatamente com o contexto selecionado pela sua sessão; não pode usar `core.account_context` para mudar de conta.
 
-O contexto administrativo permite apenas as leituras do Registry abrangidas pelo scope do host. Não autoriza `register`, `update`, `invalidate`, `relate` ou `unrelate`, não altera associações, não cria grants e não permite consultar todas as contas.
+Este contrato continua a descrever exclusivamente as leituras administrativas. Não autoriza, por si só, `register`, `update`, `invalidate`, `relate` ou `unrelate`, não altera associações, não cria grants e não permite consultar todas as contas. Uma escrita Superadmin, quando necessária, é uma capability separada do Resource Registry: `register_admin()` cria apenas uma referência do próprio plugin na conta/serviço ativos depois de revalidar contexto, permissão funcional declarada e autorização Core; `invalidate_admin()` só revoga essa referência. Esses métodos não alargam os métodos de escrita do contexto cliente e são descritos em `PLUGIN_RESOURCE_DISCOVERY.md`.
 
 ## Assinaturas Python
 

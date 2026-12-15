@@ -67,11 +67,12 @@ services = context.resources.own_services(context=account)
 if not services:
     raise LookupError("no active service association")
 service_id = services[0]["id"]
-context.resources.register(account.access_account_id, service_id,
-                           "ticket", external_ref, safe_metadata)
+context.resources.register_admin(
+    account.access_account_id, service_id, "ticket", external_ref, safe_metadata,
+    permission="example-plugin:manage", context=account)
 ```
 
-`own_services` and `resolve_service_id` are read/lookup operations. They do not associate, activate, or provision a service. The host must have already associated an active service to the account. Registry `register` still accepts the existing concrete `service_id` argument and validates that it is active, belongs to that account and is owned by this provider. This preserves existing callers. Resource metadata must not contain personal content, message bodies, credentials, or tokens; store operational data in the plugin's private store and register only a safe reference/metadata summary.
+`own_services` and `resolve_service_id` are read/lookup operations. They do not associate, activate, or provision a service. The host must have already associated an active service to the account. A Superadmin write must use the separate `register_admin` method with a plugin-declared permission and the exact context returned by `core.account_context`; never pass that context to client-only `register`. `register` retains its existing client-session semantics. Resource metadata must not contain personal content, message bodies, credentials, or tokens; store operational data in the plugin's private store and register only a safe reference/metadata summary.
 
 ## Administrative account directory
 

@@ -106,8 +106,9 @@ class ResourceRegistryTests(unittest.TestCase):
         self.sql_manifest = manifest("sql-eler", permissions=("sql-eler:read",),
             resource_types=({"id": "database", "version": "1.0.0",
                              "metadata": {"label": "string"}},))
-        self.maily_manifest = manifest("maily", permissions=("maily:read",),
-                                       services=("maily.inventory", "maily.archive"))
+        self.maily_manifest = manifest("maily", permissions=("maily:read", "email:manage"),
+            services=("maily.inventory", "maily.archive"), resource_types=(
+                {"id": "domain", "version": "1.0.0", "metadata": {"fqdn": "string"}},))
         self.servers_manifest = manifest("servers-manager", permissions=("servers-manager:view",),
             services=("servers-manager.inventory",), resource_types=(
                 {"id": "hosting", "version": "1.0.0", "metadata": {"label": "string"}},
@@ -200,6 +201,105 @@ class ResourceRegistryTests(unittest.TestCase):
         with self.assertRaises(ResourceRegistryDenied):
             self.views["maily"].own_services(
                 permission="not-used", context=ClientContext("acct_a", "acct_a", True))
+
+    def test_superadmin_admin_registration_is_authorized_scoped_and_audited(self):
+        self.identity.role = "superadmin"
+        for account in ("acct_a", "acct_b"):
+            self.allow(account, "admin:accounts:view", account)
+            self.allow(account, "email:manage", account)
+        context_a = self.account_context_resolver("acct_a")
+        context_b = self.account_context_resolver("acct_b")
+        resource_a = self.views["maily"].register_admin(
+            "acct_a", "maily-acct_a", "domain", "shared.example",
+            {"fqdn": "shared.example"}, permission="email:manage", context=context_a)
+        resource_b = self.views["maily"].register_admin(
+            "acct_b", "maily-acct_b", "domain", "shared.example",
+            {"fqdn": "shared.example"}, permission="email:manage", context=context_b)
+        self.assertNotEqual(resource_a.id, resource_b.id)
+        self.assertEqual((resource_a.account_id, resource_b.account_id), ("acct_a", "acct_b"))
+        replay = self.views["maily"].register_admin(
+            "acct_b", "maily-acct_b", "domain", "shared.example",
+            {"fqdn": "shared.example"}, permission="email:manage", context=context_b)
+        self.assertEqual(replay.id, resource_b.id)
+        events = self.registry._connect()
+        try:
+            audit = events.execute(
+                "SELECT account_id,event FROM core_resource_audit "
+                "WHERE actor_plugin='maily' ORDER BY id").fetchall()
+        finally:
+            events.close()
+        self.assertEqual([(row[0], row[1]) for row in audit], [
+            ("acct_a", "resource.admin_registered"),
+            ("acct_b", "resource.admin_registered"),
+            ("acct_b", "resource.admin_validated"),
+        ])
+
+    def test_admin_registration_rejects_missing_or_foreign_context_and_permission(self):
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view", "acct_a")
+        self.allow("acct_b", "admin:accounts:view", "acct_b")
+        self.allow("acct_a", "email:manage", "acct_a")
+        valid = self.account_context_resolver("acct_a")
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].register_admin(
+                "acct_b", "maily-acct_b", "domain", "foreign.example",
+                {"fqdn": "foreign.example"}, permission="email:manage", context=valid)
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].register_admin(
+                "acct_b", "maily-acct_b", "domain", "forged.example",
+                {"fqdn": "forged.example"}, permission="email:manage",
+                context=ClientContext("acct_b", "acct_b", delegated=True))
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].register_admin(
+                "acct_b", "maily-acct_b", "domain", "denied.example",
+                {"fqdn": "denied.example"}, permission="email:manage",
+                context=self.account_context_resolver("acct_b"))
+
+    def test_client_cannot_use_admin_registration_path(self):
+        self.allow("acct_a", "email:manage", "acct_a")
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].register_admin(
+                "acct_a", "maily-acct_a", "domain", "client.example",
+                {"fqdn": "client.example"}, permission="email:manage",
+                context=ClientContext("acct_a", "acct_a"))
+
+    def test_superadmin_admin_invalidation_is_scoped_and_audited(self):
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view", "acct_a")
+        self.allow("acct_a", "email:manage", "acct_a")
+        context = self.account_context_resolver("acct_a")
+        resource = self.views["maily"].register_admin(
+            "acct_a", "maily-acct_a", "domain", "revoke.example",
+            {"fqdn": "revoke.example"}, permission="email:manage", context=context)
+        revoked = self.views["maily"].invalidate_admin(
+            resource.id, expected_revision=resource.revision,
+            permission="email:manage", context=context)
+        self.assertEqual(revoked.status, "revoked")
+        replay = self.views["maily"].invalidate_admin(
+            resource.id, expected_revision=revoked.revision,
+            permission="email:manage", context=context)
+        self.assertEqual(replay.status, "revoked")
+        with self.assertRaises(ResourceRegistryConflict):
+            self.views["maily"].invalidate_admin(
+                resource.id, expected_revision=resource.revision,
+                permission="email:manage", context=context)
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].invalidate_admin(
+                resource.id, expected_revision=revoked.revision,
+                permission="email:manage",
+                context=self.account_context_resolver("acct_b"))
+        events = self.registry._connect()
+        try:
+            audit = events.execute(
+                "SELECT account_id,event FROM core_resource_audit "
+                "WHERE actor_plugin='maily' AND entity_id=? ORDER BY id",
+                (resource.id,)).fetchall()
+        finally:
+            events.close()
+        self.assertEqual([(row[0], row[1]) for row in audit], [
+            ("acct_a", "resource.admin_registered"),
+            ("acct_a", "resource.admin_invalidated"),
+        ])
 
     def test_superadmin_resource_reads_are_account_context_scoped_for_all_read_methods(self):
         domain_a = self.register("domainer", "acct_a", "domain", "domain-a",

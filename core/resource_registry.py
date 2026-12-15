@@ -238,6 +238,13 @@ class ResourceRelation:
 class ResourceRegistryError(RuntimeError):
     """Base class for fail-closed registry errors."""
 
+    def __init__(self, safe_code):
+        code = str(safe_code)
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+            code = "resource_registry_operation_failed"
+        self.safe_code = code
+        super().__init__(code)
+
 
 class ResourceRegistryDenied(ResourceRegistryError):
     """The plugin, account, service, resource, or user is outside scope."""
@@ -1406,9 +1413,72 @@ class PluginResourceRegistryView:
         external_ref = _text(external_ref, "external_ref", 255)
         if account_id != self._active_access_account():
             raise ResourceRegistryDenied("resource_owner_account_required")
+        return self._register_for_account(
+            account_id, service_id, resource_type, external_ref, metadata,
+            scope_is_current=lambda: account_id == self._active_access_account(),
+            audit_action="resource.registered")
+
+    def register_admin(self, account_id, service_id, resource_type, external_ref,
+                       metadata, *, permission, context):
+        """Register a provider resource for a Superadmin-selected account.
+
+        This is a separate, explicitly authorized write path.  It accepts only
+        a context freshly resolved by the host, a permission declared by this
+        plugin and granted for the same account, and the plugin's own active
+        service/resource type.  It never changes client-session scoping.
+        """
+        account_id = _text(account_id, "account_id", 64)
+        service_id = _text(service_id, "service_id", 64)
+        external_ref = _text(external_ref, "external_ref", 255)
+        resource_type = _text(resource_type, "resource_type", 80)
+        permission = _text(permission, "permission", 128)
         declaration = self._resource_types.get(resource_type)
         if declaration is None:
             raise ResourceRegistryDenied("resource_type_not_declared")
+        if permission not in self._permissions:
+            raise ResourceRegistryDenied("permission_not_declared")
+        if not self._active_plugin(self.plugin_id):
+            raise ResourceRegistryDenied("plugin_unavailable")
+
+        scope_is_current = lambda: self._admin_account_scope_is_current(
+            account_id, permission, context)
+        if not scope_is_current():
+            raise ResourceRegistryDenied("admin_resource_registration_not_authorized")
+        return self._register_for_account(
+            account_id, service_id, resource_type, external_ref, metadata,
+            scope_is_current=scope_is_current,
+            audit_action="resource.admin_registered")
+
+    def _admin_account_scope_is_current(self, account_id, permission, context):
+        identity = self._identity.current_identity()
+        if (identity is None or identity.authenticated is not True
+                or identity.role != "superadmin"
+                or not isinstance(context, ClientContext)
+                or context.access_account_id != account_id
+                or not callable(self._account_context_resolver)):
+            return False
+        try:
+            resolved = self._account_context_resolver(account_id)
+        except Exception:
+            return False
+        if resolved != context:
+            return False
+        try:
+            decision = self._authorization.authorize(AuthorizationRequest(
+                identity=identity, permission=permission, client=resolved,
+                resource_id=account_id, resource_type="account"))
+        except Exception:
+            return False
+        return getattr(decision, "allowed", False) is True
+
+    def _register_for_account(self, account_id, service_id, resource_type,
+                              external_ref, metadata, *, scope_is_current,
+                              audit_action):
+        declaration = self._resource_types.get(resource_type)
+        if declaration is None:
+            raise ResourceRegistryDenied("resource_type_not_declared")
+        if not scope_is_current():
+            raise ResourceRegistryDenied("resource_owner_account_required")
         epoch = self._epoch()
         if self._store._service_is_active(account_id, service_id, self.plugin_id) is not True:
             raise ResourceRegistryDenied("service_not_owned_or_active")
@@ -1416,8 +1486,10 @@ class PluginResourceRegistryView:
         now, db = _now(), self._store._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            if account_id != self._active_access_account():
+            if not scope_is_current():
                 raise ResourceRegistryDenied("resource_owner_account_required")
+            if self._store._service_is_active(account_id, service_id, self.plugin_id) is not True:
+                raise ResourceRegistryDenied("service_not_owned_or_active")
             row = db.execute("SELECT * FROM core_resources WHERE account_id=? AND provider_id=? "
                              "AND resource_type=? AND provider_epoch=? AND external_ref=? "
                              "ORDER BY incarnation DESC LIMIT 1",
@@ -1438,7 +1510,7 @@ class PluginResourceRegistryView:
                                     (resource_id,)).fetchone()
                 self._store._ensure_owner_edge(db, result, now)
                 self._store._audit(db, self.plugin_id, account_id,
-                                   "resource.registered", resource_id)
+                                   audit_action, resource_id)
             else:
                 resource_id = row["id"]
                 changed = any((row["service_id"] != service_id,
@@ -1456,7 +1528,7 @@ class PluginResourceRegistryView:
                                     (resource_id,)).fetchone()
                 self._store._ensure_owner_edge(db, result, now)
                 self._store._audit(db, self.plugin_id, account_id,
-                                   "resource.validated", resource_id)
+                                   audit_action.replace("registered", "validated"), resource_id)
             result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
             db.commit()
             return self._store._resource(result, include_external_ref=True)
@@ -1522,6 +1594,46 @@ class PluginResourceRegistryView:
 
     def invalidate(self, resource_id, *, expected_revision):
         return self.update(resource_id, expected_revision=expected_revision, status="revoked")
+
+    def invalidate_admin(self, resource_id, *, expected_revision, permission, context):
+        """Revoke one own resource in a Superadmin-selected account context."""
+        resource_id = _text(resource_id, "resource_id", 64)
+        permission = _text(permission, "permission", 128)
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise ValueError("resource_revision_invalid")
+        if permission not in self._permissions:
+            raise ResourceRegistryDenied("permission_not_declared")
+        if not self._active_plugin(self.plugin_id):
+            raise ResourceRegistryDenied("plugin_unavailable")
+        epoch, now, db = self._epoch(), _now(), self._store._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM core_resources WHERE id=? AND provider_id=? "
+                             "AND provider_epoch=?", (resource_id, self.plugin_id, epoch)).fetchone()
+            if row is None:
+                raise ResourceRegistryDenied("resource_not_owned")
+            if not self._admin_account_scope_is_current(
+                    row["account_id"], permission, context):
+                raise ResourceRegistryDenied("admin_resource_invalidation_not_authorized")
+            if row["revision"] != expected_revision:
+                raise ResourceRegistryConflict("resource_revision_conflict")
+            if row["status"] != "revoked":
+                db.execute("UPDATE core_resources SET status='revoked',revision=revision+1,"
+                           "updated_at=? WHERE id=?", (now, resource_id))
+                db.execute("UPDATE core_resource_account_edges SET status='revoked',"
+                           "revision=revision+1,updated_at=? WHERE resource_id=? "
+                           "AND status!='revoked'", (now, resource_id))
+                self._store._audit(db, self.plugin_id, row["account_id"],
+                                   "resource.admin_invalidated", resource_id)
+            result = db.execute("SELECT * FROM core_resources WHERE id=?",
+                                (resource_id,)).fetchone()
+            db.commit()
+            return self._store._resource(result, include_external_ref=True)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def relate(self, source_id, relation_type, target_id):
         source_id = _text(source_id, "source_id", 64)

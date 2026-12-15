@@ -70,8 +70,10 @@ database = context.resources.get(
 Métodos do contrato `ResourceRegistryView` (`core.contracts`):
 
 - `register(account_id, service_id, resource_type, external_ref, metadata)` — só tipos declarados pelo plugin. A associação Core tem de estar ativa, pertencer à conta e apontar para catálogo ativo do mesmo plugin. A chamada é idempotente por conta/fornecedor/tipo/época/referência. Devolve ID estável durante essa época.
+- `register_admin(account_id, service_id, resource_type, external_ref, metadata, *, permission, context)` — escrita administrativa explícita para um plugin aprovado. Exige identidade Superadmin atual, `ClientContext` obtido novamente de `core.account_context` para a mesma conta, permissão funcional declarada pelo plugin e autorizada pelo Core, tipo declarado, plugin ativo e associação de serviço ativa do próprio plugin. Revalida estes controlos antes e durante a transação e audita `resource.admin_registered`/`resource.admin_validated`. Não altera `register` nem aceita contexto de cliente.
 - `update(resource_id, expected_revision=..., metadata=..., status=..., service_id=...)` — apenas recurso próprio e com revisão esperada. Estado pode ser `active`, `stale` ou `revoked`.
 - `invalidate(resource_id, expected_revision=...)` — revoga a referência e mantém histórico.
+- `invalidate_admin(resource_id, *, expected_revision, permission, context)` — revogação administrativa explícita, reautoriza o Superadmin e o contexto exato da conta e emite `resource.admin_invalidated`. Não permite reativar ou editar recursos.
 - `relate(source_id, relation_type, target_id)` / `unrelate(relation_id)` — só relação declarada pelo fornecedor da origem; alvo tem de existir, estar ativo, pertencer à mesma conta e ser servido por fornecedor/serviço ativo.
 - `discover(resource_type, permission=..., context=None)` — scope de tipo do host, conta da sessão cliente ou contexto Superadmin validado; apenas recursos ativos e autorização Core reavaliada por recurso.
 - `get(resource_id, permission=..., context=None)` — revalida conta, estado, fornecedor, serviço e autorização imediatamente antes de devolver o recurso. Recursos fora da conta devolvem `None`.
@@ -79,7 +81,7 @@ Métodos do contrato `ResourceRegistryView` (`core.contracts`):
 - `discover_services(resource_type, permission=..., context=None)` — serviços ativos associados aos recursos autorizados desse tipo; não lista todo o catálogo da conta.
 - `own_services(permission=..., context=...)` — associação de serviço ativa do próprio plugin para a conta selecionada. Clientes têm de fornecer uma permission declarada; Superadmins têm de passar um contexto devolvido pela capacidade host `core.account_context`. Só devolve ID/nome/tipo/estado/provider do próprio plugin. Ver [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
 
-As consultas não aceitam uma conta indicada pelo browser/plugin. O `account_id` explícito de registo é validado pela associação ativa ao serviço do fornecedor. A autorização de leitura usa a identidade, contexto da conta e `AuthorizationService` Core, incluindo pacote, grants, estado e `deny`. Cada plugin deve continuar a validar propriedade, limites e estado do seu próprio recurso antes de efeitos externos.
+As consultas não aceitam uma conta indicada pelo browser/plugin. Em `register`, o `account_id` é validado pela associação ativa ao serviço do fornecedor e pela sessão cliente atual. As variantes administrativas são separadas e só aceitam um contexto Superadmin que o Core voltou a resolver, uma permissão funcional declarada e uma decisão autorizada para essa conta. A autorização de leitura usa a identidade, contexto da conta e `AuthorizationService` Core, incluindo pacote, grants, estado e `deny`. Cada plugin deve continuar a validar propriedade, limites e estado do seu próprio recurso antes de efeitos externos.
 
 ## Relações, autoridade e concorrência
 
@@ -87,7 +89,7 @@ As consultas não aceitam uma conta indicada pelo browser/plugin. O `account_id`
 2. A relação precisa estar no manifesto, começa num recurso do próprio fornecedor e aponta para um recurso existente da mesma conta.
 3. O Core confirma que ambos os serviços/provedores estão ativos. Uma relação arbitrária, para outro tenant, tipo não declarado ou alvo inexistente é recusada.
 4. Registo e relações são transacionais e auditados. Repetições não duplicam recursos/relações. Atualizações usam `expected_revision`; conflitos concorrentes falham com `ResourceRegistryConflict`.
-5. Recursos `stale`, `revoked` ou `unavailable` deixam de aparecer em descoberta operacional. O fornecedor pode revalidar um `stale`; `revoked` cria uma nova identidade de recurso, evitando reutilizar grants ligados à identidade anterior.
+5. Registos, validações e revogações administrativas produzem eventos distintos na auditoria do Registry. Recursos `stale`, `revoked` ou `unavailable` deixam de aparecer em descoberta operacional. O fornecedor pode revalidar um `stale`; `revoked` cria uma nova identidade de recurso, evitando reutilizar grants ligados à identidade anterior.
 
 Não há listagem global para plugins. O Superadmin dispõe da vista administrativa Core por conta em `GET /dashboard/admin/core/accounts/<account_id>/infrastructure`, documentada em `CORE_CUSTOMER_INFRASTRUCTURE_VIEW.md`. Essa página lê apenas o Registry v1 para a conta já validada, omite referências externas e metadata bruta e não altera relações. Além dessa página Core, a extensão [`PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md`](PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md) permite a um plugin autorizado fazer leituras delimitadas por conta através do SDK. Não dá acesso global nem autoriza operações de escrita.
 
