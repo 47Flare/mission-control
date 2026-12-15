@@ -83,8 +83,47 @@ from maily.core_limits import (MAILBOX_PERMISSION, LIMIT_PERMISSION,
 C7_ALLOWED_DOMAIN = 'maily-test.47flare.com'
 C7_ALLOWED_ADDRESS = 'c7-smoke@maily-test.47flare.com'
 C7_ALLOWED_QUOTA = 268435456
+REGISTRY_DIAGNOSTIC_CODES = frozenset({
+    "admin_resource_registration_not_authorized",
+    "admin_resource_invalidation_not_authorized",
+    "client_context_required",
+    "permission_not_declared",
+    "plugin_unavailable",
+    "resource_owner_account_required",
+    "resource_type_not_declared",
+    "service_not_owned_or_active",
+})
 
 def stamp(): return datetime.now(timezone.utc).isoformat()
+
+
+def _register_admin_resource(account_id, service_id, resource_type, external_ref,
+                             metadata, context):
+    register = getattr(core.resource_context, "register_admin", None)
+    if not callable(register):
+        raise MailyServiceUnavailable("resource_admin_registration_unavailable")
+    return register(account_id, service_id, resource_type, external_ref, metadata,
+                    permission=LIMIT_PERMISSION, context=context)
+
+
+def _invalidate_admin_resource(resource_id, revision, account_id):
+    if not resource_id:
+        return
+    invalidate = getattr(core.resource_context, "invalidate_admin", None)
+    if not callable(invalidate):
+        raise MailyServiceUnavailable("resource_admin_invalidation_unavailable")
+    context = core.account_context(account_id)
+    if context is None or context.access_account_id != account_id:
+        raise MailyServiceUnavailable("account_context_denied")
+    invalidate(resource_id, expected_revision=revision,
+               permission=LIMIT_PERMISSION, context=context)
+
+
+def _safe_registry_failure_code(exc):
+    code = getattr(exc, "safe_code", None)
+    return code if isinstance(code, str) and code in REGISTRY_DIAGNOSTIC_CODES else None
+
+
 def adapter():
     if _lab_ui_enabled():
         return SimulatedCatalogueAdapter()
@@ -847,9 +886,15 @@ def bind_account_service(db, account_id, client_id, domain, *, remote_id=None):
         snapshot = service_snapshot(core, permission=LIMIT_PERMISSION, context=context)
         if snapshot.service_id != link["service_id"]:
             return False
-        resource = core.resource_context.register(
-            context.access_account_id, snapshot.service_id, "maily.mailbox", remote_id,
-            {"domain": domain})
+        admin_write = core.identity.is_superadmin()
+        if admin_write:
+            resource = _register_admin_resource(
+                context.access_account_id, snapshot.service_id, "maily.mailbox",
+                remote_id, {"domain": domain}, context)
+        else:
+            resource = core.resource_context.register(
+                context.access_account_id, snapshot.service_id, "maily.mailbox", remote_id,
+                {"domain": domain})
         resource_id = getattr(resource, "id", None)
         if not isinstance(resource_id, str) or not resource_id:
             return False
@@ -872,8 +917,12 @@ def bind_account_service(db, account_id, client_id, domain, *, remote_id=None):
                  association_id, client_id, snapshot.service_id, remote_id))
         except Exception:
             try:
-                core.resource_context.invalidate(
-                    resource_id, expected_revision=revision)
+                if admin_write:
+                    _invalidate_admin_resource(resource_id, revision,
+                                               context.access_account_id)
+                else:
+                    core.resource_context.invalidate(
+                        resource_id, expected_revision=revision)
             except Exception:
                 current_app.logger.warning("maily_created_mailbox_resource_cleanup_failed")
             raise
@@ -1482,32 +1531,26 @@ def associate_remote_domain():
                          and item.get("service_key") == "maily.email"), None)
         if selected is None:
             abort(403)
-        with core.plugin_storage.transaction() as db:
-            existing = db.execute(
-                "SELECT account_id,service_id,state FROM maily_domain_service_links "
-                "WHERE domain=?", (domain,)).fetchone()
-        if existing and existing["state"] == "active":
-            if existing["account_id"] == account_id and existing["service_id"] == service_id:
-                return redirect('/dashboard/email?operation=association_saved', code=303)
-            abort(409)
         association_id = uuid.uuid4().hex
         stage = "resource_registry"
-        resource = core.resource_context.register(
-            account_context.access_account_id, service_id, "maily.domain", association_id,
-            {"domain": domain})
-        registered_resource = resource
-        resource_id = getattr(resource, "id", None)
-        stage = "plugin_storage"
         with core.plugin_storage.transaction() as db:
-            # Recheck under the write transaction: two administrators must not
-            # be able to race an active domain from one account to another.
             current = db.execute(
                 "SELECT account_id,service_id,state FROM maily_domain_service_links "
                 "WHERE domain=? COLLATE NOCASE", (domain,)).fetchone()
             if current and current["state"] == "active":
-                if current["account_id"] != account_id or current["service_id"] != service_id:
+                if (current["account_id"] == account_id
+                        and current["service_id"] == service_id):
+                    return redirect('/dashboard/email?operation=association_saved', code=303)
+                else:
                     abort(409)
-                abort(409)
+            resource = _register_admin_resource(
+                account_context.access_account_id, service_id, "maily.domain",
+                domain, {"domain": domain}, account_context)
+            registered_resource = resource
+            resource_id = getattr(resource, "id", None)
+            if not isinstance(resource_id, str) or not resource_id:
+                raise MailyServiceUnavailable("resource_registry_invalid_result")
+            stage = "plugin_storage"
             db.execute("""INSERT INTO maily_domain_service_links
                 (domain,account_id,service_id,resource_id,created_at,association_id,
                  resource_revision,state,revoked_at,registry_state)
@@ -1532,9 +1575,10 @@ def associate_remote_domain():
     except HTTPException:
         if registered_resource is not None and not committed:
             try:
-                core.resource_context.invalidate(
+                _invalidate_admin_resource(
                     registered_resource.id,
-                    expected_revision=max(1, int(getattr(registered_resource, "revision", 1))))
+                    max(1, int(getattr(registered_resource, "revision", 1))),
+                    account_context.access_account_id)
             except Exception:
                 current_app.logger.warning(
                     "maily_domain_association_resource_cleanup_failed correlation_id=%s",
@@ -1546,7 +1590,7 @@ def associate_remote_domain():
         elif isinstance(exc, MailyServiceUnavailable):
             failure_code = exc.code
         else:
-            failure_code = "operation_failed"
+            failure_code = _safe_registry_failure_code(exc) or "operation_failed"
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", failure_code):
             failure_code = "operation_failed"
         current_app.logger.warning(
@@ -1555,13 +1599,30 @@ def associate_remote_domain():
             correlation_id, stage, type(exc).__name__, failure_code)
         if registered_resource is not None and not committed:
             try:
-                core.resource_context.invalidate(
+                _invalidate_admin_resource(
                     registered_resource.id,
-                    expected_revision=max(1, int(getattr(registered_resource, "revision", 1))))
+                    max(1, int(getattr(registered_resource, "revision", 1))),
+                    account_context.access_account_id)
             except Exception:
                 current_app.logger.warning(
                     "maily_domain_association_resource_cleanup_failed correlation_id=%s",
                     correlation_id)
+        abort(503)
+    except Exception as exc:
+        if registered_resource is not None and not committed:
+            try:
+                _invalidate_admin_resource(
+                    registered_resource.id,
+                    max(1, int(getattr(registered_resource, "revision", 1))),
+                    account_context.access_account_id)
+            except Exception:
+                current_app.logger.warning(
+                    "maily_domain_association_resource_cleanup_failed correlation_id=%s",
+                    correlation_id)
+        current_app.logger.warning(
+            "maily_domain_association_failed correlation_id=%s stage=%s "
+            "exception_type=%s reason_code=operation_failed",
+            correlation_id, stage, type(exc).__name__)
         abort(503)
 
 
@@ -1572,6 +1633,11 @@ def _invalidate_resource(resource_id, revision):
     if not resource_id:
         return
     core.resource_context.invalidate(resource_id, expected_revision=revision)
+
+
+def _invalidate_account_resource(resource_id, revision, account_id):
+    """Use the explicit, account-scoped admin write port for admin associations."""
+    _invalidate_admin_resource(resource_id, revision, account_id)
 
 
 def revoke_remote_domain():
@@ -1610,10 +1676,12 @@ def revoke_remote_domain():
                          mailbox_link["association_id"], mailbox_link["account_id"],
                          mailbox_link["service_id"], mailbox_link["address"]))
     try:
-        _invalidate_resource(link["resource_id"], link["resource_revision"])
+        _invalidate_account_resource(link["resource_id"], link["resource_revision"],
+                                     link["account_id"])
         for mailbox_link in mailbox_links:
-            _invalidate_resource(mailbox_link["resource_id"],
-                                 mailbox_link["resource_revision"])
+            _invalidate_account_resource(mailbox_link["resource_id"],
+                                         mailbox_link["resource_revision"],
+                                         mailbox_link["account_id"])
             with core.plugin_storage.transaction() as db:
                 db.execute("UPDATE maily_mailbox_service_links SET registry_state='revoked' "
                            "WHERE association_id=?",
@@ -1640,6 +1708,9 @@ def associate_remote_mailbox():
             or any(ord(char) < 32 for char in remote_id)
             or not EMAIL.fullmatch(address) or address.rsplit("@", 1)[1] != domain):
         abort(400)
+    registered_resource = None
+    committed = False
+    account_context = None
     try:
         observed = inventory(adapter())
         if not any(item.get("id") == remote_id
@@ -1716,10 +1787,13 @@ def associate_remote_mailbox():
                 used_bytes=sum(usage_values) + used,
                 requested_bytes=quota, creating=True)
             association_id = uuid.uuid4().hex
-            resource = core.resource_context.register(
+            resource = _register_admin_resource(
                 account_context.access_account_id, service.service_id, "maily.mailbox",
-                association_id, {"domain": domain})
+                remote_id, {"domain": domain}, account_context)
+            registered_resource = resource
             resource_id = getattr(resource, "id", None)
+            if not isinstance(resource_id, str) or not resource_id:
+                raise MailyServiceUnavailable("resource_registry_invalid_result")
             db.execute("""INSERT INTO maily_mailbox_service_links
                 (association_id,domain,remote_id,address,account_id,service_id,resource_id,
                  resource_revision,registry_state,state,created_at,revoked_at)
@@ -1732,9 +1806,46 @@ def associate_remote_mailbox():
                 VALUES(?,?,?,?,?,?,?,?)""",
                 (stamp(), str(core.identity.admin_subject()), "associate", "mailbox",
                  association_id, domain_link["account_id"], domain_link["service_id"], address))
+        committed = True
     except HTTPException:
+        if registered_resource is not None and not committed and account_context is not None:
+            try:
+                _invalidate_admin_resource(
+                    registered_resource.id,
+                    max(1, int(getattr(registered_resource, "revision", 1))),
+                    account_context.access_account_id)
+            except Exception:
+                current_app.logger.warning("maily_mailbox_resource_cleanup_failed")
         raise
-    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
+    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError) as exc:
+        if registered_resource is not None and not committed and account_context is not None:
+            try:
+                _invalidate_admin_resource(
+                    registered_resource.id,
+                    max(1, int(getattr(registered_resource, "revision", 1))),
+                    account_context.access_account_id)
+            except Exception:
+                current_app.logger.warning("maily_mailbox_resource_cleanup_failed")
+        if isinstance(exc, MailyServiceUnavailable):
+            reason_code = exc.code
+        else:
+            reason_code = _safe_registry_failure_code(exc) or "operation_failed"
+        current_app.logger.warning(
+            "maily_mailbox_association_failed exception_type=%s reason_code=%s",
+            type(exc).__name__, reason_code)
+        abort(503)
+    except Exception as exc:
+        if registered_resource is not None and not committed and account_context is not None:
+            try:
+                _invalidate_admin_resource(
+                    registered_resource.id,
+                    max(1, int(getattr(registered_resource, "revision", 1))),
+                    account_context.access_account_id)
+            except Exception:
+                current_app.logger.warning("maily_mailbox_resource_cleanup_failed")
+        current_app.logger.warning(
+            "maily_mailbox_association_failed exception_type=%s "
+            "reason_code=operation_failed", type(exc).__name__)
         abort(503)
     core.audit.record("superadmin", "mailbox.associated", address, "service=maily.email")
     return redirect('/dashboard/email/' + domain + '?operation=mailbox_association_saved', code=303)
@@ -1761,7 +1872,8 @@ def revoke_remote_mailbox():
                 (stamp(), str(core.identity.admin_subject()), "revoke", "mailbox",
                  association_id, link["account_id"], link["service_id"], link["address"]))
     try:
-        _invalidate_resource(link["resource_id"], link["resource_revision"])
+        _invalidate_account_resource(link["resource_id"], link["resource_revision"],
+                                     link["account_id"])
         with core.plugin_storage.transaction() as db:
             db.execute("UPDATE maily_mailbox_service_links SET registry_state='revoked' "
                        "WHERE association_id=?", (association_id,))

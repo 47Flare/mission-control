@@ -15,6 +15,8 @@ from maily_core_test_host import MemoryPluginStorage
 class _Resources:
     def __init__(self, service_id="svc-a"):
         self.service_id = service_id
+        self.last_admin_registration = None
+        self.last_admin_invalidation = None
 
     def resolve_service_id(self, _key, *, permission, context=None):
         return self.service_id
@@ -29,6 +31,17 @@ class _Resources:
 
     def invalidate(self, resource_id, *, expected_revision):
         self.last_invalidation = (resource_id, expected_revision)
+
+    def register_admin(self, account_id, service_id, resource_type, external_ref,
+                       metadata, *, permission, context):
+        self.last_admin_registration = (account_id, service_id, resource_type,
+                                        external_ref, metadata, permission,
+                                        context.access_account_id)
+        return SimpleNamespace(id="resource-" + external_ref[:8], revision=1)
+
+    def invalidate_admin(self, resource_id, *, expected_revision, permission, context):
+        self.last_admin_invalidation = (resource_id, expected_revision, permission,
+                                        context.access_account_id)
 
 
 class _Entitlements:
@@ -405,7 +418,8 @@ class MailyCoreM3Tests(unittest.TestCase):
                 'SELECT * FROM maily_domain_service_links WHERE domain=?',
                 ('a.example',)).fetchone())
         self.assertEqual(first['state'], 'active')
-        self.assertEqual(resources.last_registration[1], 'maily.domain')
+        self.assertEqual(resources.last_admin_registration[2], 'maily.domain')
+        self.assertEqual(resources.last_admin_registration[5], 'email:manage')
 
         resources.service_id = 'svc-next'
         fields['service_id'] = 'svc-next'
@@ -426,7 +440,7 @@ class MailyCoreM3Tests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(prior['state'], 'revoked')
         self.assertEqual(audit, 1)
-        self.assertEqual(resources.last_invalidation[1], 1)
+        self.assertEqual(resources.last_admin_invalidation[1], 1)
 
         with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
             replacement = app.test_client().post(
@@ -454,7 +468,8 @@ class MailyCoreM3Tests(unittest.TestCase):
                 'domain': 'a.example', 'remote_id': 'mail-a',
                 'address': 'user@a.example'})
         self.assertEqual(response.status_code, 303)
-        self.assertEqual(resources.last_registration[1], 'maily.mailbox')
+        self.assertEqual(resources.last_admin_registration[2], 'maily.mailbox')
+        self.assertEqual(resources.last_admin_registration[3], 'mail-a')
         self.assertTrue(adapter_mock.return_value.read_only_inventory())
         with storage.transaction() as db:
             link = dict(db.execute(
@@ -471,6 +486,7 @@ class MailyCoreM3Tests(unittest.TestCase):
                 'SELECT state FROM maily_mailbox_service_links WHERE association_id=?',
                 (link['association_id'],)).fetchone()[0]
         self.assertEqual(state, 'revoked')
+        self.assertEqual(resources.last_admin_invalidation[1], 1)
 
     def test_mailbox_association_respects_contractual_mailbox_and_storage_limits(self):
         from unittest.mock import patch

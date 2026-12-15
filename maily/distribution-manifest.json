@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -25,6 +25,7 @@
     "maily plugin lifecycle and contracts",
     "Email and Settings handlers",
     "Explicit revocable domain and mailbox associations",
+    "Superadmin associations use account-scoped Resource Registry admin writes and compensating revocation",
     "Contract mailbox and storage limits",
     "Core-scoped administrative operation journal and execution",
     "Operation ID is the persisted correlation key across mailbox creation audit and structured logs",
