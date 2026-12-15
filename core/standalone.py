@@ -932,6 +932,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         service_is_active=administration.resource_service_is_active,
         plugin_is_active=domain_ownership_plugin_active,
         ownership_source_resolver=domain_ownership_source_resolver,
+        resource_metadata_resolver=lambda **values: resource_registry.resolve_active_resource_metadata(
+            **values, active_plugin=resource_plugin_active),
         audit=auth.services.audit)
     from .domain_migration import DomainOwnershipMigrationService
     domain_migration = DomainOwnershipMigrationService(
