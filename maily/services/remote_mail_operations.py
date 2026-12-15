@@ -389,7 +389,8 @@ def _revoke_deleted_mailbox(operation):
              link["account_id"], link["service_id"], operation["address"]))
 
 
-def execute(provider, actor, key, action, domain, address, remote_id, value, *, pre_write=None):
+def execute(provider, actor, key, action, domain, address, remote_id, value, *,
+            pre_write=None, post_write=None):
     """Journal intent, apply once, then confirm or reconcile on key replay."""
     if not isinstance(actor, str) or not actor or len(actor) > 256:
         raise OperationConflict("actor_missing")
@@ -467,6 +468,10 @@ def execute(provider, actor, key, action, domain, address, remote_id, value, *, 
 
     try:
         result = _apply(provider, row, value)
+        # If authorization changed after the provider accepted the write, keep
+        # the operation uncertain and require read-only reconciliation.
+        if callable(post_write):
+            post_write()
         if isinstance(result, dict) and result.get("state") == "confirmed":
             if row["action"] == "delete":
                 return _reconcile(provider, row)

@@ -3,6 +3,7 @@ import re
 import sqlite3
 import secrets
 import uuid
+import hashlib
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from importlib.resources import files
@@ -60,6 +61,7 @@ def create_plugin_blueprints(preferences_provider=None):
         ('/dashboard/email/lab/operations', 'lab_operation', ['POST']),
         ('/dashboard/client/email/lab/operations', 'lab_operation', ['POST']),
         ('/dashboard/client/email/<domain>/accounts', 'client_create_account', ['POST']),
+        ('/dashboard/client/email/accounts/<path:address>/aliases', 'client_alias_operation', ['POST']),
     )
     for blueprint, routes in ((read, read_routes), (manage, manage_routes)):
         for rule, endpoint, methods in routes:
@@ -2665,6 +2667,28 @@ def client_list():
                     'aliases': aliases,
                     'aliases_truncated': aliases_truncated,
                 })
+            from maily.adapters import stalwart_write
+            write_enabled = bool(stalwart_write.all_jmap_operations_enabled())
+            can_manage = core.authorization.has_current_permission('email', 'manage')
+            from maily.services.core_write_authorization import write_scope_enabled
+            alias_operation_keys = {}
+            for row in accounts:
+                domain = row['domain']
+                row['alias_create_enabled'] = bool(
+                    can_manage and sync_status == 'available'
+                    and stalwart_write.jmap_operation_enabled('update')
+                    and write_scope_enabled('alias.create',
+                        account_id=context.access_account_id, service_id=service.service_id,
+                        domain=domain, lab_only=False))
+                row['alias_delete_enabled'] = bool(
+                    can_manage and sync_status == 'available'
+                    and stalwart_write.jmap_operation_enabled('update')
+                    and write_scope_enabled('alias.delete',
+                        account_id=context.access_account_id, service_id=service.service_id,
+                        domain=domain, lab_only=False))
+                alias_operation_keys[row['address']] = {
+                    'add': secrets.token_hex(16),
+                    'remove': {value: secrets.token_hex(16) for value in row['aliases']}}
             return render_template('maily/client_email.html', domains=domains,
                 accounts=accounts, observed_accounts=accounts, aliases=[], quota=quota,
                 dns_by_domain=dns_by_domain, dns_status_by_domain=dns_status_by_domain,
@@ -2675,8 +2699,8 @@ def client_list():
                 sync_status='available', service_notice=None,
                 synced_at=datetime.now(timezone.utc).isoformat(),
                 csrf=core.identity.csrf_token(), lab_ui_enabled=False,
-                can_manage=core.authorization.has_current_permission('email','manage'),
-                write_enabled=False, new_account_keys={})
+                can_manage=can_manage, write_enabled=write_enabled,
+                alias_operation_keys=alias_operation_keys, new_account_keys={})
         except MailyServiceUnavailable as exc:
             if str(exc) == "email_service_not_associated":
                 return render_template('maily/client_email.html', domains=[], accounts=[],
@@ -2757,3 +2781,107 @@ def client_create_account(domain):
     from maily.adapters import stalwart_write
     if request.form.get('reconcile')!='yes' and not stalwart_write.jmap_operation_enabled('create'): return writes_disabled()
     return _create_mailbox_request(client['id'],domain)
+
+
+def client_alias_operation(address):
+    """Create/remove an alias only through the live client resource contract."""
+    core.authorization.require_module('email', 'manage')
+    core.authorization.require_csrf()
+    if not _atlas_core_mode():
+        abort(403)
+    from maily.adapters import stalwart_write
+    # Keep real provider writes closed unless all host-owned gates are enabled.
+    if not stalwart_write.jmap_operation_enabled('update'):
+        return writes_disabled()
+    from maily.services import remote_mail_operations
+    from maily.services.core_write_authorization import (
+        WriteAuthorizationDenied, authorize_mailbox_operation)
+
+    action = request.form.get('action', '')
+    action_name = {'add': 'alias_add', 'remove': 'alias_remove'}.get(action)
+    operation = {'add': 'alias.create', 'remove': 'alias.delete'}.get(action)
+    alias = request.form.get('alias', '').strip().casefold()
+    key = request.form.get('idempotency_key', '')
+    if (action_name is None or operation is None or not EMAIL.fullmatch(address)
+            or not EMAIL.fullmatch(alias)
+            or not re.fullmatch(r'[0-9a-f]{32}', key or '')):
+        abort(400)
+
+    context = core.identity.current_account_context(required=False)
+    identity = core.identity.current_identity()
+    account_id = getattr(context, 'access_account_id', None)
+    if (context is None or not isinstance(account_id, str) or not identity
+            or identity.role != 'client' or identity.authenticated is not True):
+        abort(403)
+    try:
+        service = service_snapshot(core, permission=LIMIT_PERMISSION, context=context)
+        with core.plugin_storage.transaction() as db:
+            matches = db.execute(
+                "SELECT domain,remote_id,address,resource_id,association_id "
+                "FROM maily_mailbox_service_links WHERE account_id=? AND service_id=? "
+                "AND address=? COLLATE NOCASE AND state='active' AND registry_state='active'",
+                (account_id, service.service_id, address),
+            ).fetchall()
+        if len(matches) != 1:
+            abort(403)
+        link = dict(matches[0])
+        if alias.rsplit('@', 1)[-1].casefold() != link['domain'].casefold():
+            abort(400)
+        def revalidate(_operation_id=None):
+            fresh = authorize_mailbox_operation(
+                link['domain'], link['remote_id'], link['address'], operation)
+            if (fresh.account_id != account_id or fresh.service_id != service.service_id
+                    or fresh.mailbox_resource_id != link['resource_id']
+                    or fresh.mailbox_association_id != link['association_id']):
+                raise WriteAuthorizationDenied('email_resource_changed')
+            return fresh
+
+        initial = revalidate()
+        if initial.mailbox_resource_id != link['resource_id']:
+            abort(403)
+        from maily.services import remote_mail_operations
+        provider = _write_adapter()
+        actor = 'client:' + hashlib.sha256(
+            identity.subject_id.encode('utf-8', 'replace')).hexdigest()[:32]
+        core.audit.record(actor, 'remote_email_operation_requested', address,
+                          'operation=' + action_name + '; phase=authorized')
+        remote_mail_operations.execute(
+            provider, actor, key, action_name, link['domain'], link['address'],
+            link['remote_id'], alias, pre_write=revalidate, post_write=revalidate)
+        core.audit.record(actor, 'remote_email_' + action_name, address, 'confirmed')
+    except WriteAuthorizationDenied as exc:
+        try:
+            actor_ref = hashlib.sha256(identity.subject_id.encode('utf-8', 'replace')).hexdigest()[:32]
+            core.audit.record('client:' + actor_ref, 'operation_refused', address,
+                'operation=' + action_name + '; phase=resource_authorization; reason_code=' + exc.code)
+        except Exception:
+            pass
+        if exc.code == 'email_write_scope_disabled':
+            return writes_disabled()
+        abort(403)
+    except remote_mail_operations.OperationConflict as exc:
+        try:
+            core.audit.record('client:' + hashlib.sha256(
+                identity.subject_id.encode('utf-8', 'replace')).hexdigest()[:32],
+                'operation_refused', address,
+                'operation=' + action_name + '; phase=operation_journal; reason_code=' +
+                getattr(exc, 'code', 'operation_conflict'))
+        except Exception:
+            pass
+        status = 409
+        return render_template('maily/email_error.html',
+            message='A operação não foi confirmada. Consulta o estado com a mesma chave antes de repetir.',
+            csrf=core.identity.csrf_token(), error_code=getattr(exc, 'code', 'operation_conflict')) , status
+    except remote_mail_operations.OperationUncertain:
+        try:
+            core.audit.record('client:' + hashlib.sha256(
+                identity.subject_id.encode('utf-8', 'replace')).hexdigest()[:32],
+                'remote_email_' + action_name, address, 'uncertain')
+        except Exception:
+            pass
+        return render_template('maily/email_error.html',
+            message='A operação aguarda reconciliação. Não a repitas com uma chave diferente.',
+            csrf=core.identity.csrf_token(), error_code='operation_uncertain',
+            reconcile_alias={'address': address, 'alias': alias, 'action': action,
+                             'idempotency_key': key}), 202
+    return redirect('/dashboard/client/email?operation=alias_updated', code=303)

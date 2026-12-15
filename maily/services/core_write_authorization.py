@@ -45,7 +45,7 @@ LAB_DOMAIN = "meireles.47flare.com"
 LAB_MAILBOX_ADDRESS = "maily-test@meireles.47flare.com"
 
 
-def _parse_scope(value):
+def _parse_scope(value, *, lab_only=True):
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -60,7 +60,7 @@ def _parse_scope(value):
                 for item in (account_id, service_id, domain))
             or not isinstance(operations, (list, tuple, set, frozenset))
             or not operations
-            or domain.casefold() != LAB_DOMAIN
+            or (lab_only and domain.casefold() != LAB_DOMAIN)
             or any(not isinstance(item, str) or len(item) > 64 for item in operations)):
         return None
     actions = frozenset(operations)
@@ -69,13 +69,15 @@ def _parse_scope(value):
     return account_id, service_id, domain.casefold(), actions
 
 
-def _bind_request_write(scope, action):
+def _bind_request_write(scope, action, *, revalidate=None):
     """Bind a validated authorization to this request only."""
     if action not in LAB_WRITE_ACTIONS or not has_request_context():
         raise WriteAuthorizationDenied("email_write_request_scope_unavailable")
     g.maily_authorized_write = (scope.account_id, scope.service_id,
                                 scope.domain.casefold(), action,
                                 scope.mailbox_remote_id, scope.mailbox_address)
+    if callable(revalidate):
+        g.maily_write_revalidator = revalidate
 
 
 def request_write_authorized(action, *, domain=None, mailbox_remote_id=None):
@@ -87,14 +89,22 @@ def request_write_authorized(action, *, domain=None, mailbox_remote_id=None):
         return False
     if not isinstance(domain, str) or bound[2] != domain.casefold():
         return False
-    return bound[4] is None or bound[4] == mailbox_remote_id
+    if bound[4] is not None and bound[4] != mailbox_remote_id:
+        return False
+    revalidate = getattr(g, "maily_write_revalidator", None)
+    if callable(revalidate):
+        try:
+            return revalidate() is True
+        except Exception:
+            return False
+    return True
 
 
 def write_scope_enabled(action: str, *, account_id: str, service_id: str,
-                        domain: str) -> bool:
+                        domain: str, lab_only=True) -> bool:
     """Require an exact server-side allowlist entry and the action-specific gate."""
     raw = core.configuration.get("STALWART_WRITE_SCOPE", None)
-    parsed = _parse_scope(raw)
+    parsed = _parse_scope(raw, lab_only=lab_only)
     return bool(parsed and parsed[0] == account_id and parsed[1] == service_id
                 and parsed[2] == domain.casefold() and action in parsed[3])
 
@@ -282,9 +292,128 @@ def authorize_domain_creation(domain, action="domain.create", *, connection=None
 
 
 def authorize_mailbox_operation(domain, remote_id, address, action):
+    identity = core.identity.current_identity()
+    if identity is not None and identity.authenticated is True and identity.role == "client":
+        return _resolve_client_mailbox_operation(domain, remote_id, address, action)
     if not isinstance(address, str) or address.casefold() != LAB_MAILBOX_ADDRESS:
         raise WriteAuthorizationDenied("email_lab_mailbox_mismatch")
     return _resolve(domain, action, mailbox=(remote_id, address))
+
+
+def _resolve_client_mailbox_operation(domain, remote_id, address, action, *, bind=True):
+    """Authorize a client alias mutation against its exact live Core resource.
+
+    The operation is still unavailable unless the host has configured this
+    exact account/service/domain/action tuple. This is separate from the
+    synthetic-only Superadmin lab resolver below.
+    """
+    if action not in {"alias.create", "alias.delete"}:
+        raise WriteAuthorizationDenied("client_operation_not_approved")
+    if (not isinstance(domain, str) or not isinstance(address, str)
+            or not isinstance(remote_id, str) or not remote_id
+            or address.casefold().rsplit("@", 1)[-1] != domain.casefold()):
+        raise WriteAuthorizationDenied("email_mailbox_scope_invalid")
+    if not has_request_context():
+        raise WriteAuthorizationDenied("email_write_request_scope_unavailable")
+    context = core.identity.current_account_context(required=False)
+    identity = core.identity.current_identity()
+    account_id = getattr(context, "access_account_id", None)
+    if (identity is None or identity.authenticated is not True
+            or identity.role != "client" or not isinstance(account_id, str)
+            or not account_id or not core.authorization.has_current_permission("email", "manage")):
+        raise WriteAuthorizationDenied("account_context_denied")
+
+    scope = _parse_scope(core.configuration.get("STALWART_WRITE_SCOPE", None),
+                         lab_only=False)
+    if (scope is None or scope[0] != account_id or scope[2] != domain.casefold()
+            or action not in scope[3]):
+        raise WriteAuthorizationDenied("email_write_scope_disabled")
+
+    registry = getattr(core, "resource_context", None)
+    storage = getattr(core, "plugin_storage", None)
+    if registry is None or storage is None:
+        raise WriteAuthorizationDenied("core_resource_registry_unavailable")
+    try:
+        service = service_snapshot(core, permission=LIMIT_PERMISSION, context=context)
+    except Exception as exc:
+        raise WriteAuthorizationDenied("email_service_unavailable") from exc
+    if service.service_id != scope[1]:
+        raise WriteAuthorizationDenied("email_service_association_changed")
+    try:
+        owned_services = registry.own_services(permission=LIMIT_PERMISSION, context=context)
+    except Exception as exc:
+        raise WriteAuthorizationDenied("email_service_unavailable") from exc
+    if not any(item.get("id") == service.service_id
+               and item.get("service_key") == SERVICE_KEY for item in owned_services):
+        raise WriteAuthorizationDenied("email_service_revoked")
+
+    with storage.transaction() as db:
+        domain_link = db.execute(
+            "SELECT account_id,service_id,association_id,resource_id,state,registry_state "
+            "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE", (domain,)
+        ).fetchone()
+        mailbox_link = db.execute(
+            "SELECT association_id,resource_id,remote_id,address,account_id,service_id,state,registry_state "
+            "FROM maily_mailbox_service_links WHERE domain=? COLLATE NOCASE "
+            "AND remote_id=? AND address=? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1",
+            (domain, remote_id, address),
+        ).fetchone()
+    if (domain_link is None or domain_link["state"] != "active"
+            or domain_link["registry_state"] != "active"
+            or domain_link["account_id"] != account_id
+            or domain_link["service_id"] != service.service_id
+            or mailbox_link is None or mailbox_link["state"] != "active"
+            or mailbox_link["registry_state"] != "active"
+            or mailbox_link["account_id"] != account_id
+            or mailbox_link["service_id"] != service.service_id):
+        raise WriteAuthorizationDenied("email_resource_not_associated")
+
+    for resource_id, resource_type in ((domain_link["resource_id"], "maily.domain"),
+                                       (mailbox_link["resource_id"], "maily.mailbox")):
+        try:
+            resource = (registry.get(resource_id, permission=LIMIT_PERMISSION)
+                        if isinstance(resource_id, str) and resource_id else None)
+            def value(name):
+                return (resource.get(name) if isinstance(resource, Mapping)
+                        else getattr(resource, name, None))
+            allowed = (resource is not None
+                       and value("id") == resource_id
+                       and value("type") == resource_type
+                       and value("account_id") == account_id
+                       and value("provider_id") == "maily"
+                       and value("service_id") == service.service_id
+                       and value("status") == "active"
+                       and core.authorization.authorize_resource(
+                           LIMIT_PERMISSION, resource_id, resource_type))
+        except Exception as exc:
+            raise WriteAuthorizationDenied("email_resource_authorization_unavailable") from exc
+        if not allowed:
+            raise WriteAuthorizationDenied("email_resource_permission_denied")
+    result = AuthorizedMailScope(
+        context=context, account_id=account_id, service_id=service.service_id,
+        domain=domain.casefold(), domain_association_id=domain_link["association_id"],
+        domain_resource_id=domain_link["resource_id"],
+        mailbox_association_id=mailbox_link["association_id"],
+        mailbox_resource_id=mailbox_link["resource_id"],
+        mailbox_remote_id=mailbox_link["remote_id"],
+        mailbox_address=mailbox_link["address"])
+    if bind:
+        expected = (result.account_id, result.service_id, result.domain,
+                    result.domain_association_id, result.domain_resource_id,
+                    result.mailbox_association_id, result.mailbox_resource_id,
+                    result.mailbox_remote_id, result.mailbox_address)
+
+        def revalidate():
+            fresh = _resolve_client_mailbox_operation(
+                domain, remote_id, address, action, bind=False)
+            current = (fresh.account_id, fresh.service_id, fresh.domain,
+                       fresh.domain_association_id, fresh.domain_resource_id,
+                       fresh.mailbox_association_id, fresh.mailbox_resource_id,
+                       fresh.mailbox_remote_id, fresh.mailbox_address)
+            return current == expected
+
+        _bind_request_write(result, action, revalidate=revalidate)
+    return result
 
 
 def enforce_live_limits(scope, provider, *, requested_bytes, creating,

@@ -260,6 +260,21 @@ class _CoreAuthorizationAdapter:
     def has_current_permission(self, module, operation="view"):
         return self._allowed(f"{module}:{operation}")
 
+    def authorize_resource(self, permission, resource_id, resource_type):
+        """Ask Core to authorize this client's exact Registry resource."""
+        from core.contracts import AuthorizationRequest
+        identity = self._identity.current_identity()
+        context = self._client_context() if self._client_context else None
+        if (identity is None or identity.authenticated is not True
+                or identity.role != "client" or context is None
+                or not isinstance(resource_id, str) or not resource_id
+                or not isinstance(resource_type, str) or not resource_type):
+            return False
+        decision = self._authorization.authorize(AuthorizationRequest(
+            identity=identity, permission=permission, client=context,
+            resource_id=resource_id, resource_type=resource_type))
+        return getattr(decision, "allowed", False) is True
+
     def require_csrf(self):
         # Core's plugin route guard validates the active request before dispatch.
         return None

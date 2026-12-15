@@ -76,10 +76,10 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual((manifest["api_min"], manifest["api_max"]), ("1.1.0", "1.1.0"))
         self.assertEqual(manifest["dependencies"], [])
         # Core's package builder exposes manifest features to package authors.
-        # Keep only client-readable catalogues while real writes are gated and
-        # admin-only controls have no client entitlement contract.
+        # Client alias management is resource-scoped and remains unavailable
+        # until exact host scope and JMAP write gates are approved.
         self.assertEqual(manifest["features"], [
-            "email-domain-catalogue", "mailbox-catalogue",
+            "email-domain-catalogue", "mailbox-catalogue", "mailbox-alias-management",
         ])
         self.assertEqual(manifest["lifecycle"], ["register", "initialize", "shutdown"])
         self.assertEqual(set(manifest["permissions"]), {
@@ -325,7 +325,8 @@ class MailyPluginTests(unittest.TestCase):
             ('/dashboard/email/lab-domain-preflight','GET','lab_domain_preflight'),
             ('/dashboard/email/<domain>/operations','POST','domain_operation'),
             ('/dashboard/email/<domain>/accounts/operations','POST','remote_account_operation'),
-            ('/dashboard/email/<domain>/mailing-lists','POST','mailing_list_operation')})
+            ('/dashboard/email/<domain>/mailing-lists','POST','mailing_list_operation'),
+            ('/dashboard/client/email/accounts/<path:address>/aliases','POST','client_alias_operation')})
         self.assertEqual(public_route_surface(legacy_email) - plugin_email_routes,set())
         self.assertEqual(
             {item for item in public_route_surface(app) if item[0].startswith('/dashboard/settings')},

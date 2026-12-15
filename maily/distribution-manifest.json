@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.8.4",
+  "version": "1.8.5",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -16,6 +16,7 @@
     "Core-native Superadmin customer and email-service selector on the existing /dashboard/email route",
     "Customer inventory limited to explicitly active domain and mailbox associations",
     "Client read-only secondary mailbox addresses shown only for the same active mailbox and its account-linked domains",
+    "Client mailbox alias create/delete workflow, resource-scoped to active mailbox and domain and closed by default pending host scope and JMAP gates",
     "Explicit read-only Stalwart mailbox usage measurement published to Core customer storage by canonical Resource Registry ID",
     "Mailbox usage accepts a real zero-byte reading; assigned bytes are the per-mailbox quota reported by Stalwart, never the whole service entitlement duplicated across mailboxes",
     "Measurement action revalidates only existing active Maily Registry associations when the stored canonical ID has gone stale",

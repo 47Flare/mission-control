@@ -1,5 +1,16 @@
 # 47Flare Maily
 
+## Maily 1.8.5 — gestão de aliases pelo cliente
+
+O cliente com `email:manage` pode pedir a criação ou remoção de aliases apenas
+na sua caixa associada. O Core autoriza `email:manage` para o ID Registry exato
+da caixa e do domínio; serviço, entitlement, associação, sessão e recursos
+ativos são revalidados antes e depois do efeito. O journal existente fornece
+idempotência, exclusão de operações pendentes e reconciliação. A rota é
+renderizada apenas quando a allowlist host-owned exata e todos os gates JMAP
+estão ativos. Esses gates continuam falsos por omissão; esta versão não ativa
+qualquer escrita nem executa chamadas reais ao Stalwart.
+
 ## Maily 1.8.4 — endereços adicionais por caixa
 
 A vista do cliente apresenta endereços secundários do Stalwart somente quando

@@ -88,6 +88,22 @@ class DisabledWritesTests(unittest.TestCase):
    self.assertEqual(db.execute('SELECT state FROM email_accounts').fetchone()[0],'active')
    self.assertEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],0)
 
+ def test_client_cannot_reuse_superadmin_alias_mutation_route(self):
+  """The legacy alias route is not a client API, even with email:manage and CSRF."""
+  from maily.adapters import stalwart_write
+  with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True):
+   for client in (self.a, self.b):
+    response=client.post('/dashboard/email/accounts/'+('c'*32)+'/aliases',
+                         headers=f.H,data={'csrf':'client-csrf',
+                          'source':'alias@mail.example.test',
+                          'destination':'mail.example.test','kind':'alias'})
+    self.assertEqual(response.status_code,403)
+  self.assertEqual(self.provider.calls,[])
+  with f.app.app_context(),f.clients.connect() as db:
+   self.assertEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],0)
+
  def test_enabled_domain_create_is_journalled_and_unassigned(self):
   from maily.adapters import stalwart_write
   provider=Mock()

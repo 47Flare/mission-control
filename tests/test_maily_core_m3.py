@@ -419,6 +419,7 @@ class MailyCoreM3Tests(unittest.TestCase):
             selected['account'], selected['account'], False)
         self.services.authorization = SimpleNamespace(
             require_module=lambda *_a: None,
+            require_csrf=lambda: None,
             has_current_permission=lambda *_a: False)
         app = Flask(__name__, template_folder='../templates')
         app.testing = True
@@ -458,6 +459,23 @@ class MailyCoreM3Tests(unittest.TestCase):
             selected['account'] = 'account-b'
             account_b = client.get('/dashboard/client/email')
 
+        class NoAliasInventory:
+            def read_only_inventory(self):
+                return {'domains': [{'id': 'domain-a', 'name': 'a.example'}],
+                        'accounts': [{'id': 'mail-a', 'name': 'user@a.example',
+                                      'domain': 'a.example',
+                                      'emails': ['user@a.example'],
+                                      'quota': 1024, 'usedQuota': 100}]}
+
+        selected['account'] = 'account-a'
+        with (patch.object(email_manager, 'adapter', return_value=NoAliasInventory()),
+              patch.object(email_manager, 'safe_dkim_snapshot', return_value=([], 'available')),
+              patch.object(email_manager, 'safe_dns_diagnostics', return_value=([], 'available'))):
+            account_a_empty = client.get('/dashboard/client/email',
+                                         headers={'Accept-Language': 'pt-PT'})
+            account_a_empty_en = client.get('/dashboard/client/email',
+                                            headers={'Accept-Language': 'en'})
+
         self.assertEqual(account_a.status_code, 200)
         self.assertIn('Endereços adicionais'.encode(), account_a.data)
         self.assertIn(b'alias@a.example', account_a.data)
@@ -469,6 +487,23 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertIn(b'b-alias@b.example', account_b.data)
         self.assertNotIn(b'alias@a.example', account_b.data)
         self.assertNotIn(b'cross-scope@a.example', account_b.data)
+        self.assertIn('Não há endereços adicionais associados a esta caixa.'.encode(),
+                      account_a_empty.data)
+        self.assertIn(b'No additional addresses are associated with this mailbox.',
+                      account_a_empty_en.data)
+
+        from maily.adapters import stalwart_write
+        from unittest.mock import Mock
+        with patch.object(stalwart_write, 'OPERATIONAL_WRITES_ENABLED', False), \
+             patch.object(stalwart_write, 'JMAP_WRITE_ENABLED', False), \
+             patch.object(stalwart_write, 'JMAP_UPDATE_ENABLED', False), \
+             patch.object(email_manager, '_write_adapter', return_value=Mock()) as writer:
+            locked = client.post(
+                '/dashboard/client/email/accounts/user@a.example/aliases',
+                data={'csrf': 'fixture-csrf', 'action': 'add',
+                      'alias': 'new@a.example', 'idempotency_key': 'ab' * 16})
+        self.assertEqual(locked.status_code, 503)
+        writer.assert_not_called()
 
     def test_client_alias_projection_is_bounded_and_rejects_unscoped_or_invalid_addresses(self):
         from maily.handlers.email_manager import _client_mailbox_aliases

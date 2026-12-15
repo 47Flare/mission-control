@@ -23,6 +23,8 @@ class Resources:
     def __init__(self):
         self.service_id = "svc-lab"
         self.revoked = set()
+        self.get_calls = []
+        self.resource_overrides = {}
         self.registered = []
         self.admin_registered = []
         self.admin_invalidated = []
@@ -34,7 +36,15 @@ class Resources:
         return ({"id": self.service_id, "service_key": "maily.email"},)
 
     def get(self, resource_id, *, permission):
-        return None if resource_id in self.revoked else {"id": resource_id}
+        self.get_calls.append((resource_id, permission))
+        if resource_id in self.revoked:
+            return None
+        return self.resource_overrides.get(resource_id, {
+            "id": resource_id,
+            "type": "maily.mailbox" if resource_id == "mailbox-resource" else "maily.domain",
+            "account_id": "account-lab", "provider_id": "maily",
+            "service_id": self.service_id, "status": "active",
+        })
 
     def register(self, _account_id, _service_id, _kind, external_ref, _metadata):
         self.registered.append((_account_id, _service_id, _kind, external_ref))
@@ -97,10 +107,13 @@ class CoreWriteTests(unittest.TestCase):
                 is_superadmin=lambda: True,
                 admin_subject=lambda: "synthetic-admin",
                 csrf_token=lambda: "csrf",
+                current_account_context=lambda required=False: self.context,
             ),
             authorization=SimpleNamespace(
-                require_superadmin=lambda: None, require_csrf=lambda: None,
+                require_superadmin=lambda: None, require_module=lambda *_a: None,
+                require_csrf=lambda: None,
                 has_current_permission=lambda *_a: True,
+                authorize_resource=lambda *_a: True,
             ),
             configuration=SimpleNamespace(
                 get=lambda key, default=None: self.config.get(key, default),
@@ -451,6 +464,201 @@ class CoreWriteTests(unittest.TestCase):
         with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
             authorize_mailbox_operation("meireles.47flare.com", "remote-box",
                                         "maily-test@meireles.47flare.com", "mailbox.quota")
+
+    def test_client_alias_scope_requires_exact_live_resources_and_revalidates(self):
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com",
+            "operations": ["alias.create", "alias.delete"],
+        })
+        self.services.identity.current_identity = lambda: SimpleNamespace(
+            subject_id="synthetic-client-a", account_id="account-lab",
+            authenticated=True, role="client")
+        self.services.identity.current_account_context = lambda required=False: self.context
+        authorizations = []
+        self.services.authorization.authorize_resource = lambda permission, resource_id, resource_type: (
+            authorizations.append((permission, resource_id, resource_type)) or True)
+        with self.app.test_request_context():
+            scope = authorize_mailbox_operation(
+                "meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
+            self.assertEqual(scope.mailbox_resource_id, "mailbox-resource")
+            self.assertTrue(request_write_authorized(
+                "alias.create", domain="meireles.47flare.com",
+                mailbox_remote_id="remote-box"))
+        self.assertIn(("email:manage", "mailbox-resource", "maily.mailbox"), authorizations)
+        self.assertIn(("email:manage", "domain-resource", "maily.domain"), authorizations)
+        self.assertIn(("mailbox-resource", "email:manage"), self.resources.get_calls)
+        self.assertIn(("domain-resource", "email:manage"), self.resources.get_calls)
+
+    def test_client_alias_scope_rejects_registry_identity_mismatch(self):
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com", "operations": ["alias.create"],
+        })
+        self.services.identity.current_identity = lambda: SimpleNamespace(
+            subject_id="synthetic-client-a", account_id="account-lab",
+            authenticated=True, role="client")
+        self.services.identity.current_account_context = lambda required=False: self.context
+        self.services.authorization.authorize_resource = lambda *_a: True
+        self.resources.resource_overrides["mailbox-resource"] = {
+            "id": "mailbox-resource", "type": "maily.mailbox",
+            "account_id": "account-lab", "provider_id": "other-plugin",
+            "service_id": "svc-lab", "status": "active",
+        }
+        with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
+
+    def test_core_authorization_adapter_forwards_exact_resource_scope(self):
+        from core.contracts import AuthorizationDecision, Identity
+        from maily.plugin import _CoreAuthorizationAdapter
+        identity = Identity("subject-a", "account-lab", "client", True)
+        context = ClientContext("account-lab", "account-lab", False)
+        host_auth = Mock()
+        host_auth.authorize.return_value = AuthorizationDecision(True, "granted")
+        adapter = _CoreAuthorizationAdapter(
+            host_auth, SimpleNamespace(current_identity=lambda: identity),
+            lambda: context)
+        self.assertTrue(adapter.authorize_resource(
+            "email:manage", "mailbox-resource", "maily.mailbox"))
+        request = host_auth.authorize.call_args.args[0]
+        self.assertEqual(request.identity, identity)
+        self.assertEqual(request.permission, "email:manage")
+        self.assertEqual(request.client, context)
+        self.assertEqual(request.resource_id, "mailbox-resource")
+        self.assertEqual(request.resource_type, "maily.mailbox")
+
+    def test_alias_operation_revalidates_before_and_after_provider_effect(self):
+        from maily.services import remote_mail_operations
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com",
+            "operations": ["alias.create"],
+        })
+        self.provider.change_alias.return_value = {"state": "confirmed"}
+        checks = []
+
+        def revalidate(*_operation_ids):
+            checks.append("checked")
+
+        with self.app.test_request_context():
+            result = remote_mail_operations.execute(
+                self.provider, "synthetic-admin", "a1" * 16, "alias_add",
+                "meireles.47flare.com", "maily-test@meireles.47flare.com",
+                "remote-box", "extra@meireles.47flare.com",
+                pre_write=revalidate, post_write=revalidate)
+        self.assertEqual(result["state"], "confirmed")
+        self.assertEqual(len(checks), 2)
+        self.provider.change_alias.assert_called_once_with(
+            "maily-test@meireles.47flare.com", "remote-box",
+            "extra@meireles.47flare.com", True)
+
+    def test_client_alias_route_uses_live_core_scope_with_synthetic_provider(self):
+        from maily.adapters import stalwart_write
+        identity = SimpleNamespace(subject_id="synthetic-client-a",
+                                   account_id="account-lab", authenticated=True,
+                                   role="client")
+        self.services.identity.current_identity = lambda: identity
+        self.services.identity.current_account_context = lambda required=False: self.context
+        self.services.authorization.authorize_resource = Mock(return_value=True)
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com", "operations": ["alias.create"],
+        })
+        provider = Mock()
+        provider.change_alias.return_value = {"state": "confirmed"}
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_UPDATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=provider):
+            response = self.app.test_client().post(
+                "/dashboard/client/email/accounts/maily-test@meireles.47flare.com/aliases",
+                data={"csrf": "csrf", "action": "add",
+                      "alias": "extra@meireles.47flare.com",
+                      "idempotency_key": "c2" * 16})
+        self.assertEqual(response.status_code, 303)
+        provider.change_alias.assert_called_once_with(
+            "maily-test@meireles.47flare.com", "remote-box",
+            "extra@meireles.47flare.com", True)
+        self.assertGreaterEqual(self.services.authorization.authorize_resource.call_count, 4)
+        self.services.audit.record.assert_any_call(
+            unittest.mock.ANY, "remote_email_operation_requested",
+            "maily-test@meireles.47flare.com", "operation=alias_add; phase=authorized")
+        self.services.audit.record.assert_any_call(
+            unittest.mock.ANY, "remote_email_alias_add",
+            "maily-test@meireles.47flare.com", "confirmed")
+        with self.storage.transaction() as db:
+            row = db.execute("SELECT state FROM maily_remote_operations "
+                             "WHERE idempotency_key=?", ("c2" * 16,)).fetchone()
+        self.assertEqual(row["state"], "confirmed")
+        self.assertFalse(stalwart_write.OPERATIONAL_WRITES_ENABLED)
+
+    def test_client_alias_route_requires_core_csrf_before_provider_resolution(self):
+        from werkzeug.exceptions import Forbidden
+        from maily.adapters import stalwart_write
+        def reject_csrf():
+            raise Forbidden()
+        self.services.authorization.require_csrf = reject_csrf
+        provider = Mock()
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_UPDATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=provider) as writer:
+            response = self.app.test_client().post(
+                "/dashboard/client/email/accounts/maily-test@meireles.47flare.com/aliases",
+                data={"csrf": "invalid", "action": "add",
+                      "alias": "extra@meireles.47flare.com", "idempotency_key": "d3" * 16})
+        self.assertEqual(response.status_code, 403)
+        writer.assert_not_called()
+        provider.change_alias.assert_not_called()
+
+    def test_client_alias_scope_denies_cross_account_revoked_permission_and_missing_host_scope(self):
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com", "operations": ["alias.create"],
+        })
+        self.services.identity.current_identity = lambda: SimpleNamespace(
+            subject_id="synthetic-client-a", account_id="account-lab",
+            authenticated=True, role="client")
+        self.services.identity.current_account_context = lambda required=False: self.context
+        self.services.authorization.authorize_resource = lambda permission, resource_id, resource_type: resource_id != "mailbox-resource"
+        with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
+
+        self.services.authorization.authorize_resource = lambda *_a: True
+        self.services.identity.current_account_context = lambda required=False: ClientContext(
+            "account-b", "account-b", False)
+        self.services.identity.current_identity = lambda: SimpleNamespace(
+            subject_id="synthetic-client-b", account_id="account-b",
+            authenticated=True, role="client")
+        with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
+
+        self.services.identity.current_account_context = lambda required=False: self.context
+        self.services.identity.current_identity = lambda: SimpleNamespace(
+            subject_id="synthetic-client-a", account_id="account-lab",
+            authenticated=True, role="client")
+        self.config["STALWART_WRITE_SCOPE"] = None
+        with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com", "operations": ["alias.create"],
+        })
+        self.resources.service_id = None
+        with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
+        self.resources.service_id = "svc-lab"
+        self.resources.revoked.add("mailbox-resource")
+        with self.app.test_request_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("meireles.47flare.com", "remote-box",
+                "maily-test@meireles.47flare.com", "alias.create")
 
     def test_production_jmap_transport_requires_fresh_exact_core_scope(self):
         from maily.adapters.stalwart_write import JmapWriteAdapter
