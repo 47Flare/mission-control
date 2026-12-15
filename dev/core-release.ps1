@@ -16,6 +16,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptPath = Join-Path $PSScriptRoot 'core_release_promote.py'
 $pluginDev = Join-Path $PSScriptRoot 'plugin-dev.ps1'
+$compositionGuard = Join-Path $PSScriptRoot 'core-release-preflight.ps1'
+. $compositionGuard
 
 if ($Action -eq 'status') {
     & $pluginDev status
@@ -168,8 +170,7 @@ if (-not $activeLine -or ($activeLine -split '/')[-1] -ne $ExpectedCurrent) {
 $beforeJsonLine = $statusBefore | Where-Object { $_ -match '^\[' } | Select-Object -Last 1
 if (-not $beforeJsonLine) { throw 'core_release_composition_unavailable' }
 $compositionBefore = ConvertFrom-Json -InputObject $beforeJsonLine
-if ($compositionBefore.Count -ne 8 -or
-    @($compositionBefore | Where-Object { -not $_.desired -or -not $_.applied }).Count -ne 0) {
+if (-not (Test-CoreReleaseComposition -Composition @($compositionBefore))) {
     throw 'core_release_composition_not_ready'
 }
 
