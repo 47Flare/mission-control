@@ -1,5 +1,12 @@
 # 47Flare Maily
 
+## Maily 1.8.4 — endereços adicionais por caixa
+
+A vista do cliente apresenta endereços secundários do Stalwart somente quando
+pertencem à mesma caixa associada e a um domínio ativo da mesma conta. A lista
+é limitada a 100 endereços, traduzida em PT-PT/EN e continua estritamente de
+leitura.
+
 ## Maily 1.8.3 — associações administrativas no Resource Registry
 
 A vista de detalhe de domínio força a quebra de nomes longos, endereços e

@@ -363,6 +363,34 @@ def _mail_service_live_usage(provider, *, context):
                      "counts": {"domains": len(domains), "accounts": len(accounts)}}
 
 
+def _client_mailbox_aliases(account, linked_domains):
+    """Return secondary addresses of an already linked mailbox, within scope.
+
+    Registry authorizes the mailbox principal, not arbitrary address strings.
+    Therefore only addresses projected from that principal by the Stalwart
+    adapter and whose domain is also actively linked to this account are shown.
+    """
+    emails = account.get("emails")
+    primary = account.get("name")
+    if not isinstance(emails, (list, tuple)):
+        return (), False
+    allowed = {str(value).casefold() for value in linked_domains
+               if isinstance(value, str)}
+    primary_key = primary.casefold() if isinstance(primary, str) else None
+    aliases = set()
+    for value in emails:
+        if not isinstance(value, str) or not EMAIL.fullmatch(value):
+            continue
+        normalized = value.casefold()
+        local, domain = normalized.rsplit("@", 1)
+        if (normalized != primary_key and domain in allowed
+                and len(local) <= 64):
+            aliases.add(normalized)
+    ordered = tuple(sorted(aliases))
+    limit = 100
+    return ordered[:limit], len(ordered) > limit
+
+
 def _assert_core_mail_scope(context, service_id, expected_domains,
                             expected_mailboxes=None):
     """Revalidate service ownership after additional remote read calls."""
@@ -2624,12 +2652,19 @@ def client_list():
                 dns_statuses.append(_status)
             _assert_core_mail_scope(context, service.service_id,
                                     live['linked_domains'], live['linked_mailboxes'])
-            accounts = [{
-                'address': item['name'],
-                'domain': item['name'].rsplit('@', 1)[-1].casefold(),
-                'quota_bytes': item.get('quota'), 'used_bytes': item.get('used'),
-                'state': item.get('suspension_state') or 'unknown',
-            } for item in live['accounts']]
+            accounts = []
+            for item in live['accounts']:
+                aliases, aliases_truncated = _client_mailbox_aliases(
+                    item, live['linked_domains'])
+                accounts.append({
+                    'address': item['name'],
+                    'domain': item['name'].rsplit('@', 1)[-1].casefold(),
+                    'quota_bytes': item.get('quota'),
+                    'used_bytes': item.get('used'),
+                    'state': item.get('suspension_state') or 'unknown',
+                    'aliases': aliases,
+                    'aliases_truncated': aliases_truncated,
+                })
             return render_template('maily/client_email.html', domains=domains,
                 accounts=accounts, observed_accounts=accounts, aliases=[], quota=quota,
                 dns_by_domain=dns_by_domain, dns_status_by_domain=dns_status_by_domain,

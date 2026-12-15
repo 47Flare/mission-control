@@ -379,9 +379,111 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'a.example', response.data)
         self.assertNotIn(b'stranger@a.example', response.data)
+        self.assertNotIn('Endereços adicionais'.encode(), response.data)
         self.assertIn(b'1 / 3', response.data)
         self.assertIn('métricas de armazenamento são apresentadas como desconhecidas'.encode(),
                       response.data)
+
+    def test_customer_email_page_shows_only_aliases_of_linked_mailboxes_and_domains(self):
+        from unittest.mock import patch
+        from maily.handlers import email_manager
+
+        with self.storage.transaction() as db:
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,state,created_at)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                ('2' * 32, 'b.example', 'mail-b', 'user@b.example',
+                 'account-b', 'svc-b', 'active', 'now'))
+
+        selected = {'account': 'account-a'}
+
+        class ScopedResources:
+            def resolve_service_id(self, _key, *, permission, context=None):
+                return 'svc-' + context.access_account_id[-1]
+
+            def own_services(self, *, permission=None, context=None):
+                return ({'id': 'svc-' + context.access_account_id[-1],
+                         'service_key': 'maily.email', 'name': 'Email'},)
+
+        self.services.resource_context = ScopedResources()
+        self.services.entitlements = SimpleNamespace(limits_for_service=lambda *_a, **_k: {
+            'mailboxes': {'value': 5, 'unit': 'count'},
+            'storage': {'value': 4 * 1024**3, 'unit': 'bytes'},
+        })
+        self.services.plugin_storage = self.storage
+        self.services.identity = SimpleNamespace(
+            current_identity=lambda: SimpleNamespace(
+                authenticated=True, role='client'),
+            csrf_token=lambda: 'fixture-csrf')
+        self.services.client_context = lambda: ClientContext(
+            selected['account'], selected['account'], False)
+        self.services.authorization = SimpleNamespace(
+            require_module=lambda *_a: None,
+            has_current_permission=lambda *_a: False)
+        app = Flask(__name__, template_folder='../templates')
+        app.testing = True
+        app.jinja_env.globals['dashboard_shell_tools'] = []
+        app.extensions['maily.core'] = self.services
+        read, manage = email_manager.create_plugin_blueprints()
+        app.register_blueprint(read)
+        app.register_blueprint(manage)
+
+        class CustomerInventory:
+            def read_only_inventory(self):
+                return {
+                    'domains': [{'id': 'domain-a', 'name': 'a.example'},
+                                {'id': 'domain-b', 'name': 'b.example'}],
+                    'accounts': [
+                        {'id': 'mail-a', 'name': 'user@a.example',
+                         'domain': 'a.example',
+                         'emails': ['user@a.example', 'alias@a.example',
+                                    'cross-scope@b.example', 'bad <script>@a.example'],
+                         'quota': 1024, 'usedQuota': 100},
+                        {'id': 'mail-b', 'name': 'user@b.example',
+                         'domain': 'b.example',
+                         'emails': ['user@b.example', 'b-alias@b.example',
+                                    'cross-scope@a.example'],
+                         'quota': 1024, 'usedQuota': 100},
+                    ],
+                }
+
+        with (patch.object(email_manager, 'adapter', return_value=CustomerInventory()),
+              patch.object(email_manager, 'safe_dkim_snapshot', return_value=([], 'available')),
+              patch.object(email_manager, 'safe_dns_diagnostics', return_value=([], 'available'))):
+            client = app.test_client()
+            account_a = client.get('/dashboard/client/email',
+                                   headers={'Accept-Language': 'pt-PT'})
+            account_a_en = client.get('/dashboard/client/email',
+                                      headers={'Accept-Language': 'en'})
+            selected['account'] = 'account-b'
+            account_b = client.get('/dashboard/client/email')
+
+        self.assertEqual(account_a.status_code, 200)
+        self.assertIn('Endereços adicionais'.encode(), account_a.data)
+        self.assertIn(b'alias@a.example', account_a.data)
+        self.assertNotIn(b'cross-scope@b.example', account_a.data)
+        self.assertNotIn(b'bad &lt;script&gt;@a.example', account_a.data)
+        self.assertNotIn(b'b-alias@b.example', account_a.data)
+        self.assertIn(b'Additional addresses', account_a_en.data)
+        self.assertEqual(account_b.status_code, 200)
+        self.assertIn(b'b-alias@b.example', account_b.data)
+        self.assertNotIn(b'alias@a.example', account_b.data)
+        self.assertNotIn(b'cross-scope@a.example', account_b.data)
+
+    def test_client_alias_projection_is_bounded_and_rejects_unscoped_or_invalid_addresses(self):
+        from maily.handlers.email_manager import _client_mailbox_aliases
+
+        emails = ['mail@a.example', 'other@b.example', 'bad <script>@a.example']
+        emails.extend(f'alias-{index:03d}@a.example' for index in range(101))
+        aliases, truncated = _client_mailbox_aliases(
+            {'name': 'mail@a.example', 'emails': emails}, {'a.example'})
+
+        self.assertEqual(len(aliases), 100)
+        self.assertTrue(truncated)
+        self.assertEqual(aliases, tuple(sorted(aliases)))
+        self.assertNotIn('mail@a.example', aliases)
+        self.assertNotIn('other@b.example', aliases)
+        self.assertFalse(any('<' in address or '>' in address for address in aliases))
 
     def _association_app(self, storage, resources, entitlements=None):
         from maily.handlers import email_manager
