@@ -29,11 +29,11 @@ BACKUPS = ROOT / "private-backups" / "plugin-executor-updates"
 DESTINATION = Path("/usr/local/sbin/47flare-plugin-deploy.py")
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 AUDIT_LOG = BACKUPS / "operations.jsonl"
-UPDATER_VERSION = "1.0.0"
+UPDATER_VERSION = "1.1.0"
 APPROVED_SOURCE_BRANCH = "feature/mc-devops-executor-update-02"
-EXPECTED_CURRENT_SHA256 = "4fd44e2c76aedf7e15989a07b4fd054676ec29c6787d4951ced2ceda7fef49dc"
+EXPECTED_CURRENT_SHA256 = "3110e3b2d053fbfd3ab998b88827654e735359180be1baa504a0ceee3f9f02bd"
 # Pinned after the candidate source and lifecycle changes have been reviewed.
-APPROVED_EXECUTOR_SHA256 = "0b3bc6abf9aa4b2e48959600b6be6b2ba3ef0d0abc4065af3f1e35abc586b44b"
+APPROVED_EXECUTOR_SHA256 = "9f581c667ab629b1e843428b28fe21663af9800b1eb6d2f0ffac61db231311a4"
 EXECUTOR_STAGE_PATTERN = re.compile(r"plugin-executor-candidate-[0-9a-f]{32}\.py\Z")
 UPDATER_STAGE_PATTERN = re.compile(r"plugin-executor-update-[0-9a-f]{32}\.py\Z")
 SAFE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")

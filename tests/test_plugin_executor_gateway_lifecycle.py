@@ -37,6 +37,7 @@ class PluginExecutorGatewayLifecycleTests(unittest.TestCase):
         db.__exit__ = Mock(return_value=False)
         db.execute.return_value.fetchone.return_value = ("ok", time.time())
         with patch.object(EXECUTOR.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+                patch.object(EXECUTOR, "gateway_host_healthy", return_value=True), \
                 patch.object(EXECUTOR.urllib.request, "urlopen", return_value=response) as open_url, \
                 patch.object(EXECUTOR.sqlite3, "connect", return_value=db):
             response.__enter__ = Mock(return_value=response)

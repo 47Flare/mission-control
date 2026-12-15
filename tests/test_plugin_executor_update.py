@@ -22,6 +22,27 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+class PinnedExecutorSourceTests(unittest.TestCase):
+    def test_pinned_transition_matches_published_executor_and_helper(self):
+        candidate = MODULE.parent / "standalone_plugin_deploy.py"
+        helper = MODULE.parent / "plugin-dev.ps1"
+        expected_current = "3110e3b2d053fbfd3ab998b88827654e735359180be1baa504a0ceee3f9f02bd"
+        expected_candidate = "9f581c667ab629b1e843428b28fe21663af9800b1eb6d2f0ffac61db231311a4"
+        self.assertEqual(UPDATER.EXPECTED_CURRENT_SHA256, expected_current)
+        self.assertEqual(UPDATER.APPROVED_EXECUTOR_SHA256, expected_candidate)
+        self.assertEqual(sha(candidate.read_bytes()), expected_candidate)
+        helper_text = helper.read_text(encoding="utf-8")
+        self.assertIn(f"$expectedOld = '{expected_current}'", helper_text)
+        self.assertIn(f"$expectedCandidate = '{expected_candidate}'", helper_text)
+        source = candidate.read_text(encoding="utf-8")
+        for approved in (
+            "561505ea879f18efd9e86d7cc86b21bb7563ca89d83157304fc4c147e3da20c4",
+            "4d274d0617d7a07724954262ba16a951b5829bbddc0bccc6a2ae15c9cd1e8d86",
+            "dd20572657daa6cc95c9db0ad25fa9c2cc9ba609a1a60a9503fd7eac8e776674",
+        ):
+            self.assertIn(approved, source)
+
+
 class PluginExecutorUpdateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
