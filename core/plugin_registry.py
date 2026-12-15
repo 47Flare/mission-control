@@ -186,7 +186,9 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     resource_types = []
     seen_resource_types = set()
     for item in raw_resource_types:
-        if (not isinstance(item, Mapping) or set(item) != {"id", "version", "metadata"}
+        if (not isinstance(item, Mapping)
+                or set(item) - {"id", "version", "metadata", "domain_key"}
+                or not {"id", "version", "metadata"}.issubset(item)
                 or not isinstance(item.get("id"), str)
                 or _KEY.fullmatch(item["id"]) is None
                 or item["id"] in seen_resource_types
@@ -203,9 +205,18 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
                     or field_type not in _RESOURCE_SCALARS):
                 raise PluginManifestError("invalid resource metadata schema")
             metadata[key] = field_type
+        domain_key = item.get("domain_key")
+        if domain_key is not None and (
+                not isinstance(domain_key, str)
+                or _METADATA_KEY.fullmatch(domain_key) is None
+                or metadata.get(domain_key) != "string"):
+            raise PluginManifestError("invalid resource domain key")
         seen_resource_types.add(item["id"])
-        resource_types.append({"id": item["id"], "version": item["version"],
-                               "metadata": metadata})
+        normalized_type = {"id": item["id"], "version": item["version"],
+                           "metadata": metadata}
+        if domain_key is not None:
+            normalized_type["domain_key"] = domain_key
+        resource_types.append(normalized_type)
     seen_action_ids = set()
     declared_resource_types = tuple(seen_resource_types)
     for action in raw_assistant_actions:

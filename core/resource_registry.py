@@ -1290,6 +1290,77 @@ class SQLiteResourceRegistry:
         finally:
             db.close()
 
+    def client_account_domain_snapshot(self, *, account_id, identity,
+                                       domain_keys_by_type):
+        """Return only active canonical domains for the authenticated client account.
+
+        This host-only projection is narrower than the Superadmin snapshot: it
+        has no references, labels, relations, or arbitrary metadata. The caller
+        supplies canonical domain metadata keys from the trusted, parsed plugin
+        manifests; ownership, account edge, provider epoch, and service state are
+        rechecked here.
+        """
+        if (not isinstance(account_id, str) or not account_id
+                or identity is None or getattr(identity, "authenticated", None) is not True
+                or getattr(identity, "role", None) != "client"
+                or getattr(identity, "account_id", None) != account_id
+                or not isinstance(domain_keys_by_type, Mapping)
+                or len(domain_keys_by_type) > 100):
+            raise ResourceRegistryDenied("client_domain_context_required")
+        clean_keys = {}
+        for resource_type, key in domain_keys_by_type.items():
+            if (not isinstance(resource_type, str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,79}", resource_type)
+                    or not isinstance(key, str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
+                    or re.search(r"password|secret|token|credential|private.?key|api.?key",
+                                 key, re.I)):
+                raise ResourceRegistryDenied("client_domain_projection_invalid")
+            clean_keys[resource_type] = key
+        if not clean_keys:
+            return ()
+        if self._account_is_active is not None:
+            try:
+                if self._account_is_active(account_id) is not True:
+                    raise ResourceRegistryDenied("client_domain_context_required")
+            except ResourceRegistryDenied:
+                raise
+            except Exception:
+                raise ResourceRegistryDenied("client_domain_context_required") from None
+        placeholders = ",".join("?" for _ in clean_keys)
+        db = self._connect()
+        try:
+            rows = db.execute(f"""SELECT r.id,r.resource_type,r.provider_id,
+                    e.service_id,e.account_id,r.metadata_json,p.active,p.epoch,
+                    r.provider_epoch,e.status AS edge_status,r.status AS resource_status
+                FROM core_resource_account_edges e
+                JOIN core_resources r ON r.id=e.resource_id
+                JOIN resource_registry_providers p ON p.plugin_id=r.provider_id
+                WHERE e.account_id=? AND e.status='active' AND r.status='active'
+                  AND r.resource_type IN ({placeholders})
+                ORDER BY r.resource_type,r.provider_id,r.id LIMIT 5000""",
+                (account_id, *clean_keys)).fetchall()
+        finally:
+            db.close()
+        output = []
+        for row in rows:
+            if (not row["active"] or row["epoch"] != row["provider_epoch"]
+                    or self._service_is_active(
+                        account_id, row["service_id"], row["provider_id"]) is not True):
+                continue
+            key = clean_keys[row["resource_type"]]
+            try:
+                metadata = json.loads(row["metadata_json"])
+            except (TypeError, ValueError):
+                continue
+            value = metadata.get(key) if isinstance(metadata, dict) else None
+            if not isinstance(value, str) or not value.strip() or len(value) > 253:
+                continue
+            output.append({"id": row["id"], "type": row["resource_type"],
+                           "provider_id": row["provider_id"],
+                           "service_id": row["service_id"], "domain": value})
+        return tuple(output)
+
     def is_active_resource(self, *, account_id, plugin_id, service_id,
                            resource_type, resource_id, active_plugin):
         """Host-only current-state check for an externally mediated request.

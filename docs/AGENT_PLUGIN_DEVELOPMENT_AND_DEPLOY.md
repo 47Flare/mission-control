@@ -1,6 +1,6 @@
 # Desenvolvimento e publicação de plugins no Mission Control DEV
 
-**Estado em 27-11-2026:** SSH, push GitHub, lock de composição/worker e comando host-owned de instalação/rollback estão operacionais no CT 47000. A validação visual autenticada continua dependente de uma sessão autorizada. Este documento distingue os resultados efetivos dos ensaios locais.
+**Nota de proveniência em 15-12-2026:** a leitura read-only atual de `plugin-dev.ps1 status` aponta a release Core `atlas-resource-registry-admin-cebe89d` (commit `cebe89db923b11eff41d901646e457554fa30e6b`), Core/worker `active`, health 200 e nove plugins Desired=Applied. As versões atuais constam em [`atlas-customer-operations-provenance-2026-12-15.md`](core/releases/atlas-customer-operations-provenance-2026-12-15.md). Os exemplos e resultados de promoção abaixo são históricos; não identificam por si só a release ativa. Para Maily e Domain Watcher, a evidência atual confirma payload instalado contra source, não o SHA completo do arquivo instalado. A validação visual autenticada continua dependente de uma sessão autorizada.
 
 ## Ambiente e identidade
 

@@ -4,6 +4,17 @@
 **Código:** `core/resource_registry.py`, `core/contracts.py`, `core/plugin_registry.py`, `core/plugins.py`.
 **Estado:** Resource Registry v1 está publicado no standalone DEV `atlas-resource-registry-798cde5`. A extensão opcional de leitura com contexto administrativo está implementada nesta branch e aguarda publicação DEV. Nenhum plugin especializado é alterado por esta extensão; a adoção cabe aos respetivos agentes.
 
+### Projeção comum de domínios por conta
+
+O Core apresenta serviços de domínio a partir das associações ativas do Resource Registry e do serviço ativo da própria conta. Não usa a tabela histórica de ligações domínio↔plugin como segunda fonte de serviços visíveis. Um recurso pode declarar opcionalmente `domain_key`, que identifica qual campo `string` dos metadados declarados contém o domínio canónico (por exemplo, `domain`). A declaração é descritiva: não cria associação, não valida propriedade, não concede grants e não autoriza operações do plugin.
+
+```json
+{"id":"maily.domain","version":"1.0.0",
+ "metadata":{"domain":"string"},"domain_key":"domain"}
+```
+
+Tipos antigos permanecem válidos. O tipo comum `domain` mantém a convenção histórica `fqdn` quando `domain_key` não está declarado. A projeção de cliente é host-only, valida a sessão/conta, associação ativa, fornecedor/época e serviço em cada leitura, devolve apenas domínio/tipo/fornecedor/serviço necessários à interface e nunca devolve referências externas nem metadados completos. A lógica de negócio e as operações continuam pertencendo ao plugin fornecedor.
+
 ## Modelo existente e decisão
 
 O Core já mantém contas, memberships, grants, `core_servers`, catálogo de serviços e associações conta-serviço em `standalone.sqlite3`. Não existe um modelo comum de recursos nem relações entre esses modelos. O Registry adiciona um **índice privado de referências** em `instance/resource-registry.sqlite3`; não replica bases de dados de plugins e não altera o schema administrativo v6.
@@ -115,7 +126,7 @@ Declara `database`, regista a referência à base associada ao serviço SQL-eler
 
 ### Maily
 
-Declara acesso de leitura ao tipo `domain` no catálogo do host e descobre apenas domínios autorizados na conta atual. Credenciais Stalwart e operação de caixas permanecem no plugin/Secret Store.
+Declara `maily.domain` com `domain_key: "domain"`; o Core pode então exibir os domínios ligados ao serviço Maily sem exigir uma segunda relação Maily domínio↔conta. O plugin continua a descobrir recursos pela conta atual e pelas permissões aprovadas. Credenciais Stalwart e operações de caixas permanecem no plugin/Secret Store.
 
 ### Ações futuras da Kiki
 

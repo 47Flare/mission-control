@@ -1324,7 +1324,7 @@ class DomainOwnershipStore:
             db.close()
 
     def list_for_account(self, account_id, *, search="", state="", service="",
-                         page=1, page_size=50):
+                         page=1, page_size=50, service_domains=None):
         self.assert_legacy_read_source_available()
         if not isinstance(account_id, str) or not account_id:
             raise DomainOwnershipError("account_context_invalid")
@@ -1332,7 +1332,12 @@ class DomainOwnershipStore:
                 or state not in {"", "active", "pending_verification", "expired"}
                 or service not in {"", "domain-watcher", "maily"}
                 or type(page) is not int or not 1 <= page <= 10000
-                or type(page_size) is not int or not 1 <= page_size <= 100):
+                or type(page_size) is not int or not 1 <= page_size <= 100
+                or (service_domains is not None and (
+                    not isinstance(service_domains, (tuple, list, set, frozenset))
+                    or len(service_domains) > 5000
+                    or any(not isinstance(value, str) or normalize_domain(value) != value
+                           for value in service_domains)))):
             raise DomainOwnershipError("domain_filter_invalid")
         now = _stamp(self._clock())
         db = self._connect()
@@ -1365,6 +1370,14 @@ class DomainOwnershipStore:
                                   "WHERE l.domain_id=d.id AND l.account_id=d.account_id "
                                   "AND l.plugin_id=? AND l.state='active')")
                 params.append(service)
+            if service_domains is not None:
+                domains = tuple(sorted(set(service_domains)))
+                if domains:
+                    conditions.append("d.canonical_domain IN (" +
+                                      ",".join("?" for _ in domains) + ")")
+                    params.extend(domains)
+                else:
+                    conditions.append("0=1")
             where = " AND ".join(conditions)
             total = db.execute("SELECT COUNT(*) FROM core_domain_ownership d WHERE " + where,
                                params).fetchone()[0]

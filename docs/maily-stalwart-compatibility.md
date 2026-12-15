@@ -1,14 +1,12 @@
 # Maily: compatibilidade Stalwart e contratos Core
 
-Verificação documental iniciada em 13-11-2026 e reconfirmada em 14-11-2026.
-A versão estável mais recente publicada no [repositório oficial de releases]
-(https://github.com/stalwartlabs/stalwart/releases) continua a ser
-**Stalwart 1.1.0**, lançada em 09-11-2026. A [API de gestão documentada]
-(https://www.stalw.art/docs/management/) para a série 1.x é JMAP em `/jmap/`,
-com capacidade `urn:stalwart:jmap`; a [documentação HTTP oficial]
-(https://www.stalw.art/docs/http/api/) limita `/api` a funções auxiliares e os
-antigos endpoints `/api/principal` e
-`/api/dns/records/...` não são a interface documentada atual.
+## Estado de evidência — 15-12-2026
+
+A afirmação histórica de que 1.1.0 era a release mais recente deixou de ser atual. O repositório oficial publica **Stalwart 1.3.0 em 14-12-2026**. Isso não comprova a versão instalada no endpoint usado pelo DEV. O último diagnóstico Maily autenticado disponível limita-se a readiness e capabilities JMAP e não devolve versão/build; não há nesta sessão um readback host-owned do binário/pacote da instância. Por isso, 1.1.0 é apenas o alvo de compatibilidade anteriormente testado em binário local, não uma versão confirmada de DEV.
+
+Não habilitar qualquer escrita em Stalwart até obter versão/build instalado por uma leitura administrativa host-owned e executar as regressões dessa versão em laboratório. O diagnóstico pode mostrar apenas `version`, `build`, nomes/counts de capabilities e readiness; não mostrar nem registar `STALWART_API_KEY`, URL interna, corpo de sessão, domínios ou contas.
+
+As secções abaixo descrevem a compatibilidade investigada com a série 1.x e incluem resultados históricos de 13-11-2026; não constituem prova da versão real. A API de gestão documentada para a série 1.x é JMAP em `/jmap/`, com capacidade `urn:stalwart:jmap`; a documentação HTTP limita `/api` a funções auxiliares e os antigos endpoints `/api/principal` e `/api/dns/records/...` não são a interface documentada atual.
 
 O [Community Edition gratuito](https://stalw.art/docs/server/enterprise/) é a
 base obrigatória. A [comparação oficial das edições](https://stalw.art/compare/)

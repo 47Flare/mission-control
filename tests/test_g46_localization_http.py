@@ -37,13 +37,15 @@ class G46LocalizationHTTPTests(unittest.TestCase):
         response = admin.get("/dashboard/")
         body = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
-        for label in ("Visão geral", "Overview", "Visitar o site", "Visit website",
-                      "Terminar sessão", "Sign out", "O teu centro de operações",
-                      "Your operations centre", "Interface disponível",
-                      "Interface available", "Interface de inventário", "Inventory interface",
-                      "Integração parcial", "Partial integration"):
+        for label in ("Visitar o site", "Visit website", "Terminar sessão", "Sign out",
+                      "O teu centro de operações", "Your operations centre",
+                      "Serviços e ferramentas", "Services and tools"):
             with self.subTest(label=label):
                 self.assertIn(label, body)
+        for internal_status in ("Interface disponível", "Interface available",
+                                "Interface de inventário", "Inventory interface",
+                                "Integração parcial", "Partial integration"):
+            self.assertNotIn(internal_status, body)
 
     def test_client_and_delegate_navigation_remains_scoped_and_bilingual(self):
         client = self.browser("client")
@@ -83,8 +85,17 @@ class G46LocalizationHTTPTests(unittest.TestCase):
             "key": "g46.synthetic-tool",
             "label": {"pt": "Ferramenta sintética", "en": "Synthetic tool"},
             "endpoint": endpoint,
-            "permission": "admin:g46-synthetic-view",
+            "permission": "core:authenticated",
+            "plugin_id": "g46-synthetic-plugin",
+            "roles": ["superadmin"],
         }
+        source = SimpleNamespace(manifest=SimpleNamespace(navigation=(
+            {"key": item["key"], "path": path, "permission": item["permission"],
+             "roles": item["roles"]},)))
+        previous_source = manager.sources.get(item["plugin_id"])
+        previous_state = manager.states.get(item["plugin_id"])
+        manager.sources[item["plugin_id"]] = source
+        manager.states[item["plugin_id"]] = "enabled"
         manager.menus.append(item)
         try:
             admin = self.browser("admin")
@@ -97,7 +108,7 @@ class G46LocalizationHTTPTests(unittest.TestCase):
                 response = admin.get("/dashboard/")
             self.assertEqual(response.status_code, 200)
             body = response.get_data(as_text=True)
-            self.assertGreaterEqual(body.count('href="' + path + '"'), 4)
+            self.assertGreaterEqual(body.count('href="' + path + '"'), 3)
             self.assertIn('data-search="ferramenta sintética synthetic tool', body)
             self.assertIn('name="tool" value="' + path + '"', body)
             self.assertIn("Ferramenta sintética", body)
@@ -108,6 +119,14 @@ class G46LocalizationHTTPTests(unittest.TestCase):
             self.assertNotIn('href="' + path + '"', client_body)
         finally:
             manager.menus.remove(item)
+            if previous_source is None:
+                manager.sources.pop(item["plugin_id"], None)
+            else:
+                manager.sources[item["plugin_id"]] = previous_source
+            if previous_state is None:
+                manager.states.pop(item["plugin_id"], None)
+            else:
+                manager.states[item["plugin_id"]] = previous_state
 
     def test_language_preference_keeps_safe_browser_fallback(self):
         browser = self.browser("admin")

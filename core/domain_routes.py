@@ -5,17 +5,11 @@ from flask import abort, current_app, redirect, render_template, request
 from urllib.parse import quote
 
 from .contracts import AuthorizationRequest, ClientContext
+from .customer_ui import customer_status_label, format_customer_datetime
 from .domain_ownership import (DomainOwnershipError, emit_domain_core_audit,
                                normalize_domain)
 
 
-_SERVICE_LABELS = {
-    "domain-watcher": {"pt": "Monitorização", "en": "Monitoring"},
-    "maily": {"pt": "Email", "en": "Email"},
-}
-_RESOURCE_TYPES = {"domain-watcher": "domain", "maily": "maily.domain"}
-_RESOURCE_DOMAIN_FIELDS = {"domain-watcher": "fqdn", "maily": "domain"}
-_SERVICE_KEYS = {"domain-watcher": "domain-watcher.domains", "maily": "maily.email"}
 _SAFE_ERRORS = frozenset({
     "domain_name_invalid", "domain_unavailable", "account_unavailable",
     "administrative_reason_required", "administrative_reason_invalid",
@@ -58,6 +52,10 @@ def _language():
     if request.args.get("lang") in {"pt", "en"}:
         return request.args["lang"]
     return request.accept_languages.best_match(["pt", "en"]) or "pt"
+
+
+def _client_datetime(value):
+    return format_customer_datetime(value, language=_language())
 
 
 def _csrf():
@@ -127,6 +125,43 @@ def _client_context(permission, admin_store):
     return identity, manager, account_id
 
 
+def _client_domain_view_context(admin_store):
+    """Authorize the shared domain directory through any active domain service."""
+    manager = _manager()
+    identity = manager.services.identity.current_identity()
+    if identity is None or identity.authenticated is not True:
+        abort(401)
+    if identity.role != "client" or not isinstance(identity.account_id, str):
+        abort(403)
+    access = current_app.extensions.get("47flare.client_access")
+    selected = access.current_context() if access is not None else None
+    account_id = selected.get("account_id") if isinstance(selected, dict) else None
+    if account_id != identity.account_id or not admin_store.account_is_active(account_id):
+        abort(403)
+    try:
+        service_rows = admin_store.resource_services_for_account(account_id)
+    except Exception:
+        abort(503)
+    active_services = {row.get("plugin_id") for row in service_rows
+                       if row.get("status") == "active"
+                       and row.get("catalog_status") == "active"}
+    for plugin_id in sorted(active_services):
+        source = getattr(manager, "sources", {}).get(plugin_id)
+        manifest = getattr(source, "manifest", None)
+        if (source is None or getattr(manager, "states", {}).get(plugin_id) != "enabled"
+                or not any(item.get("domain_key")
+                           or item.get("id") == "domain"
+                           and item.get("metadata", {}).get("fqdn") == "string"
+                           for item in getattr(manifest, "resource_types", ()))):
+            continue
+        readable = [permission for permission in getattr(manifest, "permissions", ())
+                    if permission.endswith(":read") or permission.endswith(":view")]
+        if any(admin_store.has_permission(identity.subject_id, account_id, permission)
+               for permission in readable):
+            return identity, manager, account_id
+    abort(403)
+
+
 def _audit(manager, identity, event, result, account_id=None):
     sink = getattr(manager.services, "audit", None)
     emit = getattr(sink, "emit", None)
@@ -152,39 +187,211 @@ def _candidate_resources(account_id, domain, *, store, registry, manager):
         return ()
     try:
         snapshot = registry.admin_account_snapshot(account_id)
+        service_rows = store.resource_services_for_account(account_id)
     except Exception:
         return ()
+    service_rows = {row.get("id"): row for row in service_rows
+                    if isinstance(row, dict) and row.get("status") == "active"
+                    and row.get("catalog_status") == "active"}
     candidates = []
     for resource in snapshot.get("resources", ()):
+        if not isinstance(resource, dict):
+            continue
         plugin_id = resource.get("provider_id")
-        if (plugin_id not in _RESOURCE_TYPES
-                or resource.get("type") != _RESOURCE_TYPES[plugin_id]
-                or resource.get("status") != "active"
+        if (resource.get("status") != "active"
                 or resource.get("provider_active") is not True
                 or resource.get("provider_epoch_current") is not True
                 or manager.states.get(plugin_id) != "enabled"):
             continue
+        source = getattr(manager, "sources", {}).get(plugin_id)
+        if source is None:
+            continue
+        declaration = next((item for item in source.manifest.resource_types
+                            if item.get("id") == resource.get("type")), None)
+        if declaration is None:
+            continue
+        domain_key = declaration.get("domain_key")
+        if (domain_key is None and declaration.get("id") == "domain"
+                and declaration.get("metadata", {}).get("fqdn") == "string"):
+            domain_key = "fqdn"
+        if (not isinstance(domain_key, str)
+                or declaration.get("metadata", {}).get(domain_key) != "string"):
+            continue
         service_id = resource.get("service_id")
-        if not store.resource_service_is_active(account_id, service_id, plugin_id):
+        service = service_rows.get(service_id)
+        if (service is None or service.get("plugin_id") != plugin_id
+                or store.resource_service_is_active(account_id, service_id, plugin_id) is not True):
             continue
         try:
             metadata = registry.resolve_active_resource_metadata(
                 account_id=account_id, plugin_id=plugin_id, service_id=service_id,
                 resource_type=resource["type"], resource_id=resource["id"],
                 active_plugin=lambda value: manager.states.get(value) == "enabled",
-                allowed_metadata_keys=(_RESOURCE_DOMAIN_FIELDS[plugin_id],))
-            candidate_domain = normalize_domain(
-                metadata.get(_RESOURCE_DOMAIN_FIELDS[plugin_id])) if metadata else None
+                allowed_metadata_keys=(domain_key,))
+            candidate_domain = normalize_domain(metadata.get(domain_key)) if metadata else None
         except Exception:
             continue
         if candidate_domain != domain:
             continue
         candidates.append({"resource_id": resource["id"], "type": resource["type"],
                            "plugin_id": plugin_id, "service_id": service_id,
-                           "service_key": _SERVICE_KEYS[plugin_id],
-                           "label_pt": _SERVICE_LABELS[plugin_id]["pt"],
-                           "label_en": _SERVICE_LABELS[plugin_id]["en"]})
+                           "service_key": service["service_key"],
+                           "service_name": service["name"]})
     return tuple(candidates)
+
+
+def _account_domain_service_projection(account_id, *, identity, store, registry, manager):
+    """Project active account-scoped domain services from declared Registry resources.
+
+    The legacy domain/plugin link table remains available to older administrative
+    operations, but is no longer an authority for what the customer sees as an
+    active service. Registry edges and provider metadata are revalidated for this
+    exact account on every read.
+    """
+    if registry is None:
+        return {}, (), False
+    # A client may have several plugin services on one account, but must only
+    # see domains from services for which that identity has a read/view grant.
+    # Keep provider authorization separate from the Registry's account edge:
+    # account ownership alone does not grant access to every service.
+    try:
+        account_services = tuple(row for row in store.resource_services_for_account(account_id)
+                                 if isinstance(row, dict) and row.get("status") == "active"
+                                 and row.get("catalog_status") == "active")
+    except Exception:
+        return {}, (), False
+    enabled_plugins = {row.get("plugin_id") for row in account_services
+                       if isinstance(row.get("plugin_id"), str)}
+    readable_plugins = set()
+    for plugin_id in enabled_plugins:
+        source = getattr(manager, "sources", {}).get(plugin_id)
+        if (source is None or getattr(manager, "states", {}).get(plugin_id) != "enabled"):
+            continue
+        readable = tuple(permission for permission in
+                         getattr(source.manifest, "permissions", ())
+                         if isinstance(permission, str)
+                         and (permission.endswith(":read") or permission.endswith(":view")))
+        if any(store.has_permission(identity.subject_id, account_id, permission)
+               for permission in readable):
+            readable_plugins.add(plugin_id)
+    domain_keys = {}
+    ambiguous_types = set()
+    for plugin_id, source in getattr(manager, "sources", {}).items():
+        if (plugin_id not in readable_plugins
+                or getattr(manager, "states", {}).get(plugin_id) != "enabled"):
+            continue
+        for declaration in getattr(source.manifest, "resource_types", ()):
+            key = declaration.get("domain_key")
+            metadata = declaration.get("metadata", {})
+            if (key is None and declaration.get("id") == "domain"
+                    and metadata.get("fqdn") == "string"):
+                key = "fqdn"
+            if isinstance(key, str) and metadata.get(key) == "string":
+                resource_type = declaration["id"]
+                previous = domain_keys.get(resource_type)
+                if previous is not None and previous != key:
+                    ambiguous_types.add(resource_type)
+                else:
+                    domain_keys[resource_type] = key
+    for resource_type in ambiguous_types:
+        domain_keys.pop(resource_type, None)
+    try:
+        resources = registry.client_account_domain_snapshot(
+            account_id=account_id, identity=identity,
+            domain_keys_by_type=domain_keys)
+        service_rows = store.resource_services_for_account(account_id)
+    except Exception:
+        return {}, (), False
+    services_by_id = {
+        row.get("id"): row for row in service_rows
+        if isinstance(row, dict) and row.get("status") == "active"
+        and row.get("catalog_status") == "active"
+    }
+    projected = {}
+    options = {}
+    for resource in resources:
+        if not isinstance(resource, dict):
+            continue
+        plugin_id = resource.get("provider_id")
+        if plugin_id not in readable_plugins:
+            continue
+        source = getattr(manager, "sources", {}).get(plugin_id)
+        if getattr(manager, "states", {}).get(plugin_id) != "enabled" or source is None:
+            continue
+        service_id = resource.get("service_id")
+        service = services_by_id.get(service_id)
+        if (service is None or service.get("plugin_id") != plugin_id
+                or store.resource_service_is_active(account_id, service_id, plugin_id) is not True):
+            continue
+        domain = normalize_domain(resource.get("domain"))
+        if not domain:
+            continue
+        service_key = service.get("service_key")
+        label = service.get("name")
+        if not isinstance(service_key, str) or not service_key or not isinstance(label, str) or not label:
+            continue
+        item = {"key": service_key, "name": label}
+        by_key = {existing["key"]: existing for existing in projected.get(domain, ())}
+        by_key[service_key] = item
+        projected[domain] = tuple(by_key[key] for key in sorted(by_key))
+        options[service_key] = item
+    return projected, tuple(options[key] for key in sorted(options)), True
+
+
+def _client_domain_listing(account_id, *, identity, domain_store, administration, manager,
+                           search="", state="", service="", page=1):
+    if (not isinstance(search, str) or len(search) > 253
+            or state not in {"", "active", "pending_verification", "expired"}
+            or not isinstance(service, str) or len(service) > 128
+            or type(page) is not int or not 1 <= page <= 10000):
+        raise DomainOwnershipError("domain_filter_invalid")
+    registry = current_app.extensions.get("47flare.resource_registry")
+    projection, service_options, services_available = _account_domain_service_projection(
+        account_id, identity=identity, store=administration, registry=registry, manager=manager)
+    raw_rows = []
+    try:
+        retired = domain_store.legacy_read_source_retired()
+    except Exception:
+        retired = True
+    if not retired:
+        first = domain_store.list_for_account(account_id, page=1, page_size=100)
+        raw_rows.extend(first["rows"])
+        if first["total"] > 5000:
+            raise DomainOwnershipError("domain_list_limit_exceeded")
+        for current_page in range(2, (first["total"] + 99) // 100 + 1):
+            raw_rows.extend(domain_store.list_for_account(
+                account_id, page=current_page, page_size=100)["rows"])
+    by_domain = {row["canonical_domain"]: dict(row) for row in raw_rows}
+    for domain, services in projection.items():
+        if domain not in by_domain:
+            by_domain[domain] = {"id": "", "canonical_domain": domain,
+                                 "account_id": account_id, "state": "active",
+                                 "associated_at": None}
+        if services:
+            # An active Registry edge is the authoritative account/service link.
+            by_domain[domain]["state"] = "active"
+    rows = []
+    search_key = search.casefold().strip() if isinstance(search, str) else ""
+    allowed_service_keys = {item["key"] for item in service_options}
+    for domain, row in by_domain.items():
+        if search_key and search_key not in domain.casefold():
+            continue
+        if state and row.get("state") != state:
+            continue
+        services = projection.get(domain, ())
+        if service:
+            if service not in allowed_service_keys or not any(
+                    item["key"] == service for item in services):
+                continue
+        rows.append({**row, "services": services,
+                     "state_display": customer_status_label(row.get("state"), language=_language()),
+                     "associated_at_display": _client_datetime(row.get("associated_at"))})
+    rows.sort(key=lambda row: row["canonical_domain"])
+    total, page_size = len(rows), 50
+    start = (page - 1) * page_size
+    listing = {"rows": tuple(rows[start:start + page_size]), "total": total,
+               "page": page, "page_size": page_size}
+    return listing, service_options, services_available
 
 
 def register_domain_routes(app, administration, domain_store, dns_resolver):
@@ -227,9 +434,9 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
                                                store=administration, registry=registry,
                                                manager=manager)
             linked_ids = {item["resource_id"] for item in row["service_links"]}
+            labels_by_id = {item["resource_id"]: item["service_name"] for item in candidates}
             row["service_links"] = tuple({**item,
-                "label_pt": _SERVICE_LABELS[item["plugin_id"]]["pt"],
-                "label_en": _SERVICE_LABELS[item["plugin_id"]]["en"],
+                "service_name": labels_by_id.get(item["resource_id"], "Serviço"),
                 "available": item["resource_id"] in {c["resource_id"] for c in candidates}}
                 for item in row["service_links"])
             row["service_candidates"] = tuple(item for item in candidates
@@ -367,18 +574,17 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
 
     @app.get("/dashboard/client/domains")
     def core_client_domains():
-        identity, manager, account_id = _client_context("domain-watcher:view", administration)
-        forwarded = domainer_redirect(manager)
-        if forwarded is not None:
-            return forwarded
+        identity, manager, account_id = _client_domain_view_context(administration)
         try:
-            listing = domain_store.list_for_account(
-                account_id, search=request.args.get("q", ""),
-                state=request.args.get("state", ""),
-                service=request.args.get("service", ""),
+            listing, service_options, services_available = _client_domain_listing(
+                account_id, identity=identity, domain_store=domain_store,
+                administration=administration,
+                manager=manager, search=request.args.get("q", ""),
+                state=request.args.get("state", ""), service=request.args.get("service", ""),
                 page=int(request.args.get("page", "1")))
         except (DomainOwnershipError, ValueError) as exc:
             listing = {"rows": (), "total": 0, "page": 1, "page_size": 50}
+            service_options, services_available = (), False
             error = exc.code if isinstance(exc, DomainOwnershipError) and exc.code in _SAFE_ERRORS else "domain_list_unavailable"
         else:
             error = request.args.get("error", "")
@@ -391,7 +597,8 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             csrf=current_app.extensions["47flare.csrf"].token(),
             language=_language(), error=error,
             success=request.args.get("success", ""), can_add=can_add,
-            verification=request.args.get("verification", "")))
+            verification=request.args.get("verification", ""),
+            service_options=service_options, services_available=services_available))
         return _decorate_response(response)
 
     @app.post("/dashboard/client/domains/request")
@@ -413,10 +620,15 @@ def register_domain_routes(app, administration, domain_store, dns_resolver):
             _audit(manager, identity, "domain.ownership_request_existing", "recorded", account_id)
             return redirect("/dashboard/client/domains?success=domain_already_associated", code=303)
         _audit(manager, identity, "domain.ownership_verification_requested", "pending", account_id)
+        listing, service_options, services_available = _client_domain_listing(
+            account_id, identity=identity, domain_store=domain_store,
+            administration=administration,
+            manager=manager)
         response = current_app.make_response(render_template(
-            "core_domains_client.html", listing=domain_store.list_for_account(account_id),
+            "core_domains_client.html", listing=listing,
             csrf=current_app.extensions["47flare.csrf"].token(), language=_language(),
-            error="", success="", can_add=True, verification=result))
+            error="", success="", can_add=True, verification=result,
+            service_options=service_options, services_available=services_available))
         return _decorate_response(response)
 
     @app.post("/dashboard/client/domains/<domain_id>/verify")

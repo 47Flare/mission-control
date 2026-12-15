@@ -960,6 +960,27 @@ class ResourceRegistryTests(unittest.TestCase):
         self.assertEqual(projection["relations"][0]["source_id"], domain_a.id)
         self.assertEqual(projection["relations"][0]["target_id"], hosting_a.id)
 
+    def test_client_domain_projection_is_account_scoped_and_metadata_narrow(self):
+        resource_a = self.register("domainer", "acct_a", "domain", "domain-a",
+                                   {"fqdn": "a.example.test"})
+        resource_b = self.register("domainer", "acct_b", "domain", "domain-b",
+                                   {"fqdn": "b.example.test"})
+        identity = Identity("synthetic-a", "acct_a", "client", True)
+        rows = self.registry.client_account_domain_snapshot(
+            account_id="acct_a", identity=identity,
+            domain_keys_by_type={"domain": "fqdn"})
+        self.assertEqual(rows, ({"id": resource_a.id, "type": "domain",
+            "provider_id": "domainer", "service_id": "domainer-acct_a",
+            "domain": "a.example.test"},))
+        with self.assertRaises(ResourceRegistryDenied):
+            self.registry.client_account_domain_snapshot(
+                account_id="acct_b", identity=identity,
+                domain_keys_by_type={"domain": "fqdn"})
+        with self.assertRaises(ResourceRegistryDenied):
+            self.registry.client_account_domain_snapshot(
+                account_id="acct_a", identity=identity,
+                domain_keys_by_type={"domain": "password"})
+
     def test_admin_projection_preserves_provider_unavailability(self):
         resource = self.register("filer", "acct_a", "hosting", "hosting-stale",
                                  {"label": "Synthetic hosting"})

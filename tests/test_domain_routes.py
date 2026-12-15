@@ -9,7 +9,8 @@ from flask import Flask, request
 
 from core.contracts import AuthorizationDecision, ClientContext, Identity
 from core.domain_ownership import DomainOwnershipStore
-from core.domain_routes import _candidate_resources, register_domain_routes
+from core.domain_routes import (_account_domain_service_projection,
+                                _candidate_resources, register_domain_routes)
 
 
 class IdentityService:
@@ -24,7 +25,8 @@ class Authorization:
     def __init__(self, identity):
         self.identity = identity
         self.allowed_admin_accounts = {"acct-a", "acct-b"}
-        self.client_permissions = {"acct-a": {"domain-watcher:view", "domain-watcher:add"},
+        self.client_permissions = {"acct-a": {"domain-watcher:view", "domain-watcher:add",
+                                              "maily:read"},
                                   "acct-b": {"domain-watcher:view", "domain-watcher:add"}}
 
     def authorize(self, authorization_request):
@@ -77,6 +79,16 @@ class Administration:
         expected = {"domain-watcher": "service-domain-watcher", "maily": "service-maily"}
         return account_id in self.active_accounts and expected.get(plugin_id) == service_id
 
+    def resource_services_for_account(self, account_id):
+        if account_id not in self.active_accounts:
+            return ()
+        return ({"id": "service-domain-watcher", "plugin_id": "domain-watcher",
+                 "status": "active", "catalog_status": "active",
+                 "service_key": "domain-watcher.domains", "name": "Monitorização"},
+                {"id": "service-maily", "plugin_id": "maily",
+                 "status": "active", "catalog_status": "active",
+                 "service_key": "maily.email", "name": "Email"})
+
     def has_permission(self, subject, account_id, permission):
         return (subject.startswith("synthetic-client")
                 and permission in self.permissions.get(account_id, set()))
@@ -109,6 +121,15 @@ class DomainRoutesTests(unittest.TestCase):
             services=SimpleNamespace(identity=self.identity, authorization=self.authorization,
                                      audit=SimpleNamespace(emit=lambda *args: self.audit_events.append(args))),
             states={"domain-watcher": "enabled", "maily": "enabled"},
+            sources={
+                "domain-watcher": SimpleNamespace(manifest=SimpleNamespace(
+                    permissions=("domain-watcher:view", "domain-watcher:add"),
+                    resource_types=({"id": "domain", "metadata": {"fqdn": "string"}},))),
+                "maily": SimpleNamespace(manifest=SimpleNamespace(
+                    permissions=("maily:read",),
+                    resource_types=({"id": "maily.domain", "domain_key": "domain",
+                                     "metadata": {"domain": "string"}},))),
+            },
             permissions={"domain-watcher:view", "domain-watcher:add"})
         self.app.extensions["47flare.csrf"] = Csrf()
         self.app.extensions["47flare.client_access"] = ClientAccess(self.identity)
@@ -133,6 +154,63 @@ class DomainRoutesTests(unittest.TestCase):
         body = response.get_data(as_text=True)
         self.assertIn("a.synthetic.test", body)
         self.assertNotIn("b.synthetic.test", body)
+
+    def test_client_domain_page_uses_active_registry_services_and_product_labels(self):
+        self.identity.identity = Identity("synthetic-client-a", "acct-a", "client", True)
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.sources = {
+            "maily": SimpleNamespace(manifest=SimpleNamespace(permissions=("maily:read",),
+                resource_types=(
+                {"id": "maily.domain", "domain_key": "domain",
+                 "metadata": {"domain": "string"}},))),
+            "domain-watcher": SimpleNamespace(manifest=SimpleNamespace(
+                permissions=("domain-watcher:view", "domain-watcher:add"),
+                resource_types=(
+                {"id": "domain", "metadata": {"fqdn": "string"}},))),
+        }
+
+        class Registry:
+            def client_account_domain_snapshot(self, *, account_id, identity,
+                                               domain_keys_by_type):
+                if account_id != "acct-a" or identity.account_id != account_id:
+                    raise ValueError("wrong account")
+                return ({"id": "maily-domain-a", "type": "maily.domain",
+                         "provider_id": "maily", "service_id": "service-maily",
+                         "domain": "a.synthetic.test"},)
+
+        self.app.extensions["47flare.resource_registry"] = Registry()
+        response = self.client.get("/dashboard/client/domains?service=maily.email")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn("a.synthetic.test", body)
+        self.assertIn("Email", body)
+        self.assertNotIn("b.synthetic.test", body)
+        self.assertNotIn("maily-domain-a", body)
+        self.assertNotIn("plugin_id", body)
+
+    def test_domain_page_remains_core_owned_after_legacy_directory_cutover(self):
+        self.identity.identity = Identity("synthetic-client-a", "acct-a", "client", True)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("UPDATE core_domain_migration_control SET legacy_read_retired=1")
+            db.commit()
+        self.administration.permissions["acct-a"].add("maily:read")
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.states = {"maily": "enabled"}
+
+        class Registry:
+            def client_account_domain_snapshot(self, *, account_id, identity,
+                                               domain_keys_by_type):
+                return ({"id": "private-resource-ref", "type": "maily.domain",
+                         "provider_id": "maily", "service_id": "service-maily",
+                         "domain": "maily-only.synthetic.test"},)
+
+        self.app.extensions["47flare.resource_registry"] = Registry()
+        response = self.client.get("/dashboard/client/domains")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn("maily-only.synthetic.test", body)
+        self.assertIn("Email", body)
+        self.assertNotIn("private-resource-ref", body)
 
     def test_client_cannot_enter_admin_routes_or_verify_another_accounts_request(self):
         pending = self.store.request_client_verification(
@@ -191,6 +269,8 @@ class DomainRoutesTests(unittest.TestCase):
             resolve_active_resource_metadata=lambda **values: (
                 calls.append(values) or {"fqdn": "domains.example.test"}))
         manager = SimpleNamespace(states={"domain-watcher": "enabled"})
+        manager.sources = {"domain-watcher": SimpleNamespace(manifest=SimpleNamespace(
+            resource_types=({"id": "domain", "metadata": {"fqdn": "string"}},)))}
         candidates = _candidate_resources(
             "acct-a", "domains.example.test", store=self.administration,
             registry=registry, manager=manager)
@@ -211,7 +291,10 @@ class DomainRoutesTests(unittest.TestCase):
                 calls.append(values) or {"domain": "domains.example.test"}))
         candidates = _candidate_resources(
             "acct-a", "domains.example.test", store=self.administration,
-            registry=registry, manager=SimpleNamespace(states={"maily": "enabled"}))
+            registry=registry, manager=SimpleNamespace(states={"maily": "enabled"},
+                sources={"maily": SimpleNamespace(manifest=SimpleNamespace(resource_types=(
+                    {"id": "maily.domain", "domain_key": "domain",
+                     "metadata": {"domain": "string"}},))) }))
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["service_key"], "maily.email")
         self.assertEqual(calls[0]["allowed_metadata_keys"], ("domain",))
@@ -229,8 +312,105 @@ class DomainRoutesTests(unittest.TestCase):
             resolve_active_resource_metadata=lambda **values: {"domain": "another.example.test"})
         candidates = _candidate_resources(
             "acct-a", "domains.example.test", store=self.administration,
-            registry=bad_registry, manager=SimpleNamespace(states={"maily": "enabled"}))
+            registry=bad_registry, manager=SimpleNamespace(states={"maily": "enabled"},
+                sources={"maily": SimpleNamespace(manifest=SimpleNamespace(resource_types=(
+                    {"id": "maily.domain", "domain_key": "domain",
+                     "metadata": {"domain": "string"}},))) }))
         self.assertEqual(candidates, ())
+
+    def test_customer_domain_services_are_derived_from_account_scoped_registry(self):
+        resources = {
+            "acct-a": [
+                {"provider_id": "maily", "type": "maily.domain", "status": "active",
+                 "service_id": "maily-a", "id": "maily-domain-a",
+                 "domain": "shared.synthetic.test"},
+                {"provider_id": "domain-watcher", "type": "domain", "status": "active",
+                 "service_id": "watcher-a", "id": "watcher-domain-a",
+                 "domain": "shared.synthetic.test"}],
+            "acct-b": [{"provider_id": "maily", "type": "maily.domain", "status": "active",
+                        "service_id": "maily-b", "id": "maily-domain-b",
+                        "domain": "other.synthetic.test"}],
+        }
+        snapshots = []
+
+        class Registry:
+            def client_account_domain_snapshot(self, *, account_id, identity,
+                                               domain_keys_by_type):
+                snapshots.append(account_id)
+                self.assert_safe_identity(identity, account_id)
+                return resources[account_id]
+
+            @staticmethod
+            def assert_safe_identity(identity, account_id):
+                if identity.role != "client" or identity.account_id != account_id:
+                    raise ValueError("context mismatch")
+
+        services = {
+            "acct-a": [
+                {"id": "maily-a", "plugin_id": "maily", "status": "active",
+                 "catalog_status": "active", "service_key": "maily.email", "name": "Email"},
+                {"id": "watcher-a", "plugin_id": "domain-watcher", "status": "active",
+                 "catalog_status": "active", "service_key": "domain-watcher.domains",
+                 "name": "Monitorização"}],
+            "acct-b": [{"id": "maily-b", "plugin_id": "maily", "status": "active",
+                        "catalog_status": "active", "service_key": "maily.email", "name": "Email"}],
+        }
+
+        class Store:
+            permissions = {
+                "acct-a": {"maily:read", "domain-watcher:view"},
+                "acct-b": {"maily:read"},
+            }
+
+            def resource_services_for_account(self, account_id):
+                return services[account_id]
+
+            def resource_service_is_active(self, account_id, service_id, plugin_id):
+                return any(row["id"] == service_id and row["plugin_id"] == plugin_id
+                           for row in services[account_id])
+
+            def has_permission(self, subject_id, account_id, permission):
+                return permission in self.permissions.get(account_id, set())
+
+        manager = SimpleNamespace(states={"maily": "enabled", "domain-watcher": "enabled"},
+            sources={
+                "maily": SimpleNamespace(manifest=SimpleNamespace(
+                    permissions=("maily:read",), resource_types=(
+                        {"id": "maily.domain", "metadata": {"domain": "string"},
+                         "domain_key": "domain"},))),
+                "domain-watcher": SimpleNamespace(manifest=SimpleNamespace(
+                    permissions=("domain-watcher:view",), resource_types=(
+                        {"id": "domain", "metadata": {"fqdn": "string"}},))),
+            })
+        projection, options, available = _account_domain_service_projection(
+            "acct-a", identity=Identity("synthetic-a", "acct-a", "client", True),
+            store=Store(), registry=Registry(), manager=manager)
+        self.assertTrue(available)
+        self.assertEqual({row["key"] for row in projection["shared.synthetic.test"]},
+                         {"maily.email", "domain-watcher.domains"})
+        self.assertEqual({row["key"] for row in options},
+                         {"maily.email", "domain-watcher.domains"})
+        other, _other_options, _ = _account_domain_service_projection(
+            "acct-b", identity=Identity("synthetic-b", "acct-b", "client", True),
+            store=Store(), registry=Registry(), manager=manager)
+        self.assertEqual(tuple(other), ("other.synthetic.test",))
+        Store.permissions["acct-a"] = {"maily:read"}
+        only_mail, mail_options, _ = _account_domain_service_projection(
+            "acct-a", identity=Identity("synthetic-a", "acct-a", "client", True),
+            store=Store(), registry=Registry(), manager=manager)
+        self.assertEqual({row["key"] for row in only_mail["shared.synthetic.test"]},
+                         {"maily.email"})
+        self.assertEqual({row["key"] for row in mail_options}, {"maily.email"})
+        self.assertEqual(snapshots, ["acct-a", "acct-b", "acct-a"])
+
+    def test_domain_service_filter_uses_registry_domains_before_pagination(self):
+        email = self.store.list_for_account("acct-a", service_domains=("a.synthetic.test",))
+        missing = self.store.list_for_account("acct-a", service_domains=())
+        foreign = self.store.list_for_account("acct-a", service_domains=("b.synthetic.test",))
+        self.assertEqual(tuple(row["canonical_domain"] for row in email["rows"]),
+                         ("a.synthetic.test",))
+        self.assertEqual(missing["total"], 0)
+        self.assertEqual(foreign["total"], 0)
 
     def test_service_binding_rejects_unknown_registry_resource_type(self):
         domain = self.store.associate_admin(

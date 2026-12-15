@@ -95,6 +95,30 @@ class PluginRegistryContractTests(unittest.TestCase):
             manifest_from_mapping({**base, "periodic_tasks": [
                 {"id": "refresh", "interval_seconds": 60, "timeout_seconds": 61}]})
 
+    def test_domain_key_is_an_additive_string_metadata_declaration(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": [],
+                "resource_registry": {"version": 1, "relations": [], "types": [
+                    {"id": "sample.domain", "version": "1.0.0",
+                     "metadata": {"domain": "string"}, "domain_key": "domain"}]}}
+        parsed = manifest_from_mapping(base)
+        self.assertEqual(parsed.resource_types[0]["domain_key"], "domain")
+        self.assertEqual(parsed.resource_types[0]["metadata"]["domain"], "string")
+        described = PluginRegistry([PluginSource(parsed, object())]).describe(
+            "sample", state="enabled")
+        self.assertEqual(described["resource_types"][0]["domain_key"], "domain")
+        old = manifest_from_mapping({**base, "resource_registry": {
+            "version": 1, "relations": [], "types": [
+                {"id": "sample.domain", "version": "1.0.0",
+                 "metadata": {"fqdn": "string"}}]}})
+        self.assertNotIn("domain_key", old.resource_types[0])
+        with self.assertRaisesRegex(PluginManifestError, "resource domain key"):
+            manifest_from_mapping({**base, "resource_registry": {
+                "version": 1, "relations": [], "types": [
+                    {"id": "sample.domain", "version": "1.0.0",
+                     "metadata": {"domain": "integer"}, "domain_key": "domain"}]}})
+
     def test_manifest_supports_permissions_as_optional_and_describes_integrations(self):
         data = {
             "name": "sample", "version": "1.2.3",
